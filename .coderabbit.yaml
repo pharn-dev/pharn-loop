@@ -1,0 +1,6 @@
+reviews:
+  path_filters:
+    - "!.agents/**"
+    - "!.claude/**"
+    - "!.pharn/**"
+    - "!pharn/**"

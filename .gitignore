@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
+.env
+
+# Claude Code local files
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
+
+# PHARN run state and update backups
+/.pharn/*
+!/.pharn/ci.yml
+pharn/.run/
+pharn/.backup/
