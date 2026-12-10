@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/pharn-dev/pharn-loop/security/advisories/new
+    about: Please report security issues privately, not in a public issue. See SECURITY.md.
+  - name: Documentation
+    url: https://github.com/pharn-dev/pharn-loop#readme
+    about: What pharn-loop is and its current status.
