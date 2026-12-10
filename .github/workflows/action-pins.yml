@@ -1,0 +1,26 @@
+name: action-pins
+
+# The `name:` of the job is what the `main` ruleset lists in `required_status_checks`:
+# renaming it blocks every PR until the ruleset is edited to match.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  action-pins:
+    name: Action pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Check that every action is pinned to a commit SHA
+        run: node scripts/check-action-pins.mjs
