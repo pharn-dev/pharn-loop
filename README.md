@@ -1,7 +1,7 @@
 <div align="center">
 
 <p align="center">
-  <img src="./docs/assets/pharn-logo.svg" alt="Pharn OSS" width="96">
+  <img src="./assets/pharn-logo.svg" alt="Pharn OSS" width="96">
 </p>
 
 <h1 align="center">Pharn OSS</h1>
