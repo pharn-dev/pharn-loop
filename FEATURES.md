@@ -1,7 +1,8 @@
 # pharn-loop: Features
 
-> **Status:** every row is **planned**. Nothing is built or released. A row changes to "built" in
-> the pull request that ships it, with a link to its test or its record.
+> **Status:** every row is **planned**. Nothing is built or released. A row is changed to "built"
+> by the pull request that adds its code and its test, with a link to the test, so the row is true
+> from the moment that pull request is on `main`.
 
 ## The loop
 

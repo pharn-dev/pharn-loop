@@ -21,7 +21,8 @@
 ## Before a release
 
 1. `main` is green on every required check.
-2. **Unreleased** in the changelog becomes the new version.
+2. **Unreleased** in the changelog becomes the new version, and a new empty **Unreleased** section
+   is added above it.
 3. A maintainer decides the version and approves the publishing job.
 
 ## After a release

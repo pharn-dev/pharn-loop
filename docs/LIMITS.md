@@ -11,8 +11,8 @@
   skipped or loosened to get there.
 - The gate was configured by the base commit, not by the run.
 - The gate commands are the ones the base commit defined.
-- If the run added or changed tests, at least one of them fails on the base code. When this could
-  not be shown, the summary says so.
+- The run's tests are not known to miss the change. If the tests the run added or changed ran on
+  the base code and all passed there, the run is not green.
 - The branch holds the code change and no file of the loop.
 
 ## What a green run does not guarantee
@@ -20,6 +20,9 @@
 - **The change is what was meant.** A change can pass every check and miss the intent of the task.
 - **The tests assert the right thing.** A test that fails on the old code and passes on the new one
   proves a difference, not correctness.
+- **A new test was shown to fail on the old code.** A run can be green without that proof: when it
+  changed no test, or when its new tests cannot load on the base code, which is normal for
+  brand-new code. The summary then says the proof is missing.
 - **Nothing happened outside git.** The gate commands run code the agent just wrote. The gate reads
   the diff. It does not see files written elsewhere, network calls or what was read from the
   environment.

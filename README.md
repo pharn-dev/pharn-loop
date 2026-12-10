@@ -32,7 +32,8 @@ These are design goals. None is built or measured yet.
 - **A gate the run cannot edit.** The checks and their configuration will come from the base
   commit. A deleted, skipped or loosened test will be a red gate. New tests will have to fail on the
   old code.
-- **No model in the driver.** Every step will be decided by an exit code.
+- **No model in the driver.** Every step will be decided by an exit code, a field validated against
+  a schema or a git fact.
 - **Heavy steps only when needed.** A review session will start on a signal from the diff, not on
   every change.
 

@@ -3,6 +3,9 @@
 The rules this project does not trade away. A change that breaks one of them is rejected, whatever
 it fixes.
 
+> **Status:** the loop is not built yet. These rules bind the design and every change that builds
+> it. They do not describe working software.
+
 ## What the product promises
 
 1. **Nothing but the change.** The loop commits no process file to the user's repository: no spec,
