@@ -1,3 +1,60 @@
 # pharn-loop: Features
 
-Not written yet.
+> **Status:** every row is **planned**. Nothing is built or released. A row is changed to "built"
+> by the pull request that adds its code and its test, with a link to the test, so the row is true
+> from the moment that pull request is on `main`.
+
+## The loop
+
+| Feature                                                                         | Status  |
+| ------------------------------------------------------------------------------- | ------- |
+| `pharn-loop run "<task>"`: one task to a green branch                           | planned |
+| A worktree and a branch per run, a commit per iteration, one squashed commit    | planned |
+| Run state under the git directory, nothing in the work tree                     | planned |
+| Gate timeouts measured on the base commit, not fixed                            | planned |
+| A fix loop that gives the agent only what is red, with an iteration cap         | planned |
+| A closed list of stops and causes, shown by `pharn-loop status`                 | planned |
+| One configuration file with a schema, and a command-line form for every key     | planned |
+| Tasks from an argument, a file or standard input                                | planned |
+
+## Agents
+
+| Feature                                                      | Status  |
+| ------------------------------------------------------------ | ------- |
+| Claude Code adapter                                          | planned |
+| Codex CLI adapter                                            | planned |
+| A command template for any other headless agent              | planned |
+| Gemini CLI, Copilot CLI, Grok and Cursor adapters            | planned |
+| An agent table generated from real runs, with a weekly smoke | planned |
+
+## A gate the run cannot game
+
+| Feature                                                                   | Status  |
+| ------------------------------------------------------------------------- | ------- |
+| The gate's and the loop's configuration read from the base commit         | planned |
+| Test integrity in block mode: a deleted, skipped or loosened test is red  | planned |
+| Swap check: the run's new tests must fail on the base code                | planned |
+| A changed gate command, or a protected path, stops the run for a person   | planned |
+| A cheat fixture set that runs in CI                                       | planned |
+| End-to-end tests and screenshots as a gate for UI changes                 | planned |
+
+## Beyond one run
+
+| Feature                                                                     | Status  |
+| --------------------------------------------------------------------------- | ------- |
+| A reviewer session that starts only on a signal from the diff               | planned |
+| A draft pull request with the task contract in its description              | planned |
+| `pharn-loop fix`: a fix task to a draft pull request, failing test first    | planned |
+| A queue with limits for concurrency and spend                               | planned |
+| Tasks from GitHub and Linear issues                                         | planned |
+| `--sandbox`: the whole run in a container, with a limited network           | planned |
+| Workflow templates that run a task or a fix in CI                           | planned |
+| Run summaries uploaded to pharn.dev, off by default                         | planned |
+| GitLab: merge requests, a CI template, issues                               | planned |
+
+## Evidence
+
+| Feature                                                        | Status  |
+| -------------------------------------------------------------- | ------- |
+| A benchmark: the loop against a bare agent on the same tasks   | planned |
+| The in-loop cheat rate, measured under a rule written first    | planned |

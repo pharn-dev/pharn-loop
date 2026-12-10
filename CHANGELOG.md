@@ -5,3 +5,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a breaking change bumps the minor version.
 
 ## [Unreleased]
+
+### Added
+
+- Docs: the constitution, the architecture, the feature list, the limits, the threat model and the
+  release process describe the design. Nothing is built yet, and every page says so.
