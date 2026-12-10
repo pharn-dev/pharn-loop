@@ -59,6 +59,14 @@
           {
             "context": "gitleaks",
             "integration_id": 15368
+          },
+          {
+            "context": "Socket Security: Project Report",
+            "integration_id": 156372
+          },
+          {
+            "context": "Socket Security: Pull Request Alerts",
+            "integration_id": 156372
           }
         ]
       }
