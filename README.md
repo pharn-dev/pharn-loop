@@ -1,9 +1,17 @@
-# pharn-loop
+<div align="center">
+
+<p align="center">
+  <img src="./docs/assets/pharn-logo.svg" alt="Pharn OSS" width="96">
+</p>
+
+<h1 align="center">Pharn OSS</h1>
 
 An agent-agnostic delivery loop: a task in, a green branch out, checked by a gate the agent cannot game.
 
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green)](./LICENSE)
 [![Part of Pharn](https://img.shields.io/badge/part%20of-Pharn-609AA4)](https://pharn.dev)
+
+</div>
 
 > **Status:** early. There is no code and no release yet. This page describes the design. It makes
 > no claim about results, because nothing has been measured.
