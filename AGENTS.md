@@ -9,6 +9,8 @@ agent cannot game. There is no code yet.
 
 ## Layout
 
+- `CONSTITUTION.md`: the rules the project does not trade away. Read it before a design change.
+- `ARCHITECTURE.md`: how one run works. `FEATURES.md`: what is planned and what is built.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.
 - `docs/`: threat model, limits and release process.
 - `.github/`: workflows, rulesets as code, issue and pull request templates.
@@ -19,6 +21,15 @@ agent cannot game. There is no code yet.
    explain why in the PR description.
 2. **Keep dependencies minimal; justify every new one** in the PR.
 3. **Pin third-party actions to a commit SHA.**
+4. **Structure lives in the driver's code.** The driver branches on exit codes and validated
+   fields. It never asks a model what to do next.
+5. **The agent prompt fits on one screen.** Do not add steps, stages or emphasis to it. Raising its
+   byte budget needs a measurement.
+6. **A step is added only after a measurement** shows the failure it prevents.
+7. **Commit no process record**: no spec, plan or run log. A measurement of the product under
+   `measurements/` is a product document, not a process record.
+8. **A doc says "planned" until the code and its test are on `main`.** `docs/THREAT-MODEL.md` is
+   merged by a person.
 
 ## Repo protection
 

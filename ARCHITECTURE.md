@@ -1,3 +1,66 @@
 # pharn-loop: Architecture
 
-Not written yet.
+> **Status:** design. None of this is built yet. A part is described as built only after its code
+> and tests are on `main`.
+
+## One run
+
+```
+entry ──> build ──> gate ──> green
+                     │  ▲
+                     ▼  │
+                    fix ─┘        other stops: cap, terminal, needs-person, blocked-at-entry
+```
+
+1. **Entry.** The driver records the base commit, creates a git worktree and a branch for the run,
+   and runs the gate once on the base. A command that is red on the base stops the run before any
+   model is called. The entry run also measures how long each command takes.
+2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
+   gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
+3. **Gate.** The project's commands run with timeouts taken from the entry measurement. Then
+   pharn-gate checks the run's commits against the base.
+4. **Fix.** After a red gate the agent gets only what is red: the failing command, the end of its
+   output and the gate's fix objects. Every turn is committed.
+5. **Stop.** The run ends in one stop from a closed list, with a cause from a second closed list.
+   On `green` the iterations are squashed into one commit.
+
+## Parts
+
+| Part          | What it does                                                                        |
+| ------------- | ----------------------------------------------------------------------------------- |
+| Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
+| Agent adapter | Starts one headless agent session and returns its exit code, message and usage.     |
+| Gate          | Runs the project's commands, then pharn-gate. Returns green, red or error.          |
+| Run state     | One directory per run under the git directory. Never in the work tree.              |
+| Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |
+
+The driver core names no agent, no code host and no issue tracker. Each of them is behind an
+interface, and a test checks the import boundary.
+
+## Where things live
+
+- **The run's work:** a worktree and a branch `pharn-loop/<slug>`. The developer's checkout is not
+  touched.
+- **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`.
+- **The task text:** in the run's state. It is never committed.
+- **Configuration:** one file in the repository, read from the base commit. Every value also has a
+  command-line form.
+
+## The gate cannot be edited by the run
+
+- pharn-gate is always called with the base commit, so it reads its configuration from there.
+- The loop reads its own configuration from the base commit too.
+- A gate command whose definition differs between the base and the head stops the run for a person.
+- After a green gate, the tests the run added or changed are run against the base code. If all of
+  them pass there, they do not detect the change, and the run is not green.
+
+## What a run leaves in the repository
+
+A branch with the code change. A published run adds a draft pull request. Its description carries
+the task, the gate result and the task contract (criteria, tests, allowed paths) as a block that
+pharn-gate can read. No file is written for any of it.
+
+## The gate tool
+
+The gate is [pharn-gate](https://github.com/pharn-dev/pharn-ci), today published as `pharn-ci`. It
+is a separate project, it uses no model, and it is called as a pinned command.
