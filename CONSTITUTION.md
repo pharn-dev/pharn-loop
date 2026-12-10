@@ -21,7 +21,7 @@ it fixes.
    limits. It prescribes no steps. A test holds the byte budget.
 6. **A step is added only after a measurement** shows the failure it prevents.
 7. **Green means the gate said so.** The gate is deterministic: the project's own commands, then
-   pharn-gate. No model judges whether a test was weakened. The gate's configuration is read from
+   pharn-gate (today published as `pharn-ci`). No model judges whether a test was weakened. The gate's configuration is read from
    the base commit, so a run cannot edit its own judge.
 8. **Text from outside is data.** Task text, issues, reports, gate output and agent messages are
    passed on or shown. The driver follows none of it.

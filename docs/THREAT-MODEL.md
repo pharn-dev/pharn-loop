@@ -8,7 +8,8 @@
 
 - **The repository.** Its history, its default branch, its CI and agent configuration.
 - **The gate's verdict.** Green must mean the checks passed as the base commit defined them.
-- **Credentials in the run.** The agent's key, a token for the code host, a tracker key.
+- **Credentials in the run.** The agent's key, a token for the code host, a tracker key, an upload
+  token for pharn.dev.
 - **The host** the run executes on.
 
 ## From whom
@@ -38,6 +39,8 @@
 - Code the gate runs that writes outside git or calls the network, when the run is not in a sandbox.
 - A credential that the run can read being sent out by code the gate runs. A sandbox with a limited
   network narrows this.
+- A leaked upload token. It can store a false run record for one repository. It can read nothing
+  and changes no verdict.
 - A person with write access who merges a bad pull request.
 
 ## Reporting

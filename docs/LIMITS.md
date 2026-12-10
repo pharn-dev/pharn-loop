@@ -6,8 +6,9 @@
 ## What a green run is meant to guarantee
 
 - The project's own gate commands passed on the run's commits.
-- pharn-gate passed on the diff against the base commit: the new lines are run by tests, and no
-  test was deleted, skipped or loosened to get there.
+- pharn-gate (today published as `pharn-ci`) passed on the diff against the base commit: the share
+  of new lines run by tests is at or above the threshold the project set, and no test was deleted,
+  skipped or loosened to get there.
 - The gate was configured by the base commit, not by the run.
 - The gate commands are the ones the base commit defined.
 - If the run added or changed tests, at least one of them fails on the base code. When this could
