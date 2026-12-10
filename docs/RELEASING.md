@@ -6,8 +6,8 @@
 ## What a release is
 
 - An exact git tag `vX.Y.Z` on `main` and its GitHub Release. Tags never move.
-- The npm package `pharn-loop` at the same version. Users run it with `npx pharn-loop`. Nothing is
-  installed into their repository.
+- The npm package `pharn-loop` at the same version. A repository pins that exact version when it
+  runs `npx pharn-loop init`.
 - Before 1.0, a breaking change bumps the minor version ([`CHANGELOG.md`](../CHANGELOG.md)).
 
 ## How it is published

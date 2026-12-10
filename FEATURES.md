@@ -8,6 +8,7 @@
 
 | Feature                                                                         | Status  |
 | ------------------------------------------------------------------------------- | ------- |
+| `pharn-loop init`: configuration, a pinned version, a thin command per agent    | planned |
 | `pharn-loop run "<task>"`: one task to a green branch                           | planned |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | planned |
 | Run state under the git directory, nothing in the work tree                     | planned |

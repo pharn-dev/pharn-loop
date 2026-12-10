@@ -45,6 +45,16 @@ interface, and a test checks the import boundary.
 - **The task text:** in the run's state. It is never committed.
 - **Configuration:** one file in the repository, read from the base commit. Every value also has a
   command-line form.
+- **What `init` installs:** the configuration, a pinned version, and one thin command or skill per
+  chosen agent, all generated from one template. The command starts `pharn-loop run` and reads
+  `pharn-loop status`. It holds no stage and no rule. These files are protected paths: a run that
+  edits them stops for a person.
+
+## Two ways to start a run
+
+- From a terminal or a CI job: `pharn-loop run "<task>"`.
+- From inside an agent: `/pharn-loop <task>`. The command hands the task to the same driver, which
+  then starts its own headless agent sessions. The session you typed in does not run the loop.
 
 ## The gate cannot be edited by the run
 

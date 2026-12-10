@@ -8,9 +8,10 @@ it fixes.
 
 ## What the product promises
 
-1. **Nothing but the change.** The loop commits no process file to the user's repository: no spec,
-   no plan, no record of the run. Its state lives under the git directory. The only file of the loop
-   a user commits is its configuration.
+1. **Nothing but the change.** A run commits no process file to the user's repository: no spec, no
+   plan, no record of the run. Its state lives under the git directory. What `pharn-loop init`
+   installs is setup, not a record: the configuration, a pinned version, a thin command for the
+   agent and, if asked, workflow templates.
 2. **Heavy steps only when they are needed.** A review session or an extra check runs when a signal
    from the diff asks for it, never by default.
 3. **Any coding agent.** The process lives in the driver. An agent is a command the driver starts.
@@ -21,7 +22,8 @@ it fixes.
    validated against a schema and on git facts. It never asks a model what to do next, and it never
    reads free text to decide.
 5. **The prompt fits on one screen.** It states the goal, the acceptance criteria and the real
-   limits. It prescribes no steps. A test holds the byte budget.
+   limits. It prescribes no steps. A test holds the byte budget. The same holds for the command
+   `init` installs: it starts the driver and reads its status, and it carries no step of the process.
 6. **A step is added only after a measurement** shows the failure it prevents.
 7. **Green means the gate said so.** The gate is deterministic: the project's own commands, then
    pharn-gate (today published as `pharn-ci`). No model judges whether a test was weakened. The gate's configuration is read from

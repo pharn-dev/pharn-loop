@@ -29,6 +29,7 @@
 | Agent message, reviewer answer | Text that asks the driver to act               | Only validated fields are read. The text is shown, never executed.      |
 | Configuration                  | The run edits its own limits or its gate       | Read from the base commit. A changed gate command stops the run.        |
 | The diff                       | Edits to agent instructions, CI or hooks       | Protected paths stop the run for a person.                              |
+| The diff                       | Edits to the command or config `init` wrote    | The same protected paths. A run cannot edit how it is started.          |
 | The diff                       | A weakened test, a lowered threshold           | pharn-gate in block mode, and the swap check.                           |
 | Workflow input                 | Shell injection through a task text            | Inputs reach the driver as a file or a variable, never in a command.    |
 
