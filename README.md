@@ -4,7 +4,7 @@
   <img src="./assets/pharn-logo.svg" alt="Pharn OSS" width="96">
 </p>
 
-<h1 align="center">Pharn OSS</h1>
+<h1 align="center">Pharn Loop</h1>
 
 An agent-agnostic delivery loop: a task in, a green branch out, checked by a gate the agent cannot game.
 
