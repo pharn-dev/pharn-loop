@@ -91,6 +91,12 @@ describe("validateState", () => {
     ["a gate command that is not a string", { gates: [1] }, /gates\[0\]/],
     ["a cap of 0", { cap: 0 }, /cap is not an integer >= 1/],
     ["an agent time limit of 0", { agentTimeoutMs: 0 }, /agentTimeoutMs is not an integer >= 1/],
+    // Past 2^31 - 1 ms a timer fires at once: a resume would kill the turn as it starts.
+    [
+      "an agent time limit past what a timer waits",
+      { agentTimeoutMs: 2_147_483_648 },
+      /agentTimeoutMs is not an integer <= 2147483647/,
+    ],
     ["an adapter that is not a string", { adapter: null }, /adapter is not a string/],
     ["an unknown phase", { phase: "review" }, /phase is not a known phase/],
     ["a round that is not a list", { round: {} }, /round is not a list/],

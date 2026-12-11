@@ -9,30 +9,58 @@ export interface AdapterRequest {
   cwd: string;
 }
 
+/** What an agent's output says of its turn. */
+export interface AgentOutput {
+  finalMessage: string | null;
+  usage: Usage;
+}
+
+/**
+ * Reads an agent's standard output one JSON event at a time and keeps only what the result needs, so the output of a
+ * long session is never held whole.
+ */
+export interface OutputReader {
+  /** One line of the output that is a JSON object. Never throws. */
+  event: (event: Record<string, unknown>) => void;
+  /** The final message and the usage, from the events read so far. */
+  result: () => AgentOutput;
+}
+
 export interface Adapter {
   /** The program and its arguments. The prompt is never one of them: it is the standard input, or a file named here. */
   argv: (request: AdapterRequest) => [string, ...string[]];
-  /** Reads the final message and the usage from the session's standard output. Never throws. */
-  parse: (stdout: string) => { finalMessage: string | null; usage: Usage };
+  /** A reader for one session's standard output, or null for an agent whose output says neither message nor usage. */
+  reader: (() => OutputReader) | null;
   /** True when standard error goes to the transcript too: an agent whose standard output is not a structured stream. */
   transcriptStderr: boolean;
+}
+
+/** `line` as a JSON object, or null when it is not one. */
+export function jsonObject(line: string): Record<string, unknown> | null {
+  if (line.trim() === "") return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  return asObject(value);
 }
 
 /** Each line of `text` that is a JSON object, in order. Other lines are skipped. */
 export function jsonLines(text: string): Record<string, unknown>[] {
   const objects: Record<string, unknown>[] = [];
   for (const line of text.split("\n")) {
-    if (line.trim() === "") continue;
-    let value: unknown;
-    try {
-      value = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const object = asObject(value);
+    const object = jsonObject(line);
     if (object !== null) objects.push(object);
   }
   return objects;
+}
+
+/** What `reader` makes of `stdout`, an output that is already whole. */
+export function readAll(reader: OutputReader, stdout: string): AgentOutput {
+  for (const event of jsonLines(stdout)) reader.event(event);
+  return reader.result();
 }
 
 export function asObject(value: unknown): Record<string, unknown> | null {

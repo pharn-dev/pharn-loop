@@ -47,7 +47,13 @@ if (name === "claude") {
   print({
     type: "turn.completed",
     ...(withUsage && {
-      usage: { input_tokens: 2000, cached_input_tokens: 1500, output_tokens: 50, reasoning_output_tokens: 10 },
+      usage: {
+        input_tokens: 2000,
+        cached_input_tokens: 1500,
+        cache_write_input_tokens: 300,
+        output_tokens: 50,
+        reasoning_output_tokens: 10,
+      },
     }),
   });
 } else {

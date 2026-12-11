@@ -13,20 +13,23 @@ All notable changes to pharn-loop are recorded here. The format follows
   and limits the agent to the run's worktree as far as that agent can (README, "What each agent can
   reach"). `--agent-command "<command>"` runs any other headless agent with `sh -c`, with
   `{prompt_file}` and `{cwd}` standing for the prompt file and the worktree, each one word whether
-  written bare, in double quotes or in single quotes. The prompt is the
+  written bare, in double quotes, in single quotes, in `$(...)` or in `(...)`; `docs/LIMITS.md` says
+  what the scan of a template does not follow. The prompt is the
   agent's standard input, never an argument. Each turn records its usage, `unknown` when the agent
-  does not report it and never 0, its final message, and its transcript in the run's state.
+  does not report it and never 0, its final message, and its transcript in the run's state. Codex's
+  reasoning tokens are counted once, inside its output tokens. The Claude Code limits need Claude
+  Code 2.1.314 or later.
 - `--agent-timeout <minutes>` (default 60, at most 35791): an agent turn past it is killed with its whole process
   group, and the run stops `terminal (agent-timeout)`. The agent runs in a process group of its own;
   what a turn leaves running is killed when it exits, and SIGINT, SIGTERM and SIGHUP to the driver
   are passed on to it.
-
-- `pharn-loop run "<task>" --agent "<command>" --gate "<command>"`: the driver runs the task as a
+- `pharn-loop run "<task>" (--agent <agent> | --agent-command "<command>") --gate "<command>"`: the
+  driver runs the task as a
   state machine, entry, build, gate, fix, until one stop from a closed list (`green`, `cap`,
   `terminal`, `needs-person`, `blocked-at-entry`), each with a cause from a second closed list. Every
   transition reads an exit code. A gate command that is red on the base stops the run before any
-  agent turn. At most three agent turns. `--agent` and `--gate` are interim: each runs with `sh -c`,
-  and the agent gets the prompt on its standard input. A work tree git cannot read after a step stops
+  agent turn. At most three agent turns. `--gate` is interim: it runs with `sh -c`. The agent gets
+  the prompt on its standard input. A work tree git cannot read after a step stops
   the run `terminal (git-error)`. A run takes at most 16 `--gate`.
 - Each run works in its own git worktree, under `$XDG_STATE_HOME/pharn-loop/worktrees/` (or
   `~/.local/state/pharn-loop/worktrees/`), on its own branch `pharn-loop/<slug>-<suffix>`, from the

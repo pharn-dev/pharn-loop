@@ -95,15 +95,17 @@ below keeps an agent from reading your files or your credentials.
   Claude Code's sandbox (Seatbelt on macOS, bubblewrap and socat on Linux), which writes only to the
   worktree and a temporary directory and reaches no network, and a command may not retry outside it.
   Where the sandbox cannot start, for example in a container without bubblewrap or user
-  namespaces, the session fails instead of running unsandboxed. What it does not limit: reads
-  (most of the machine, apart from credential locations such as `~/.ssh`), MCP tools, and the hooks
-  of your user, project and organization settings, which `claude -p` runs even in a folder you never
-  trusted.
-- **Codex CLI.** Its `workspace-write` sandbox lets commands write in the worktree and keeps the
-  network off. Whether it also lets them write to the temporary directories is not stated on the
-  pages read. On Linux it needs bubblewrap or unprivileged user namespaces. What it does not limit:
-  reads, and the configuration, MCP servers and plugin hooks of your `~/.codex`, which `codex exec`
-  loads.
+  namespaces, the session fails instead of running unsandboxed. These limits need Claude Code
+  2.1.314 or later, the first version with the setting that keeps the file tools in the worktree.
+  The adapter does not check the version, and what an older one does with these settings was not
+  tested. What it does not limit: reads, MCP tools, and the hooks of your user, project and
+  organization settings, which `claude -p` runs even in a folder you never trusted. Its Read tool
+  reads any file your user can, your credentials included. Only a sandboxed Bash command is kept
+  from the common credential locations, such as `~/.ssh`, and it reads the rest of the machine.
+- **Codex CLI.** Its `workspace-write` sandbox lets commands write in the worktree and in the
+  temporary directories, such as `/tmp`, and keeps the network off. On Linux it needs bubblewrap or
+  unprivileged user namespaces. What it does not limit: reads, and the configuration, MCP servers
+  and plugin hooks of your `~/.codex`, which `codex exec` loads.
 - **A command template.** The driver limits nothing: the command runs with your environment and
   can reach whatever your user can.
 

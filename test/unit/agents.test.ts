@@ -78,14 +78,34 @@ describe("Codex's events", () => {
       { type: "thread.started", thread_id: "t" },
       message("First."),
       { type: "item.completed", item: { type: "command_execution", command: "ls" } },
-      turn({ input_tokens: 100, cached_input_tokens: 60, output_tokens: 7, reasoning_output_tokens: 3 }),
+      turn({
+        input_tokens: 100,
+        cached_input_tokens: 60,
+        cache_write_input_tokens: 30,
+        output_tokens: 7,
+        reasoning_output_tokens: 3,
+      }),
       message("Last."),
-      turn({ input_tokens: 50, cached_input_tokens: 40, output_tokens: 5 }),
+      turn({ input_tokens: 50, cached_input_tokens: 40, cache_write_input_tokens: 5, output_tokens: 5 }),
     );
+    // The reasoning tokens are a part of the output tokens, and the cache counts a part of the input: none is added.
     expect(parseCodexEvents(stdout)).toEqual({
       finalMessage: "Last.",
-      usage: { inputTokens: 150, outputTokens: 15, cacheReadTokens: 100, cacheWriteTokens: null, costUsd: null },
+      usage: { inputTokens: 150, outputTokens: 12, cacheReadTokens: 100, cacheWriteTokens: 35, costUsd: null },
     });
+  });
+
+  test("reasoning tokens are never added to the output tokens, which already count them", () => {
+    const stdout = lines(turn({ input_tokens: 100, output_tokens: 10, reasoning_output_tokens: 5 }));
+    expect(parseCodexEvents(stdout).usage).toMatchObject({ inputTokens: 100, outputTokens: 10 });
+  });
+
+  test("cache-write tokens that one turn does not report make that count null, not a partial sum", () => {
+    const stdout = lines(
+      turn({ input_tokens: 1, cached_input_tokens: 1, cache_write_input_tokens: 1, output_tokens: 1 }),
+      turn({ input_tokens: 1, cached_input_tokens: 1, output_tokens: 1 }),
+    );
+    expect(parseCodexEvents(stdout).usage).toMatchObject({ cacheReadTokens: 2, cacheWriteTokens: null });
   });
 
   test("cached tokens that one turn does not report make the cache count null, not a partial sum", () => {
@@ -141,8 +161,30 @@ describe("the command template", () => {
     ["in a command substitution in double quotes", 'agent "$(cat "{prompt_file}")"', 'agent "$(cat "${1}")"'],
     ["bare in a command substitution in double quotes", 'agent "$(cat {cwd})"', 'agent "$(cat "${2}")"'],
     ["in a backquoted command", "agent `cat {prompt_file}`", 'agent `cat "${1}"`'],
+    [
+      "after a subshell in a command substitution in double quotes",
+      'agent "$( (cd /; pwd); cat {cwd})"',
+      'agent "$( (cd /; pwd); cat "${2}")"',
+    ],
+    [
+      "in double quotes after a subshell in a command substitution",
+      'agent "$( (true) ) {cwd}"',
+      'agent "$( (true) ) ${2}"',
+    ],
+    ["after arithmetic in a command substitution", 'agent "$(echo $((1+2)) {cwd})"', 'agent "$(echo $((1+2)) "${2}")"'],
+    ["in a subshell", "(cd {cwd} && agent)", '(cd "${2}" && agent)'],
+    ["after a parenthesis in double quotes", 'agent "(" {cwd}', 'agent "(" "${2}"'],
+    ["after a comment with an apostrophe", "# don't\nagent {prompt_file}", '# don\'t\nagent "${1}"'],
+    ["after a comment at the end of a line", "true # it's\nagent '{cwd}'", "true # it's\nagent ''\"${2}\"''"],
+    ["after a # inside a word", "agent a#'b' {cwd}", "agent a#'b' \"${2}\""],
+    ["after a # in double quotes", 'agent "# it" {cwd}', 'agent "# it" "${2}"'],
+    ["after a comment in a backquoted command", "agent `true # it's` {prompt_file}", 'agent `true # it\'s` "${1}"'],
   ])("quotes a placeholder %s as one word", (_where, written, expanded) => {
     expect(expandTemplate(written)).toBe(expanded);
+  });
+
+  test("leaves a placeholder in a comment as it is", () => {
+    expect(expandTemplate("agent # reads {prompt_file}\n")).toBe("agent # reads {prompt_file}\n");
   });
 
   test("passes the paths as arguments of sh, never inside the command text", () => {

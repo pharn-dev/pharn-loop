@@ -1,7 +1,7 @@
 import { closeSync, openSync } from "node:fs";
 import type { AgentPort, AgentResult } from "../driver/ports.js";
 import { runProcess } from "../process.js";
-import type { Adapter } from "./adapter.js";
+import { type Adapter, type AgentOutput, jsonObject } from "./adapter.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
 import { template } from "./template.js";
@@ -35,6 +35,7 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
       } catch (error) {
         return failed(`cannot read the prompt: ${error instanceof Error ? error.message : String(error)}`);
       }
+      const reader = adapter.reader === null ? null : adapter.reader();
       let started: ReturnType<typeof runProcess>;
       try {
         started = runProcess({
@@ -46,6 +47,14 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
           onStart: request.onStart,
           transcript: request.transcriptPath,
           transcriptStderr: adapter.transcriptStderr,
+          // The output is read one event at a time and never kept whole: a long session prints a great deal.
+          onStdoutLine:
+            reader === null
+              ? null
+              : (line) => {
+                  const event = jsonObject(line);
+                  if (event !== null) reader.event(event);
+                },
           timeoutMs: request.timeoutMs,
           ownGroup: true,
         });
@@ -55,7 +64,7 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
       }
       const outcome = await started;
       if ("spawnError" in outcome) return failed(outcome.spawnError);
-      const { finalMessage, usage } = adapter.parse(outcome.stdout);
+      const { finalMessage, usage } = reader === null ? NOTHING_READ : reader.result();
       return {
         exitCode: outcome.exitCode,
         timedOut: outcome.timedOut,
@@ -67,6 +76,9 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
   };
 }
 
+/** What a turn says when its output is not read, or it never ran: no final message, and a usage that is not known. */
+const NOTHING_READ: AgentOutput = { finalMessage: null, usage: "unknown" };
+
 function failed(spawnError: string): AgentResult {
-  return { spawnError, timedOut: false, finalMessage: null, usage: "unknown", transcriptPath: null };
+  return { spawnError, timedOut: false, ...NOTHING_READ, transcriptPath: null };
 }

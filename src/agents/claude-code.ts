@@ -1,5 +1,4 @@
-import type { Usage } from "../driver/state.js";
-import { type Adapter, amount, asObject, jsonLines, tokenCount } from "./adapter.js";
+import { type Adapter, type AgentOutput, amount, asObject, type OutputReader, readAll, tokenCount } from "./adapter.js";
 
 // Claude Code in print mode. Flags read on 2026-12-11 from https://code.claude.com/docs/en/headless,
 // https://code.claude.com/docs/en/cli-reference, https://code.claude.com/docs/en/permission-modes and
@@ -14,6 +13,9 @@ import { type Adapter, amount, asObject, jsonLines, tokenCount } from "./adapter
 //   Claude Code's sandbox (Seatbelt on macOS, bubblewrap on Linux), which writes only to the working directory and a
 //   temporary directory and reaches no network. When the sandbox cannot start, the session fails instead of running
 //   commands outside it, and no command may retry outside it.
+// - These settings need Claude Code 2.1.314 or later: the settings page gives that version for
+//   `permissions.blockWritesOutsideWorkingDirectories`. What an older version does with them was not tested, and the
+//   adapter does not check the version.
 export const CLAUDE_CODE_SETTINGS = {
   permissions: { blockWritesOutsideWorkingDirectories: true },
   sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true },
@@ -35,19 +37,32 @@ export const claudeCode: Adapter = {
     "--settings",
     JSON.stringify(CLAUDE_CODE_SETTINGS),
   ],
-  parse: parseClaudeStream,
+  reader: claudeReader,
   transcriptStderr: false,
 };
 
+/** Reads a Claude Code stream: it keeps the last `result` event and nothing else. */
+export function claudeReader(): OutputReader {
+  let last: Record<string, unknown> | null = null;
+  return {
+    event: (event) => {
+      if (event.type === "result") last = event;
+    },
+    result: () => resultOf(last),
+  };
+}
+
+/** The final message and the usage of a Claude Code stream that is already whole. */
+export function parseClaudeStream(stdout: string): AgentOutput {
+  return readAll(claudeReader(), stdout);
+}
+
 /**
- * The final message and the usage of a Claude Code stream: from its last `result` event. `input_tokens` counts the input
- * that was not read from the cache; `cache_read_input_tokens` and `cache_creation_input_tokens` count the rest.
+ * The final message and the usage a `result` event holds. `input_tokens` counts the input that was not read from the
+ * cache; `cache_read_input_tokens` and `cache_creation_input_tokens` count the rest.
  */
-export function parseClaudeStream(stdout: string): { finalMessage: string | null; usage: Usage } {
-  const result = jsonLines(stdout)
-    .filter((event) => event.type === "result")
-    .at(-1);
-  if (result === undefined) return { finalMessage: null, usage: "unknown" };
+function resultOf(result: Record<string, unknown> | null): AgentOutput {
+  if (result === null) return { finalMessage: null, usage: "unknown" };
   const finalMessage = typeof result.result === "string" ? result.result : null;
   const usage = asObject(result.usage);
   const inputTokens = tokenCount(usage?.input_tokens);

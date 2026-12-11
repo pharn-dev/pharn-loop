@@ -10,7 +10,7 @@ import { type Ports, runRefs } from "./driver/ports.js";
 import { MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
-import type { RunState } from "./driver/state.js";
+import { MAX_AGENT_TIMEOUT_MS, type RunState } from "./driver/state.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
 import { acquireLock, lockPath } from "./lock.js";
 import { version } from "./version.js";
@@ -40,7 +40,7 @@ export const ITERATION_CAP = 3;
 export const AGENT_TIMEOUT_MINUTES = 60;
 
 /** The longest --agent-timeout, in minutes: a longer delay overflows Node's timer, which then fires at once. */
-export const MAX_AGENT_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / 60_000);
+export const MAX_AGENT_TIMEOUT_MINUTES = Math.floor(MAX_AGENT_TIMEOUT_MS / 60_000);
 
 // Lists only what is built. A command appears here in the pull request that adds its code and its test.
 export const HELP = `pharn-loop: a task in, a green branch out, checked by a gate the agent cannot game.

@@ -1,5 +1,4 @@
-import type { Usage } from "../driver/state.js";
-import { type Adapter, asObject, jsonLines, tokenCount } from "./adapter.js";
+import { type Adapter, type AgentOutput, asObject, type OutputReader, readAll, tokenCount } from "./adapter.js";
 
 // Codex CLI, non-interactive. Flags read on 2026-12-11 from https://learn.chatgpt.com/docs/non-interactive-mode,
 // https://learn.chatgpt.com/docs/developer-commands?surface=cli and https://learn.chatgpt.com/docs/sandboxing (the
@@ -12,46 +11,72 @@ import { type Adapter, asObject, jsonLines, tokenCount } from "./adapter.js";
 //   network off; `--cd` makes the run's worktree that workspace.
 // - `--json` prints one JSON event per line, kept as the transcript: the last `agent_message` item is the final
 //   message, and each `turn.completed` event carries the usage of its turn.
+//
+// What the usage counts was read on 2026-12-11 in Codex's source at the tag rust-v0.170.0:
+// codex-rs/exec/src/exec_events.rs (the fields of `turn.completed`) and codex-rs/codex-api/src/sse/responses.rs (where
+// they come from). `cached_input_tokens` and `cache_write_input_tokens` are parts of `input_tokens`, and
+// `reasoning_output_tokens` is a part of `output_tokens`: none of them is added to a total here.
 export const codex: Adapter = {
   argv: ({ cwd }) => ["codex", "-a", "never", "exec", "--json", "--sandbox", "workspace-write", "--cd", cwd, "-"],
-  parse: parseCodexEvents,
+  reader: codexReader,
   transcriptStderr: false,
 };
 
 /**
- * The final message and the usage of a Codex event stream. The usage is the sum over its `turn.completed` events.
- * Codex counts the cached input inside `input_tokens`, and the reasoning tokens apart from `output_tokens`; they are
- * added to the output here. A turn without input or output tokens makes the whole usage unknown.
+ * Reads a Codex event stream: it keeps the last agent message and the sums of the `turn.completed` usages. A turn
+ * without input or output tokens makes the whole usage unknown, and a turn without a cache count makes that count
+ * null: a partial sum is never recorded.
  */
-export function parseCodexEvents(stdout: string): { finalMessage: string | null; usage: Usage } {
+export function codexReader(): OutputReader {
   let finalMessage: string | null = null;
   let input = 0;
   let output = 0;
-  let cached: number | null = 0;
+  let cacheRead: number | null = 0;
+  let cacheWrite: number | null = 0;
   let turns = 0;
   let known = true;
-  for (const event of jsonLines(stdout)) {
-    if (event.type === "item.completed") {
-      const item = asObject(event.item);
-      if (item?.type === "agent_message" && typeof item.text === "string") finalMessage = item.text;
-    } else if (event.type === "turn.completed") {
-      turns++;
-      const usage = asObject(event.usage);
-      const inputTokens = tokenCount(usage?.input_tokens);
-      const outputTokens = tokenCount(usage?.output_tokens);
-      if (inputTokens === null || outputTokens === null) {
-        known = false;
-        continue;
-      }
-      input += inputTokens;
-      output += outputTokens + (tokenCount(usage?.reasoning_output_tokens) ?? 0);
-      const cachedTokens = tokenCount(usage?.cached_input_tokens);
-      cached = cached === null || cachedTokens === null ? null : cached + cachedTokens;
-    }
-  }
-  if (!known || turns === 0) return { finalMessage, usage: "unknown" };
   return {
-    finalMessage,
-    usage: { inputTokens: input, outputTokens: output, cacheReadTokens: cached, cacheWriteTokens: null, costUsd: null },
+    event: (event) => {
+      if (event.type === "item.completed") {
+        const item = asObject(event.item);
+        if (item?.type === "agent_message" && typeof item.text === "string") finalMessage = item.text;
+      } else if (event.type === "turn.completed") {
+        turns++;
+        const usage = asObject(event.usage);
+        const inputTokens = tokenCount(usage?.input_tokens);
+        const outputTokens = tokenCount(usage?.output_tokens);
+        if (inputTokens === null || outputTokens === null) {
+          known = false;
+          return;
+        }
+        input += inputTokens;
+        output += outputTokens;
+        cacheRead = sum(cacheRead, tokenCount(usage?.cached_input_tokens));
+        cacheWrite = sum(cacheWrite, tokenCount(usage?.cache_write_input_tokens));
+      }
+    },
+    result: () => {
+      if (!known || turns === 0) return { finalMessage, usage: "unknown" };
+      return {
+        finalMessage,
+        usage: {
+          inputTokens: input,
+          outputTokens: output,
+          cacheReadTokens: cacheRead,
+          cacheWriteTokens: cacheWrite,
+          costUsd: null,
+        },
+      };
+    },
   };
+}
+
+/** The final message and the usage of a Codex event stream that is already whole. */
+export function parseCodexEvents(stdout: string): AgentOutput {
+  return readAll(codexReader(), stdout);
+}
+
+/** `total` plus `count`, or null once either is not known. */
+function sum(total: number | null, count: number | null): number | null {
+  return total === null || count === null ? null : total + count;
 }

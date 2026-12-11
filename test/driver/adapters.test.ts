@@ -60,7 +60,8 @@ describe("the same stub task through each adapter", () => {
     {
       name: "codex",
       args: ["--agent", "codex"],
-      usage: { inputTokens: 2000, outputTokens: 60, cacheReadTokens: 1500, cacheWriteTokens: null, costUsd: null },
+      // 50 output tokens, 10 of them reasoning: the reasoning tokens are not added again.
+      usage: { inputTokens: 2000, outputTokens: 50, cacheReadTokens: 1500, cacheWriteTokens: 300, costUsd: null },
       transcriptHolds: '"type":"turn.completed"',
     },
   ] as const;

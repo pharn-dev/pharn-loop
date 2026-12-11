@@ -6,6 +6,12 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 
 export const STATE_VERSION = 3;
 
+/**
+ * The longest time limit of one agent turn, in milliseconds: the longest delay a timer of the runtime waits. Past it
+ * the timer fires at once, and the turn would be killed as it starts.
+ */
+export const MAX_AGENT_TIMEOUT_MS = 2_147_483_647;
+
 export const PHASES = ["setup", "entry", "build", "gate", "fix", "stopped"] as const;
 export type Phase = (typeof PHASES)[number];
 
@@ -141,6 +147,9 @@ export function validateState(value: unknown): RunState {
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
   count(state.agentTimeoutMs, "agentTimeoutMs", 1);
+  if ((state.agentTimeoutMs as number) > MAX_AGENT_TIMEOUT_MS) {
+    throw new StateError(`agentTimeoutMs is not an integer <= ${MAX_AGENT_TIMEOUT_MS}`);
+  }
   count(state.cap, "cap", 1);
   if (!oneOf(PHASES, state.phase)) throw new StateError("phase is not a known phase");
   count(state.iteration, "iteration", 0);

@@ -22,6 +22,8 @@ export const KILL_GRACE_MS = 5_000;
 /** How long the driver waits for the output streams to close once the process has exited and its group is killed. */
 const CLOSE_WAIT_MS = 2_000;
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+/** The longest line of standard output handed on as one line, in characters: 64 MiB. A longer one is dropped. */
+export const MAX_LINE_CHARS = 64 * 1024 * 1024;
 
 export interface ProcessSpec {
   /** The program and its arguments. */
@@ -38,6 +40,13 @@ export interface ProcessSpec {
   transcript?: string | null;
   /** Copies standard error to the transcript too. */
   transcriptStderr?: boolean;
+  /**
+   * Receives standard output one line at a time, without its newline; null for no one. Standard output is never kept
+   * whole: only the line that has not ended yet is held, and a line past `maxLineChars` is dropped.
+   */
+  onStdoutLine?: ((line: string) => void) | null;
+  /** The longest line `onStdoutLine` receives, in characters. */
+  maxLineChars?: number;
   /** Kills the process group past this time; null for no limit. Only for a process in its own group. */
   timeoutMs?: number | null;
   /** Runs the process in a process group of its own, killed after the process exits. */
@@ -47,8 +56,6 @@ export interface ProcessSpec {
 
 export type ProcessOutcome = ProcessResult & {
   timedOut: boolean;
-  /** Standard output, whole. */
-  stdout: string;
   /** The transcript, or null when none was written. */
   transcript: string | null;
 };
@@ -89,7 +96,8 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     // The shell may be gone before it reads "go": its exit is reported by "exit".
     hold.on("error", () => {});
 
-    let stdout = "";
+    const lines =
+      spec.onStdoutLine == null ? null : lineSplitter(spec.onStdoutLine, spec.maxLineChars ?? MAX_LINE_CHARS);
     let unrecorded: unknown;
     let timedOut = false;
     let exit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
@@ -130,7 +138,8 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       const signal = exit?.signal ?? null;
       // A process killed by a signal has no exit code. It is reported as a shell would: 128 plus the signal number.
       const exitCode = code ?? 128 + (signal ? constants.signals[signal] : 0);
-      resolve({ exitCode, timedOut, stdout, transcript: spec.transcript ?? null });
+      lines?.end();
+      resolve({ exitCode, timedOut, transcript: spec.transcript ?? null });
     };
 
     child.once("error", (error) => {
@@ -164,7 +173,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       }
     });
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
+      lines?.push(chunk);
       writeTranscript(chunk);
       spec.output(chunk);
     });
@@ -200,8 +209,40 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
   });
 }
 
-function noOutput(): { timedOut: false; stdout: string; transcript: null } {
-  return { timedOut: false, stdout: "", transcript: null };
+function noOutput(): { timedOut: false; transcript: null } {
+  return { timedOut: false, transcript: null };
+}
+
+/**
+ * Splits text that arrives in chunks into lines and hands each to `onLine`. Only the line that has not ended yet is
+ * held. A line longer than `max` characters is dropped whole, up to its newline, so no output can grow without limit.
+ */
+function lineSplitter(onLine: (line: string) => void, max: number): { push: (chunk: string) => void; end: () => void } {
+  let pending = "";
+  let dropping = false;
+  return {
+    push: (chunk) => {
+      let from = 0;
+      for (let at = chunk.indexOf("\n"); at !== -1; at = chunk.indexOf("\n", from)) {
+        if (!dropping && pending.length + at - from <= max) onLine(pending + chunk.slice(from, at));
+        pending = "";
+        dropping = false;
+        from = at + 1;
+      }
+      if (dropping) return;
+      if (pending.length + chunk.length - from > max) {
+        pending = "";
+        dropping = true;
+      } else {
+        pending += chunk.slice(from);
+      }
+    },
+    end: () => {
+      // A last line with no newline is a line too.
+      if (!dropping && pending !== "") onLine(pending);
+      pending = "";
+    },
+  };
 }
 
 function messageOf(error: unknown): string {

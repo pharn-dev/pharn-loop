@@ -90,17 +90,22 @@ describe("the process runner", () => {
   test("kills what a process left running in its group once it exits, and ends without waiting for it", async () => {
     const dir = scratch();
     const started = performance.now();
+    let output = "";
     const result = await runProcess({
       argv: ["sh", "-c", 'sleep 60 & echo $! > "$1/left"; echo done', "sh", dir],
       cwd: dir,
       env: isolatedGitEnv(),
       stdin: "ignore",
-      output: () => {},
+      output: (chunk) => {
+        output += chunk;
+      },
       onStart: () => {},
       timeoutMs: 60_000,
       ownGroup: true,
     });
-    expect(result).toMatchObject({ exitCode: 0, timedOut: false, stdout: "done\n" });
+    // The outcome holds no output: it went to `output` as it arrived.
+    expect(result).toEqual({ exitCode: 0, timedOut: false, transcript: null });
+    expect(output).toBe("done\n");
     expect(performance.now() - started).toBeLessThan(5_000);
     const [left] = await pids(dir, ["left"]);
     await waitFor(() => !isAlive(left as number), "the process it left running to be gone");
@@ -183,6 +188,59 @@ describe("the process runner", () => {
     expect(readFileSync(both, "utf8").split("\n").sort()).toEqual(["", "err", "out"]);
   });
 
+  describe("standard output read by line", () => {
+    const linesOf = async (script: string, maxLineChars?: number): Promise<string[]> => {
+      const dir = scratch();
+      const lines: string[] = [];
+      const result = await runProcess({
+        argv: [process.execPath, "-e", script],
+        cwd: dir,
+        env: isolatedGitEnv(),
+        stdin: "ignore",
+        output: () => {},
+        onStart: () => {},
+        onStdoutLine: (line) => lines.push(line),
+        ...(maxLineChars !== undefined && { maxLineChars }),
+      });
+      expect(result).toEqual({ exitCode: 0, timedOut: false, transcript: null });
+      return lines;
+    };
+
+    test("each line arrives whole, however the output was cut into writes, and so does a last line with no newline", async () => {
+      // Three writes that end in the middle of a line, a while apart, so they arrive as separate chunks.
+      const script = `const write = (text) => new Promise((done) => process.stdout.write(text, () => setTimeout(done, 50)));
+        (async () => { await write('{"a":'); await write('1}\\n{"b"'); await write(':2}\\n\\nlast'); })();`;
+      expect(await linesOf(script)).toEqual(['{"a":1}', '{"b":2}', "", "last"]);
+    });
+
+    test("a line of several megabytes arrives whole", async () => {
+      const lines = await linesOf(`process.stdout.write("x".repeat(3_000_000) + "\\nend\\n")`);
+      expect(lines.map((line) => line.length)).toEqual([3_000_000, 3]);
+    });
+
+    test("a line past the limit is dropped whole, and the lines after it still arrive", async () => {
+      const script = `process.stdout.write("short\\n" + "x".repeat(5_000) + "\\nexactly-10\\nafter\\n" + "y".repeat(5_000))`;
+      expect(await linesOf(script, 10)).toEqual(["short", "exactly-10", "after"]);
+    });
+  });
+
+  test("a process with no line reader may print megabytes with no newline: nothing is kept", async () => {
+    const dir = scratch();
+    let seen = 0;
+    const result = await runProcess({
+      argv: [process.execPath, "-e", `process.stdout.write("x".repeat(8_000_000))`],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: (chunk) => {
+        seen += chunk.length;
+      },
+      onStart: () => {},
+    });
+    expect(result).toEqual({ exitCode: 0, timedOut: false, transcript: null });
+    expect(seen).toBe(8_000_000);
+  });
+
   test("a transcript that cannot be written is a spawn error, and nothing runs", async () => {
     const dir = scratch();
     let started = false;
@@ -262,6 +320,10 @@ describe("the agent port", () => {
       `printf '[%s]\\n' "{prompt_file}" "{cwd}"`,
       "printf '[%s]\\n' '{prompt_file}' '{cwd}'",
       `printf '[%s]\\n' "$(printf %s "{prompt_file}")" "$(printf %s {cwd})"`,
+      // A subshell inside a command substitution: its `)` does not end the substitution.
+      `printf '[%s]\\n' "$( (true); printf %s {prompt_file})" "$( (true); printf %s "{cwd}")"`,
+      // A comment with an apostrophe opens no quote.
+      `# don't take this for a quote\nprintf '[%s]\\n' {prompt_file} {cwd} # nor this one's`,
     ];
     for (const command of forms) {
       const req = request(dir, { promptPath, command });
