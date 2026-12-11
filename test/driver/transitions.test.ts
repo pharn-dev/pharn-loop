@@ -447,6 +447,48 @@ describe("status", () => {
     );
   });
 
+  test("names the process of a step that outlived its driver, instead of the resume a resume would refuse", async () => {
+    const ran = await runTask({ steps: [] }, ["true"]);
+    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    onTestFinished(() => {
+      sleeper.kill("SIGKILL");
+    });
+    const pid = sleeper.pid as number;
+    const state = readRunState(ran.repo, ran.id);
+    // The driver is gone: its recorded start is not the start of any process with its id.
+    await plantState(ran, {
+      phase: "gate",
+      iteration: 1,
+      stop: null,
+      inFlight: {
+        kind: "gate",
+        iteration: 1,
+        command: "make\ttest",
+        seq: 3,
+        pid,
+        pidStart: processStart(pid),
+        startedAt: "t",
+      },
+      driverPid: state.driverPid,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+    });
+    const status = await runCli(["status", ran.id], ran.repo.dir);
+    expect(status).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `run ${ran.id}\nphase: gate\niteration: 1 of 3\n` +
+        `driver not running; the process of its step gate "make\\ttest" (iteration 1) is still running: process ${pid}\n`,
+      stderr: "",
+    });
+
+    // Once the step's process is gone, resume is what is left to do.
+    sleeper.kill("SIGKILL");
+    await new Promise((resolve) => sleeper.once("exit", resolve));
+    expect((await runCli(["status", ran.id], ran.repo.dir)).stdout).toBe(
+      `run ${ran.id}\nphase: gate\niteration: 1 of 3\ndriver not running: pharn-loop resume ${ran.id}\n`,
+    );
+  });
+
   test("names what is missing: no run at all, an unknown id, a state it cannot read", async () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);

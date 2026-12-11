@@ -20,7 +20,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   tree id, live under `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`, never in the work
   tree.
 - `pharn-loop status [<id>]` prints a run's state and how it stopped, or whether its driver still
-  runs.
+  runs. When the driver is gone and the process of its step still runs, it names the step and that
+  process instead of telling you to resume.
 - `pharn-loop resume <id>` continues a run whose driver was killed, from its last recorded step. A
   run killed during an agent turn ends `terminal` and names the turn, which the log records as
   interrupted. Resume refuses while another run is running, and when HEAD or the files of the work

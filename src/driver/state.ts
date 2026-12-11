@@ -20,7 +20,10 @@ export interface Step {
   command: string;
 }
 
-/** A step that has started and not finished. `pid` is set once its process has started, with its start time. */
+/**
+ * A step that has started and not finished. `pid` is set once its process has started, with its start time. Its command
+ * runs only after that, so a step whose `pid` is null never ran.
+ */
 export interface InFlight extends Step {
   seq: number;
   pid: number | null;

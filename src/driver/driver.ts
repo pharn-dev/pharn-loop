@@ -6,7 +6,8 @@ import { stopReason } from "./stops.js";
 
 // The driver: it runs the state machine until a stop, one step at a time. Every step goes through the same four
 // writes, so a driver killed at any point leaves a state that `resumeRun` can read:
-//   1. the state with the step in flight (and again with its process id, once it has started);
+//   1. the state with the step in flight (and again with its process id, once it has started: its command runs only
+//      after that write);
 //   2. the step runs;
 //   3. the state with the step recorded and the transition applied. The state is the source of truth;
 //   4. the step appended to the log. A log behind the state is completed from the state on resume.
