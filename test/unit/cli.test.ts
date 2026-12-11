@@ -95,6 +95,10 @@ describe("usage errors of the commands", () => {
     [["run", "task", "--agent", " ", "--gate", "g"], "run needs --agent"],
     [["run", "task", "--agent", "x"], "run needs at least one --gate"],
     [["run", "task", "--agent", "x", "--gate", "g", "--gate", ""], "run needs at least one --gate"],
+    [
+      ["run", "task", "--agent", "x", ...Array.from({ length: 17 }, () => ["--gate", "g"]).flat()],
+      "run takes at most 16 --gate",
+    ],
     [["status", "--agent", "x"], "--agent and --gate are options of run, not of status"],
     [["resume", "--gate", "g"], "--agent and --gate are options of run, not of resume"],
     [["status", "a", "b"], "status takes at most one run id"],

@@ -190,6 +190,32 @@ describe("resume after a kill at a step boundary, in process", () => {
   });
 });
 
+describe("resume after a prompt that could not be written", () => {
+  test("runs the turn, which never started, instead of stopping it as interrupted", async () => {
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    const stub = writeScenario(RED_THEN_FIXED);
+    onTestFinished(stub.cleanup);
+    const agent = stubAgentCommand(stub.path);
+    const ports = fixturePorts(repo);
+    const run = options(repo, agent);
+    const failing: Store = {
+      ...ports.store,
+      writePrompt: () => {
+        throw new Error("disk full");
+      },
+    };
+    await expect(startRun(run, { ...ports, store: failing })).rejects.toThrow("disk full");
+    const before = readRunState(repo, run.id);
+    expect(before.inFlight).toBeNull();
+    expect(before.phase).toBe("build");
+
+    const result = await resumeRun(run.id, fixturePorts(repo));
+    expect(result.kind === "stopped" && result.state.stop?.stop).toBe("green");
+    expect(readRunState(repo, run.id).steps.some((step) => step.interrupted)).toBe(false);
+  });
+});
+
 describe("resume refuses", () => {
   test("a run whose driver is still running", async () => {
     const { repo, id } = await startAndKill(2, "before-step");
@@ -234,7 +260,8 @@ describe("resume refuses", () => {
     const result = await resumeRun(id, fixturePorts(repo));
     expect(result.kind).toBe("refused");
     if (result.kind === "refused") {
-      expect(result.reason).toMatch(new RegExp(`^its work tree ${repo.dir} changed since the run's last step: `));
+      // A literal prefix: a temporary directory's name may hold characters a regular expression reads as syntax.
+      expect(result.reason.startsWith(`its work tree ${repo.dir} changed since the run's last step: `)).toBe(true);
     }
     expect(readFileSync(statePath(repo, id), "utf8")).toBe(before);
 

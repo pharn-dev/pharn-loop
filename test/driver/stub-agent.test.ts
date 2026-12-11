@@ -182,6 +182,11 @@ test.each([
   ["a turn that is not an object", '{"turns":[1]}', /^stub-agent: a turn is not a JSON object: 1\n$/],
   ["a bad step in a later turn", '{"turns":[{},{"steps":[{"x":1}]}]}', /^stub-agent: unknown step \{"x":1\}\n$/],
   [
+    "a step that both prints and hangs",
+    '{"steps":[{"print":"ok","hang":"marker"}]}',
+    /^stub-agent: a step has more than one of "write", "print" and "hang": \{"print":"ok","hang":"marker"\}\n$/,
+  ],
+  [
     "a relative hang marker",
     '{"steps":[{"hang":"marker"}]}',
     /^stub-agent: hang marker path is not absolute "marker"\n$/,

@@ -82,6 +82,10 @@ function turnProblem(turn) {
 
 /** Returns why `step` cannot run, or undefined when it can. */
 function stepProblem(step) {
+  // A step is one action: validation and play pick it the same way only when there is one to pick.
+  if (isObject(step) && ["write", "print", "hang"].filter((key) => key in step).length > 1) {
+    return `a step has more than one of "write", "print" and "hang": ${JSON.stringify(step)}`;
+  }
   if (isObject(step) && typeof step.write === "string" && typeof step.content === "string") {
     const relative = normalize(step.write);
     // A parent-directory component, not a name that starts with two dots: `..config` stays inside the work tree.

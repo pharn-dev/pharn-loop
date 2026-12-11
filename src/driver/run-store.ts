@@ -8,8 +8,9 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
+  truncateSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import { isRunId } from "./run-id.js";
@@ -28,8 +29,11 @@ export interface Store {
   write: (state: RunState) => void;
   /** Appends one finished step to the run's log. */
   appendLog: (id: string, step: StepRecord) => void;
-  /** How many steps the run's log holds. */
-  logLength: (id: string) => number;
+  /**
+   * Drops an incomplete last line of the run's log, left by a write that failed partway, and returns how many steps the
+   * log holds. A log that does not exist holds none; a log that cannot be read throws.
+   */
+  repairLog: (id: string) => number;
   /** Writes the prompt of step `seq` and returns its path. */
   writePrompt: (id: string, seq: number, prompt: string) => string;
   /** The ids of the runs in this repository, oldest first. */
@@ -56,14 +60,21 @@ export function createStore(commonDir: string): Store {
   const write = (state: RunState): void => {
     const target = statePath(state.id);
     const temp = `${target}.${randomBytes(4).toString("hex")}.tmp`;
-    const fd = openSync(temp, "wx", FILE_MODE);
     try {
-      writeSync(fd, `${JSON.stringify(state, null, 2)}\n`);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+      const fd = openSync(temp, "wx", FILE_MODE);
+      try {
+        // writeFileSync on a descriptor writes until every byte is written, or throws: a short write never reaches the
+        // rename, so the previous state stays.
+        writeFileSync(fd, `${JSON.stringify(state, null, 2)}\n`);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temp, target);
+    } catch (error) {
+      rmSync(temp, { force: true });
+      throw error;
     }
-    renameSync(temp, target);
   };
 
   return {
@@ -76,14 +87,21 @@ export function createStore(commonDir: string): Store {
     read: (id) => parseState(readFileSync(statePath(id), "utf8")),
     write,
     appendLog: (id, step) => appendFileSync(logPath(id), `${JSON.stringify(step)}\n`, { mode: FILE_MODE }),
-    logLength: (id) => {
-      let text: string;
+    repairLog: (id) => {
+      const path = logPath(id);
+      let bytes: Buffer;
       try {
-        text = readFileSync(logPath(id), "utf8");
-      } catch {
-        return 0;
+        bytes = readFileSync(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+        throw error;
       }
-      return text.split("\n").length - 1;
+      // Counted in bytes: a line ends at a newline byte, whatever the text before it.
+      const complete = bytes.lastIndexOf(0x0a) + 1;
+      if (complete < bytes.length) truncateSync(path, complete);
+      let lines = 0;
+      for (let index = 0; index < complete; index++) if (bytes[index] === 0x0a) lines++;
+      return lines;
     },
     writePrompt: (id, seq, prompt) => {
       const path = join(runDir(id), `prompt-${seq}.txt`);

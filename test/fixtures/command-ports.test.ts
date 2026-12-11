@@ -9,6 +9,7 @@ import { startRun } from "../../src/driver/driver.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { fixturePorts, readRunLog } from "../support/driver-harness.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+import { waitFor } from "../support/wait.js";
 
 const ports = createCommandPorts(isolatedGitEnv());
 
@@ -111,6 +112,26 @@ describe("isAlive", () => {
     expect(processStart(pid)).toBe(start);
     expect(isAlive(pid, start)).toBe(true);
     expect(isAlive(pid, "another start")).toBe(false);
+  });
+});
+
+describe("isAlive and a process that has ended", () => {
+  test("is false for a zombie: a process that has ended and that its parent has not reaped", async () => {
+    // sh starts a child that exits at once, then becomes `sleep`, which never reaps it.
+    const parent = spawn("sh", ["-c", "sleep 0 & echo $!; exec sleep 30"], { stdio: ["ignore", "pipe", "ignore"] });
+    onTestFinished(() => {
+      parent.kill("SIGKILL");
+    });
+    let out = "";
+    parent.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      out += chunk;
+    });
+    await waitFor(() => out.endsWith("\n"), "the child's process id");
+    const zombie = Number.parseInt(out, 10);
+    await waitFor(() => processStart(zombie) !== null && !isAlive(zombie), "the child to end");
+    // The system still knows the id: only its state says the process has ended.
+    expect(() => process.kill(zombie, 0)).not.toThrow();
+    expect(isAlive(zombie, processStart(zombie))).toBe(false);
   });
 });
 

@@ -1,7 +1,9 @@
 // Where a run's state lives, and the git facts the command line reads, in real repositories.
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -125,6 +127,44 @@ describe("git facts", () => {
   });
 });
 
+describe("the tree id and what hides changes from git", () => {
+  test("follows a file marked assume-unchanged or skip-worktree, and leaves the marks in the index", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", "b.txt": "b\n" });
+    onTestFinished(repo.cleanup);
+    const clean = git.tree(repo.dir);
+    repo.git("update-index", "--assume-unchanged", "a.txt");
+    repo.git("update-index", "--skip-worktree", "b.txt");
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    const one = git.tree(repo.dir);
+    expect(one).not.toBe(clean);
+    writeFileSync(join(repo.dir, "b.txt"), "changed\n");
+    expect(git.tree(repo.dir)).not.toBe(one);
+    expect(repo.git("ls-files", "-v")).toBe("h a.txt\nS b.txt\n");
+  });
+
+  test("follows an edit inside a checked-out submodule", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const nested = join(repo.dir, "nested");
+    mkdirSync(nested);
+    const inner = (...args: string[]) => execFileSync("git", args, { cwd: nested, env: isolatedGitEnv() });
+    inner("init", "--quiet");
+    writeFileSync(join(nested, "n.txt"), "n\n");
+    inner("add", "n.txt");
+    inner("commit", "--quiet", "-m", "nested");
+    repo.git("add", "nested");
+    repo.git("commit", "--quiet", "-m", "add nested");
+
+    const clean = git.tree(repo.dir);
+    expect(clean).toMatch(/^[0-9a-f]{40}\+[0-9a-f]{40}$/);
+    expect(git.tree(repo.dir)).toBe(clean);
+    writeFileSync(join(nested, "n.txt"), "changed\n");
+    expect(git.tree(repo.dir)).not.toBe(clean);
+    writeFileSync(join(nested, "n.txt"), "n\n");
+    expect(git.tree(repo.dir)).toBe(clean);
+  });
+});
+
 describe("the store", () => {
   function store() {
     const repo = createFixtureRepo();
@@ -161,10 +201,10 @@ describe("the store", () => {
     const { store: runs, dir } = store();
     runs.create(sampleState());
     const id = sampleState().id;
-    expect(runs.logLength(id)).toBe(0);
+    expect(runs.repairLog(id)).toBe(0);
     runs.appendLog(id, sampleStep());
     runs.appendLog(id, sampleStep({ seq: 2, command: "test", exitCode: 1 }));
-    expect(runs.logLength(id)).toBe(2);
+    expect(runs.repairLog(id)).toBe(2);
     const lines = readFileSync(join(dir, "log.jsonl"), "utf8").split("\n");
     expect(lines.slice(0, 2).map((line) => JSON.parse(line))).toEqual([
       sampleStep(),
@@ -172,6 +212,35 @@ describe("the store", () => {
     ]);
     expect(lines[2]).toBe("");
     expect(statSync(join(dir, "log.jsonl")).mode & 0o777).toBe(0o600);
+  });
+
+  test("drops an incomplete last log line, so the next step is appended on a line of its own", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    runs.appendLog(id, sampleStep());
+    appendFileSync(join(dir, "log.jsonl"), '{"seq":2,"kind":"ga');
+    expect(runs.repairLog(id)).toBe(1);
+    runs.appendLog(id, sampleStep({ seq: 2 }));
+    const lines = readFileSync(join(dir, "log.jsonl"), "utf8").split("\n");
+    expect(lines.slice(0, 2).map((line) => JSON.parse(line))).toEqual([sampleStep(), sampleStep({ seq: 2 })]);
+  });
+
+  test("counts a missing log as empty, and throws on a log it cannot read", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    expect(runs.repairLog(sampleState().id)).toBe(0);
+    mkdirSync(join(dir, "log.jsonl"));
+    expect(() => runs.repairLog(sampleState().id)).toThrow(/EISDIR/);
+  });
+
+  test("keeps the previous state, and no temporary file, when a new state cannot be written", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    // A BigInt cannot be written as JSON: the write fails after the temporary file is open.
+    expect(() => runs.write(sampleState({ phase: "build", cap: 1n as never }))).toThrow(/BigInt/);
+    expect(readdirSync(dir)).toEqual(["state.json"]);
+    expect(runs.read(sampleState().id)).toEqual(sampleState());
   });
 
   test("writes a prompt file, private to the user", () => {

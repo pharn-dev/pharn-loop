@@ -120,6 +120,10 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const step = currentStep(state);
     const seq = state.steps.length + 1;
     const startedAt = ports.now();
+    // The prompt is written before the turn is recorded in flight: a prompt that cannot be written stops the driver
+    // with no turn in flight, and a resume runs the turn, which never started.
+    const promptPath =
+      step.kind === "build" || step.kind === "fix" ? ports.store.writePrompt(state.id, seq, promptFor(state)) : null;
     let inFlightState: RunState = { ...state, inFlight: { ...step, seq, pid: null, pidStart: null, startedAt } };
     ports.store.write(inFlightState);
 
@@ -137,9 +141,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
     const started = ports.monotonicMs();
     const result =
-      step.kind === "build" || step.kind === "fix"
-        ? await ports.agent.run({ ...request, promptPath: ports.store.writePrompt(state.id, seq, promptFor(state)) })
-        : await ports.gate.run(request);
+      promptPath !== null ? await ports.agent.run({ ...request, promptPath }) : await ports.gate.run(request);
 
     const exitCode = "exitCode" in result ? result.exitCode : null;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
@@ -190,7 +192,10 @@ function interruptedRecord(step: InFlight, workTree: { commit: string; tree: str
   };
 }
 
-/** Appends the steps the state records and the log does not: a driver killed between its last two writes. */
+/**
+ * Appends the steps the state records and the log does not: a driver killed between its last two writes. An incomplete
+ * last line, from a write that failed partway, is dropped first, so every line stays one record.
+ */
 function completeLog(state: RunState, ports: Ports): void {
-  for (const step of state.steps.slice(ports.store.logLength(state.id))) ports.store.appendLog(state.id, step);
+  for (const step of state.steps.slice(ports.store.repairLog(state.id))) ports.store.appendLog(state.id, step);
 }

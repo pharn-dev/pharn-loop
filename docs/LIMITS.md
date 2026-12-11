@@ -46,20 +46,35 @@
   a time holds a lock under the git directory. The agent's changes stay in the work tree,
   uncommitted: there is no worktree, branch or commit per run yet.
 - **A resumed run needs the work tree its last step left.** The driver records HEAD and the work
-  tree's tree id after every step. `pharn-loop resume` refuses when either has changed since, for
-  example after `git stash`, a commit or another run, and refuses while another run is running.
+  tree's tree id after every step. Before it runs the next step, or runs again a gate command that
+  did not finish, `pharn-loop resume` refuses when either has changed since, for example after
+  `git stash`, a commit or another run, and refuses while another run is running. The tree id covers
+  tracked and untracked files, files marked assume-unchanged or skip-worktree, and the files of
+  checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes
+  unseen, and the gate command runs again with it. A run killed during an agent turn runs nothing on
+  resume: the turn may have committed, so its record takes HEAD and the tree as resume finds them,
+  and the run stops.
+- **A gate whose process id was not recorded is run again.** The driver records a step's process
+  id just after it starts it. If that write fails, or the driver is killed in between, a resume
+  cannot see that process and starts the gate command again, which may then run twice at once.
 - **`--agent` and `--gate` are shell commands** run with `sh -c`, in the repository's top directory,
   with your environment. The agent gets the prompt on its standard input. Nothing limits what the
   agent can read or change, and there is no permission mode: run it only where that is acceptable.
 - **No time limit.** A hung agent or gate command holds the run until you kill it.
-- **A running driver is known by its process id and start time.** `run`, `resume` and `status`
-  take a driver, or the process of an interrupted step, for alive while a process with the recorded
-  id and the recorded start time exists. The start time is read from `/proc` or from `ps`. Where
-  neither can be read, the id alone counts, and an id the system has reused for another process
-  makes them refuse wrongly: the message names the id, so you can check it.
+- **A running driver is known by its process id and start time.** A process counts as alive while
+  a process with the recorded id and the recorded start time exists and has not ended. `run` and
+  `resume` refuse while the driver of another unfinished run, or the process of its step, is alive;
+  `resume` also waits for the process of its own interrupted step. `status` reports only whether
+  the driver runs: a step's process that outlived its driver is not shown. The start time is read
+  from `/proc` or from `ps`. Where neither can be read, the id alone counts, and an id the system
+  has reused for another process makes them refuse wrongly: the message names the id, so you can
+  check it.
+- **A run takes at most 16 `--gate` commands**, so the prompt of a fix turn stays within its
+  budget.
 - **The run's state is never removed.** It holds the task text and the prompts, in a directory only
-  your user can read, under `.git/pharn-loop/runs/`. Delete it by hand; `pharn-loop clean` is
-  planned.
+  your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/` (`.git/` in the
+  main work tree, the main repository's `.git/` in a linked worktree). Delete it by hand;
+  `pharn-loop clean` is planned.
 
 ## Where a run may execute
 

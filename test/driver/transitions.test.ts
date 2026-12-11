@@ -292,6 +292,40 @@ describe("a run that cannot start", () => {
     );
   });
 
+  test("refuses while the step process of another run lives on after its driver was killed", async () => {
+    const first = await runTask({ steps: [] }, ["true"]);
+    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    onTestFinished(() => {
+      sleeper.kill("SIGKILL");
+    });
+    const pid = sleeper.pid as number;
+    const state = readRunState(first.repo, first.id);
+    await plantState(first, {
+      phase: "gate",
+      stop: null,
+      inFlight: {
+        kind: "gate",
+        iteration: 1,
+        command: "true",
+        seq: 4,
+        pid,
+        pidStart: processStart(pid),
+        startedAt: "t",
+      },
+      driverPid: state.driverPid,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+    });
+    const argv = ["run", TASK, "--agent", "true", "--gate", "true"];
+    expect((await runCli(argv, first.repo.dir)).stderr).toBe(
+      `pharn-loop: run ${first.id} is still running in this repository: the process of its step is process ${pid}\n`,
+    );
+
+    // Once both the driver and the step's process are gone, a new run starts.
+    sleeper.kill("SIGKILL");
+    await new Promise((resolve) => sleeper.once("exit", resolve));
+    expect((await runCli(argv, first.repo.dir)).code).toBe(EXIT_OK);
+  });
+
   test("is not blocked by a run whose driver's process id now names another process", async () => {
     const first = await runTask({ steps: [] }, ["true"]);
     const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });

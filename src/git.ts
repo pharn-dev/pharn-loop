@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,8 +18,10 @@ export interface Git {
   /** True when `git status` lists nothing, untracked files included whatever the user's configuration says. */
   isClean: (cwd: string) => boolean;
   /**
-   * The id of the tree the work tree holds now: tracked changes and untracked files that are not ignored included. Two
-   * work trees with the same files have the same id. The index of the work tree is not changed.
+   * The id of the tree the work tree holds now: tracked changes, files marked assume-unchanged or skip-worktree, and
+   * untracked files that are not ignored included. With checked-out submodules, a hash of their own work trees follows
+   * it after a "+". Two work trees with the same files have the same id. The index of the work tree is not changed;
+   * ignored files are not read.
    */
   tree: (cwd: string) => string;
 }
@@ -26,6 +29,46 @@ export interface Git {
 export function createGit(env: NodeJS.ProcessEnv): Git {
   const git = (cwd: string, ...args: string[]): string =>
     execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const tree = (cwd: string): string => {
+    // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
+    // index's file stats, so git hashes only the files that changed.
+    const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
+    try {
+      const copy = join(dir, "index");
+      if (existsSync(index)) copyFileSync(index, copy);
+      const scoped = { ...env, GIT_INDEX_FILE: copy };
+      const run = (args: string[], input?: string): string =>
+        execFileSync("git", args, { cwd, env: scoped, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] });
+      // A file marked assume-unchanged, or skip-worktree and present on disk, would keep the copy's old contents:
+      // the marks are cleared in the copy. A skip-worktree file absent from a sparse checkout stays as it is.
+      // git applies one of these marks' options per call, so each mark is cleared on its own.
+      const entries = run(["ls-files", "-v", "-z"])
+        .split("\0")
+        .filter((entry) => entry.length > 2);
+      const assumed = entries.filter((entry) => /^[a-z]/.test(entry)).map((entry) => entry.slice(2));
+      const skipped = entries
+        .filter((entry) => /^[sS]/.test(entry) && existsSync(join(cwd, entry.slice(2))))
+        .map((entry) => entry.slice(2));
+      if (assumed.length > 0)
+        run(["update-index", "--no-assume-unchanged", "-z", "--stdin"], `${assumed.join("\0")}\0`);
+      if (skipped.length > 0) run(["update-index", "--no-skip-worktree", "-z", "--stdin"], `${skipped.join("\0")}\0`);
+      run(["add", "--all"]);
+      const id = run(["write-tree"]).trim();
+      // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is
+      // added, so an edit inside one changes the result too.
+      const submodules = run(["ls-files", "--stage", "-z"])
+        .split("\0")
+        .filter((entry) => entry.startsWith("160000 "))
+        .map((entry) => entry.slice(entry.indexOf("\t") + 1))
+        .filter((path) => existsSync(join(cwd, path, ".git")))
+        .map((path) => `${path}\0${tree(join(cwd, path))}`);
+      if (submodules.length === 0) return id;
+      return `${id}+${createHash("sha1").update(submodules.join("\0")).digest("hex")}`;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
   return {
     toplevel: (cwd) => git(cwd, "rev-parse", "--show-toplevel"),
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
@@ -36,25 +79,6 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       0,
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => git(cwd, "status", "--porcelain", "--untracked-files=all") === "",
-    tree: (cwd) => {
-      // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
-      // index's file stats, so git hashes only the files that changed.
-      const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
-      const dir = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
-      try {
-        const copy = join(dir, "index");
-        if (existsSync(index)) copyFileSync(index, copy);
-        const scoped = { ...env, GIT_INDEX_FILE: copy };
-        execFileSync("git", ["add", "--all"], { cwd, env: scoped, stdio: ["ignore", "pipe", "pipe"] });
-        return execFileSync("git", ["write-tree"], {
-          cwd,
-          env: scoped,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        }).trim();
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    },
+    tree: (cwd) => tree(cwd),
   };
 }

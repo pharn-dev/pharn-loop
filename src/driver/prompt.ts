@@ -4,6 +4,12 @@ import type { RunState } from "./state.js";
 // were red and their exit codes, never their output. The prompt templates of PL1.7 and the red result of PL1.6
 // replace this.
 
+/**
+ * The most gate commands a run takes. A fix prompt adds one line for each red one, and its budget of 512 bytes
+ * (test/unit/prompt.test.ts) holds this many.
+ */
+export const MAX_GATES = 16;
+
 /** The prompt for the agent turn that `state` is about to run. */
 export function promptFor(state: RunState): string {
   if (state.phase !== "fix") return state.task;

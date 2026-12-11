@@ -69,7 +69,7 @@ describe("the repository lock", () => {
     expect(result.kind).toBe("held");
   });
 
-  test("a lock that another taker put in place of the stale one is put back, and is busy", () => {
+  test("a lock that another taker put in place of the stale one is left in place, and is busy", () => {
     const dir = commonDir();
     acquireLock(dir, holder(RUN_A), alive);
     const fresh = holder(RUN_B, 3000);
@@ -82,6 +82,36 @@ describe("the repository lock", () => {
     });
     expect(result).toEqual({ kind: "busy", holder: fresh });
     expect(JSON.parse(readFileSync(lockPath(dir), "utf8"))).toEqual(fresh);
+    expect(readdirSync(join(dir, "pharn-loop"))).toEqual(["lock"]);
+  });
+
+  test("waits for another taker that is removing the stale lock, and never removes the lock that taker created", () => {
+    const dir = commonDir();
+    acquireLock(dir, holder(RUN_A), alive);
+    const taker = holder(RUN_B, 3000);
+    // Another taker holds the reclaim lock: it has found RUN_A gone and is replacing it.
+    writeFileSync(`${lockPath(dir)}.reclaim`, JSON.stringify(taker));
+    let looks = 0;
+    const result = acquireLock(dir, holder(RUN_B, 2000), (pid) => {
+      if (pid === 1000) return false;
+      looks++;
+      if (looks === 2) {
+        // The other taker finishes: it removed RUN_A and created its own lock.
+        rmSync(lockPath(dir));
+        writeFileSync(lockPath(dir), JSON.stringify(taker));
+        rmSync(`${lockPath(dir)}.reclaim`);
+      }
+      return true;
+    });
+    expect(result).toEqual({ kind: "busy", holder: taker });
+    expect(JSON.parse(readFileSync(lockPath(dir), "utf8"))).toEqual(taker);
+  });
+
+  test("removes a reclaim lock whose taker died, and takes the stale lock", () => {
+    const dir = commonDir();
+    acquireLock(dir, holder(RUN_A), alive);
+    writeFileSync(`${lockPath(dir)}.reclaim`, JSON.stringify(holder(RUN_B, 3000)));
+    expect(acquireLock(dir, holder(RUN_B, 2000), dead).kind).toBe("held");
     expect(readdirSync(join(dir, "pharn-loop"))).toEqual(["lock"]);
   });
 

@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { resumeRun, startRun } from "./driver/driver.js";
 import type { Ports } from "./driver/ports.js";
+import { MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
 import type { RunState } from "./driver/state.js";
@@ -135,6 +136,7 @@ async function run(
   if (gates.length === 0 || gates.some((gate) => gate.trim() === "")) {
     return usageError(io, "run needs at least one --gate, and no empty one");
   }
+  if (gates.length > MAX_GATES) return usageError(io, `run takes at most ${MAX_GATES} --gate`);
 
   const git = createGit(context.env);
   let root: string;
@@ -248,8 +250,11 @@ function takeLock(commonDir: string, id: string) {
   return acquireLock(commonDir, { pid: process.pid, start: processStart(process.pid), run: id }, isAlive);
 }
 
-/** A run other than `except` that has not stopped and whose driver is alive, if there is one. */
-function activeRun(store: Store, except?: string): Holder | undefined {
+/**
+ * A run other than `except` that has not stopped and whose driver, or the process of its step in flight, is alive, if
+ * there is one. A step's process outlives a driver killed on its own, and still works in the checkout.
+ */
+function activeRun(store: Store, except?: string): (Holder & { step: boolean }) | undefined {
   for (const id of store.list()) {
     if (id === except) continue;
     let state: RunState;
@@ -258,15 +263,21 @@ function activeRun(store: Store, except?: string): Holder | undefined {
     } catch {
       continue;
     }
-    if (state.stop === null && isAlive(state.driverPid, state.driverStart)) {
-      return { pid: state.driverPid, start: state.driverStart, run: id };
+    if (state.stop !== null) continue;
+    if (isAlive(state.driverPid, state.driverStart)) {
+      return { pid: state.driverPid, start: state.driverStart, run: id, step: false };
+    }
+    const step = state.inFlight;
+    if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
+      return { pid: step.pid, start: step.pidStart, run: id, step: true };
     }
   }
   return undefined;
 }
 
-function stillRunning(holder: Holder): string {
-  return `run ${holder.run} is still running in this repository: its driver is process ${holder.pid}`;
+function stillRunning(holder: Holder & { step?: boolean }): string {
+  const whose = holder.step === true ? "the process of its step is" : "its driver is";
+  return `run ${holder.run} is still running in this repository: ${whose} process ${holder.pid}`;
 }
 
 function report(io: Io, state: RunState): number {
