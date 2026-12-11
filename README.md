@@ -13,8 +13,9 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 
 </div>
 
-> **Status:** early. There is no code and no release yet. This page describes the design. It makes
-> no claim about results, because nothing has been measured.
+> **Status:** early. The code is a CLI skeleton that prints its version and help; the loop is not
+> built, and nothing is released. This page describes the design. It makes no claim about results,
+> because nothing has been measured.
 
 ## What it will do
 
@@ -64,7 +65,9 @@ These are design goals. None is built or measured yet.
 
 ## What you will need
 
-- macOS or Linux. On Windows, WSL.
+- macOS or Linux. On Windows, WSL: the driver starts processes, stops a whole process group at a
+  timeout and runs your gate commands, and those differ on native Windows. CI runs the tests on
+  macOS and on Linux.
 - Node 24.
 - A coding agent with a headless mode.
 - A test command that writes a coverage report, and a JUnit report for the swap check.

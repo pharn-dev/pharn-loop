@@ -3,5 +3,6 @@
 These files record the rulesets that protect `pharn-dev/pharn-loop`. Committing them does not
 configure GitHub; an admin applies a change after it merges.
 
-`main` requires only the checks this repository can report today: `gitleaks`, `Action pins` and the
-two Socket Security checks. Add the build and CodeQL checks once there is code for them.
+`main` requires `gitleaks`, `Action pins`, the two Socket Security checks, `CI (Linux)` (format,
+lint, typecheck, tests with coverage, the packed tarball and pharn-ci in block mode) and
+`Tests (macOS)`. Add the CodeQL check once it runs.

@@ -1,0 +1,104 @@
+name: CI
+
+# GitHub reports a job under its `name:`, and that string is what the `main` ruleset lists in
+# `required_status_checks`. So `CI (Linux)` and `Tests (macOS)` are a CONTRACT with the ruleset
+# (.github/rulesets/main.json): renaming one blocks every PR until the ruleset is edited to match. There
+# is no `strategy.matrix`: GitHub would report it as `<name> (<value>)` and change the check's name.
+#
+# The supported platforms are macOS and Linux (README, "What you will need"), so the tests run on both.
+# Third-party actions are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # labeled and unlabeled: pharn-ci reads the `pharn/accepted` label on a run that starts after the label is applied
+    # (pharn-ci docs/action.md, Accept label), so applying it starts that run.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+# A PR's runs share a group, so a new push or label cancels its older run. Each push to main gets its own group, so
+# no commit on main loses its run to a later one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: CI (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write # pharn-ci's sticky PR comment and its accept-label lookup
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history so pharn-ci can diff against the base locally
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm audit --prod --audit-level=moderate
+
+      - name: Format and lint
+        run: pnpm lint
+
+      - run: pnpm typecheck
+
+      - name: Test (builds first; lcov coverage and JUnit)
+        run: pnpm test:coverage
+
+      - name: Run the packed tarball from an empty directory
+        run: pnpm check:pack
+
+      # The gate this project ships gates its own PRs. Its inputs set the whole gate here: pharn-ci reads
+      # .pharn/ci.yml from the merge base, and this repository has none yet.
+      - name: pharn-ci
+        id: pharn
+        uses: pharn-dev/pharn-ci@ac9a52e8f238c7756fe7dcde6b32034bf6452504 # v0.13.0
+        with:
+          coverage-file: coverage/lcov.info
+          coverage-format: lcov
+          threshold: 80
+          test-integrity: block
+          junit-paths: reports/junit.xml
+
+      - name: Show the pharn-ci report
+        if: always() && steps.pharn.outputs.report-path != ''
+        env:
+          REPORT_PATH: ${{ steps.pharn.outputs.report-path }}
+        run: cat "$REPORT_PATH"
+
+  test-macos:
+    name: Tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Test (builds first)
+        run: pnpm test
+
+      - name: Run the packed tarball from an empty directory
+        run: pnpm check:pack
