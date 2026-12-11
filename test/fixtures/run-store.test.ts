@@ -142,6 +142,21 @@ describe("the tree id and what hides changes from git", () => {
     expect(repo.git("ls-files", "-v")).toBe("h a.txt\nS b.txt\n");
   });
 
+  test("in a sparse checkout, follows an edited file outside the sparse definition and keeps an absent one", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("sparse-checkout", "set", "--no-cone", "/a.txt");
+    const sparse = git.tree(repo.dir);
+    // The files left out of the checkout are kept as indexed, not taken for deleted.
+    expect(sparse).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
+    writeFileSync(join(repo.dir, "b.txt"), "changed\n");
+    expect(git.tree(repo.dir)).not.toBe(sparse);
+    expect(repo.git("show", `${git.tree(repo.dir)}:c.txt`)).toBe("c\n");
+    // The work tree's own index is untouched: nothing is staged, and it holds the indexed contents.
+    expect(repo.git("diff", "--cached", "--name-only")).toBe("");
+    expect(repo.git("show", ":b.txt")).toBe("b\n");
+  });
+
   test("follows an edit inside a checked-out submodule", () => {
     const repo = createFixtureRepo({ "a.txt": "a\n" });
     onTestFinished(repo.cleanup);

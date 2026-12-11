@@ -49,8 +49,9 @@
   tree's tree id after every step. Before it runs the next step, or runs again a gate command that
   did not finish, `pharn-loop resume` refuses when either has changed since, for example after
   `git stash`, a commit or another run, and refuses while another run is running. The tree id covers
-  tracked and untracked files, files marked assume-unchanged or skip-worktree, and the files of
-  checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes
+  tracked and untracked files, files marked assume-unchanged or skip-worktree, files present outside
+  a sparse checkout's definition (this needs git 2.34 or later; an older git stops the run), and the
+  files of checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes
   unseen, and the gate command runs again with it. A run killed during an agent turn runs nothing on
   resume: the turn may have committed, so its record takes HEAD and the tree as resume finds them,
   and the run stops.

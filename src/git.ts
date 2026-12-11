@@ -53,7 +53,15 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       if (assumed.length > 0)
         run(["update-index", "--no-assume-unchanged", "-z", "--stdin"], `${assumed.join("\0")}\0`);
       if (skipped.length > 0) run(["update-index", "--no-skip-worktree", "-z", "--stdin"], `${skipped.join("\0")}\0`);
-      run(["add", "--all"]);
+      // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
+      // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
+      // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
+      const sparse = spawnSync("git", ["config", "--type=bool", "--get", "core.sparseCheckout"], {
+        cwd,
+        env,
+        encoding: "utf8",
+      });
+      run(sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"]);
       const id = run(["write-tree"]).trim();
       // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is
       // added, so an edit inside one changes the result too.
