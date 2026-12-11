@@ -8,12 +8,33 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
-- `pharn-loop run "<task>" --agent "<command>" --gate "<command>"`: the driver runs the task as a
+- Agent adapters: `--agent claude-code` starts Claude Code with `claude -p --output-format
+  stream-json`, and `--agent codex` starts Codex CLI with `codex exec --json`. Each asks no question
+  and limits the agent to the run's worktree as far as that agent can (README, "What each agent can
+  reach"). `--agent-command "<command>"` runs any other headless agent with `sh -c`, with
+  `{prompt_file}` and `{cwd}` standing for the prompt file and the worktree, each one word whether
+  written bare, in double quotes, in single quotes, in `$(...)` or in `(...)`; `docs/LIMITS.md` says
+  what the scan of a template does not follow. The prompt is the
+  agent's standard input, never an argument. Each turn records its usage, `unknown` when the agent
+  does not report it and never 0, its final message, and its transcript in the run's state. Codex's
+  reasoning tokens are counted once, inside its output tokens. The Claude Code limits need Claude
+  Code 2.1.314 or later, and do not hold for the commands and hosts that your user or managed
+  settings let out of its Bash sandbox (`sandbox.excludedCommands`,
+  `sandbox.network.allowedDomains`). A Claude agent can commit and move branches; the driver
+  squashes its commits on the run's branch with its own.
+- `--agent-timeout <minutes>` (default 60, at most 35791): an agent turn past it is killed with its whole process
+  group, and the run stops `terminal (agent-timeout)`. The agent runs in a process group of its own;
+  what a turn leaves running is killed when it exits. SIGINT, SIGTERM and SIGHUP to the driver
+  are passed on to it, and the driver stops only once the agent has exited, killing its group with
+  SIGKILL 5 s after the signal, or at once on a second signal. A turn cut off by a killed driver
+  keeps its transcript in the run's state.
+- `pharn-loop run "<task>" (--agent <agent> | --agent-command "<command>") --gate "<command>"`: the
+  driver runs the task as a
   state machine, entry, build, gate, fix, until one stop from a closed list (`green`, `cap`,
   `terminal`, `needs-person`, `blocked-at-entry`), each with a cause from a second closed list. Every
   transition reads an exit code. A gate command that is red on the base stops the run before any
-  agent turn. At most three agent turns. `--agent` and `--gate` are interim: each runs with `sh -c`,
-  and the agent gets the prompt on its standard input. A work tree git cannot read after a step stops
+  agent turn. At most three agent turns. `--gate` is interim: it runs with `sh -c`. The agent gets
+  the prompt on its standard input. A work tree git cannot read after a step stops
   the run `terminal (git-error)`. A run takes at most 16 `--gate`.
 - Each run works in its own git worktree, under `$XDG_STATE_HOME/pharn-loop/worktrees/` (or
   `~/.local/state/pharn-loop/worktrees/`), on its own branch `pharn-loop/<slug>-<suffix>`, from the
@@ -60,3 +81,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - Docs: the constitution, the architecture, the feature list, the limits, the threat model and the
   release process describe the design. Nothing is built yet, and every page says so.
+
+### Changed
+
+- `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. The run
+  state is version 3: a run started by an earlier build can be neither resumed nor cleaned. Remove
+  one by hand: `git worktree remove --force <root>`, with `<root>` from its `state.json`, delete its
+  refs under `refs/pharn-loop/runs/<id>/` with `git update-ref -d`, and remove
+  `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.

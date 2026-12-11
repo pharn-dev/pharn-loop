@@ -1,4 +1,5 @@
 import type { Store } from "./run-store.js";
+import type { Usage } from "./state.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
 // environment: the command line builds these ports and hands them in, and tests can wrap them.
@@ -18,9 +19,34 @@ export interface ProcessRequest {
   onStart: (pid: number) => void;
 }
 
-/** Starts one agent turn. The prompt is in the file at `promptPath`. */
+/**
+ * One agent turn. `adapter` and `command` come from the run's state and mean nothing to the driver: the port that the
+ * command line builds knows the adapters. The prompt is in the file at `promptPath`; it reaches the agent as that file
+ * or as its standard input, never as an argument.
+ */
+export interface AgentRequest extends ProcessRequest {
+  adapter: string;
+  promptPath: string;
+  /** Where the turn's transcript goes: the agent's output, as it printed it. */
+  transcriptPath: string;
+  /** The turn's time limit. A turn past it is killed with every process it started. */
+  timeoutMs: number;
+}
+
+/** How an agent turn ended, what it said last and what it used. */
+export type AgentResult = ProcessResult & {
+  /** True when the turn was killed at its time limit. */
+  timedOut: boolean;
+  /** The agent's final message, or null when its output did not hold one. */
+  finalMessage: string | null;
+  usage: Usage;
+  /** The transcript, or null when none was written. */
+  transcriptPath: string | null;
+};
+
+/** Starts one agent turn and returns its result. */
 export interface AgentPort {
-  run: (request: ProcessRequest & { promptPath: string }) => Promise<ProcessResult>;
+  run: (request: AgentRequest) => Promise<AgentResult>;
 }
 
 /** What a squash needs: the run's branch, its base, the last commit of its iterations and the ref that keeps them. */

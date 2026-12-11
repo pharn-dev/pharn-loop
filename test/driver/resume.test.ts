@@ -108,6 +108,14 @@ async function startAndKill(seq: number, point: KillPoint): Promise<Started> {
   return { repo, id: run.id, agent };
 }
 
+test("an interrupted turn that wrote no transcript records none", async () => {
+  const { repo, id } = await startAndKill(2, "before-result");
+  rmSync(fixturePorts(repo).store.transcriptPath(id, 2));
+  const result = await resumeRun(id, fixturePorts(repo));
+  expect(result.kind).toBe("stopped");
+  expect(readRunState(repo, id).steps.at(-1)).toMatchObject({ seq: 2, interrupted: true, transcript: null });
+});
+
 describe("resume after a kill at a step boundary, in process", () => {
   let uninterrupted: { trace: string[]; stop: StopReason | null };
 
@@ -166,6 +174,10 @@ describe("resume after a kill at a step boundary, in process", () => {
       const turn = seq === 2 ? "build 1 AGENT -> null" : "fix 2 AGENT -> null";
       expect(withoutAgent(stepTrace(state.steps), agent)).toEqual([...uninterrupted.trace.slice(0, seq - 1), turn]);
       expect(state.steps.at(-1)).toMatchObject({ seq, interrupted: true, exitCode: null, durationMs: null });
+      // The transcript the turn wrote before the kill is kept.
+      const transcript = fixturePorts(repo).store.transcriptPath(id, seq);
+      expect(existsSync(transcript)).toBe(true);
+      expect(state.steps.at(-1)?.transcript).toBe(transcript);
     } else {
       expect(state.stop).toEqual(uninterrupted.stop);
       expect(withoutAgent(stepTrace(state.steps), agent)).toEqual(uninterrupted.trace);
@@ -257,7 +269,7 @@ describe("a squash that fails", () => {
     const gate =
       '[ "$(git rev-list --count HEAD)" -lt 2 ] || { b=$(git symbolic-ref --short HEAD) && ' +
       'git checkout --quiet --detach && git branch --quiet -D "$b"; }';
-    const result = await runCli(["run", "t", "--agent", "true", "--gate", gate], repo);
+    const result = await runCli(["run", "t", "--agent-command", "true", "--gate", gate], repo);
     const id = printedRunId(result.stdout);
     const state = readRunState(repo, id);
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
@@ -467,7 +479,11 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const stub = writeScenario({ steps: [{ hang: marker }] });
     onTestFinished(stub.cleanup);
 
-    const id = await startAndKillBinary(repo, ["--agent", stubAgentCommand(stub.path), "--gate", "true"], marker);
+    const id = await startAndKillBinary(
+      repo,
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", "true"],
+      marker,
+    );
 
     const where = whereLines(readRunState(repo, id));
     expect(pharnLoop(repo, "status", id).stdout).toBe(
@@ -482,9 +498,76 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
       "build 1 AGENT -> null",
     ]);
     expect(log[1]).toMatchObject({ seq: 2, interrupted: true, durationMs: null });
+    expect(log[1]?.transcript).toMatch(/transcript-2\.jsonl$/);
     // The developer's checkout was never touched, and the run's worktree is kept as the killed turn left it.
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(existsSync(readRunState(repo, id).root)).toBe(true);
+  });
+
+  test("a driver killed alone leaves its agent turn running: status names it and resume waits for it", async () => {
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    const marker = markerPath();
+    const stub = writeScenario({ steps: [{ hang: marker }] });
+    onTestFinished(stub.cleanup);
+
+    const { driver, exited, id, stepPid } = await startBinary(
+      repo,
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", "true"],
+      marker,
+    );
+    driver.kill("SIGKILL");
+    expect(await exited).toEqual([null, "SIGKILL"]);
+
+    // The agent runs in its own process group, which a SIGKILL of the driver alone does not reach.
+    expect(isAlive(stepPid)).toBe(true);
+    const where = whereLines(readRunState(repo, id));
+    const running = `the process of its step build (iteration 1) is still running: process ${stepPid}`;
+    expect(pharnLoop(repo, "status", id).stdout).toBe(
+      `run ${id}\nphase: build\niteration: 1 of 3\n${where}driver not running; ${running}\n`,
+    );
+    const waiting = pharnLoop(repo, "resume", id);
+    expect(waiting.status).toBe(EXIT_STOPPED);
+    expect(waiting.stderr).toBe(`pharn-loop: cannot resume run ${id}: ${running}\n`);
+
+    killGroupOf(stepPid);
+    await waitFor(() => !isAlive(stepPid), "the agent to be gone");
+    const resumed = pharnLoop(repo, "resume", id);
+    expect(resumed.stdout).toBe(`stop: terminal (interrupted-agent-turn): build (iteration 1)\n${where}`);
+  });
+
+  test("SIGTERM to the driver during an agent turn is passed on to the agent's process group", async () => {
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    const marker = markerPath();
+    const stub = writeScenario({ steps: [{ hang: marker }] });
+    onTestFinished(stub.cleanup);
+
+    const { driver, exited, stepPid } = await startBinary(
+      repo,
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", "true"],
+      marker,
+    );
+    driver.kill("SIGTERM");
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    await waitFor(() => !isAlive(stepPid), "the agent to be gone");
+  });
+
+  test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    const marker = markerPath();
+    const child = `${marker}.child`;
+    // The agent and its child ignore SIGTERM: only a SIGKILL of the group stops them.
+    const agent = `trap '' TERM; sleep 600 & echo $! > ${shellQuote(child)}; touch ${shellQuote(marker)}; wait`;
+
+    const { driver, exited, stepPid } = await startBinary(repo, ["--agent-command", agent, "--gate", "true"], marker);
+    const childPid = Number.parseInt(readFileSync(child, "utf8"), 10);
+    driver.kill("SIGTERM");
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    // The driver reaped the agent before it stopped; the child, killed with it, is reaped by init.
+    expect(isAlive(stepPid)).toBe(false);
+    await waitFor(() => !isAlive(childPid), "the agent's child to be gone");
   });
 
   test("during a gate command: resume runs the command again and the run goes on to green", async () => {
@@ -496,7 +579,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const stub = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
     onTestFinished(stub.cleanup);
 
-    const id = await startAndKillBinary(repo, ["--agent", stubAgentCommand(stub.path), "--gate", gate], marker);
+    const id = await startAndKillBinary(repo, ["--agent-command", stubAgentCommand(stub.path), "--gate", gate], marker);
 
     const resumed = pharnLoop(repo, "resume", id);
     expect(resumed.stderr).toBe("");
@@ -511,8 +594,23 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
   });
 });
 
-/** Starts `pharn-loop run` as its own process group, waits for `marker`, kills the group and waits for every process. */
+/**
+ * Starts `pharn-loop run` as its own process group, waits for `marker`, kills the group and waits for every process. An
+ * agent turn runs in a process group of its own, so that its time limit can kill everything it started: a SIGKILL
+ * cannot be passed on to it, so its group is killed too, as a machine that goes down kills both.
+ */
 async function startAndKillBinary(repo: FixtureRepo, args: string[], marker: string): Promise<string> {
+  const { driver, exited, id, stepPid } = await startBinary(repo, args, marker);
+  killGroup(driver);
+  expect(await exited).toEqual([null, "SIGKILL"]);
+  killGroupOf(stepPid);
+  // The step's process is reaped by init once its parent is gone.
+  await waitFor(() => !isAlive(stepPid), "the step's process to be gone");
+  return id;
+}
+
+/** Starts `pharn-loop run` as its own process group and waits for `marker` and for the step's process id in the state. */
+async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
   const driver = spawn(process.execPath, [BIN, "run", "Remove the bug", ...args], {
     cwd: repo.dir,
     env: repo.env,
@@ -520,26 +618,47 @@ async function startAndKillBinary(repo: FixtureRepo, args: string[], marker: str
     stdio: "ignore",
   });
   const exited = once(driver, "exit");
-  onTestFinished(() => killGroup(driver));
+  // Registered before any wait: a wait that fails must not leave the step's process, in a group of its own, running.
+  onTestFinished(() => {
+    killGroup(driver);
+    killRecordedSteps(repo);
+  });
   await waitFor(() => existsSync(marker), "the step to start");
 
   const [id] = readdirSync(fixtureRunsDir(repo));
   if (id === undefined) throw new Error("no run directory");
   await waitFor(() => readRunState(repo, id).inFlight?.pid != null, "the step's process id in the state");
   const stepPid = readRunState(repo, id).inFlight?.pid as number;
+  return { driver, exited, id, stepPid };
+}
 
-  killGroup(driver);
-  expect(await exited).toEqual([null, "SIGKILL"]);
-  // The step's process is reaped by init once its parent is gone.
-  await waitFor(() => !isAlive(stepPid), "the step's process to be gone");
-  return id;
+/** Kills the process group of every step the runs of `repo` record in flight. */
+function killRecordedSteps(repo: FixtureRepo): void {
+  let ids: string[];
+  try {
+    ids = readdirSync(fixtureRunsDir(repo));
+  } catch {
+    return;
+  }
+  for (const id of ids) {
+    try {
+      const pid = readRunState(repo, id).inFlight?.pid;
+      if (pid != null) killGroupOf(pid);
+    } catch {
+      // No state yet, or one being written.
+    }
+  }
 }
 
 function killGroup(child: ChildProcess): void {
+  killGroupOf(child.pid as number);
+}
+
+function killGroupOf(pid: number): void {
   try {
-    process.kill(-(child.pid as number), "SIGKILL");
+    process.kill(-pid, "SIGKILL");
   } catch {
-    // Already gone.
+    // Already gone, or not the leader of a group.
   }
 }
 

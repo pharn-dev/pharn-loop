@@ -107,11 +107,22 @@ out. For a different answer on each agent turn, give `turns` instead of `steps` 
 
 The n-th start plays the n-th turn, and the last turn repeats. Every start is counted in
 `<scenario.json>.turn`, next to the scenario; `turnsPlayed(path)` reads it, so a test can count the
-agent sessions. `stubAgentCommand(path)` gives the `--agent` command that starts the stub. A bad
+agent sessions. `stubAgentCommand(path)` gives the `--agent-command` that starts the stub. A bad
 scenario exits 2 before any step runs and is not counted: a file that cannot be read or is not JSON,
 an unknown step, a `write` path outside the working directory, a `hang` marker path that is not
 absolute, a `mark` or `await` path that is not absolute, or a bad exit code.
 Add a step kind only when a driver test needs it.
+
+### The fake Claude Code and Codex CLI
+
+`fakeAgents(env, scenario)` in `test/support/fake-agents.ts` makes a directory with `claude` and
+`codex` executables and returns `env` with that directory first on `PATH`. Each plays the stub
+agent's scenario as a child process and prints its agent's documented output: Claude Code's
+stream-json events, or Codex's JSONL events, with a usage that `{ noUsage: true }` leaves out. Each
+start appends what it was given, its arguments, its standard input and its working directory, to a
+file that `calls()` reads, so a test can check the flags and that the prompt never was an argument.
+They run no model. Pass the returned `env` to `runCli`, or build the agent port with
+`createAgentPort(env)`.
 
 ### Reports
 

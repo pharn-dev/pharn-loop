@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
 const CORE = fileURLToPath(new URL("../../src/driver/", import.meta.url));
+/** Names that only the adapters, outside the core, may use. Matched in lower case in the core's code and strings, not its comments. */
+const ADAPTER_NAMES = ["claude", "codex", "anthropic", "openai", "agents/", "stream-json"];
 const ALLOWED_MODULES: ReadonlySet<string> = new Set(["node:fs", "node:fs/promises", "node:path", "node:crypto"]);
 /** Network, dynamic code, and matching on text. */
 const FORBIDDEN = [
@@ -38,6 +40,12 @@ describe.each(files)("src/driver/$name", ({ source }) => {
       const own = specifier.startsWith("./") && !specifier.slice(2).includes("/");
       expect(own || ALLOWED_MODULES.has(specifier), specifier).toBe(true);
     }
+  });
+
+  test("names no agent and no adapter: the command line passes them in as opaque strings", () => {
+    // Strings are kept: an adapter's name would be one.
+    const code = withoutComments(source).toLowerCase();
+    for (const name of ADAPTER_NAMES) expect(code, name).not.toContain(name);
   });
 
   test("uses no network, no dynamic code and no matching on text", () => {

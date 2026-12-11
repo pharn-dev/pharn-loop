@@ -1,5 +1,5 @@
 import { currentStep, next, stepName, stopRun } from "./machine.js";
-import { iterationsRef, type Ports } from "./ports.js";
+import { type AgentResult, iterationsRef, type Ports, type ProcessResult } from "./ports.js";
 import { promptFor } from "./prompt.js";
 import { type InFlight, type RunState, STATE_VERSION, type Step, type StepRecord } from "./state.js";
 import { stopReason } from "./stops.js";
@@ -13,7 +13,9 @@ import { stopReason } from "./stops.js";
 //   4. the step appended to the log. A log behind the state is completed from the state on resume.
 // After each agent turn, whatever its exit code, the driver commits the work tree, so the run's branch holds every turn
 // and a gate that reads commits sees it. After each step it records HEAD and the work tree's tree id, so a resume can
-// tell whether the work tree is still the one the run left. A green run is then squashed: one commit on the base with
+// tell whether the work tree is still the one the run left. An agent turn has a time limit; the port kills a turn past
+// it and says so, and the run stops terminal (agent-timeout). The turn's usage, final message and transcript are
+// recorded as the port returns them, and never read. A green run is then squashed: one commit on the base with
 // the last iteration's tree, the iterations kept under a ref of the run. The squash is recorded after the green stop,
 // and a resume finishes one that did not happen.
 
@@ -25,7 +27,11 @@ export interface RunOptions {
   root: string;
   branch: string;
   setup: string | null;
+  /** Which adapter starts the agent: passed to the agent port as it is. */
+  adapter: string;
+  /** The agent as the steps name it. */
   agent: string;
+  agentTimeoutMs: number;
   gates: string[];
   cap: number;
 }
@@ -83,7 +89,11 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     // A turn that did not finish may have left any change in the work tree, so it cannot be run again or judged. It is
     // recorded as interrupted, so the log shows that it ran.
     completeLog(state, ports);
-    const record = interruptedRecord(inFlight, readWorkTree(ports, state.root));
+    const record = interruptedRecord(
+      inFlight,
+      readWorkTree(ports, state.root),
+      ports.store.writtenTranscript(state.id, inFlight.seq),
+    );
     state = {
       ...state,
       ...self,
@@ -170,10 +180,19 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     };
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
     const started = ports.monotonicMs();
-    const result =
-      promptPath !== null ? await ports.agent.run({ ...request, promptPath }) : await ports.gate.run(request);
+    const result: ProcessResult & Partial<AgentResult> =
+      promptPath !== null
+        ? await ports.agent.run({
+            ...request,
+            adapter: state.adapter,
+            promptPath,
+            transcriptPath: ports.store.transcriptPath(state.id, seq),
+            timeoutMs: state.agentTimeoutMs,
+          })
+        : await ports.gate.run(request);
 
     const exitCode = "exitCode" in result ? result.exitCode : null;
+    const timedOut = result.timedOut === true;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
     const committed = promptPath === null || commitTurn(ports, state, step);
     const workTree = readWorkTree(ports, state.root);
@@ -187,9 +206,14 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       commit: workTree?.commit ?? null,
       tree: workTree?.tree ?? null,
       startedAt,
+      timedOut,
+      usage: result.usage ?? null,
+      finalMessage: result.finalMessage ?? null,
+      transcript: result.transcriptPath ?? null,
     };
     // A turn that cannot be committed, or a work tree that cannot be read, cannot be judged by any later step.
-    const after = workTree === null || !committed ? stopRun(state, "git-error", stepName(step)) : next(state, exitCode);
+    const after =
+      workTree === null || !committed ? stopRun(state, "git-error", stepName(step)) : next(state, exitCode, timedOut);
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
@@ -250,8 +274,15 @@ function readWorkTree(ports: Pick<Ports, "head" | "tree">, root: string): { comm
   }
 }
 
-/** The record of a step whose driver was killed during it: no exit code and no duration are known. */
-function interruptedRecord(step: InFlight, workTree: { commit: string; tree: string } | null): StepRecord {
+/**
+ * The record of a step whose driver was killed during it: no exit code and no duration are known. The transcript the
+ * turn wrote before then is kept.
+ */
+function interruptedRecord(
+  step: InFlight,
+  workTree: { commit: string; tree: string } | null,
+  transcript: string | null,
+): StepRecord {
   return {
     kind: step.kind,
     iteration: step.iteration,
@@ -264,6 +295,10 @@ function interruptedRecord(step: InFlight, workTree: { commit: string; tree: str
     commit: workTree?.commit ?? null,
     tree: workTree?.tree ?? null,
     startedAt: step.startedAt,
+    timedOut: false,
+    usage: null,
+    finalMessage: null,
+    transcript,
   };
 }
 

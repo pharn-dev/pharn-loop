@@ -85,10 +85,39 @@
   the command runs; if the driver is killed in between, the shell exits without running it. A
   resume runs such a step, agent turn or gate command, as one that never started. The command does
   not see the descriptor the shell waits on: it is closed before the command runs.
-- **`--agent`, `--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree,
-  with your environment. The agent gets the prompt on its standard input. Nothing limits what the
-  agent can read or change, and there is no permission mode: run it only where that is acceptable.
-- **No time limit.** A hung agent or gate command holds the run until you kill it.
+- **The agent is started by an adapter**: `--agent claude-code`, `--agent codex`, or
+  `--agent-command "<command>"` for any other headless agent. Each named adapter starts its agent in
+  the mode that asks no question and limits it as far as that agent can; the README's
+  [Agents](../README.md#agents) section says what each one can still reach. The limits of
+  `--agent claude-code` need Claude Code 2.1.314 or later; the adapter does not check the version,
+  and what an older one does with its settings was not tested. A command template is
+  run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the agent as
+  its standard input or as a file, never as an argument. Run a real agent only in a container or a
+  CI job.
+- **A command template is scanned, not parsed as a shell would.** `{prompt_file}` and `{cwd}` are
+  each one word where they stand bare, in double quotes, in single quotes, in `$(...)`, in a
+  backquoted command or in `(...)`, and a `#` comment is left as it is. Two things the scan does not
+  follow: a `case` pattern written with a lone `)` inside `$(...)`, which it takes for the end of
+  the substitution (write the pattern as `(pattern)`), and a here-document, whose text it reads as
+  shell text. A placeholder after either may be split into words, or passed as text, when its path
+  holds a space. Inside the command of a nested `sh -c '...'`, a placeholder is that shell's text
+  again: pass the path as an argument of the nested shell instead.
+- **An agent turn has a time limit**, `--agent-timeout` minutes (60 by default, at most 35791, the
+  longest delay Node's timer can wait). Past it, the turn's
+  process group gets SIGTERM, then SIGKILL 5 seconds later, and the run stops
+  `terminal (agent-timeout)`. A process the turn started in a session of its own escapes the group
+  and is not killed. When a turn exits, whatever it left running in its group is killed. The agent
+  runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it, and
+  a driver killed with SIGKILL leaves it running, so `resume` waits for it to end.
+- **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your
+  environment. They have no time limit yet: a hung gate command holds the run until you kill it.
+- **Usage is what the agent reports.** Claude Code and Codex report tokens, and Claude Code a cost
+  estimate. They count cached input differently: Claude Code apart from `inputTokens`, Codex inside
+  it, both the input read from the cache and the input written to it. Codex's reasoning tokens are
+  inside `outputTokens` and are not recorded apart. A command template reports nothing, and its
+  usage is `unknown`. A turn's final message and usage are recorded, never read by the driver. An
+  agent's output is read one line at a time and kept only in the transcript; a line of the output
+  longer than 64 MiB is not read, so a result on such a line is recorded as not reported.
 - **A running driver is known by its process id and start time.** A process counts as alive while
   a process with the recorded id and the recorded start time exists and has not ended. `resume` and
   `clean` refuse while the run's driver, or the process of its step, is alive;
@@ -99,7 +128,8 @@
   check it.
 - **A run takes at most 16 `--gate` commands**, so the prompt of a fix turn stays within its
   budget.
-- **A run's state stays until `pharn-loop clean <id>`.** It holds the task text and the prompts, in
+- **A run's state stays until `pharn-loop clean <id>`.** It holds the task text, the prompts and the
+  agents' transcripts, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`
   (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). `clean <id>`
   removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state and its
@@ -108,6 +138,10 @@
   stopped and that no resume can go on with, because its worktree changed since its last step or
   is gone, is removed, and `clean` says why. A locked worktree is refused until `git worktree unlock`, and
   the run's state stays. `clean` with no id, for every stopped run, is planned.
+- **`clean` reads only the state version of its build.** A run started by a build with another
+  version cannot be cleaned or resumed. Remove it by hand: `git worktree remove --force <root>`,
+  with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
+  `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.
 
 ## Where a run may execute
 

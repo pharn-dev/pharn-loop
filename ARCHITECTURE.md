@@ -2,9 +2,10 @@
 
 > **Status:** design, with these parts built: the driver's state machine and the run state (the
 > **Driver** and **Run state** rows below, and the stops and causes), and the worktree and branch of
-> each run with a commit per agent turn and the squash on green (**Where things live**). It runs the
-> agent and the gate through interim `--agent` and `--gate` commands. Every other part is not built
-> yet. A part is described as built only after its code and tests are on `main`.
+> each run with a commit per agent turn and the squash on green (**Where things live**), and the
+> **Agent adapter** row: Claude Code, Codex CLI and a command template, with a time limit per turn.
+> It runs the gate through an interim `--gate` command. Every other part is not built yet. A part is
+> described as built only after its code and tests are on `main`.
 
 ## One run
 
@@ -64,7 +65,7 @@ also decides whether it stays on by default.
 | Part          | What it does                                                                        |
 | ------------- | ----------------------------------------------------------------------------------- |
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
-| Agent adapter | Starts one headless agent session and returns its exit code, message and usage.     |
+| Agent adapter | Starts one headless agent session and returns its exit code, message, usage, transcript. |
 | Gate          | Runs the project's commands, then pharn-gate. Returns green, red or error.          |
 | Run state     | One directory per run under the git directory. Never in the work tree.              |
 | Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |

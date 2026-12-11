@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createAgentPort } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
 import { type Context, type Io, main } from "../../src/cli.js";
 import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
@@ -76,7 +77,8 @@ export function fixturePorts(repo: FixtureRepo, overrides: Partial<Ports> = {}):
   const git = createGit(env);
   let collected = "";
   return {
-    ...createCommandPorts(env),
+    agent: createAgentPort(env),
+    gate: createCommandPorts(env).gate,
     store: createStore(join(repo.dir, ".git")),
     commit: (root, message) => git.commitAll(root, message),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
@@ -102,7 +104,8 @@ export function stepTrace(steps: readonly StepRecord[]): string[] {
 
 /**
  * The options of a new run in the fixture repository, as `pharn-loop run` makes them: a new id, and a worktree on the
- * run's branch at HEAD, created here. Fields can be replaced; `agent` is `true` and the gate `true` unless given.
+ * run's branch at HEAD, created here. Fields can be replaced; the agent is the command template `true` and the gate
+ * `true` unless given.
  */
 export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {}): RunOptions {
   const git = createGit(repo.env);
@@ -112,7 +115,20 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
   const root = worktreePath(repo.env, git.commonDir(repo.dir), id);
   const branch = branchName(task, id);
   git.addWorktree(repo.dir, root, branch, base);
-  return { id, task, base, root, branch, setup: null, agent: "true", gates: ["true"], cap: 3, ...overrides };
+  return {
+    id,
+    task,
+    base,
+    root,
+    branch,
+    setup: null,
+    adapter: "command",
+    agent: "true",
+    agentTimeoutMs: 60_000,
+    gates: ["true"],
+    cap: 3,
+    ...overrides,
+  };
 }
 
 /** The lines `run`, `status` and `resume` print about where a run's work is, as the command line writes them. */

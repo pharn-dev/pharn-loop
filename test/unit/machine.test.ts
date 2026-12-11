@@ -88,6 +88,21 @@ describe("agent turns", () => {
   test.each([[1], [127], [null]])("E7: a fix turn that ends with %s stops the run terminal", (code) => {
     expect(next(fixing, code).stop).toEqual({ stop: "terminal", cause: "agent-failed", step: "fix (iteration 2)" });
   });
+
+  test.each([
+    ["build", building, "build (iteration 1)"],
+    ["fix", fixing, "fix (iteration 2)"],
+  ])("E11: a %s turn killed at its time limit stops the run terminal, whatever its exit code", (_kind, state, step) => {
+    for (const code of [0, 143, 137, null]) {
+      expect(next(state, code, true).stop).toEqual({ stop: "terminal", cause: "agent-timeout", step });
+    }
+  });
+
+  test("a gate step is never taken for a timed-out turn", () => {
+    expect(next(sampleState({ phase: "gate", iteration: 1, gates: ["lint"] }), 0, true).stop?.cause).toBe(
+      "gate-passed",
+    );
+  });
 });
 
 describe("gate rounds", () => {

@@ -1,0 +1,52 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { shellQuote } from "./stub-agent-scenario.js";
+
+/** Absolute path of the script that plays `claude` and `codex`. */
+export const FAKE_AGENT = fileURLToPath(new URL("./fake-agent.mjs", import.meta.url));
+
+/** What a fake agent was given: the arguments, its standard input and its working directory. */
+export interface FakeAgentCall {
+  name: string;
+  argv: string[];
+  stdin: string;
+  cwd: string;
+}
+
+/**
+ * A directory with `claude` and `codex` executables that play the stub agent scenario at `scenario`, and the
+ * environment `env` with that directory first on PATH. `calls()` reads what each start was given.
+ */
+export function fakeAgents(
+  env: NodeJS.ProcessEnv,
+  scenario: string,
+  options: { noUsage?: boolean } = {},
+): { env: NodeJS.ProcessEnv; calls: () => FakeAgentCall[]; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-agents-"));
+  for (const name of ["claude", "codex"]) {
+    const path = join(dir, name);
+    const node = [process.execPath, FAKE_AGENT, name].map(shellQuote).join(" ");
+    writeFileSync(path, `#!/bin/sh\nexec ${node} "$@"\n`);
+    chmodSync(path, 0o755);
+  }
+  const record = join(dir, "calls.jsonl");
+  return {
+    env: {
+      ...env,
+      PATH: `${dir}:${env.PATH ?? process.env.PATH ?? ""}`,
+      FAKE_AGENT_SCENARIO: scenario,
+      FAKE_AGENT_RECORD: record,
+      ...(options.noUsage === true && { FAKE_AGENT_NO_USAGE: "1" }),
+    },
+    calls: () =>
+      existsSync(record)
+        ? readFileSync(record, "utf8")
+            .split("\n")
+            .filter((line) => line !== "")
+            .map((line) => JSON.parse(line) as FakeAgentCall)
+        : [],
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}

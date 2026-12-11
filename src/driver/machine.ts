@@ -10,12 +10,16 @@ import { type Cause, stopReason } from "./stops.js";
 //   E2  entry, round done                   all 0                  build, iteration 1
 //   E3  entry, round done                   any not 0              blocked-at-entry (base-red)
 //   E4  entry or gate                       cannot-start           terminal (gate-error)
+//   E11 build or fix                        killed at time limit   terminal (agent-timeout)
 //   E5  build or fix                        0                      gate, command 1
 //   E6  build                               not 0, cannot-start    terminal (agent-failed)
 //   E7  fix                                 not 0, cannot-start    terminal (agent-failed)
 //   E8  gate, round done                    all 0                  green (gate-passed)
 //   E9  gate, round done                    red, iteration < cap   fix, iteration + 1
 //   E10 gate, round done                    red, iteration = cap   cap (iteration-cap)
+//
+// E11 is checked first: a turn killed at its time limit stops the run whatever its exit code, because the port says
+// it killed the turn, not because of what the turn printed.
 //
 // One stop does not come from an exit code: when the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
@@ -47,14 +51,18 @@ export function currentStep(state: RunState): Step {
   }
 }
 
-/** The state after the current step finished with `exitCode` (null: the process could not be spawned). */
-export function next(state: RunState, exitCode: number | null): RunState {
+/**
+ * The state after the current step finished with `exitCode` (null: the process could not be spawned). `timedOut` is
+ * true when the step was an agent turn killed at its time limit.
+ */
+export function next(state: RunState, exitCode: number | null, timedOut = false): RunState {
   const step = currentStep(state);
   if (step.kind === "setup") {
     if (exitCode !== 0) return stopRun(state, "setup-failed", stepName(step)); // S2
     return { ...state, phase: "entry", gateIndex: 0, round: [] }; // S1
   }
   if (step.kind === "build" || step.kind === "fix") {
+    if (timedOut) return stopRun(state, "agent-timeout", stepName(step)); // E11
     if (exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5
   }

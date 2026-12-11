@@ -4,6 +4,8 @@ import { parseState, StateError, validateState } from "../../src/driver/state.js
 import { CAUSES, isCause, isStop, STOPS, stopReason } from "../../src/driver/stops.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
+const USAGE = { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 0, costUsd: 0.5 };
+
 describe("the closed lists", () => {
   test("the stops are exactly the five of the design", () => {
     expect([...STOPS]).toEqual(["green", "cap", "terminal", "needs-person", "blocked-at-entry"]);
@@ -20,7 +22,7 @@ describe("the closed lists", () => {
     expect(isStop(value)).toBe(false);
   });
 
-  test.each([["agent-timeout"], ["toString"], ["__proto__"], [""], [null]])("%j is not a cause", (value) => {
+  test.each([["agent-hung"], ["toString"], ["__proto__"], [""], [null]])("%j is not a cause", (value) => {
     expect(isCause(value)).toBe(false);
   });
 
@@ -57,8 +59,8 @@ describe("validateState", () => {
     ["a stop that is not in the list", { stop: "done", cause: "gate-passed", step: "s" }, /stop\.stop "done"/],
     [
       "a cause that is not in the list",
-      { stop: "terminal", cause: "agent-timeout", step: "s" },
-      /stop\.cause "agent-timeout"/,
+      { stop: "terminal", cause: "agent-hung", step: "s" },
+      /stop\.cause "agent-hung"/,
     ],
     ["a cause of another stop", { stop: "terminal", cause: "gate-passed", step: "s" }, /belongs to the stop green/],
   ])("refuses %s", (_name, stop, message) => {
@@ -73,7 +75,7 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 2/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 3/],
     ["a branch that is not a string", { branch: null }, /branch is not a string/],
     ["a setup that is not a string", { setup: 1 }, /setup is not a string/],
     ["the setup phase without a setup", { phase: "setup", setup: null }, /phase is setup/],
@@ -88,6 +90,14 @@ describe("validateState", () => {
     ["no gate command", { gates: [] }, /gates is not a non-empty list/],
     ["a gate command that is not a string", { gates: [1] }, /gates\[0\]/],
     ["a cap of 0", { cap: 0 }, /cap is not an integer >= 1/],
+    ["an agent time limit of 0", { agentTimeoutMs: 0 }, /agentTimeoutMs is not an integer >= 1/],
+    // Past 2^31 - 1 ms a timer fires at once: a resume would kill the turn as it starts.
+    [
+      "an agent time limit past what a timer waits",
+      { agentTimeoutMs: 2_147_483_648 },
+      /agentTimeoutMs is not an integer <= 2147483647/,
+    ],
+    ["an adapter that is not a string", { adapter: null }, /adapter is not a string/],
     ["an unknown phase", { phase: "review" }, /phase is not a known phase/],
     ["a round that is not a list", { round: {} }, /round is not a list/],
     ["a negative exit code in the round", { round: [-1] }, /round\[0\]/],
@@ -106,8 +116,28 @@ describe("validateState", () => {
     ["a duration that is not a number", { durationMs: "1" }, /steps\[0\]\.durationMs/],
     ["no commit", { commit: undefined }, /steps\[0\]\.commit/],
     ["a seq of 0", { seq: 0 }, /steps\[0\]\.seq/],
+    ["no timedOut", { timedOut: undefined }, /steps\[0\]\.timedOut is not a boolean/],
+    ["a usage of 0", { usage: 0 }, /steps\[0\]\.usage is not an object/],
+    ["a usage that is another word", { usage: "none" }, /steps\[0\]\.usage is not an object/],
+    ["a usage without input tokens", { usage: { ...USAGE, inputTokens: undefined } }, /usage\.inputTokens/],
+    ["a negative output count", { usage: { ...USAGE, outputTokens: -1 } }, /usage\.outputTokens/],
+    ["a cache count that is text", { usage: { ...USAGE, cacheReadTokens: "1" } }, /usage\.cacheReadTokens/],
+    ["a cache write count missing", { usage: { ...USAGE, cacheWriteTokens: undefined } }, /usage\.cacheWriteTokens/],
+    ["a negative cost", { usage: { ...USAGE, costUsd: -0.1 } }, /usage\.costUsd is not an amount/],
+    ["a cost that is not finite", { usage: { ...USAGE, costUsd: Number.POSITIVE_INFINITY } }, /usage\.costUsd/],
+    ["a final message that is not text", { finalMessage: 1 }, /steps\[0\]\.finalMessage/],
+    ["a transcript that is not text", { transcript: false }, /steps\[0\]\.transcript/],
   ])("refuses a step with %s", (_name, overrides, message) => {
     expect(() => validateState(sampleState({ steps: [{ ...sampleStep(), ...overrides } as never] }))).toThrow(message);
+  });
+
+  test.each([
+    ["unknown", "unknown"],
+    ["reported counts", USAGE],
+    ["counts without cache or cost", { ...USAGE, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null }],
+  ])("accepts a step whose usage is %s", (_name, usage) => {
+    const state = sampleState({ steps: [sampleStep({ kind: "build", iteration: 1, usage: usage as never })] });
+    expect(validateState(state)).toEqual(state);
   });
 
   test.each([

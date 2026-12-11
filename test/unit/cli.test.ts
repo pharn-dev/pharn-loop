@@ -93,18 +93,62 @@ describe("usage errors of the commands", () => {
   test.each([
     [["run"], "run needs a task"],
     [["run", "  "], "run needs a task"],
-    [["run", "a", "b", "--agent", "x", "--gate", "g"], "run takes one task"],
-    [["run", "task", "--gate", "g"], "run needs --agent"],
-    [["run", "task", "--agent", " ", "--gate", "g"], "run needs --agent"],
-    [["run", "task", "--agent", "x"], "run needs at least one --gate"],
-    [["run", "task", "--agent", "x", "--gate", "g", "--gate", ""], "run needs at least one --gate"],
+    [["run", "a", "b", "--agent-command", "x", "--gate", "g"], "run takes one task"],
+    [["run", "task", "--gate", "g"], "run needs --agent or --agent-command"],
+    [["run", "task", "--agent-command", " ", "--gate", "g"], "--agent-command takes a command, not an empty one"],
     [
-      ["run", "task", "--agent", "x", ...Array.from({ length: 17 }, () => ["--gate", "g"]).flat()],
+      ["run", "task", "--agent", "claude-code", "--agent-command", "x", "--gate", "g"],
+      "run takes --agent or --agent-command, not both",
+    ],
+    [
+      ["run", "task", "--agent", "aider", "--gate", "g"],
+      '--agent takes one of claude-code, codex, not "aider": for another agent, use --agent-command',
+    ],
+    [["run", "task", "--agent", "toString", "--gate", "g"], '--agent takes one of claude-code, codex, not "toString"'],
+    [
+      ["run", "task", "--agent", "codex", "--agent-timeout", "0", "--gate", "g"],
+      '--agent-timeout takes a whole number of minutes, 1 to 35791: "0"',
+    ],
+    [
+      ["run", "task", "--agent", "codex", "--agent-timeout", "1.5", "--gate", "g"],
+      "--agent-timeout takes a whole number",
+    ],
+    [["run", "task", "--agent", "codex", "--agent-timeout=-1", "--gate", "g"], "--agent-timeout takes a whole number"],
+    [
+      ["run", "task", "--agent", "codex", "--agent-timeout", "1000000", "--gate", "g"],
+      "--agent-timeout takes a whole number",
+    ],
+    // Past 2^31 - 1 ms, Node's timer fires after 1 ms: the turn would be killed at once.
+    [
+      ["run", "task", "--agent", "codex", "--agent-timeout", "35792", "--gate", "g"],
+      '--agent-timeout takes a whole number of minutes, 1 to 35791: "35792"',
+    ],
+    [["run", "task", "--agent-command", "x"], "run needs at least one --gate"],
+    [["run", "task", "--agent-command", "x", "--gate", "g", "--gate", ""], "run needs at least one --gate"],
+    [
+      ["run", "task", "--agent-command", "x", ...Array.from({ length: 17 }, () => ["--gate", "g"]).flat()],
       "run takes at most 16 --gate",
     ],
-    [["status", "--agent", "x"], "--agent, --gate and --setup are options of run, not of status"],
-    [["resume", "--gate", "g"], "--agent, --gate and --setup are options of run, not of resume"],
-    [["clean", "--setup", "s"], "--agent, --gate and --setup are options of run, not of clean"],
+    [
+      ["status", "--agent", "x"],
+      "--agent, --agent-command, --agent-timeout, --gate and --setup are options of run, not of status",
+    ],
+    [
+      ["status", "--agent-command", "x"],
+      "--agent, --agent-command, --agent-timeout, --gate and --setup are options of run, not of status",
+    ],
+    [
+      ["status", "--agent-timeout", "1"],
+      "--agent, --agent-command, --agent-timeout, --gate and --setup are options of run, not of status",
+    ],
+    [
+      ["resume", "--gate", "g"],
+      "--agent, --agent-command, --agent-timeout, --gate and --setup are options of run, not of resume",
+    ],
+    [
+      ["clean", "--setup", "s"],
+      "--agent, --agent-command, --agent-timeout, --gate and --setup are options of run, not of clean",
+    ],
     [["clean"], "clean takes one run id"],
     [["clean", "../x"], 'not a run id: "../x"'],
     [["status", "a", "b"], "status takes at most one run id"],
