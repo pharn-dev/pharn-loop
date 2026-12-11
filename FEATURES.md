@@ -1,6 +1,7 @@
 # pharn-loop: Features
 
-> **Status:** every row is **planned**. Nothing is built or released. A row is changed to "built"
+> **Status:** one row is **built**, the command line skeleton. Every other row is **planned**, and
+> nothing is released. A row is changed to "built"
 > by the pull request that adds its code and its test, with a link to the test, so the row is true
 > from the moment that pull request is on `main`.
 
@@ -8,6 +9,7 @@
 
 | Feature                                                                         | Status  |
 | ------------------------------------------------------------------------------- | ------- |
+| `pharn-loop --version` and `--help`                                             | built ([test](./test/cli/bin.test.ts)) |
 | `pharn-loop init`: configuration, a pinned version, a thin command per agent    | planned |
 | `pharn-loop run "<task>"`: one task to a green branch                           | planned |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | planned |

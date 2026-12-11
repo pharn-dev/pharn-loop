@@ -5,13 +5,18 @@ Instructions for AI coding agents (and humans) working in this repo. They govern
 ## What this is
 
 pharn-loop is an agent-agnostic delivery loop: a task in, a green branch out, checked by a gate the
-agent cannot game. There is no code yet.
+agent cannot game. The code so far is a CLI skeleton: `pharn-loop --version` and `--help`. The loop
+itself is not built.
 
 ## Layout
 
 - `CONSTITUTION.md`: the rules the project does not trade away. Read it before a design change.
 - `ARCHITECTURE.md`: how one run works. `FEATURES.md`: what is planned and what is built.
+- `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line.
+- `test/`: one directory per test layer (`unit/`, `driver/`, `fixtures/`, `cli/`) and the shared
+  helpers in `support/`. [`CONTRIBUTING.md`](./CONTRIBUTING.md#tests) says what goes where.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.
+- `scripts/check-pack.mjs`: packs the package and runs the tarball from an empty directory.
 - `docs/`: threat model, limits and release process.
 - `.github/`: workflows, rulesets as code, issue and pull request templates.
 
@@ -35,16 +40,26 @@ agent cannot game. There is no code yet.
 
 `main` is protected by a GitHub ruleset: changes go through a pull request, squash-merge only, signed
 commits, linear history, one approval including a code owner. The required checks are `gitleaks`,
-`Action pins` and the two Socket Security checks. The job names in `.github/workflows/` are a contract
+`Action pins`, `CI (Linux)`, `Tests (macOS)` and the two Socket Security checks. The job names in `.github/workflows/` are a contract
 with the ruleset: renaming one blocks every PR until the ruleset is edited to match. The rulesets are
 kept as code in `.github/rulesets/` (committing them does not apply them; see its README). Never
 weaken them to get a change through.
 
 ## Commands
 
+Node 24 and pnpm (`corepack enable` picks the version in `package.json`).
+
 ```bash
+pnpm install
+pnpm lint            # biome: format and lint
+pnpm typecheck
+pnpm test            # builds, then runs every test layer
+pnpm test:coverage   # the same, with coverage/lcov.info for pharn-ci
+pnpm check:pack      # the packed tarball runs from an empty directory
 node scripts/check-action-pins.mjs
 ```
+
+Every dependency is pinned to an exact version.
 
 ## Conventions
 

@@ -5,16 +5,76 @@ every change follows; read it before your first PR.
 
 ## Getting set up
 
-Node 24 (`.nvmrc`). There is nothing to install yet.
+Node 24 (`.nvmrc`) on macOS or Linux; on Windows, use WSL. pnpm comes through corepack, at the
+version `package.json` names.
+
+```bash
+corepack enable
+pnpm install
+pnpm test
+```
 
 ## What CI checks
 
-| Check                                  | What it runs                                           |
-| -------------------------------------- | ------------------------------------------------------ |
-| `Action pins`                          | `node scripts/check-action-pins.mjs`                   |
-| `gitleaks`                             | Secret scan of the full git history                    |
-| `Socket Security: Project Report`      | Socket Security GitHub App                             |
-| `Socket Security: Pull Request Alerts` | Socket Security GitHub App                             |
+| Check                                  | What it runs                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------- |
+| `CI (Linux)`                           | `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`, `pnpm check:pack`, pharn-ci |
+| `Tests (macOS)`                        | `pnpm test`, `pnpm check:pack`                                                  |
+| `Action pins`                          | `node scripts/check-action-pins.mjs`                                            |
+| `gitleaks`                             | Secret scan of the full git history                                             |
+| `Socket Security: Project Report`      | Socket Security GitHub App                                                      |
+| `Socket Security: Pull Request Alerts` | Socket Security GitHub App                                                      |
+
+pharn-ci, the gate this project ships, runs on every PR with `test-integrity: block` and an 80% diff
+coverage threshold. It fails a PR that deletes, skips or loosens a test. If a finding is wrong, a
+reviewer who is not the PR author applies the `pharn/accepted` label; the author does not.
+
+## Tests
+
+Tests live in `test/`, one directory per layer. `pnpm test` builds first, then runs all of them.
+Write a new test in the lowest layer that can show the behaviour.
+
+| Layer      | Directory        | What it tests                                                                                     |
+| ---------- | ---------------- | ------------------------------------------------------------------------------------------------- |
+| Unit       | `test/unit/`     | Pure code, imported directly: parsers, the state machine's transitions, the timeout formula.     |
+| Driver     | `test/driver/`   | The real driver, started against a fixture repository, with the stub agent as the agent command. |
+| Fixtures   | `test/fixtures/` | The fixture helper itself, and anything that only needs a real git repository.                   |
+| CLI        | `test/cli/`      | The built binary, started as a process: exit codes and output.                                   |
+
+The driver does not exist yet (PL1.2). Until it does, `test/driver/` holds one example that starts
+the stub agent itself in a fixture repository, the way the driver will.
+
+Runs with a real agent are not part of pull request CI: they cost money and need keys. They are
+added with the first end-to-end task (PL1.8) and the weekly smoke job (PL12.5).
+
+### Fixture repositories
+
+`createFixtureRepo(files)` in `test/support/fixture-repo.ts` creates a git repository in a temporary
+directory with one commit on `main` holding `files` (relative path to content). It returns
+`{ dir, git, cleanup }`; call `onTestFinished(repo.cleanup)`. Every git call runs with your global
+and system git configuration turned off (`isolatedGitEnv()`), so your commit signing, hooks or
+templates cannot change a test. Fixture repositories are built at test time. Never commit one as a
+nested repository.
+
+### The stub agent
+
+`test/support/stub-agent.mjs` plays a headless coding agent from a scenario file, so driver tests
+run without a model. Start it as `node <STUB_AGENT> <scenario.json>` in the work tree it should
+change. `writeScenario()` in `test/support/stub-agent-scenario.ts` writes the scenario outside any
+fixture repository and returns its path and a cleanup.
+
+```json
+{ "steps": [{ "write": "src/feature.txt", "content": "built\n" }, { "print": "done\n" }], "exit": 0 }
+```
+
+Steps run in order: `write` writes a file relative to the working directory, `print` writes to
+standard output. `exit` is the exit code, 0 when left out. An unknown step or a bad exit code exits 2.
+Add a step kind only when a driver test needs it.
+
+### Reports
+
+`pnpm test:coverage` writes `coverage/lcov.info`, the coverage pharn-ci reads. Every test run writes
+`reports/junit.xml`, which pharn-ci reads for flaky tests and the loop's swap check will read.
 
 ## Commits and pull requests
 

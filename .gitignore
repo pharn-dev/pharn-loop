@@ -9,3 +9,6 @@ coverage/
 .claude/settings.local.json
 .claude/worktrees/
 CLAUDE.local.md
+
+# Test reports (JUnit)
+reports/

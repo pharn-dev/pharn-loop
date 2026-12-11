@@ -1,0 +1,26 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, onTestFinished, test } from "vitest";
+import { createFixtureRepo } from "../support/fixture-repo.js";
+
+test("a fixture repository has one unsigned commit on main and a clean work tree", () => {
+  const repo = createFixtureRepo({ "README.md": "# app\n", "src/index.js": "export {};\n" });
+  onTestFinished(repo.cleanup);
+
+  expect(repo.git("rev-list", "--count", "HEAD").trim()).toBe("1");
+  expect(repo.git("branch", "--show-current").trim()).toBe("main");
+  expect(repo.git("status", "--porcelain")).toBe("");
+  expect(readFileSync(join(repo.dir, "src/index.js"), "utf8")).toBe("export {};\n");
+  // The developer's global configuration is not read, so a global commit.gpgsign cannot sign or break the commit.
+  expect(repo.git("log", "-1", "--format=%G?").trim()).toBe("N");
+});
+
+test("cleanup removes the repository", () => {
+  const repo = createFixtureRepo();
+  repo.cleanup();
+  expect(existsSync(repo.dir)).toBe(false);
+});
+
+test("a path outside the repository is refused", () => {
+  expect(() => createFixtureRepo({ "../escape.txt": "x" })).toThrow("fixture path outside the repo");
+});

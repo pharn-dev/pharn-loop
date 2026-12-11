@@ -8,5 +8,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- CLI skeleton: `pharn-loop --version` and `pharn-loop --help`. Any other argument exits 2. No
+  command of the loop exists yet.
+
 - Docs: the constitution, the architecture, the feature list, the limits, the threat model and the
   release process describe the design. Nothing is built yet, and every page says so.
