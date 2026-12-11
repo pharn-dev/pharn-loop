@@ -151,7 +151,17 @@ describe("the tree id and what hides changes from git", () => {
     inner("init", "--quiet");
     writeFileSync(join(nested, "n.txt"), "n\n");
     inner("add", "n.txt");
-    inner("commit", "--quiet", "-m", "nested");
+    // The global git configuration is not read, so the nested repository is given its own identity.
+    inner(
+      "-c",
+      "user.name=pharn-loop fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--quiet",
+      "-m",
+      "nested",
+    );
     repo.git("add", "nested");
     repo.git("commit", "--quiet", "-m", "add nested");
 
