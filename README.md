@@ -15,9 +15,11 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 
 > **Status:** early. The driver runs a task as a state machine in a worktree and on a branch of its
 > own, commits every agent turn, squashes a green run into one commit, and keeps its state under the
-> git directory. It starts the agent and the gate through interim `--agent` and `--gate` commands:
-> no agent adapter and no pharn-ci gate exist yet. Nothing is released. This page describes the
-> design. It makes no claim about results, because nothing has been measured.
+> git directory. It starts Claude Code, Codex CLI or any other headless agent through an adapter,
+> with a time limit per turn. The gate is still an interim `--gate` command: no pharn-ci gate exists
+> yet. No agent has done a real run through the loop yet, so none is listed as supported. Nothing is
+> released. This page describes the design. It makes no claim about results, because nothing has
+> been measured.
 
 ## What it will do
 
@@ -52,9 +54,9 @@ These are design goals. None is built or measured yet.
 
 - **No process files.** No spec, plan or record will be committed. The run's state will live under
   the git directory. What `init` installs is configuration and a command that starts the tool.
-- **Any agent.** The process will live in the driver, not in one agent's prompt files. Adapters are
-  planned for Claude Code and Codex CLI first, with a command template for any other headless agent.
-  An agent is listed as supported only after a real run.
+- **Any agent.** The process lives in the driver, not in one agent's prompt files. Adapters exist
+  for Claude Code and Codex CLI, with a command template for any other headless agent (see
+  [Agents](#agents)). An agent is listed as supported only after a real run.
 - **A gate the run cannot edit.** The checks and their configuration will come from the base
   commit. A deleted, skipped or loosened test will be a red gate. New tests will have to fail on the
   old code.
@@ -64,6 +66,49 @@ These are design goals. None is built or measured yet.
   every change. One exception: where the project can run tests, the tests will be written first and
   seen to fail before the build. That costs one more agent session, and it will stay the default
   only if the benchmark shows a difference.
+
+## Agents
+
+The driver starts one headless session per agent turn and reads its exit code, its final message,
+its usage and its transcript. The prompt reaches the agent as its standard input, or as a file the
+command names: it is never put on the command line. A turn past its time limit (`--agent-timeout`,
+60 minutes by default) is killed with every process it started, and the run stops
+`terminal (agent-timeout)`. Usage the agent does not report is recorded as `unknown`, never as 0.
+The transcript stays in the run's state under the git directory.
+
+| `--agent`                 | Started as                                                                          | Asks no question because                      |
+| ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
+| `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk …`       | `dontAsk` denies anything that would ask      |
+| `codex`                   | `codex -a never exec --json --sandbox workspace-write --cd <worktree> -`            | `-a never` returns a failed command to the model |
+| `--agent-command "<cmd>"` | `sh -c "<cmd>"`, with `{prompt_file}` and `{cwd}` replaced by the paths              | it is up to the command                       |
+
+The flags were read from each agent's documentation on 2026-12-11 and checked against Claude Code
+2.1.341 and codex-cli 0.170.0.
+
+### What each agent can reach
+
+**Until the sandbox of PL2.5 exists, run a real agent only in a container or a CI job.** Nothing
+below keeps an agent from reading your files or your credentials.
+
+- **Claude Code.** It may read, edit and write files and run Bash; anything else that would ask is
+  denied. Its file tools refuse to write outside the run's worktree. Every Bash command runs in
+  Claude Code's sandbox (Seatbelt on macOS, bubblewrap and socat on Linux), which writes only to the
+  worktree and a temporary directory and reaches no network, and a command may not retry outside it.
+  Where the sandbox cannot start, for example in a container without bubblewrap or user
+  namespaces, the session fails instead of running unsandboxed. What it does not limit: reads
+  (most of the machine, apart from credential locations such as `~/.ssh`), MCP tools, and the hooks
+  of your user, project and organization settings, which `claude -p` runs even in a folder you never
+  trusted.
+- **Codex CLI.** Its `workspace-write` sandbox lets commands write in the worktree and keeps the
+  network off. Whether it also lets them write to the temporary directories is not stated on the
+  pages read. On Linux it needs bubblewrap or unprivileged user namespaces. What it does not limit:
+  reads, and the configuration, MCP servers and plugin hooks of your `~/.codex`, which `codex exec`
+  loads.
+- **A command template.** The driver limits nothing: the command runs with your environment and
+  can reach whatever your user can.
+
+A worktree's `.git` lies outside it, so an agent limited to the worktree cannot commit. It does not
+need to: the driver commits every turn.
 
 ## What you will need
 

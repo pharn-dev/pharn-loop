@@ -3,7 +3,7 @@ import type { RunState, StepRecord } from "../../src/driver/state.js";
 /** A valid run state at the start of the entry round, with two gate commands. Fields can be replaced. */
 export function sampleState(overrides: Partial<RunState> = {}): RunState {
   return {
-    version: 2,
+    version: 3,
     id: "20261211T103500123Z-a1b2c3",
     task: "Add a rate limit to the login route",
     base: "0123456789abcdef0123456789abcdef01234567",
@@ -11,7 +11,9 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     root: "/tmp/worktrees/repo-0123abcd/20261211T103500123Z-a1b2c3",
     branch: "pharn-loop/add-a-rate-limit-to-the-login-a1b2c3",
     setup: null,
+    adapter: "command",
     agent: "agent --headless",
+    agentTimeoutMs: 3_600_000,
     gates: ["lint", "test"],
     cap: 3,
     phase: "entry",
@@ -43,6 +45,10 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     commit: "0123456789abcdef0123456789abcdef01234567",
     tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
     startedAt: "2026-12-11T10:35:00.200Z",
+    timedOut: false,
+    usage: null,
+    finalMessage: null,
+    transcript: null,
     ...overrides,
   };
 }

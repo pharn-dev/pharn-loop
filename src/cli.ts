@@ -1,6 +1,7 @@
 import { realpathSync, rmSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS } from "./agents/index.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
@@ -35,11 +36,15 @@ export const EXIT_USAGE = 2;
 /** The iteration cap: at most this many agent turns per run. PL1.6 makes it configurable. */
 export const ITERATION_CAP = 3;
 
+/** The time limit of one agent turn when --agent-timeout does not set it, in minutes. */
+export const AGENT_TIMEOUT_MINUTES = 60;
+
 // Lists only what is built. A command appears here in the pull request that adds its code and its test.
 export const HELP = `pharn-loop: a task in, a green branch out, checked by a gate the agent cannot game.
 
 Usage:
-  pharn-loop run "<task>" --agent "<command>" --gate "<command>" [--gate "<command>" ...] [--setup "<command>"]
+  pharn-loop run "<task>" (--agent <agent> | --agent-command "<template>") --gate "<command>"
+                 [--gate "<command>" ...] [--setup "<command>"] [--agent-timeout <minutes>]
       Run the task in a new worktree on a new branch until the gate commands all pass or the run
       stops. Prints the run id, the branch and the worktree first.
   pharn-loop status [<id>]
@@ -59,9 +64,15 @@ committed are not part of it. It works in its own worktree under $XDG_STATE_HOME
 Every agent turn is committed; a green run is squashed into one commit. Nothing is pushed. Runs in
 one repository can go on side by side.
 
---setup runs once in the new worktree before the gate, to install what the gate needs. --agent,
---gate and --setup are interim: each runs with sh -c, and the agent reads the prompt on its
-standard input. Agent adapters and a configuration file will replace them.
+--agent starts claude-code (Claude Code) or codex (Codex CLI) headless, in the mode that asks no
+question and limits the agent to the run's worktree as far as that agent can. --agent-command runs
+any other headless agent with sh -c: {prompt_file} in it stands for the file that holds the prompt
+and {cwd} for the worktree, and the prompt is also its standard input. Nothing limits what such a
+command reaches. An agent turn past --agent-timeout (default ${AGENT_TIMEOUT_MINUTES} minutes) is killed
+with every process it started. Run a real agent only in a container or a CI job.
+
+--setup runs once in the new worktree before the gate, to install what the gate needs. --gate and
+--setup are interim: each runs with sh -c. A configuration file will replace them.
 
 The run's state is kept under the git directory, never in the work tree.
 Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error.
@@ -100,9 +111,13 @@ export async function main(
     return EXIT_OK;
   }
   if (command === undefined) return usageError(io, "no command given");
-  const { agent, gate, setup } = parsed.values;
-  if (command !== "run" && (agent !== undefined || gate !== undefined || setup !== undefined)) {
-    return usageError(io, `--agent, --gate and --setup are options of run, not of ${command}`);
+  const values = parsed.values;
+  const runOptions = [values.agent, values["agent-command"], values["agent-timeout"], values.gate, values.setup];
+  if (command !== "run" && runOptions.some((value) => value !== undefined)) {
+    return usageError(
+      io,
+      `--agent, --agent-command, --agent-timeout, --gate and --setup are options of run, not of ${command}`,
+    );
   }
   try {
     if (command === "run") return await run(rest, parsed.values, io, context);
@@ -133,6 +148,8 @@ function parse(argv: readonly string[]) {
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
       agent: { type: "string" },
+      "agent-command": { type: "string" },
+      "agent-timeout": { type: "string" },
       gate: { type: "string", multiple: true },
       setup: { type: "string", multiple: true },
     },
@@ -143,14 +160,25 @@ function parse(argv: readonly string[]) {
 
 async function run(
   rest: readonly string[],
-  options: { agent?: string | undefined; gate?: string[] | undefined; setup?: string[] | undefined },
+  options: {
+    agent?: string | undefined;
+    "agent-command"?: string | undefined;
+    "agent-timeout"?: string | undefined;
+    gate?: string[] | undefined;
+    setup?: string[] | undefined;
+  },
   io: Io,
   context: Context,
 ): Promise<number> {
   const [task, ...extra] = rest;
   if (task === undefined || task.trim() === "") return usageError(io, "run needs a task");
   if (extra.length > 0) return usageError(io, 'run takes one task: put it in quotes, as in run "<task>"');
-  if (options.agent === undefined || options.agent.trim() === "") return usageError(io, "run needs --agent");
+  const agent = agentOf(options);
+  if (typeof agent === "string") return usageError(io, agent);
+  const minutes = options["agent-timeout"] ?? String(AGENT_TIMEOUT_MINUTES);
+  if (!/^[1-9][0-9]{0,5}$/.test(minutes)) {
+    return usageError(io, `--agent-timeout takes a whole number of minutes, 1 or more: ${shown(minutes)}`);
+  }
   const gates = options.gate ?? [];
   if (gates.length === 0 || gates.some((gate) => gate.trim() === "")) {
     return usageError(io, "run needs at least one --gate, and no empty one");
@@ -195,7 +223,18 @@ async function run(
     let state: RunState;
     try {
       state = await startRun(
-        { id, task, base, root: path, branch, setup, agent: options.agent, gates, cap: ITERATION_CAP },
+        {
+          id,
+          task,
+          base,
+          root: path,
+          branch,
+          setup,
+          ...agent,
+          agentTimeoutMs: Number(minutes) * 60_000,
+          gates,
+          cap: ITERATION_CAP,
+        },
         ports(store, io, context, commonDir),
       );
     } catch (error) {
@@ -206,6 +245,24 @@ async function run(
   } finally {
     lock.release();
   }
+}
+
+/** The run's adapter and agent from --agent or --agent-command, or the usage error when they are wrong. */
+function agentOf(options: {
+  agent?: string | undefined;
+  "agent-command"?: string | undefined;
+}): { adapter: string; agent: string } | string {
+  const { agent, "agent-command": command } = options;
+  if (agent !== undefined && command !== undefined) return "run takes --agent or --agent-command, not both";
+  if (command !== undefined) {
+    if (command.trim() === "") return "--agent-command takes a command, not an empty one";
+    return { adapter: COMMAND_ADAPTER, agent: command };
+  }
+  if (agent === undefined) return "run needs --agent or --agent-command";
+  const names = Object.keys(NAMED_ADAPTERS).join(", ");
+  if (!isAdapterName(agent))
+    return `--agent takes one of ${names}, not ${shown(agent)}: for another agent, use --agent-command`;
+  return { adapter: agent, agent };
 }
 
 function status(rest: readonly string[], io: Io, context: Context): number {
@@ -372,10 +429,9 @@ function realPathOf(path: string): string {
 function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
   const env = worktreeEnv(context.env);
   const git = createGit(env);
-  const { agent, gate } = createCommandPorts(env);
   return {
-    agent,
-    gate,
+    agent: createAgentPort(env),
+    gate: createCommandPorts(env).gate,
     store,
     commit: (root, message) => git.commitAll(root, message),
     squash: (request) => git.squash(commonDir, request),

@@ -8,8 +8,9 @@ pharn-loop is an agent-agnostic delivery loop: a task in, a green branch out, ch
 agent cannot game. The code so far is the CLI and the driver: `pharn-loop run`, `status` and
 `resume` run a task as a state machine and keep its state under the git directory. Each run works in
 its own worktree and branch, commits every agent turn and squashes a green run; `pharn-loop clean`
-removes a stopped run. The agent and the gate are interim commands (`--agent`, `--gate`). Agent
-adapters, the gate with pharn-ci and the configuration file are not built.
+removes a stopped run. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
+command template), with a time limit per turn. The gate is an interim command (`--gate`). The gate
+with pharn-ci and the configuration file are not built.
 
 ## Layout
 
@@ -17,11 +18,17 @@ adapters, the gate with pharn-ci and the configuration file are not built.
 - `ARCHITECTURE.md`: how one run works. `FEATURES.md`: what is planned and what is built.
 - `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `git.ts` reads git facts
   and makes a run's git writes (worktree, commits, squash, clean), `branch.ts` names a run's branch,
-  `worktree-path.ts` places its worktree, `command-ports.ts` runs the interim `--agent`, `--gate` and
-  `--setup` commands, `lock.ts` lets one process at a time act on a run.
+  `worktree-path.ts` places its worktree, `process.ts` starts every process a run runs (held until
+  its process id is recorded; an agent in a process group of its own, killed at its time limit),
+  `command-ports.ts` runs the interim `--gate` and `--setup` commands, `lock.ts` lets one process at
+  a time act on a run.
+- `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
+  `template.ts` say how each agent is started and read its final message and usage; `index.ts` is the
+  agent port. Each CLI flag is read from the agent's current documentation, never from memory.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, and the loop (`driver.ts`). It imports no
-  adapter and no network module; `test/unit/driver-boundary.test.ts` checks that.
+  adapter and no network module, and names no agent; `test/unit/driver-boundary.test.ts` checks
+  that.
 - `test/`: one directory per test layer (`unit/`, `driver/`, `fixtures/`, `cli/`) and the shared
   helpers in `support/`. [`CONTRIBUTING.md`](./CONTRIBUTING.md#tests) says what goes where.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.

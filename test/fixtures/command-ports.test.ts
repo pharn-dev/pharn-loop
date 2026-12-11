@@ -1,4 +1,5 @@
-// The interim agent and gate: a command run with `sh -c`, reported by exit code only.
+// The interim gate: a command run with `sh -c`, reported by exit code only. The agent port is tested in
+// agent-port.test.ts.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -65,17 +66,6 @@ describe("the gate", () => {
     const result = await ports.gate.run(req);
     expect(result).toMatchObject({ spawnError: expect.stringContaining("ENOENT") });
     expect(req.collected().pids).toEqual([]);
-  });
-});
-
-describe("the agent", () => {
-  test("reads the prompt file on its standard input", async () => {
-    const dir = scratch();
-    const promptPath = join(dir, "prompt.txt");
-    writeFileSync(promptPath, "the task\nline two\n");
-    const req = request("cat", dir);
-    expect(await ports.agent.run({ ...req, promptPath })).toEqual({ exitCode: 0 });
-    expect(req.collected().output).toBe("the task\nline two\n");
   });
 });
 
@@ -180,7 +170,9 @@ describe("a step that cannot be spawned", () => {
         root: missing,
         branch: "pharn-loop/t",
         setup: null,
+        adapter: "command",
         agent: "true",
+        agentTimeoutMs: 60_000,
         gates: ["true"],
         cap: 3,
       },

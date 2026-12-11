@@ -37,7 +37,7 @@ export function turnsPlayed(path: string): number {
   }
 }
 
-/** The shell command that starts the stub agent on the scenario at `path`, for `--agent`. */
+/** The shell command that starts the stub agent on the scenario at `path`, for `--agent-command`. */
 export function stubAgentCommand(path: string): string {
   return [process.execPath, STUB_AGENT, path].map(shellQuote).join(" ");
 }

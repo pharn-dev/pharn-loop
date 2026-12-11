@@ -36,9 +36,11 @@ export interface Store {
   repairLog: (id: string) => number;
   /** Writes the prompt of step `seq` and returns its path. */
   writePrompt: (id: string, seq: number, prompt: string) => string;
+  /** Where the transcript of step `seq`, an agent turn, goes. Nothing is written. */
+  transcriptPath: (id: string, seq: number) => string;
   /** The ids of the runs in this repository, oldest first. */
   list: () => string[];
-  /** Removes the run's directory: its state, its log and its prompts. */
+  /** Removes the run's directory: its state, its log, its prompts and its transcripts. */
   remove: (id: string) => void;
 }
 
@@ -110,6 +112,7 @@ export function createStore(commonDir: string): Store {
       writeFileSync(path, prompt, { mode: FILE_MODE });
       return path;
     },
+    transcriptPath: (id, seq) => join(runDir(id), `transcript-${seq}.jsonl`),
     list: () => {
       let names: string[];
       try {

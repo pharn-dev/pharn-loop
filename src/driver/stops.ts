@@ -15,6 +15,7 @@ export const CAUSES = {
   "base-red": "blocked-at-entry",
   "setup-failed": "blocked-at-entry",
   "agent-failed": "terminal",
+  "agent-timeout": "terminal",
   "gate-error": "terminal",
   "git-error": "terminal",
   "interrupted-agent-turn": "terminal",

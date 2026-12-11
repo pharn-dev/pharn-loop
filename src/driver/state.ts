@@ -4,7 +4,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
 
 export const PHASES = ["setup", "entry", "build", "gate", "fix", "stopped"] as const;
 export type Phase = (typeof PHASES)[number];
@@ -36,6 +36,20 @@ export interface InFlight extends Step {
 }
 
 /**
+ * What one agent turn used, as the agent reported it, or "unknown" when its output did not report it. A count the agent
+ * did not report is never taken for 0. The cache and cost fields are null when the agent reports the tokens and not them.
+ */
+export type Usage =
+  | {
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number | null;
+      cacheWriteTokens: number | null;
+      costUsd: number | null;
+    }
+  | "unknown";
+
+/**
  * A finished step, as the log records it. `exitCode` is null when the process could not be spawned, or when the step was
  * interrupted: its driver was killed during it, so its end and its duration are not known.
  */
@@ -50,6 +64,14 @@ export interface StepRecord extends Step {
   /** The tree the work tree held after the step (see `Git.tree`), null when it could not be read. */
   tree: string | null;
   startedAt: string;
+  /** True when the step was an agent turn killed at its time limit. */
+  timedOut: boolean;
+  /** What an agent turn used. Null for a step that is not an agent turn, and for a turn that was interrupted. */
+  usage: Usage | null;
+  /** The agent's final message, null when its output held none or the step is not an agent turn. Data, never read. */
+  finalMessage: string | null;
+  /** Where the agent turn's transcript is, null when none was written or the step is not an agent turn. */
+  transcript: string | null;
 }
 
 export interface RunState {
@@ -66,7 +88,12 @@ export interface RunState {
   branch: string;
   /** The command run once in the worktree before the entry gate, or null when there is none. */
   setup: string | null;
+  /** Which adapter starts the agent. The driver passes it to the agent port and never reads it. */
+  adapter: string;
+  /** The agent as the steps name it: the adapter's name, or the command of a command template. */
   agent: string;
+  /** The time limit of one agent turn. */
+  agentTimeoutMs: number;
   gates: string[];
   cap: number;
   phase: Phase;
@@ -107,12 +134,13 @@ export function validateState(value: unknown): RunState {
     throw new StateError(`version is ${JSON.stringify(state.version)}, not ${STATE_VERSION}`);
   }
   if (!isRunId(state.id)) throw new StateError("id is not a run id");
-  for (const field of ["task", "base", "baseTree", "root", "branch", "agent", "startedAt"] as const) {
+  for (const field of ["task", "base", "baseTree", "root", "branch", "adapter", "agent", "startedAt"] as const) {
     text(state[field], field);
   }
   textOrNull(state.setup, "setup");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
+  count(state.agentTimeoutMs, "agentTimeoutMs", 1);
   count(state.cap, "cap", 1);
   if (!oneOf(PHASES, state.phase)) throw new StateError("phase is not a known phase");
   count(state.iteration, "iteration", 0);
@@ -154,6 +182,24 @@ function stepRecord(value: unknown, name: string): void {
   }
   textOrNull(step.commit, `${name}.commit`);
   textOrNull(step.tree, `${name}.tree`);
+  if (typeof step.timedOut !== "boolean") throw new StateError(`${name}.timedOut is not a boolean`);
+  if (step.usage !== null) usage(step.usage, `${name}.usage`);
+  textOrNull(step.finalMessage, `${name}.finalMessage`);
+  textOrNull(step.transcript, `${name}.transcript`);
+}
+
+/** A usage is "unknown" or the counts the agent reported. A count it did not report is not there, never 0. */
+function usage(value: unknown, name: string): void {
+  if (value === "unknown") return;
+  const fields = record(value, name);
+  count(fields.inputTokens, `${name}.inputTokens`, 0);
+  count(fields.outputTokens, `${name}.outputTokens`, 0);
+  if (fields.cacheReadTokens !== null) count(fields.cacheReadTokens, `${name}.cacheReadTokens`, 0);
+  if (fields.cacheWriteTokens !== null) count(fields.cacheWriteTokens, `${name}.cacheWriteTokens`, 0);
+  const cost = fields.costUsd;
+  if (cost !== null && (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0)) {
+    throw new StateError(`${name}.costUsd is not an amount`);
+  }
 }
 
 function stepFields(step: Record<string, unknown>, name: string): void {

@@ -26,9 +26,10 @@
 
 | Feature                                                      | Status  |
 | ------------------------------------------------------------ | ------- |
-| Claude Code adapter                                          | planned |
-| Codex CLI adapter                                            | planned |
-| A command template for any other headless agent              | planned |
+| Claude Code adapter                                          | built ([test](./test/driver/adapters.test.ts)) |
+| Codex CLI adapter                                            | built ([test](./test/driver/adapters.test.ts)) |
+| A command template for any other headless agent              | built ([test](./test/driver/adapters.test.ts)) |
+| A time limit per agent turn that kills its process group     | built ([test](./test/fixtures/agent-port.test.ts)) |
 | Gemini CLI, Copilot CLI, Grok and Cursor adapters            | planned |
 | An agent table generated from real runs, with a weekly smoke | planned |
 

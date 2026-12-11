@@ -1,0 +1,255 @@
+// The process runner and the agent port, with real processes: a turn past its time limit is killed with its children
+// and grandchildren, what a turn leaves running is killed when it exits, the prompt reaches the agent as a file or its
+// standard input and never as an argument, and the transcript is private to the user.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { COMMAND_ADAPTER, createAgentPort } from "../../src/agents/index.js";
+import { isAlive } from "../../src/command-ports.js";
+import type { AgentRequest } from "../../src/driver/ports.js";
+import { runProcess } from "../../src/process.js";
+import { isolatedGitEnv } from "../support/fixture-repo.js";
+import { waitFor } from "../support/wait.js";
+
+function scratch(name = "pharn-loop-agent-port-"): string {
+  const dir = mkdtempSync(join(tmpdir(), name));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** The process ids a script wrote, one per file, once every file exists. */
+async function pids(dir: string, names: string[]): Promise<number[]> {
+  const read = (name: string): number => Number.parseInt(readFileSync(join(dir, name), "utf8"), 10);
+  await waitFor(() => names.every((name) => !Number.isNaN(safe(() => read(name)))), `the process ids ${names}`);
+  return names.map(read);
+}
+
+function safe(read: () => number): number {
+  try {
+    return read();
+  } catch {
+    return Number.NaN;
+  }
+}
+
+/** A process that starts a child, which starts a grandchild; each writes its process id to a file in $1 and waits. */
+const TREE = [
+  "sh",
+  "-c",
+  'echo $$ > "$1/leader"; sh -c \'echo $$ > "$1/child"; sleep 60 & echo $! > "$1/grandchild"; wait\' sh "$1" & wait',
+  "sh",
+] as const;
+
+describe("the process runner", () => {
+  test("kills the whole process group at the time limit: the process, its child and its grandchild", async () => {
+    const dir = scratch();
+    let leader = 0;
+    const outcome = runProcess({
+      argv: [...TREE, dir],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: () => {},
+      onStart: (pid) => {
+        leader = pid;
+      },
+      timeoutMs: 1_000,
+      ownGroup: true,
+    });
+    const [written, child, grandchild] = await pids(dir, ["leader", "child", "grandchild"]);
+    expect(written).toBe(leader);
+    const result = await outcome;
+    expect(result).toMatchObject({ exitCode: 143, timedOut: true });
+    for (const pid of [leader, child, grandchild] as number[]) {
+      await waitFor(() => !isAlive(pid), `process ${pid} to be gone`);
+    }
+  });
+
+  test("kills a group that ignores SIGTERM with SIGKILL once the grace has passed", async () => {
+    const dir = scratch();
+    const started = performance.now();
+    const outcome = runProcess({
+      argv: ["sh", "-c", `trap '' TERM; sleep 60 & echo $! > "$1/child"; wait`, "sh", dir],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: () => {},
+      onStart: () => {},
+      timeoutMs: 200,
+      graceMs: 300,
+      ownGroup: true,
+    });
+    const [child] = await pids(dir, ["child"]);
+    const result = await outcome;
+    expect(result).toMatchObject({ exitCode: 137, timedOut: true });
+    expect(performance.now() - started).toBeGreaterThanOrEqual(500);
+    await waitFor(() => !isAlive(child as number), "the child that ignored SIGTERM to be gone");
+  });
+
+  test("kills what a process left running in its group once it exits, and ends without waiting for it", async () => {
+    const dir = scratch();
+    const started = performance.now();
+    const result = await runProcess({
+      argv: ["sh", "-c", 'sleep 60 & echo $! > "$1/left"; echo done', "sh", dir],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: () => {},
+      onStart: () => {},
+      timeoutMs: 60_000,
+      ownGroup: true,
+    });
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false, stdout: "done\n" });
+    expect(performance.now() - started).toBeLessThan(5_000);
+    const [left] = await pids(dir, ["left"]);
+    await waitFor(() => !isAlive(left as number), "the process it left running to be gone");
+  });
+
+  test("lets go of the output of a process that left the group, a while after the turn exits", async () => {
+    const dir = scratch();
+    // A grandchild in a session of its own keeps standard output open: the group kill does not reach it.
+    const escaping = `const c = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
+      c.unref();
+      require("node:fs").writeFileSync(process.argv[1] + "/escaped", String(c.pid));`;
+    const result = await runProcess({
+      argv: [process.execPath, "-e", escaping, dir],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: () => {},
+      onStart: () => {},
+      ownGroup: true,
+    });
+    const [escaped] = await pids(dir, ["escaped"]);
+    onTestFinished(() => {
+      try {
+        process.kill(escaped as number, "SIGKILL");
+      } catch {
+        // Gone.
+      }
+    });
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
+    expect(isAlive(escaped as number)).toBe(true);
+  });
+
+  test("copies standard output to a transcript of mode 0600, and standard error only when asked", async () => {
+    const dir = scratch();
+    const run = (transcript: string, transcriptStderr: boolean) =>
+      runProcess({
+        argv: ["sh", "-c", "echo out; echo err >&2"],
+        cwd: dir,
+        env: isolatedGitEnv(),
+        stdin: "ignore",
+        output: () => {},
+        onStart: () => {},
+        transcript,
+        transcriptStderr,
+        ownGroup: true,
+      });
+    const outOnly = join(dir, "out.jsonl");
+    expect(await run(outOnly, false)).toMatchObject({ exitCode: 0, transcript: outOnly });
+    expect(readFileSync(outOnly, "utf8")).toBe("out\n");
+    expect(statSync(outOnly).mode & 0o777).toBe(0o600);
+    const both = join(dir, "both.txt");
+    await run(both, true);
+    expect(readFileSync(both, "utf8").split("\n").sort()).toEqual(["", "err", "out"]);
+  });
+
+  test("a transcript that cannot be written is a spawn error, and nothing runs", async () => {
+    const dir = scratch();
+    let started = false;
+    const result = await runProcess({
+      argv: ["sh", "-c", `touch "$1/ran"`, "sh", dir],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: () => {},
+      onStart: () => {
+        started = true;
+      },
+      transcript: join(dir, "missing", "transcript.jsonl"),
+      ownGroup: true,
+    });
+    expect(result).toMatchObject({
+      spawnError: expect.stringContaining("cannot write the transcript"),
+      timedOut: false,
+    });
+    expect(started).toBe(false);
+  });
+});
+
+describe("the agent port", () => {
+  const port = createAgentPort(isolatedGitEnv());
+
+  function request(dir: string, overrides: Partial<AgentRequest>): AgentRequest & { out: () => string } {
+    let out = "";
+    return {
+      adapter: COMMAND_ADAPTER,
+      command: "cat",
+      cwd: dir,
+      promptPath: join(dir, "prompt.txt"),
+      transcriptPath: join(dir, "transcript.txt"),
+      timeoutMs: 60_000,
+      output: (chunk) => {
+        out += chunk;
+      },
+      onStart: () => {},
+      out: () => out,
+      ...overrides,
+    };
+  }
+
+  test("a command template reads the prompt on its standard input; its usage is unknown and it has no final message", async () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "prompt.txt"), "the task\nline two\n");
+    const req = request(dir, {});
+    expect(await port.run(req)).toEqual({
+      exitCode: 0,
+      timedOut: false,
+      finalMessage: null,
+      usage: "unknown",
+      transcriptPath: join(dir, "transcript.txt"),
+    });
+    expect(req.out()).toBe("the task\nline two\n");
+    expect(readFileSync(join(dir, "transcript.txt"), "utf8")).toBe("the task\nline two\n");
+  });
+
+  test("{prompt_file} and {cwd} reach the command as they are, whatever characters the paths hold", async () => {
+    const dir = join(scratch(), `it's a "dir" $HOME \`x\``);
+    mkdirSync(dir);
+    const promptPath = join(dir, "the prompt; rm -rf $HOME.txt");
+    writeFileSync(promptPath, "the task\n");
+    const req = request(dir, { promptPath, command: "printf '%s\\n' {prompt_file} {cwd}; cat {prompt_file}" });
+    expect(await port.run(req)).toMatchObject({ exitCode: 0 });
+    expect(req.out()).toBe(`${promptPath}\n${dir}\nthe task\n`);
+  });
+
+  test("an unknown adapter and a prompt that cannot be read are spawn errors, with the usage unknown", async () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "prompt.txt"), "the task\n");
+    const unknown = await port.run(request(dir, { adapter: "aider" }));
+    expect(unknown).toEqual({
+      spawnError: 'unknown agent adapter "aider"',
+      timedOut: false,
+      finalMessage: null,
+      usage: "unknown",
+      transcriptPath: null,
+    });
+    const unreadable = await port.run(request(dir, { promptPath: join(dir, "missing.txt") }));
+    expect(unreadable).toMatchObject({
+      spawnError: expect.stringContaining("cannot read the prompt"),
+      usage: "unknown",
+    });
+  });
+
+  test("a turn past its time limit is reported as timed out", async () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "prompt.txt"), "the task\n");
+    expect(await port.run(request(dir, { command: "sleep 60", timeoutMs: 200 }))).toMatchObject({
+      exitCode: 143,
+      timedOut: true,
+      usage: "unknown",
+    });
+  });
+});

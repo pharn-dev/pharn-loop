@@ -8,6 +8,23 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- Agent adapters: `--agent claude-code` starts Claude Code with `claude -p --output-format
+  stream-json`, and `--agent codex` starts Codex CLI with `codex exec --json`. Each asks no question
+  and limits the agent to the run's worktree as far as that agent can (README, "What each agent can
+  reach"). `--agent-command "<command>"` runs any other headless agent with `sh -c`, with
+  `{prompt_file}` and `{cwd}` standing for the prompt file and the worktree. The prompt is the
+  agent's standard input, never an argument. Each turn records its usage, `unknown` when the agent
+  does not report it and never 0, its final message, and its transcript in the run's state.
+- `--agent-timeout <minutes>` (default 60): an agent turn past it is killed with its whole process
+  group, and the run stops `terminal (agent-timeout)`. The agent runs in a process group of its own;
+  what a turn leaves running is killed when it exits, and SIGINT, SIGTERM and SIGHUP to the driver
+  are passed on to it.
+
+### Changed
+
+- `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. The run
+  state is version 3: a run started by an earlier build cannot be resumed.
+
 - `pharn-loop run "<task>" --agent "<command>" --gate "<command>"`: the driver runs the task as a
   state machine, entry, build, gate, fix, until one stop from a closed list (`green`, `cap`,
   `terminal`, `needs-person`, `blocked-at-entry`), each with a cause from a second closed list. Every

@@ -1,0 +1,232 @@
+// The agent adapters: the same stub task goes through Claude Code, Codex CLI and a command template, a hung agent is
+// killed at its time limit, and usage is recorded when the agent reports it and is "unknown" otherwise. The acceptance
+// criteria of PL1.4 (CORE-678). `claude` and `codex` are played by test/support/fake-agent.mjs, which prints each
+// agent's documented output and records the arguments and the standard input it was given.
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { CLAUDE_CODE_SETTINGS, CLAUDE_CODE_TOOLS } from "../../src/agents/claude-code.js";
+import { createAgentPort } from "../../src/agents/index.js";
+import { EXIT_OK } from "../../src/cli.js";
+import { isAlive } from "../../src/command-ports.js";
+import { startRun } from "../../src/driver/driver.js";
+import type { RunState, StepRecord } from "../../src/driver/state.js";
+import { fixturePorts, fixtureRun, printedRunId, readRunState, runCli } from "../support/driver-harness.js";
+import { fakeAgents } from "../support/fake-agents.js";
+import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
+import { waitFor } from "../support/wait.js";
+
+const TASK = "Add feature.txt";
+const BUILD = { steps: [{ write: "feature.txt", content: "built\n" }, { print: "wrote feature.txt\n" }] };
+/** Green on the base, red once code.txt holds a bug. */
+const GATE = "! grep -q bug code.txt";
+
+function newRepo(): FixtureRepo {
+  const repo = createFixtureRepo({ "code.txt": "ok\n" });
+  onTestFinished(repo.cleanup);
+  return repo;
+}
+
+function scenario(value: Scenario): string {
+  const stub = writeScenario(value);
+  onTestFinished(stub.cleanup);
+  return stub.path;
+}
+
+function agents(repo: FixtureRepo, scenarioPath: string, options: { noUsage?: boolean } = {}) {
+  const fake = fakeAgents(repo.env, scenarioPath, options);
+  onTestFinished(fake.cleanup);
+  return fake;
+}
+
+/** The build turn of a finished run. */
+function buildStep(state: RunState): StepRecord {
+  const step = state.steps.find((record) => record.kind === "build");
+  if (step === undefined) throw new Error("the run has no build step");
+  return step;
+}
+
+describe("the same stub task through each adapter", () => {
+  const adapters = [
+    {
+      name: "claude-code",
+      args: ["--agent", "claude-code"],
+      usage: { inputTokens: 120, outputTokens: 45, cacheReadTokens: 1000, cacheWriteTokens: 200, costUsd: 0.0123 },
+      transcriptHolds: '"type":"result"',
+    },
+    {
+      name: "codex",
+      args: ["--agent", "codex"],
+      usage: { inputTokens: 2000, outputTokens: 60, cacheReadTokens: 1500, cacheWriteTokens: null, costUsd: null },
+      transcriptHolds: '"type":"turn.completed"',
+    },
+  ] as const;
+
+  test.each(adapters)(
+    "$name: goes green, and records the usage, the final message and the transcript",
+    async (agent) => {
+      const repo = newRepo();
+      const fake = agents(repo, scenario(BUILD));
+      const ran = await runCli(["run", TASK, ...agent.args, "--gate", GATE], repo, fake.env);
+      expect(ran.code).toBe(EXIT_OK);
+      const state = readRunState(repo, printedRunId(ran.stdout));
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("feature.txt\n");
+
+      const build = buildStep(state);
+      expect(build).toMatchObject({ command: agent.name, exitCode: 0, timedOut: false, usage: agent.usage });
+      expect(build.finalMessage).toBe("done: wrote feature.txt\n");
+      const transcript = build.transcript as string;
+      expect(transcript).toBe(join(repo.dir, ".git", "pharn-loop", "runs", state.id, "transcript-2.jsonl"));
+      expect(readFileSync(transcript, "utf8")).toContain(agent.transcriptHolds);
+      expect(statSync(transcript).mode & 0o777).toBe(0o600);
+      // Gate steps are no agent turns: they carry no usage.
+      expect(state.steps.filter((step) => step.kind !== "build").map((step) => step.usage)).toEqual([null, null]);
+    },
+  );
+
+  test("the command template: goes green, and records the usage as unknown, never 0", async () => {
+    const repo = newRepo();
+    const command = stubAgentCommand(scenario(BUILD));
+    const ran = await runCli(["run", TASK, "--agent-command", command, "--gate", GATE], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop?.stop).toBe("green");
+    const build = buildStep(state);
+    expect(build).toMatchObject({ command, exitCode: 0, usage: "unknown", finalMessage: null });
+    expect(readFileSync(build.transcript as string, "utf8")).toBe("wrote feature.txt\n");
+  });
+
+  test.each(adapters)("$name: a usage the output does not report is unknown, never 0", async (agent) => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD), { noUsage: true });
+    const ran = await runCli(["run", TASK, ...agent.args, "--gate", GATE], repo, fake.env);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(buildStep(readRunState(repo, printedRunId(ran.stdout))).usage).toBe("unknown");
+  });
+});
+
+describe("how each agent is started", () => {
+  test("claude-code: print mode, a stream of JSON events, no question, file writes and Bash kept in the worktree", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD));
+    const ran = await runCli(["run", TASK, "--agent", "claude-code", "--gate", GATE], repo, fake.env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const [call] = fake.calls();
+    expect(call?.argv).toEqual([
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--permission-mode",
+      "dontAsk",
+      "--allowedTools",
+      CLAUDE_CODE_TOOLS,
+      "--settings",
+      JSON.stringify(CLAUDE_CODE_SETTINGS),
+    ]);
+    expect(JSON.parse(call?.argv.at(-1) as string)).toEqual({
+      permissions: { blockWritesOutsideWorkingDirectories: true },
+      sandbox: {
+        enabled: true,
+        autoAllowBashIfSandboxed: true,
+        allowUnsandboxedCommands: false,
+        failIfUnavailable: true,
+      },
+    });
+    // The prompt is the standard input, never an argument, and the agent runs in the run's worktree.
+    expect(call?.stdin).toBe(TASK);
+    expect(call?.argv.join(" ")).not.toContain(TASK);
+    expect(call?.cwd).toBe(realpathSync(state.root));
+  });
+
+  test("codex: exec with no question, the workspace-write sandbox on the worktree, JSONL events", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD));
+    const ran = await runCli(["run", TASK, "--agent", "codex", "--gate", GATE], repo, fake.env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const [call] = fake.calls();
+    expect(call?.argv).toEqual([
+      "-a",
+      "never",
+      "exec",
+      "--json",
+      "--sandbox",
+      "workspace-write",
+      "--cd",
+      state.root,
+      "-",
+    ]);
+    expect(call?.stdin).toBe(TASK);
+    expect(call?.cwd).toBe(realpathSync(state.root));
+  });
+
+  test("a fix turn starts the agent again, with the fix prompt on its standard input", async () => {
+    const repo = newRepo();
+    const turns = {
+      turns: [
+        { steps: [{ write: "code.txt", content: "bug\n" }] },
+        { steps: [{ write: "code.txt", content: "fixed\n" }] },
+      ],
+    };
+    const fake = agents(repo, scenario(turns));
+    const ran = await runCli(["run", TASK, "--agent", "claude-code", "--gate", GATE], repo, fake.env);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(fake.calls()).toHaveLength(2);
+    const [build, fix] = fake.calls();
+    expect(build?.stdin).toBe(TASK);
+    expect(fix?.stdin).toBe(
+      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n- "${GATE}" exited 1\n`,
+    );
+  });
+
+  test("an agent that is not installed stops the run terminal as an agent failure", async () => {
+    const repo = newRepo();
+    // A PATH with git and sh and no codex.
+    const bin = mkdtempSync(join(tmpdir(), "pharn-loop-no-agent-"));
+    onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+    const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    symlinkSync(git, join(bin, "git"));
+    const path = `${bin}:/bin`;
+    expect(existsSync("/bin/codex")).toBe(false);
+    const ran = await runCli(["run", TASK, "--agent", "codex", "--gate", "true"], repo, { ...repo.env, PATH: path });
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop).toEqual({ stop: "terminal", cause: "agent-failed", step: "build (iteration 1)" });
+    expect(buildStep(state)).toMatchObject({ exitCode: 127, usage: "unknown" });
+  });
+});
+
+describe("a hung agent", () => {
+  test.each([
+    ["the command template", "command"],
+    ["claude-code, whose session runs the stub as its child", "claude-code"],
+  ])(
+    "%s: is killed at the time limit with every process it started, and the run stops agent-timeout",
+    async (_name, adapter) => {
+      const repo = newRepo();
+      const marker = join(tmpdir(), `pharn-loop-hang-${process.pid}-${Date.now()}-${adapter}`);
+      onTestFinished(() => rmSync(marker, { force: true }));
+      const hang = scenario({ steps: [{ hang: marker }] });
+      const fake = agents(repo, hang);
+      const run = fixtureRun(repo, {
+        adapter,
+        agent: adapter === "command" ? stubAgentCommand(hang) : adapter,
+        agentTimeoutMs: 500,
+      });
+      const ports = fixturePorts(repo, { agent: createAgentPort(fake.env) });
+      const started = Date.now();
+      const state = await startRun(run, ports);
+
+      expect(state.stop).toEqual({ stop: "terminal", cause: "agent-timeout", step: "build (iteration 1)" });
+      expect(buildStep(state)).toMatchObject({ timedOut: true, exitCode: 143 });
+      expect(Date.now() - started).toBeLessThan(10_000);
+      // The stub that hung wrote its process id into the marker; it is gone, as is every process of the turn.
+      expect(existsSync(marker)).toBe(true);
+      const stubPid = Number.parseInt(readFileSync(marker, "utf8"), 10);
+      await waitFor(() => !isAlive(stubPid), "the hung stub to be gone");
+    },
+  );
+});
