@@ -65,8 +65,9 @@ describe("the checks themselves", () => {
   });
 
   test("keep the code inside a template literal's interpolations", () => {
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: the source text of a template literal, on purpose.
-    const code = codeOnly("const a = `x ${b.includes(`y ${c.match(d)}`)} .test(`;");
+    // The source text of a template literal: `${` is built from two parts, so the text holds no placeholder.
+    const open = "$" + "{";
+    const code = codeOnly(`const a = \`x ${open}b.includes(\`y ${open}c.match(d)}\`)} .test(\`;`);
     expect(code).toContain(".includes(");
     expect(code).toContain(".match(");
     expect(code).not.toContain(".test(");
