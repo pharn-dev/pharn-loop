@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 
 /** A git repository built at test time in a temporary directory. Never committed to this repository. */
 export interface FixtureRepo {
@@ -42,13 +42,17 @@ export function createFixtureRepo(
     git("config", "user.email", "fixture@example.invalid");
     for (const [path, content] of Object.entries(files)) {
       const relative = normalize(path);
-      if (isAbsolute(relative) || relative.startsWith("..")) throw new Error(`fixture path outside the repo: ${path}`);
+      // A parent-directory component, not a name that starts with two dots: `..config` stays inside the repo.
+      if (isAbsolute(relative) || relative === ".." || relative.startsWith(`..${sep}`)) {
+        throw new Error(`fixture path outside the repo: ${path}`);
+      }
       const target = join(dir, relative);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);
     }
     git("add", "--all");
-    git("commit", "--quiet", "--message", "fixture: initial commit");
+    // --allow-empty: a fixture with no files still gets its one commit.
+    git("commit", "--quiet", "--allow-empty", "--message", "fixture: initial commit");
   } catch (error) {
     cleanup();
     throw error;

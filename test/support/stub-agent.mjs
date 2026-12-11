@@ -25,7 +25,8 @@ function play(scenarioPath) {
       return bad(`unknown step ${JSON.stringify(step)}`);
     }
   }
-  const exit = scenario.exit ?? 0;
+  // Only a missing "exit" means 0. A null, which JSON writes for NaN and the infinities, is a bad exit code.
+  const exit = scenario.exit === undefined ? 0 : scenario.exit;
   if (!Number.isInteger(exit) || exit < 0 || exit > 255) return bad(`bad exit code ${JSON.stringify(exit)}`);
   return exit;
 }

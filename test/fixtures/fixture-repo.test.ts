@@ -24,3 +24,20 @@ test("cleanup removes the repository", () => {
 test("a path outside the repository is refused", () => {
   expect(() => createFixtureRepo({ "../escape.txt": "x" })).toThrow("fixture path outside the repo");
 });
+
+test("a name that starts with two dots stays inside the repository", () => {
+  const repo = createFixtureRepo({ "..config": "x\n" });
+  onTestFinished(repo.cleanup);
+  expect(readFileSync(join(repo.dir, "..config"), "utf8")).toBe("x\n");
+});
+
+test.each([[".."], ["a/../../escape.txt"]])("%s is refused", (path) => {
+  expect(() => createFixtureRepo({ [path]: "x" })).toThrow("fixture path outside the repo");
+});
+
+test("a fixture with no files still has its one commit", () => {
+  const repo = createFixtureRepo({});
+  onTestFinished(repo.cleanup);
+  expect(repo.git("rev-list", "--count", "HEAD").trim()).toBe("1");
+  expect(repo.git("ls-files")).toBe("");
+});

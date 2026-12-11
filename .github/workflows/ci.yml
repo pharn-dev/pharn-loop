@@ -12,13 +12,17 @@ on:
   push:
     branches: [main]
   pull_request:
+    # labeled and unlabeled: pharn-ci reads the `pharn/accepted` label on a run that starts after the label is applied
+    # (pharn-ci docs/action.md, Accept label), so applying it starts that run.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
 
-# A new push to a PR cancels its older run; runs on main always finish.
+# A PR's runs share a group, so a new push or label cancels its older run. Each push to main gets its own group, so
+# no commit on main loses its run to a later one.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

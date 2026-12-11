@@ -18,7 +18,7 @@ pnpm test
 
 | Check                                  | What it runs                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------- |
-| `CI (Linux)`                           | `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`, `pnpm check:pack`, pharn-ci |
+| `CI (Linux)`                           | `pnpm audit --prod --audit-level=moderate`, `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`, `pnpm check:pack`, pharn-ci |
 | `Tests (macOS)`                        | `pnpm test`, `pnpm check:pack`                                                  |
 | `Action pins`                          | `node scripts/check-action-pins.mjs`                                            |
 | `gitleaks`                             | Secret scan of the full git history                                             |
@@ -26,8 +26,18 @@ pnpm test
 | `Socket Security: Pull Request Alerts` | Socket Security GitHub App                                                      |
 
 pharn-ci, the gate this project ships, runs on every PR with `test-integrity: block` and an 80% diff
-coverage threshold. It fails a PR that deletes, skips or loosens a test. If a finding is wrong, a
-reviewer who is not the PR author applies the `pharn/accepted` label; the author does not.
+coverage threshold. Diff coverage below the threshold fails the PR, and so does a block-level
+test-integrity finding, such as a deleted test, a skip of an existing test, a test left with no
+assertion, a `.only`, or a loosened test script, runner setting or coverage scope. Some findings only
+warn, even in block mode: a weaker matcher, fewer assertions, an added `process.exit` in a test file,
+a mocked module under test. Read the warnings too. pharn-ci's
+[test-integrity reference](https://github.com/pharn-dev/pharn-ci/blob/v0.13.0/docs/checks/test-integrity.md)
+lists the severity of each finding.
+
+If a blocking finding is wrong, a reviewer who is not the PR author applies the `pharn/accepted`
+label; the author does not. Applying the label starts a new CI run, which reads it. The label does
+not carry over to later commits: after a push, pharn-ci removes it, and a reviewer applies it again
+for the new commits.
 
 ## Tests
 

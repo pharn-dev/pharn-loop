@@ -29,8 +29,15 @@ export function main(argv: readonly string[], io: Io): number {
   try {
     parsed = parse(argv);
   } catch (error) {
+    // The parser's message quotes the argument as typed, so its control characters are escaped first.
     const message = error instanceof Error ? error.message : String(error);
-    return usageError(io, message);
+    return usageError(io, escapeControlCharacters(message));
+  }
+  // An unknown command is an error even next to --help or --version: no command exists yet.
+  const [command] = parsed.positionals;
+  if (command !== undefined) {
+    // The argument is shown as a JSON string, so control characters in it reach the terminal as text.
+    return usageError(io, `unknown command ${JSON.stringify(command)}`);
   }
   if (parsed.values.version) {
     io.stdout(`${version}\n`);
@@ -40,12 +47,18 @@ export function main(argv: readonly string[], io: Io): number {
     io.stdout(HELP);
     return EXIT_OK;
   }
-  const [command] = parsed.positionals;
-  if (command !== undefined) {
-    // The argument is shown as a JSON string, so control characters in it reach the terminal as text.
-    return usageError(io, `unknown command ${JSON.stringify(command)}`);
-  }
   return usageError(io, "no command given");
+}
+
+/** Replaces each C0 and C1 control character and DEL with its `\uXXXX` escape, so text from outside is shown as text. */
+export function escapeControlCharacters(text: string): string {
+  let escaped = "";
+  for (const char of text) {
+    const code = char.charCodeAt(0);
+    const isControl = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+    escaped += isControl ? `\\u${code.toString(16).padStart(4, "0")}` : char;
+  }
+  return escaped;
 }
 
 function parse(argv: readonly string[]) {

@@ -38,3 +38,18 @@ test("an unknown step stops the stub agent with exit code 2", () => {
   expect(result.stderr).toBe('stub-agent: unknown step {"delete":"README.md"}\n');
   expect(repo.git("status", "--porcelain")).toBe("");
 });
+
+test.each([[Number.NaN], [Number.POSITIVE_INFINITY], [-1], [256]])(
+  "exit code %s stops the stub agent with exit code 2",
+  (exit) => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const scenario = writeScenario({ steps: [], exit });
+    onTestFinished(scenario.cleanup);
+
+    const result = spawnSync(process.execPath, [STUB_AGENT, scenario.path], { cwd: repo.dir, encoding: "utf8" });
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toMatch(/^stub-agent: bad exit code /);
+  },
+);

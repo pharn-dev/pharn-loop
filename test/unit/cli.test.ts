@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { EXIT_OK, EXIT_USAGE, HELP, type Io, main } from "../../src/cli.js";
+import { EXIT_OK, EXIT_USAGE, escapeControlCharacters, HELP, type Io, main } from "../../src/cli.js";
 import { readVersion, version } from "../../src/version.js";
 
 const packageVersion: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
@@ -55,6 +55,35 @@ describe("main", () => {
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.stdout).toBe("");
     expect(result.stderr).toMatch(/^pharn-loop: Unknown option '--nope'/);
+  });
+
+  test.each([
+    ["deploy", "--version"],
+    ["--version", "deploy"],
+    ["--help", "deploy"],
+    ["-h", "deploy"],
+  ])("an unknown command next to a flag is still a usage error: %s %s", (...argv) => {
+    const result = run(...argv);
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain('unknown command "deploy"');
+  });
+
+  test("an unknown option's control characters are escaped in the message", () => {
+    const result = run("--bad\u001b[2J");
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(result.stderr).toContain("--bad\\u001b[2J");
+    expect(result.stderr).not.toContain("\u001b");
+  });
+});
+
+describe("escapeControlCharacters", () => {
+  test("escapes C0, DEL and C1 characters and keeps the rest", () => {
+    expect(escapeControlCharacters("a\u0000b\nc\u007fd\u009be é")).toBe("a\\u0000b\\u000ac\\u007fd\\u009be é");
+  });
+
+  test("leaves ordinary text as it is", () => {
+    expect(escapeControlCharacters("Unknown option '--nope'")).toBe("Unknown option '--nope'");
   });
 });
 
