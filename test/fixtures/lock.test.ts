@@ -1,0 +1,131 @@
+// One driver at a time in a repository: the lock under the git common directory.
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { acquireLock, type Holder, lockPath } from "../../src/lock.js";
+import { createFixtureRepo } from "../support/fixture-repo.js";
+
+const RUN_A = "20261211T103500123Z-aaaaaa";
+const RUN_B = "20261211T103500999Z-bbbbbb";
+const RUN_C = "20261211T103501000Z-cccccc";
+
+function commonDir(): string {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  return join(repo.dir, ".git");
+}
+
+const holder = (run: string, pid = 1000): Holder => ({ pid, start: "then", run });
+const alive = () => true;
+const dead = () => false;
+
+/** The lock's files, by number, and the holder each names. */
+function files(dir: string): Record<string, unknown> {
+  const lock = lockPath(dir);
+  return Object.fromEntries(
+    readdirSync(lock)
+      .sort()
+      .map((name) => [name, JSON.parse(readFileSync(join(lock, name), "utf8"))]),
+  );
+}
+
+describe("the repository lock", () => {
+  test("is taken, names its holder, is refused to a second taker while its holder lives, and is released", () => {
+    const dir = commonDir();
+    const first = acquireLock(dir, holder(RUN_A), alive);
+    expect(first.kind).toBe("held");
+    expect(files(dir)).toEqual({ 1: holder(RUN_A) });
+
+    expect(acquireLock(dir, holder(RUN_B, 2000), alive)).toEqual({ kind: "busy", holder: holder(RUN_A) });
+
+    if (first.kind === "held") first.release();
+    expect(files(dir)).toEqual({});
+    expect(acquireLock(dir, holder(RUN_B, 2000), alive).kind).toBe("held");
+  });
+
+  test("whose holder is gone is stale: the next taker takes the next number, and the stale file stays", () => {
+    const dir = commonDir();
+    acquireLock(dir, holder(RUN_A), alive);
+    const second = acquireLock(dir, holder(RUN_B, 2000), dead);
+    expect(second.kind).toBe("held");
+    expect(files(dir)).toEqual({ 1: holder(RUN_A), 2: holder(RUN_B, 2000) });
+    if (second.kind === "held") second.release();
+    expect(files(dir)).toEqual({ 1: holder(RUN_A) });
+  });
+
+  test("that cannot be read is stale", () => {
+    const dir = commonDir();
+    acquireLock(dir, holder(RUN_A), alive);
+    writeFileSync(join(lockPath(dir), "1"), "{");
+    expect(acquireLock(dir, holder(RUN_B), alive).kind).toBe("held");
+  });
+
+  test("is checked with the holder's process id and start", () => {
+    const dir = commonDir();
+    acquireLock(dir, holder(RUN_A), alive);
+    const seen: [number, string | null][] = [];
+    acquireLock(dir, holder(RUN_B), (pid, start) => {
+      seen.push([pid, start]);
+      return true;
+    });
+    expect(seen).toEqual([[1000, "then"]]);
+  });
+
+  test("released by its holder while another taker looks is read again", () => {
+    const dir = commonDir();
+    const first = acquireLock(dir, holder(RUN_A), alive);
+    let looks = 0;
+    const result = acquireLock(dir, holder(RUN_B, 2000), () => {
+      looks++;
+      // The holder releases the lock after the taker listed it and before it read it again.
+      if (looks === 1 && first.kind === "held") first.release();
+      return true;
+    });
+    expect(result).toEqual({ kind: "busy", holder: holder(RUN_A) });
+  });
+
+  test("two takers that find the same stale lock: one takes it, the other finds the winner and is busy", () => {
+    const dir = commonDir();
+    acquireLock(dir, holder(RUN_A), alive);
+    let winner: ReturnType<typeof acquireLock> | undefined;
+    // B finds RUN_A gone. Before B creates the next number, C finds it gone too and takes it.
+    const result = acquireLock(dir, holder(RUN_B, 2000), (pid) => {
+      if (pid === 1000 && winner === undefined) winner = acquireLock(dir, holder(RUN_C, 3000), (p) => p !== 1000);
+      return pid !== 1000;
+    });
+    expect(winner?.kind).toBe("held");
+    expect(result).toEqual({ kind: "busy", holder: holder(RUN_C, 3000) });
+    expect(files(dir)).toEqual({ 1: holder(RUN_A), 2: holder(RUN_C, 3000) });
+  });
+
+  test("a taker that judged an old lock never removes or passes a lock taken after it", () => {
+    const dir = commonDir();
+    acquireLock(dir, holder(RUN_A), alive);
+    // B finds RUN_A gone. Meanwhile C takes over RUN_A, and a third driver takes over C after C died.
+    const result = acquireLock(dir, holder(RUN_B, 2000), (pid) => {
+      if (pid === 1000 && Object.keys(files(dir)).length === 1) {
+        acquireLock(dir, holder(RUN_C, 3000), dead);
+        acquireLock(dir, holder(RUN_A, 4000), (p) => p !== 3000);
+      }
+      return pid === 4000;
+    });
+    expect(result).toEqual({ kind: "busy", holder: holder(RUN_A, 4000) });
+    expect(files(dir)).toEqual({ 1: holder(RUN_A), 2: holder(RUN_C, 3000), 3: holder(RUN_A, 4000) });
+  });
+
+  test("released by a holder whose lock was taken over leaves the new holder's lock and its own file", () => {
+    const dir = commonDir();
+    const first = acquireLock(dir, holder(RUN_A), alive);
+    acquireLock(dir, holder(RUN_B, 2000), dead);
+    if (first.kind === "held") first.release();
+    expect(files(dir)).toEqual({ 1: holder(RUN_A), 2: holder(RUN_B, 2000) });
+  });
+
+  test("ignores files that are not numbers, such as an unfinished temporary file", () => {
+    const dir = commonDir();
+    acquireLock(dir, holder(RUN_A), alive);
+    writeFileSync(join(lockPath(dir), "7.abcd1234.tmp"), "x");
+    writeFileSync(join(lockPath(dir), "07"), "x");
+    expect(acquireLock(dir, holder(RUN_B), alive)).toEqual({ kind: "busy", holder: holder(RUN_A) });
+  });
+});

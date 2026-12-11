@@ -1,0 +1,119 @@
+// The stops and causes are closed lists, and the state validator refuses any value that is not in them.
+import { describe, expect, test } from "vitest";
+import { parseState, StateError, validateState } from "../../src/driver/state.js";
+import { CAUSES, isCause, isStop, STOPS, stopReason } from "../../src/driver/stops.js";
+import { sampleState, sampleStep } from "../support/sample-state.js";
+
+describe("the closed lists", () => {
+  test("the stops are exactly the five of the design", () => {
+    expect([...STOPS]).toEqual(["green", "cap", "terminal", "needs-person", "blocked-at-entry"]);
+  });
+
+  test("every cause belongs to a stop in the stop list", () => {
+    for (const [cause, stop] of Object.entries(CAUSES)) {
+      expect(isCause(cause), cause).toBe(true);
+      expect(isStop(stop), `${cause} -> ${stop}`).toBe(true);
+    }
+  });
+
+  test.each([["red"], ["Green"], [""], [null], [1]])("%j is not a stop", (value) => {
+    expect(isStop(value)).toBe(false);
+  });
+
+  test.each([["agent-timeout"], ["toString"], ["__proto__"], [""], [null]])("%j is not a cause", (value) => {
+    expect(isCause(value)).toBe(false);
+  });
+
+  test("a stop reason takes its stop from the cause", () => {
+    expect(stopReason("base-red", "entry gate")).toEqual({
+      stop: "blocked-at-entry",
+      cause: "base-red",
+      step: "entry gate",
+    });
+  });
+});
+
+describe("validateState", () => {
+  test("accepts a running state and a stopped one", () => {
+    expect(validateState(sampleState())).toEqual(sampleState());
+    const stopped = sampleState({
+      phase: "stopped",
+      steps: [sampleStep(), sampleStep({ seq: 2, exitCode: null, spawnError: "spawn sh ENOENT" })],
+      stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
+      inFlight: { seq: 3, kind: "build", iteration: 1, command: "agent", pid: 99, pidStart: null, startedAt: "t" },
+    });
+    expect(validateState(stopped)).toEqual(stopped);
+  });
+
+  test.each([
+    ["a stop that is not in the list", { stop: "done", cause: "gate-passed", step: "s" }, /stop\.stop "done"/],
+    [
+      "a cause that is not in the list",
+      { stop: "terminal", cause: "agent-timeout", step: "s" },
+      /stop\.cause "agent-timeout"/,
+    ],
+    ["a cause of another stop", { stop: "terminal", cause: "gate-passed", step: "s" }, /belongs to the stop green/],
+  ])("refuses %s", (_name, stop, message) => {
+    expect(() => validateState(sampleState({ phase: "stopped", stop: stop as never }))).toThrow(message);
+  });
+
+  const fields = Object.keys(sampleState());
+  test.each(fields)("refuses a state without %s", (field) => {
+    const state: Record<string, unknown> = { ...sampleState() };
+    delete state[field];
+    expect(() => validateState(state)).toThrow(StateError);
+  });
+
+  test.each([
+    ["version 2", { version: 2 }, /version is 2/],
+    ["an id that is not a run id", { id: "../../x" }, /id is not a run id/],
+    ["no gate command", { gates: [] }, /gates is not a non-empty list/],
+    ["a gate command that is not a string", { gates: [1] }, /gates\[0\]/],
+    ["a cap of 0", { cap: 0 }, /cap is not an integer >= 1/],
+    ["an unknown phase", { phase: "review" }, /phase is not a known phase/],
+    ["a round that is not a list", { round: {} }, /round is not a list/],
+    ["a negative exit code in the round", { round: [-1] }, /round\[0\]/],
+    ["a driver pid of 0", { driverPid: 0 }, /driverPid/],
+    ["steps that are not a list", { steps: {} }, /steps is not a list/],
+    ["a stopped phase without a stop", { phase: "stopped" }, /phase and stop disagree/],
+  ])("refuses %s", (_name, overrides, message) => {
+    expect(() => validateState({ ...sampleState(), ...overrides })).toThrow(message);
+  });
+
+  test.each([
+    ["an unknown kind", { kind: "review" }, /steps\[0\]\.kind/],
+    ["a fractional exit code", { exitCode: 1.5 }, /steps\[0\]\.exitCode/],
+    ["a spawn error that is not a string", { spawnError: 1 }, /steps\[0\]\.spawnError/],
+    ["a negative duration", { durationMs: -1 }, /steps\[0\]\.durationMs/],
+    ["a duration that is not a number", { durationMs: "1" }, /steps\[0\]\.durationMs/],
+    ["no commit", { commit: undefined }, /steps\[0\]\.commit/],
+    ["a seq of 0", { seq: 0 }, /steps\[0\]\.seq/],
+  ])("refuses a step with %s", (_name, overrides, message) => {
+    expect(() => validateState(sampleState({ steps: [{ ...sampleStep(), ...overrides } as never] }))).toThrow(message);
+  });
+
+  test.each([
+    ["that is not an object", "x", /inFlight is not an object/],
+    [
+      "with a pid of 0",
+      { seq: 1, kind: "gate", iteration: 1, command: "c", pid: 0, pidStart: null, startedAt: "t" },
+      /inFlight\.pid/,
+    ],
+  ])("refuses a step in flight %s", (_name, inFlight, message) => {
+    expect(() => validateState(sampleState({ inFlight: inFlight as never }))).toThrow(message);
+  });
+
+  test.each([[null], [[]], ["state"]])("refuses %j as a state", (value) => {
+    expect(() => validateState(value)).toThrow("the state is not an object");
+  });
+});
+
+describe("parseState", () => {
+  test("reads a state written as JSON", () => {
+    expect(parseState(JSON.stringify(sampleState()))).toEqual(sampleState());
+  });
+
+  test("refuses text that is not JSON", () => {
+    expect(() => parseState("{")).toThrow(/^not JSON: /);
+  });
+});

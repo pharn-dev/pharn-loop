@@ -1,0 +1,106 @@
+import { randomBytes } from "node:crypto";
+import { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isRunId } from "./driver/run-id.js";
+import { DIR_MODE, FILE_MODE } from "./driver/run-store.js";
+
+// One driver at a time in a repository. `run` and `resume` take the lock before they look at the work tree and hold it
+// until their driver stops. The lock is a directory under the git common directory of numbered files, each naming a
+// holder: its process id, the start of that process, and the run it drives. The highest number is the lock. A taker
+// that finds its holder gone does not remove it: it creates the next number, and only one taker can create a number. A
+// file is removed only by its own holder, so no taker ever removes or replaces a lock that another taker holds.
+
+export interface Holder {
+  pid: number;
+  start: string | null;
+  run: string;
+}
+
+export type LockResult = { kind: "held"; release: () => void } | { kind: "busy"; holder: Holder };
+
+/** The directory of the lock's numbered files. */
+export function lockPath(commonDir: string): string {
+  return join(commonDir, "pharn-loop", "lock");
+}
+
+/** How many times a taker tries before it gives up: each lost try means another taker created a lock meanwhile. */
+const ATTEMPTS = 100;
+
+/** Takes the repository's lock for `holder`, or says who holds it. `isAlive` tells a live holder from a stale lock. */
+export function acquireLock(
+  commonDir: string,
+  holder: Holder,
+  isAlive: (pid: number, start: string | null) => boolean,
+): LockResult {
+  const dir = lockPath(commonDir);
+  mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  const text = JSON.stringify(holder);
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    const top = highest(dir);
+    if (top > 0) {
+      const seen = readText(join(dir, String(top)));
+      // Gone: its holder released it. The next attempt reads the directory again.
+      if (seen === null) continue;
+      const current = parseHolder(seen);
+      if (current !== null && isAlive(current.pid, current.start)) return { kind: "busy", holder: current };
+    }
+    // No lock, or a stale one: the next number is ours unless another taker created it first.
+    const mine = top + 1;
+    if (createNew(join(dir, String(mine)), text)) return { kind: "held", release: () => release(dir, mine, text) };
+  }
+  const top = highest(dir);
+  const current = top > 0 ? parseHolder(readText(join(dir, String(top))) ?? "") : null;
+  if (current !== null) return { kind: "busy", holder: current };
+  throw new Error(`cannot take the lock ${dir}`);
+}
+
+/** The highest number among the lock's files, 0 when there is none. */
+function highest(dir: string): number {
+  let top = 0;
+  for (const name of readdirSync(dir)) {
+    const number = Number(name);
+    if (Number.isSafeInteger(number) && number > 0 && String(number) === name) top = Math.max(top, number);
+  }
+  return top;
+}
+
+/** Creates `path` holding `text`, unless it exists. Written to a file of its own and linked, it appears whole or not at all. */
+function createNew(path: string, text: string): boolean {
+  const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
+  writeFileSync(temp, text, { mode: FILE_MODE, flag: "wx" });
+  try {
+    linkSync(temp, path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function release(dir: string, number: number, text: string): void {
+  // Only the holder's own file is removed, and only while it is the lock: a number below the lock, freed, could be
+  // created again by a taker that read the directory before the lock was taken.
+  const path = join(dir, String(number));
+  if (highest(dir) === number && readText(path) === text) rmSync(path, { force: true });
+}
+
+function readText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function parseHolder(text: string): Holder | null {
+  try {
+    const value = JSON.parse(text) as Partial<Holder>;
+    if (!Number.isInteger(value.pid) || !isRunId(value.run)) return null;
+    if (value.start !== null && typeof value.start !== "string") return null;
+    return { pid: value.pid as number, start: value.start as string | null, run: value.run };
+  } catch {
+    return null;
+  }
+}

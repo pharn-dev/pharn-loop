@@ -8,10 +8,32 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- `pharn-loop run "<task>" --agent "<command>" --gate "<command>"`: the driver runs the task as a
+  state machine, entry, build, gate, fix, until one stop from a closed list (`green`, `cap`,
+  `terminal`, `needs-person`, `blocked-at-entry`), each with a cause from a second closed list. Every
+  transition reads an exit code. A gate command that is red on the base stops the run before any
+  agent turn. At most three agent turns. `--agent` and `--gate` are interim: each runs with `sh -c`,
+  and the agent gets the prompt on its standard input. The run works in the current checkout and
+  refuses one with changes. One driver at a time holds a lock in the repository. A work tree git
+  cannot read after a step stops the run `terminal (git-error)`. A run takes at most 16 `--gate`.
+- The run's state and its log, one line per step with the command, exit code, duration, commit and
+  tree id, live under `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`, never in the work
+  tree.
+- `pharn-loop status [<id>]` prints a run's state and how it stopped, or whether its driver still
+  runs.
+- `pharn-loop resume <id>` continues a run whose driver was killed, from its last recorded step. A
+  run killed during an agent turn ends `terminal` and names the turn, which the log records as
+  interrupted. Resume refuses while another run is running, and when HEAD or the files of the work
+  tree changed since the run's last step; ignored files are not checked. A process is known by its
+  id and its start time, so an id the system has reused does not block a run. Where the start time
+  cannot be read, the id alone counts, and a reused id can make resume refuse wrongly. A run whose
+  driver was killed while its step still runs counts as running until that step ends. A step's command
+  runs only once its process id is recorded, so a step with no recorded id never ran, and resume
+  runs it.
+
 - CLI skeleton: `pharn-loop --version` (`-v`) and `pharn-loop --help` (`-h`) exit 0. No argument,
-  an unknown option or any command, also next to one of these flags, exits 2. The error message
-  shows control characters in the argument escaped, not as raw terminal codes. No command of the
-  loop exists yet.
+  an unknown option or an unknown command, also next to one of these flags, exits 2. The error
+  message shows control characters in the argument escaped, not as raw terminal codes.
 
 - Docs: the constitution, the architecture, the feature list, the limits, the threat model and the
   release process describe the design. Nothing is built yet, and every page says so.

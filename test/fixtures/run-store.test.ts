@@ -1,0 +1,303 @@
+// Where a run's state lives, and the git facts the command line reads, in real repositories.
+import { execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { createStore, runsDir } from "../../src/driver/run-store.js";
+import { createGit } from "../../src/git.js";
+import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+import { sampleState, sampleStep } from "../support/sample-state.js";
+
+const git = createGit(isolatedGitEnv());
+
+describe("the git common directory", () => {
+  test("is the repository's .git, as an absolute path, also from a subdirectory", () => {
+    const repo = createFixtureRepo({ "src/index.js": "export {};\n" });
+    onTestFinished(repo.cleanup);
+    expect(git.commonDir(join(repo.dir, "src"))).toBe(join(repo.dir, ".git"));
+    expect(git.toplevel(join(repo.dir, "src"))).toBe(repo.dir);
+  });
+
+  test("is the main repository's .git inside a linked worktree, so every worktree shares the runs", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const worktree = join(realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-worktree-"))), "wt");
+    onTestFinished(() => rmSync(join(worktree, ".."), { recursive: true, force: true }));
+    repo.git("worktree", "add", "--quiet", "-b", "side", worktree);
+
+    expect(git.toplevel(worktree)).toBe(worktree);
+    expect(git.commonDir(worktree)).toBe(join(repo.dir, ".git"));
+    expect(runsDir(git.commonDir(worktree))).toBe(join(repo.dir, ".git", "pharn-loop", "runs"));
+  });
+
+  test("is found with a git older than 2.31, which prints an option it does not know back", () => {
+    const repo = createFixtureRepo({ "src/index.js": "export {};\n" });
+    onTestFinished(repo.cleanup);
+    // A git that answers as git 2.30 does: `--path-format=absolute` is printed as a line of its own.
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const bin = mkdtempSync(join(tmpdir(), "pharn-loop-old-git-"));
+    onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+    const script = [
+      "#!/bin/sh",
+      'for arg in "$@"; do [ "$arg" = --path-format=absolute ] && echo --path-format=absolute; done',
+      'for arg in "$@"; do shift; [ "$arg" = --path-format=absolute ] || set -- "$@" "$arg"; done',
+      `exec '${realGit}' "$@"`,
+      "",
+    ].join("\n");
+    writeFileSync(join(bin, "git"), script);
+    chmodSync(join(bin, "git"), 0o755);
+    const env = isolatedGitEnv();
+    const oldGit = createGit({ ...env, PATH: `${bin}${delimiter}${env.PATH ?? ""}` });
+    expect(oldGit.commonDir(repo.dir)).toBe(join(repo.dir, ".git"));
+    expect(oldGit.commonDir(join(repo.dir, "src"))).toBe(join(repo.dir, ".git"));
+  });
+
+  test("cannot be read outside a work tree", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-no-repo-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const outside = createGit({ ...isolatedGitEnv(), GIT_CEILING_DIRECTORIES: tmpdir() });
+    expect(() => outside.toplevel(dir)).toThrow();
+  });
+});
+
+describe("git facts", () => {
+  test("a repository with a commit has a head, and a new one has none", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    expect(git.hasCommit(repo.dir)).toBe(true);
+    expect(git.head(repo.dir)).toBe(repo.git("rev-parse", "HEAD").trim());
+
+    // Deleting the branch's only ref leaves HEAD on an unborn branch, as in a repository just made with `git init`.
+    const unborn = createFixtureRepo({});
+    onTestFinished(unborn.cleanup);
+    unborn.git("update-ref", "-d", "HEAD");
+    expect(git.hasCommit(unborn.dir)).toBe(false);
+  });
+
+  test("a work tree is clean only when git status lists nothing", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    expect(git.isClean(repo.dir)).toBe(true);
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    expect(git.isClean(repo.dir)).toBe(false);
+  });
+
+  test("an untracked file makes the work tree unclean, even when the repository hides untracked files", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    repo.git("config", "status.showUntrackedFiles", "no");
+    writeFileSync(join(repo.dir, "new.txt"), "x\n");
+    expect(repo.git("status", "--porcelain")).toBe("");
+    expect(git.isClean(repo.dir)).toBe(false);
+  });
+
+  test("the tree id follows the files in the work tree, untracked ones included, and leaves the index alone", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", ".gitignore": "ignored.txt\n" });
+    onTestFinished(repo.cleanup);
+    const clean = git.tree(repo.dir);
+    expect(clean).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
+    writeFileSync(join(repo.dir, "ignored.txt"), "x\n");
+    expect(git.tree(repo.dir)).toBe(clean);
+
+    writeFileSync(join(repo.dir, "new.txt"), "x\n");
+    const untracked = git.tree(repo.dir);
+    expect(untracked).not.toBe(clean);
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    const changed = git.tree(repo.dir);
+    expect(changed).not.toBe(untracked);
+    expect(git.tree(repo.dir)).toBe(changed);
+
+    // The work tree's own index is untouched: nothing is staged.
+    expect(repo.git("diff", "--cached", "--name-only")).toBe("");
+    rmSync(join(repo.dir, "new.txt"));
+    writeFileSync(join(repo.dir, "a.txt"), "a\n");
+    expect(git.tree(repo.dir)).toBe(clean);
+  });
+});
+
+describe("the tree id and what hides changes from git", () => {
+  test("follows a file marked assume-unchanged or skip-worktree, and leaves the marks in the index", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", "b.txt": "b\n" });
+    onTestFinished(repo.cleanup);
+    const clean = git.tree(repo.dir);
+    repo.git("update-index", "--assume-unchanged", "a.txt");
+    repo.git("update-index", "--skip-worktree", "b.txt");
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    const one = git.tree(repo.dir);
+    expect(one).not.toBe(clean);
+    writeFileSync(join(repo.dir, "b.txt"), "changed\n");
+    expect(git.tree(repo.dir)).not.toBe(one);
+    expect(repo.git("ls-files", "-v")).toBe("h a.txt\nS b.txt\n");
+  });
+
+  test("in a sparse checkout, follows an edited file outside the sparse definition and keeps an absent one", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("sparse-checkout", "set", "--no-cone", "/a.txt");
+    const sparse = git.tree(repo.dir);
+    // The files left out of the checkout are kept as indexed, not taken for deleted.
+    expect(sparse).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
+    writeFileSync(join(repo.dir, "b.txt"), "changed\n");
+    expect(git.tree(repo.dir)).not.toBe(sparse);
+    expect(repo.git("show", `${git.tree(repo.dir)}:c.txt`)).toBe("c\n");
+    // The work tree's own index is untouched: nothing is staged, and it holds the indexed contents.
+    expect(repo.git("diff", "--cached", "--name-only")).toBe("");
+    expect(repo.git("show", ":b.txt")).toBe("b\n");
+  });
+
+  test("follows an edit inside a checked-out submodule", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const nested = join(repo.dir, "nested");
+    mkdirSync(nested);
+    const inner = (...args: string[]) => execFileSync("git", args, { cwd: nested, env: isolatedGitEnv() });
+    inner("init", "--quiet");
+    writeFileSync(join(nested, "n.txt"), "n\n");
+    inner("add", "n.txt");
+    // The global git configuration is not read, so the nested repository is given its own identity.
+    inner(
+      "-c",
+      "user.name=pharn-loop fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--quiet",
+      "-m",
+      "nested",
+    );
+    repo.git("add", "nested");
+    repo.git("commit", "--quiet", "-m", "add nested");
+
+    const clean = git.tree(repo.dir);
+    expect(clean).toMatch(/^[0-9a-f]{40}\+[0-9a-f]{40}$/);
+    expect(git.tree(repo.dir)).toBe(clean);
+    writeFileSync(join(nested, "n.txt"), "changed\n");
+    expect(git.tree(repo.dir)).not.toBe(clean);
+    writeFileSync(join(nested, "n.txt"), "n\n");
+    expect(git.tree(repo.dir)).toBe(clean);
+  });
+});
+
+describe("the store", () => {
+  function store() {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const commonDir = join(repo.dir, ".git");
+    return { repo, store: createStore(commonDir), dir: join(runsDir(commonDir), sampleState().id) };
+  }
+
+  test("creates a private run directory under the git directory and nothing in the work tree", () => {
+    const { repo, store: runs, dir } = store();
+    runs.create(sampleState());
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(dir, "state.json")).mode & 0o777).toBe(0o600);
+    expect(runs.read(sampleState().id)).toEqual(sampleState());
+    expect(repo.git("status", "--porcelain", "--untracked-files=all", "--ignored")).toBe("");
+  });
+
+  test("never creates the same run twice", () => {
+    const { store: runs } = store();
+    runs.create(sampleState());
+    expect(() => runs.create(sampleState())).toThrow(/EEXIST/);
+  });
+
+  test("replaces the state in one rename and leaves no temporary file", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    runs.write(sampleState({ phase: "build", iteration: 1 }));
+    expect(readdirSync(dir)).toEqual(["state.json"]);
+    expect(runs.read(sampleState().id).phase).toBe("build");
+    expect(statSync(join(dir, "state.json")).mode & 0o777).toBe(0o600);
+  });
+
+  test("appends one log line per step and counts them", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    expect(runs.repairLog(id)).toBe(0);
+    runs.appendLog(id, sampleStep());
+    runs.appendLog(id, sampleStep({ seq: 2, command: "test", exitCode: 1 }));
+    expect(runs.repairLog(id)).toBe(2);
+    const lines = readFileSync(join(dir, "log.jsonl"), "utf8").split("\n");
+    expect(lines.slice(0, 2).map((line) => JSON.parse(line))).toEqual([
+      sampleStep(),
+      sampleStep({ seq: 2, command: "test", exitCode: 1 }),
+    ]);
+    expect(lines[2]).toBe("");
+    expect(statSync(join(dir, "log.jsonl")).mode & 0o777).toBe(0o600);
+  });
+
+  test("drops an incomplete last log line, so the next step is appended on a line of its own", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    runs.appendLog(id, sampleStep());
+    appendFileSync(join(dir, "log.jsonl"), '{"seq":2,"kind":"ga');
+    expect(runs.repairLog(id)).toBe(1);
+    runs.appendLog(id, sampleStep({ seq: 2 }));
+    const lines = readFileSync(join(dir, "log.jsonl"), "utf8").split("\n");
+    expect(lines.slice(0, 2).map((line) => JSON.parse(line))).toEqual([sampleStep(), sampleStep({ seq: 2 })]);
+  });
+
+  test("counts a missing log as empty, and throws on a log it cannot read", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    expect(runs.repairLog(sampleState().id)).toBe(0);
+    mkdirSync(join(dir, "log.jsonl"));
+    expect(() => runs.repairLog(sampleState().id)).toThrow(/EISDIR/);
+  });
+
+  test("keeps the previous state, and no temporary file, when a new state cannot be written", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    // A BigInt cannot be written as JSON: the write fails after the temporary file is open.
+    expect(() => runs.write(sampleState({ phase: "build", cap: 1n as never }))).toThrow(/BigInt/);
+    expect(readdirSync(dir)).toEqual(["state.json"]);
+    expect(runs.read(sampleState().id)).toEqual(sampleState());
+  });
+
+  test("writes a prompt file, private to the user", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const path = runs.writePrompt(sampleState().id, 2, "the task\n");
+    expect(path).toBe(join(dir, "prompt-2.txt"));
+    expect(readFileSync(path, "utf8")).toBe("the task\n");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  test("lists the runs oldest first and ignores anything that is not a run", () => {
+    const { store: runs, repo } = store();
+    expect(runs.list()).toEqual([]);
+    const later = "20261211T103500999Z-ffffff";
+    runs.create(sampleState({ id: later }));
+    runs.create(sampleState());
+    writeFileSync(join(runsDir(join(repo.dir, ".git")), "notes.txt"), "x\n");
+    expect(runs.list()).toEqual([sampleState().id, later]);
+  });
+
+  test.each([[".."], ["../../hooks"], ["a/b"], [""]])("refuses %j as a run id before building a path", (id) => {
+    const { store: runs } = store();
+    expect(() => runs.read(id)).toThrow("not a run id");
+    expect(() => runs.writePrompt(id, 1, "x")).toThrow("not a run id");
+    expect(() => runs.create(sampleState({ id }))).toThrow("not a run id");
+  });
+
+  test("refuses a state file that is not valid, naming why", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ ...sampleState(), phase: "review" }));
+    expect(() => runs.read(sampleState().id)).toThrow("phase is not a known phase");
+  });
+});
