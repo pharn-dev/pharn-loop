@@ -44,7 +44,11 @@ describe("running discovered gate commands", () => {
       mode: 0o755,
     });
     writeFileSync(join(globalBin, "pharn-loop-tool"), "#!/bin/sh\necho global tool\n", { mode: 0o755 });
-    const env = { ...process.env, PATH: `${globalBin}${delimiter}${process.env.PATH ?? ""}` };
+    const cleanPath = (process.env.PATH ?? "")
+      .split(delimiter)
+      .filter((entry) => entry !== "./node_modules/.bin" && entry !== "node_modules/.bin")
+      .join(delimiter);
+    const env = { ...process.env, PATH: `${globalBin}${delimiter}${cleanPath}` };
     const found = discoverGates(manifest({ lint: "pharn-loop-tool" }));
     if ("error" in found) throw new Error(found.error);
     const runWith = async (path: readonly string[]) => {

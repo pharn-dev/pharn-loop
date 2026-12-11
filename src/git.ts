@@ -181,7 +181,8 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         execFileSync("git", args, { cwd, env: scoped, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       if (without !== null) {
         const target = removablePathInWorktree(cwd, without);
-        if (target !== null) run(["--literal-pathspecs", "rm", "--cached", "-q", "-f", "--ignore-unmatch", "--", target]);
+        if (target !== null)
+          run(["--literal-pathspecs", "rm", "--cached", "-q", "-f", "--ignore-unmatch", "--", target]);
       }
       const id = run(["write-tree"]).trim();
       // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is

@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
@@ -59,24 +59,43 @@ describe("the gate", () => {
     expect(await ports.gate.run(request("read -r line", dir))).toEqual({ exitCode: 1, timedOut: false });
   });
 
-  test("puts the request's directories, inside its working directory, first on the PATH, and none when it has none", async () => {
+  test("puts the request's directories, inside its working directory, first on the PATH in order, and none when it has none", async () => {
     const dir = scratch();
-    mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
-    const tool = join(dir, "node_modules", ".bin", "pharn-loop-test-tool");
-    writeFileSync(tool, "#!/bin/sh\nexit 7\n");
-    chmodSync(tool, 0o755);
+    const outer = scratch();
+    const writeTool = (bin: string, name: string, code: number): void => {
+      mkdirSync(bin, { recursive: true });
+      const tool = join(bin, name);
+      writeFileSync(tool, `#!/bin/sh\nexit ${code}\n`);
+      chmodSync(tool, 0o755);
+    };
+    writeTool(outer, "pharn-loop-test-tool", 9);
+    writeTool(join(dir, "first"), "pharn-loop-test-tool", 5);
+    writeTool(join(dir, "second"), "pharn-loop-test-tool", 7);
+    writeTool(join(dir, "node_modules", ".bin"), "pharn-loop-only-local", 4);
     // pnpm puts a relative `./node_modules/.bin` on PATH. Drop it, or the command finds the tool without the request's
     // directory, resolved against the working directory.
     const env = isolatedGitEnv();
-    env.PATH = (env.PATH ?? "")
-      .split(":")
+    const cleanPath = (env.PATH ?? "")
+      .split(delimiter)
       .filter((entry) => entry !== "./node_modules/.bin" && entry !== "node_modules/.bin")
-      .join(":");
-    const gate = createCommandPorts(env).gate;
-    const found = await gate.run(request("pharn-loop-test-tool", dir, 60_000, ["node_modules/.bin"]));
-    expect(found).toEqual({ exitCode: 7, timedOut: false });
-    // Without the directory the shell does not find it: 127.
-    expect(await gate.run(request("pharn-loop-test-tool", dir))).toEqual({ exitCode: 127, timedOut: false });
+      .join(delimiter);
+    const gate = createCommandPorts({ ...env, PATH: `${outer}${delimiter}${cleanPath}` }).gate;
+    // Multiple directories are searched in order, ahead of the inherited PATH.
+    expect(await gate.run(request("pharn-loop-test-tool", dir, 60_000, ["first", "second"]))).toEqual({
+      exitCode: 5,
+      timedOut: false,
+    });
+    expect(await gate.run(request("pharn-loop-test-tool", dir, 60_000, ["second"]))).toEqual({
+      exitCode: 7,
+      timedOut: false,
+    });
+    // Without extra directories the inherited PATH wins, and a local-only tool is not found: 127.
+    expect(await gate.run(request("pharn-loop-test-tool", dir))).toEqual({ exitCode: 9, timedOut: false });
+    expect(await gate.run(request("pharn-loop-only-local", dir, 60_000, ["node_modules/.bin"]))).toEqual({
+      exitCode: 4,
+      timedOut: false,
+    });
+    expect(await gate.run(request("pharn-loop-only-local", dir))).toEqual({ exitCode: 127, timedOut: false });
   });
 
   test("a command killed by a signal is reported as a shell would: 128 plus the signal number", async () => {
@@ -86,15 +105,33 @@ describe("the gate", () => {
   test("a command past its time limit is killed with every process it started, and reported timed out", async () => {
     const dir = scratch();
     const pidFile = join(dir, "child.pid");
-    // The command starts a child that would outlive it, then waits.
-    const req = request(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`, dir, 300);
+    const pidTmp = `${pidFile}.tmp`;
+    let child: number | null = null;
+    onTestFinished(() => {
+      if (child !== null) {
+        try {
+          process.kill(child, "SIGKILL");
+        } catch {
+          // Gone already.
+        }
+      }
+    });
+    // The command starts a child that would outlive it, atomically records its pid, then waits.
+    const req = request(
+      `sleep 30 & echo $! > ${JSON.stringify(pidTmp)} && mv ${JSON.stringify(pidTmp)} ${JSON.stringify(pidFile)}; wait`,
+      dir,
+      1_000,
+    );
     const started = Date.now();
-    const result = await ports.gate.run(req);
+    const outcome = ports.gate.run(req);
+    await waitFor(() => existsSync(pidFile), "the command's child process id");
+    child = Number.parseInt(readFileSync(pidFile, "utf8"), 10);
+    expect(child).toBeGreaterThan(0);
+    const result = await outcome;
     expect(result).toMatchObject({ timedOut: true });
     expect("exitCode" in result && result.exitCode).toBe(143);
     expect(Date.now() - started).toBeLessThan(10_000);
-    const child = Number(readFileSync(pidFile, "utf8"));
-    await waitFor(() => !isAlive(child), "the command's child to be killed with its group");
+    await waitFor(() => !isAlive(child as number), "the command's child to be killed with its group");
   });
 
   test("a command that exits leaves nothing running: its group is killed after it", async () => {
@@ -102,7 +139,8 @@ describe("the gate", () => {
     const pidFile = join(dir, "child.pid");
     const result = await ports.gate.run(request(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; exit 0`, dir));
     expect(result).toEqual({ exitCode: 0, timedOut: false });
-    const child = Number(readFileSync(pidFile, "utf8"));
+    const child = Number.parseInt(readFileSync(pidFile, "utf8"), 10);
+    expect(child).toBeGreaterThan(0);
     await waitFor(() => !isAlive(child), "the command's child to be killed after it exited");
   });
 
@@ -110,15 +148,18 @@ describe("the gate", () => {
     const dir = scratch();
     const pidFile = join(dir, "child.pid");
     const result = await ports.gate.run(request(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; exit 0`, dir, null));
+    const child = existsSync(pidFile) ? Number.parseInt(readFileSync(pidFile, "utf8"), 10) : Number.NaN;
+    if (child > 0) {
+      onTestFinished(() => {
+        try {
+          process.kill(child, "SIGKILL");
+        } catch {
+          // Gone already.
+        }
+      });
+    }
     expect(result).toEqual({ exitCode: 0, timedOut: false });
-    const child = Number(readFileSync(pidFile, "utf8"));
-    onTestFinished(() => {
-      try {
-        process.kill(child, "SIGKILL");
-      } catch {
-        // Gone already.
-      }
-    });
+    expect(child).toBeGreaterThan(0);
     expect(isAlive(child)).toBe(true);
   });
 

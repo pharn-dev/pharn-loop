@@ -3,8 +3,18 @@
 // a fake that records its arguments (test/support/fake-pharn-ci.mjs), whose first call is the one at entry;
 // test/fixtures/pharn-ci.test.ts shows that the real one answers the same way. The command line and the driver run in
 // the test process, so coverage sees them.
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { startRun } from "../../src/driver/driver.js";
@@ -176,14 +186,27 @@ describe("the entry run on the base commit", () => {
     expect(ran.state.steps.find((step) => step.kind === "gate")?.timeoutMs).toBe(300_000);
   });
 
-  test.each([["0"], ["1"], ["1.5"], ["x"], ["99999999"]])("--gate-floor %s is a usage error", async (minutes) => {
+  test("a command slow enough at entry gets 4 times its measured time, past the 2-minute floor", async () => {
     const repo = newRepo();
-    const ran = await runCli(
-      ["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE, "--gate-floor", minutes],
-      repo,
-    );
-    expect(ran.code).toBe(EXIT_USAGE);
-    expect(ran.stderr).toContain("pharn-loop: --gate-floor takes a whole number of minutes, 2 to ");
+    const ports = fixturePorts(repo);
+    let clock = 1_000;
+    const entryDurations = [10_000, 45_000];
+    let gateCalls = 0;
+    const timedGate: GatePort = {
+      run: async (request) => {
+        const result = await ports.gate.run(request);
+        clock += entryDurations[gateCalls++] ?? 100;
+        return result;
+      },
+    };
+    const run = fixtureRun(repo, { task: TASK, gates: ["true", "true"] });
+    const state = await startRun(run, { ...ports, gate: timedGate, monotonicMs: () => clock });
+    expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    // 10s * 4 = 40s -> raised to 120s floor; 45s * 4 = 180s -> kept past the floor.
+    expect(state.gateTimeoutsMs).toEqual([120_000, 180_000]);
+    expect(state.steps.filter((step) => step.kind === "gate").map((step) => step.timeoutMs)).toEqual([
+      120_000, 180_000,
+    ]);
   });
 });
 
@@ -602,6 +625,37 @@ describe("gate commands from package.json", () => {
       step: `gate (iteration 3): ${JSON.stringify(scripts.test)} exited 1`,
     });
     expect(result.code).toBe(EXIT_STOPPED);
+  });
+
+  test("a discovered script runs node_modules/.bin ahead of PATH, while --setup keeps the PATH as it is", async () => {
+    const scripts = { test: `pharn-loop-local-tool && ${WRITES_COVERAGE}` };
+    const repo = newRepo({
+      ".gitignore": `${TEST_COVERAGE}\nnode_modules/\n`,
+      "package.json": JSON.stringify({ name: "p", private: true, scripts }),
+    });
+    const decoyDir = mkdtempSync(join(tmpdir(), "pharn-loop-decoy-"));
+    onTestFinished(() => rmSync(decoyDir, { recursive: true, force: true }));
+    const decoy = join(decoyDir, "pharn-loop-local-tool");
+    writeFileSync(decoy, "#!/bin/sh\necho decoy\nexit 1\n");
+    chmodSync(decoy, 0o755);
+    const cleanPath = (repo.env.PATH ?? "")
+      .split(delimiter)
+      .filter((entry) => entry !== "./node_modules/.bin" && entry !== "node_modules/.bin")
+      .join(delimiter);
+    const env = { ...repo.env, PATH: `${decoyDir}${delimiter}${cleanPath}` };
+    // --setup installs node_modules/.bin/pharn-loop-local-tool, then checks that setup itself still resolves the decoy
+    // on PATH (not node_modules/.bin): the local bin directory is prepended for discovered gate commands only.
+    const setup =
+      "mkdir -p node_modules/.bin && " +
+      "printf '#!/bin/sh\\necho local\\n' > node_modules/.bin/pharn-loop-local-tool && " +
+      "chmod +x node_modules/.bin/pharn-loop-local-tool && " +
+      '[ "$(pharn-loop-local-tool)" = "decoy" ]';
+    const result = await runCli(["run", TASK, "--agent-command", "true", "--setup", setup], repo, env);
+    expect(result.code).toBe(EXIT_OK);
+    const state = readRunState(repo, printedRunId(result.stdout));
+    expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    expect(state.gatePath).toEqual(["node_modules/.bin"]);
+    expect(result.stderr).toContain("local\n");
   });
 
   test.each([
