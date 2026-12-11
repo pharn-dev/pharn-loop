@@ -24,6 +24,24 @@ entry ──> build ──> gate ──> green
 5. **Stop.** The run ends in one stop from a closed list, with a cause from a second closed list.
    On `green` the iterations are squashed into one commit.
 
+## Steps that run only when they are needed
+
+A small, clear change goes entry, build, gate, green: one agent session. Three more steps exist for
+the cases one session does not cover. None of them runs by default.
+
+- **Questions on an unclear task.** The build turn may return a short list of questions and build
+  nothing. The run stops for a person with the cause `task-unclear` and continues after
+  `pharn-loop answer`. An unattended run does not ask: the agent states its assumptions, and they go
+  into the pull request description.
+- **A plan for a large task.** `pharn-loop plan "<task>"` splits a task into smaller ones and puts
+  them in the queue. A person runs it. The driver only suggests it, after a run hits its iteration
+  cap or its diff is too large. The plan is never written to the work tree.
+- **Review.** A second agent reviews the diff in a fresh session when a signal from the diff fires.
+  The configuration can set review to `signals`, `always` or `never`, and it is read from the base
+  commit.
+
+Each of the three stays only if the benchmark shows that it changes the result.
+
 ## Parts
 
 | Part          | What it does                                                                        |
