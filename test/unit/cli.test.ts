@@ -50,6 +50,13 @@ describe("main", () => {
     expect(result.stderr).not.toContain("\u001b");
   });
 
+  test("an unknown command's DEL and C1 control characters are escaped too", () => {
+    const result = run("deploy\u009b2J\u007f");
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(result.stderr).toContain('unknown command "deploy\\u009b2J\\u007f"');
+    expect(result.stderr).not.toMatch(/[\u007f-\u009f]/);
+  });
+
   test("an unknown option is a usage error", () => {
     const result = run("--nope");
     expect(result.code).toBe(EXIT_USAGE);

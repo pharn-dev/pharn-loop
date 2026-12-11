@@ -9,7 +9,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 ### Added
 
 - CLI skeleton: `pharn-loop --version` (`-v`) and `pharn-loop --help` (`-h`) exit 0. No argument,
-  an unknown option or any command, also next to one of these flags, exits 2. No command of the
+  an unknown option or any command, also next to one of these flags, exits 2. The error message
+  shows control characters in the argument escaped, not as raw terminal codes. No command of the
   loop exists yet.
 
 - Docs: the constitution, the architecture, the feature list, the limits, the threat model and the

@@ -2,15 +2,18 @@
 // `npx pharn-loop` would. Fails unless `--version` prints the version in package.json and `--help` exits 0.
 // `--offline` keeps npx on the tarball: 0.0.0 is also the version of the placeholder that reserves the name on npm, so a
 // registry fallback could otherwise pass. The check against the published package is PL1.11.
-// Run from the repo root after `pnpm build`: node scripts/check-pack.mjs
+// It removes dist/ and builds it again first, so the tarball holds the current source and no file left by an old build.
+// Run from the repo root: node scripts/check-pack.mjs
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
-if (!existsSync("dist/bin.js")) {
-  console.error("check-pack: dist/bin.js is missing: run `pnpm build` first");
+rmSync("dist", { recursive: true, force: true });
+const build = spawnSync("pnpm", ["run", "build"], { stdio: "inherit" });
+if (build.error || build.status !== 0) {
+  console.error(`check-pack: pnpm run build failed${build.error ? `: ${build.error.message}` : ""}`);
   process.exit(1);
 }
 

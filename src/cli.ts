@@ -36,8 +36,8 @@ export function main(argv: readonly string[], io: Io): number {
   // An unknown command is an error even next to --help or --version: no command exists yet.
   const [command] = parsed.positionals;
   if (command !== undefined) {
-    // The argument is shown as a JSON string, so control characters in it reach the terminal as text.
-    return usageError(io, `unknown command ${JSON.stringify(command)}`);
+    // Shown as a JSON string. JSON.stringify escapes only C0 controls, so DEL and C1 controls are escaped after it.
+    return usageError(io, `unknown command ${escapeControlCharacters(JSON.stringify(command))}`);
   }
   if (parsed.values.version) {
     io.stdout(`${version}\n`);

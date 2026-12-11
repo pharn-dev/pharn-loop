@@ -78,7 +78,9 @@ fixture repository and returns its path and a cleanup.
 ```
 
 Steps run in order: `write` writes a file relative to the working directory, `print` writes to
-standard output. `exit` is the exit code, 0 when left out. An unknown step or a bad exit code exits 2.
+standard output. `exit` is the exit code, 0 when left out. A bad scenario exits 2 before any step
+runs: a file that cannot be read or is not JSON, an unknown step, a `write` path outside the working
+directory or a bad exit code.
 Add a step kind only when a driver test needs it.
 
 ### Reports
