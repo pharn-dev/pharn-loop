@@ -89,7 +89,11 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     // A turn that did not finish may have left any change in the work tree, so it cannot be run again or judged. It is
     // recorded as interrupted, so the log shows that it ran.
     completeLog(state, ports);
-    const record = interruptedRecord(inFlight, readWorkTree(ports, state.root));
+    const record = interruptedRecord(
+      inFlight,
+      readWorkTree(ports, state.root),
+      ports.store.writtenTranscript(state.id, inFlight.seq),
+    );
     state = {
       ...state,
       ...self,
@@ -270,8 +274,15 @@ function readWorkTree(ports: Pick<Ports, "head" | "tree">, root: string): { comm
   }
 }
 
-/** The record of a step whose driver was killed during it: no exit code and no duration are known. */
-function interruptedRecord(step: InFlight, workTree: { commit: string; tree: string } | null): StepRecord {
+/**
+ * The record of a step whose driver was killed during it: no exit code and no duration are known. The transcript the
+ * turn wrote before then is kept.
+ */
+function interruptedRecord(
+  step: InFlight,
+  workTree: { commit: string; tree: string } | null,
+  transcript: string | null,
+): StepRecord {
   return {
     kind: step.kind,
     iteration: step.iteration,
@@ -287,7 +298,7 @@ function interruptedRecord(step: InFlight, workTree: { commit: string; tree: str
     timedOut: false,
     usage: null,
     finalMessage: null,
-    transcript: null,
+    transcript,
   };
 }
 

@@ -93,15 +93,20 @@ below keeps an agent from reading your files or your credentials.
 - **Claude Code.** It may read, edit and write files and run Bash; anything else that would ask is
   denied. Its file tools refuse to write outside the run's worktree. Every Bash command runs in
   Claude Code's sandbox (Seatbelt on macOS, bubblewrap and socat on Linux), which writes only to the
-  worktree and a temporary directory and reaches no network, and a command may not retry outside it.
+  worktree, a temporary directory and the repository's shared git directory, its hooks and config
+  excepted. It reaches only the hosts that your user or managed settings list in
+  `sandbox.network.allowedDomains`, none by default. A command may not retry outside the sandbox,
+  but a command that matches an entry of `sandbox.excludedCommands` in your user or managed settings
+  runs outside it, with no limit and no question. A repository's own settings can add neither.
   Where the sandbox cannot start, for example in a container without bubblewrap or user
   namespaces, the session fails instead of running unsandboxed. These limits need Claude Code
   2.1.314 or later, the first version with the setting that keeps the file tools in the worktree.
   The adapter does not check the version, and what an older one does with these settings was not
-  tested. What it does not limit: reads, MCP tools, and the hooks of your user, project and
-  organization settings, which `claude -p` runs even in a folder you never trusted. Its Read tool
-  reads any file your user can, your credentials included. Only a sandboxed Bash command is kept
-  from the common credential locations, such as `~/.ssh`, and it reads the rest of the machine.
+  tested. What it does not limit: reads, MCP tools, the commands and hosts your user and managed
+  settings let out of the sandbox, and the hooks of your user, project and organization settings,
+  which `claude -p` runs even in a folder you never trusted. Its Read tool reads any file your user
+  can, your credentials included. Only a sandboxed Bash command is kept from the common credential
+  locations, such as `~/.ssh`, and it reads the rest of the machine.
 - **Codex CLI.** Its `workspace-write` sandbox lets commands write in the worktree and in the
   temporary directories, such as `/tmp`, and keeps the network off. On Linux it needs bubblewrap or
   unprivileged user namespaces. What it does not limit: reads, and the configuration, MCP servers
@@ -109,8 +114,12 @@ below keeps an agent from reading your files or your credentials.
 - **A command template.** The driver limits nothing: the command runs with your environment and
   can reach whatever your user can.
 
-A worktree's `.git` lies outside it, so an agent limited to the worktree cannot commit. It does not
-need to: the driver commits every turn.
+An agent does not need to commit: the driver commits every turn. A worktree's git directory lies
+outside it, so Codex, which writes only in the worktree and the temporary directories, cannot
+commit. Claude Code's sandbox lets a command write the shared git directory of a linked worktree, so
+a Claude agent can commit, and can move any branch, yours included. The driver squashes the commits
+an agent made on the run's branch with its own; a run whose branch the agent moved is not squashed,
+and says so.
 
 ## What you will need
 

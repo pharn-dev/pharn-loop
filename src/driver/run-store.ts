@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
+  existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -38,6 +39,8 @@ export interface Store {
   writePrompt: (id: string, seq: number, prompt: string) => string;
   /** Where the transcript of step `seq`, an agent turn, goes. Nothing is written. */
   transcriptPath: (id: string, seq: number) => string;
+  /** The transcript of step `seq` when one was written, or null. */
+  writtenTranscript: (id: string, seq: number) => string | null;
   /** The ids of the runs in this repository, oldest first. */
   list: () => string[];
   /** Removes the run's directory: its state, its log, its prompts and its transcripts. */
@@ -113,6 +116,10 @@ export function createStore(commonDir: string): Store {
       return path;
     },
     transcriptPath: (id, seq) => join(runDir(id), `transcript-${seq}.jsonl`),
+    writtenTranscript: (id, seq) => {
+      const path = join(runDir(id), `transcript-${seq}.jsonl`);
+      return existsSync(path) ? path : null;
+    },
     list: () => {
       let names: string[];
       try {

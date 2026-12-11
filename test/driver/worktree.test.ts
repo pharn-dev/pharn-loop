@@ -221,6 +221,32 @@ describe("a run's worktree and branch", () => {
     expect(repo.git("for-each-ref", runRefs(state.id))).toBe("");
   });
 
+  test("an agent that commits on its own: its commits are squashed with the driver's", async () => {
+    // Claude Code's sandbox lets a command in a linked worktree write the shared git directory, so `git commit` works.
+    const repo = newRepo();
+    const agent = "printf 'built\\n' > feature.txt && git add feature.txt && git commit -q -m 'agent commit'";
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", "true"], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expectSquashed(repo, state);
+    expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("feature.txt\n");
+    expect(repo.git("log", "--format=%s", `${state.base}..${iterationsRef(state.id)}`)).toBe(
+      "pharn-loop: iteration 1 (build)\nagent commit\n",
+    );
+  });
+
+  test("an agent that moves off the run's branch: the run is not squashed and the branch is left as it was", async () => {
+    const repo = newRepo();
+    const agent =
+      "git checkout -q -b elsewhere && printf 'built\\n' > feature.txt && git add feature.txt && git commit -q -m x";
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", "true"], repo);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop?.stop).toBe("green");
+    expect(state.squash).toBeNull();
+    expect(ran.stdout + ran.stderr).toContain(`cannot squash the iterations of run ${state.id}`);
+    expect(repo.git("rev-parse", state.branch).trim()).toBe(state.base);
+  });
+
   test("nothing is pushed: a remote's refs are the same after a run", async () => {
     const repo = newRepo();
     const origin = join(repo.stateHome, "origin.git");

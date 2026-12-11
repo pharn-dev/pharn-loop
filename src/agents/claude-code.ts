@@ -10,9 +10,15 @@ import { type Adapter, type AgentOutput, amount, asObject, type OutputReader, re
 //   usage.
 // - `--permission-mode dontAsk` asks no question: anything that would ask is denied. The tools a coding turn needs are
 //   allowed. The settings refuse writes by the file tools outside the working directory, and run every Bash command in
-//   Claude Code's sandbox (Seatbelt on macOS, bubblewrap on Linux), which writes only to the working directory and a
-//   temporary directory and reaches no network. When the sandbox cannot start, the session fails instead of running
-//   commands outside it, and no command may retry outside it.
+//   Claude Code's sandbox (Seatbelt on macOS, bubblewrap on Linux), which writes only to the working directory, a
+//   temporary directory and, in a linked worktree, the repository's shared git directory but its hooks and config. It
+//   reaches only the hosts of `sandbox.network.allowedDomains`, none by default. When the sandbox cannot start, the
+//   session fails instead of running commands outside it, and no command may retry outside it.
+// - Claude Code adds the lists of every settings file it loads together, so these settings cannot remove entries. The
+//   `sandbox.excludedCommands` and `sandbox.network.allowedDomains` of the user's and managed settings still apply: a
+//   command they exclude runs outside the sandbox, with Bash allowed and no question. `allowUnsandboxedCommands: false`
+//   given on the command line makes Claude Code ignore the entries of a repository's own settings that loosen the
+//   sandbox (https://code.claude.com/docs/en/sandboxing).
 // - These settings need Claude Code 2.1.314 or later: the settings page gives that version for
 //   `permissions.blockWritesOutsideWorkingDirectories`. What an older version does with them was not tested, and the
 //   adapter does not check the version.

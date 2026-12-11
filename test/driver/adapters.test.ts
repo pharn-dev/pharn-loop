@@ -186,13 +186,13 @@ describe("how each agent is started", () => {
 
   test("an agent that is not installed stops the run terminal as an agent failure", async () => {
     const repo = newRepo();
-    // A PATH with git and sh and no codex.
+    // A PATH that holds git and sh only, so no codex installed on the machine is found.
     const bin = mkdtempSync(join(tmpdir(), "pharn-loop-no-agent-"));
     onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
-    const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-    symlinkSync(git, join(bin, "git"));
-    const path = `${bin}:/bin`;
-    expect(existsSync("/bin/codex")).toBe(false);
+    for (const tool of ["git", "sh"]) {
+      symlinkSync(execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim(), join(bin, tool));
+    }
+    const path = bin;
     const ran = await runCli(["run", TASK, "--agent", "codex", "--gate", "true"], repo, { ...repo.env, PATH: path });
     const state = readRunState(repo, printedRunId(ran.stdout));
     expect(state.stop).toEqual({ stop: "terminal", cause: "agent-failed", step: "build (iteration 1)" });

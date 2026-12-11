@@ -13,11 +13,13 @@ import type { ProcessResult } from "./driver/ports.js";
 // An agent runs in a process group of its own, so that the whole tree it started can be killed: at its time limit, and
 // after it exits, so that nothing it left behind changes the work tree once the turn is committed. A signal that would
 // stop the driver (SIGINT, SIGTERM, SIGHUP) is passed on to that group first, because a terminal sends it to the
-// driver's group only. A driver killed with SIGKILL cannot pass anything on: its agent runs on, and a resume waits for
-// it. The gate and setup commands stay in the driver's group.
+// driver's group only. The driver then waits for the agent to exit, kills the group with SIGKILL if it has not exited
+// after the grace, or at once on a second signal, and only then stops as the signal asks: an agent that ignores the
+// signal does not outlive its driver. A driver killed with SIGKILL cannot pass anything on: its agent runs on, and a
+// resume waits for it. The gate and setup commands stay in the driver's group.
 const HOLD = 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec "$@"';
 
-/** How long a process group killed at its time limit gets between SIGTERM and SIGKILL. */
+/** How long a process group killed at its time limit, or by a signal to the driver, gets before SIGKILL. */
 export const KILL_GRACE_MS = 5_000;
 /** How long the driver waits for the output streams to close once the process has exited and its group is killed. */
 const CLOSE_WAIT_MS = 2_000;
@@ -103,6 +105,8 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     let exit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
     let closed = false;
     let settled = false;
+    /** The signal the driver received during the turn: the driver stops with it once the agent has exited. */
+    let stopping: NodeJS.Signals | null = null;
     const timers: NodeJS.Timeout[] = [];
 
     const killGroup = (signal: NodeJS.Signals): void => {
@@ -114,10 +118,20 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       }
     };
     const forward = (signal: NodeJS.Signals): void => {
+      if (exit !== null) {
+        // The agent has exited and its group is killed: only the streams are still open.
+        removeForwarding();
+        process.kill(process.pid, signal);
+        return;
+      }
+      if (stopping !== null) {
+        // A second signal does not wait for the grace.
+        killGroup("SIGKILL");
+        return;
+      }
+      stopping = signal;
       killGroup(signal);
-      removeForwarding();
-      // The driver stops as the signal asks, now that its agent has it too.
-      process.kill(process.pid, signal);
+      timers.push(setTimeout(() => killGroup("SIGKILL"), graceMs));
     };
     const handlers = FORWARDED_SIGNALS.map((signal) => [signal, () => forward(signal)] as const);
     const removeForwarding = (): void => {
@@ -190,6 +204,12 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       // Whatever the process left running in its group is killed, so it cannot change the work tree after the turn. A
       // process that left the group keeps the output open: the streams are given a while to close, then let go.
       killGroup("SIGKILL");
+      if (stopping !== null) {
+        // The driver stops as the signal asks, now that its agent and the group are gone.
+        removeForwarding();
+        process.kill(process.pid, stopping);
+        return;
+      }
       if (closed) {
         finish();
         return;

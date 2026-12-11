@@ -18,11 +18,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   agent's standard input, never an argument. Each turn records its usage, `unknown` when the agent
   does not report it and never 0, its final message, and its transcript in the run's state. Codex's
   reasoning tokens are counted once, inside its output tokens. The Claude Code limits need Claude
-  Code 2.1.314 or later.
+  Code 2.1.314 or later, and do not hold for the commands and hosts that your user or managed
+  settings let out of its Bash sandbox (`sandbox.excludedCommands`,
+  `sandbox.network.allowedDomains`). A Claude agent can commit and move branches; the driver
+  squashes its commits on the run's branch with its own.
 - `--agent-timeout <minutes>` (default 60, at most 35791): an agent turn past it is killed with its whole process
   group, and the run stops `terminal (agent-timeout)`. The agent runs in a process group of its own;
-  what a turn leaves running is killed when it exits, and SIGINT, SIGTERM and SIGHUP to the driver
-  are passed on to it.
+  what a turn leaves running is killed when it exits. SIGINT, SIGTERM and SIGHUP to the driver
+  are passed on to it, and the driver stops only once the agent has exited, killing its group with
+  SIGKILL 5 s after the signal, or at once on a second signal. A turn cut off by a killed driver
+  keeps its transcript in the run's state.
 - `pharn-loop run "<task>" (--agent <agent> | --agent-command "<command>") --gate "<command>"`: the
   driver runs the task as a
   state machine, entry, build, gate, fix, until one stop from a closed list (`green`, `cap`,

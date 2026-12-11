@@ -108,6 +108,14 @@ async function startAndKill(seq: number, point: KillPoint): Promise<Started> {
   return { repo, id: run.id, agent };
 }
 
+test("an interrupted turn that wrote no transcript records none", async () => {
+  const { repo, id } = await startAndKill(2, "before-result");
+  rmSync(fixturePorts(repo).store.transcriptPath(id, 2));
+  const result = await resumeRun(id, fixturePorts(repo));
+  expect(result.kind).toBe("stopped");
+  expect(readRunState(repo, id).steps.at(-1)).toMatchObject({ seq: 2, interrupted: true, transcript: null });
+});
+
 describe("resume after a kill at a step boundary, in process", () => {
   let uninterrupted: { trace: string[]; stop: StopReason | null };
 
@@ -166,6 +174,10 @@ describe("resume after a kill at a step boundary, in process", () => {
       const turn = seq === 2 ? "build 1 AGENT -> null" : "fix 2 AGENT -> null";
       expect(withoutAgent(stepTrace(state.steps), agent)).toEqual([...uninterrupted.trace.slice(0, seq - 1), turn]);
       expect(state.steps.at(-1)).toMatchObject({ seq, interrupted: true, exitCode: null, durationMs: null });
+      // The transcript the turn wrote before the kill is kept.
+      const transcript = fixturePorts(repo).store.transcriptPath(id, seq);
+      expect(existsSync(transcript)).toBe(true);
+      expect(state.steps.at(-1)?.transcript).toBe(transcript);
     } else {
       expect(state.stop).toEqual(uninterrupted.stop);
       expect(withoutAgent(stepTrace(state.steps), agent)).toEqual(uninterrupted.trace);
@@ -486,6 +498,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
       "build 1 AGENT -> null",
     ]);
     expect(log[1]).toMatchObject({ seq: 2, interrupted: true, durationMs: null });
+    expect(log[1]?.transcript).toMatch(/transcript-2\.jsonl$/);
     // The developer's checkout was never touched, and the run's worktree is kept as the killed turn left it.
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(existsSync(readRunState(repo, id).root)).toBe(true);
@@ -540,6 +553,23 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     await waitFor(() => !isAlive(stepPid), "the agent to be gone");
   });
 
+  test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    const marker = markerPath();
+    const child = `${marker}.child`;
+    // The agent and its child ignore SIGTERM: only a SIGKILL of the group stops them.
+    const agent = `trap '' TERM; sleep 600 & echo $! > ${shellQuote(child)}; touch ${shellQuote(marker)}; wait`;
+
+    const { driver, exited, stepPid } = await startBinary(repo, ["--agent-command", agent, "--gate", "true"], marker);
+    const childPid = Number.parseInt(readFileSync(child, "utf8"), 10);
+    driver.kill("SIGTERM");
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    // The driver reaped the agent before it stopped; the child, killed with it, is reaped by init.
+    expect(isAlive(stepPid)).toBe(false);
+    await waitFor(() => !isAlive(childPid), "the agent's child to be gone");
+  });
+
   test("during a gate command: resume runs the command again and the run goes on to green", async () => {
     const repo = createFixtureRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
@@ -588,15 +618,36 @@ async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
     stdio: "ignore",
   });
   const exited = once(driver, "exit");
-  onTestFinished(() => killGroup(driver));
+  // Registered before any wait: a wait that fails must not leave the step's process, in a group of its own, running.
+  onTestFinished(() => {
+    killGroup(driver);
+    killRecordedSteps(repo);
+  });
   await waitFor(() => existsSync(marker), "the step to start");
 
   const [id] = readdirSync(fixtureRunsDir(repo));
   if (id === undefined) throw new Error("no run directory");
   await waitFor(() => readRunState(repo, id).inFlight?.pid != null, "the step's process id in the state");
   const stepPid = readRunState(repo, id).inFlight?.pid as number;
-  onTestFinished(() => killGroupOf(stepPid));
   return { driver, exited, id, stepPid };
+}
+
+/** Kills the process group of every step the runs of `repo` record in flight. */
+function killRecordedSteps(repo: FixtureRepo): void {
+  let ids: string[];
+  try {
+    ids = readdirSync(fixtureRunsDir(repo));
+  } catch {
+    return;
+  }
+  for (const id of ids) {
+    try {
+      const pid = readRunState(repo, id).inFlight?.pid;
+      if (pid != null) killGroupOf(pid);
+    } catch {
+      // No state yet, or one being written.
+    }
+  }
 }
 
 function killGroup(child: ChildProcess): void {
