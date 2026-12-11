@@ -8,8 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { processStart } from "../../src/command-ports.js";
+import { startRun } from "../../src/driver/driver.js";
+import { newRunId } from "../../src/driver/run-id.js";
 import type { StopReason } from "../../src/driver/stops.js";
+import { lockPath } from "../../src/lock.js";
 import {
+  fixturePorts,
   fixtureRunsDir,
   printedRunId,
   readRunLog,
@@ -250,13 +255,18 @@ describe("a run that cannot start", () => {
     onTestFinished(() => {
       sleeper.kill("SIGKILL");
     });
-    await plantState(first, { phase: "build", stop: null, driverPid: sleeper.pid as number });
+    await plantState(first, {
+      phase: "build",
+      stop: null,
+      driverPid: sleeper.pid as number,
+      driverStart: processStart(sleeper.pid as number),
+    });
 
     const result = await runCli(["run", TASK, "--agent", "true", "--gate", "true"], first.repo.dir);
     expect(result).toEqual({
       code: EXIT_STOPPED,
       stdout: "",
-      stderr: `pharn-loop: run ${first.id} is still running in this repository\n`,
+      stderr: `pharn-loop: run ${first.id} is still running in this repository: its driver is process ${sleeper.pid}\n`,
     });
 
     // A run whose driver is gone does not block a new one.
@@ -266,11 +276,106 @@ describe("a run that cannot start", () => {
     expect(next.code).toBe(EXIT_OK);
   });
 
+  test("names the running run, not the work tree, when that run's agent has changed the work tree", async () => {
+    const first = await runTask({ steps: [] }, ["true"]);
+    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    onTestFinished(() => {
+      sleeper.kill("SIGKILL");
+    });
+    const pid = sleeper.pid as number;
+    await plantState(first, { phase: "gate", stop: null, driverPid: pid, driverStart: processStart(pid) });
+    writeFileSync(join(first.repo.dir, "code.txt"), "the running agent's change\n");
+
+    const result = await runCli(["run", TASK, "--agent", "true", "--gate", "true"], first.repo.dir);
+    expect(result.stderr).toBe(
+      `pharn-loop: run ${first.id} is still running in this repository: its driver is process ${pid}\n`,
+    );
+  });
+
+  test("is not blocked by a run whose driver's process id now names another process", async () => {
+    const first = await runTask({ steps: [] }, ["true"]);
+    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    onTestFinished(() => {
+      sleeper.kill("SIGKILL");
+    });
+    // The recorded driver started at another time than the process that has its id now.
+    await plantState(first, {
+      phase: "build",
+      stop: null,
+      driverPid: sleeper.pid as number,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+    });
+    const next = await runCli(["run", TASK, "--agent", "true", "--gate", "true"], first.repo.dir);
+    expect(next.code).toBe(EXIT_OK);
+    expect((await runCli(["status", first.id], first.repo.dir)).stdout).toContain(
+      `driver not running: pharn-loop resume ${first.id}\n`,
+    );
+  });
+
+  test("refuses while another driver holds the repository's lock, and takes a lock whose holder is gone", async () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    onTestFinished(() => {
+      sleeper.kill("SIGKILL");
+    });
+    const pid = sleeper.pid as number;
+    const other = "20261211T103500123Z-a1b2c3";
+    const lock = lockPath(join(repo.dir, ".git"));
+    const argv = ["run", TASK, "--agent", "true", "--gate", "true"];
+    await runCli(argv, repo.dir);
+    writeFileSync(lock, JSON.stringify({ pid, start: processStart(pid), run: other }));
+
+    expect(await runCli(argv, repo.dir)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: run ${other} is still running in this repository: its driver is process ${pid}\n`,
+    });
+
+    sleeper.kill("SIGKILL");
+    await new Promise((resolve) => sleeper.once("exit", resolve));
+    expect((await runCli(argv, repo.dir)).code).toBe(EXIT_OK);
+    // A run releases the lock when it stops.
+    expect(existsSync(lock)).toBe(false);
+  });
+
   test("is not blocked by a run whose state cannot be read", async () => {
     const first = await runTask({ steps: [] }, ["true"]);
     writeFileSync(join(fixtureRunsDir(first.repo), first.id, "state.json"), "{");
     const next = await runCli(["run", TASK, "--agent", "true", "--gate", "true"], first.repo.dir);
     expect(next.code).toBe(EXIT_OK);
+  });
+});
+
+describe("a work tree git cannot read after a step", () => {
+  test("stops the run terminal (git-error) and names the step", async () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const ports = fixturePorts(repo);
+    let reads = 0;
+    // HEAD reads fine after the entry gate, and not after the build turn.
+    const head = (root: string): string => {
+      reads++;
+      if (reads > 1) throw new Error("fatal: bad object HEAD");
+      return ports.head(root);
+    };
+    const id = newRunId();
+    const state = await startRun(
+      {
+        id,
+        task: "t",
+        base: repo.git("rev-parse", "HEAD").trim(),
+        root: repo.dir,
+        agent: "true",
+        gates: ["true"],
+        cap: 3,
+      },
+      { ...ports, head },
+    );
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(state.inFlight).toBeNull();
+    const last = readRunLog(repo, id).at(-1);
+    expect(last).toMatchObject({ kind: "build", exitCode: 0, commit: null, tree: null });
   });
 });
 
@@ -290,7 +395,13 @@ describe("status", () => {
     onTestFinished(() => {
       sleeper.kill("SIGKILL");
     });
-    await plantState(ran, { phase: "build", iteration: 1, stop: null, driverPid: sleeper.pid as number });
+    await plantState(ran, {
+      phase: "build",
+      iteration: 1,
+      stop: null,
+      driverPid: sleeper.pid as number,
+      driverStart: processStart(sleeper.pid as number),
+    });
     expect((await runCli(["status"], ran.repo.dir)).stdout).toBe(
       `run ${ran.id}\nphase: build\niteration: 1 of 3\nrunning (driver ${sleeper.pid})\n`,
     );
@@ -320,6 +431,16 @@ describe("status", () => {
     const broken = await runCli(["status"], ran.repo.dir);
     expect(broken.code).toBe(EXIT_STOPPED);
     expect(broken.stderr).toMatch(new RegExp(`^pharn-loop: run ${ran.id}: cannot read its state: not JSON: `));
+  });
+
+  test("shows a state it cannot read with its control characters escaped", async () => {
+    const ran = await runTask({ steps: [] }, ["true"]);
+    writeFileSync(join(fixtureRunsDir(ran.repo), ran.id, "state.json"), "\u001b[2J\u009b2J");
+    const broken = await runCli(["status"], ran.repo.dir);
+    expect(broken.code).toBe(EXIT_STOPPED);
+    expect(broken.stderr).toMatch(/^pharn-loop: run .*: cannot read its state: /);
+    expect(broken.stderr).not.toContain("\u001b");
+    expect(broken.stderr).not.toContain("\u009b");
   });
 
   test("outside a git work tree is an error", async () => {

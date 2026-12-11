@@ -1,7 +1,17 @@
 // Where a run's state lives, and the git facts the command line reads, in real repositories.
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { createGit } from "../../src/git.js";
@@ -28,6 +38,28 @@ describe("the git common directory", () => {
     expect(git.toplevel(worktree)).toBe(worktree);
     expect(git.commonDir(worktree)).toBe(join(repo.dir, ".git"));
     expect(runsDir(git.commonDir(worktree))).toBe(join(repo.dir, ".git", "pharn-loop", "runs"));
+  });
+
+  test("is found with a git older than 2.31, which prints an option it does not know back", () => {
+    const repo = createFixtureRepo({ "src/index.js": "export {};\n" });
+    onTestFinished(repo.cleanup);
+    // A git that answers as git 2.30 does: `--path-format=absolute` is printed as a line of its own.
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const bin = mkdtempSync(join(tmpdir(), "pharn-loop-old-git-"));
+    onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+    const script = [
+      "#!/bin/sh",
+      'for arg in "$@"; do [ "$arg" = --path-format=absolute ] && echo --path-format=absolute; done',
+      'for arg in "$@"; do shift; [ "$arg" = --path-format=absolute ] || set -- "$@" "$arg"; done',
+      `exec '${realGit}' "$@"`,
+      "",
+    ].join("\n");
+    writeFileSync(join(bin, "git"), script);
+    chmodSync(join(bin, "git"), 0o755);
+    const env = isolatedGitEnv();
+    const oldGit = createGit({ ...env, PATH: `${bin}${delimiter}${env.PATH ?? ""}` });
+    expect(oldGit.commonDir(repo.dir)).toBe(join(repo.dir, ".git"));
+    expect(oldGit.commonDir(join(repo.dir, "src"))).toBe(join(repo.dir, ".git"));
   });
 
   test("cannot be read outside a work tree", () => {
@@ -67,6 +99,29 @@ describe("git facts", () => {
     writeFileSync(join(repo.dir, "new.txt"), "x\n");
     expect(repo.git("status", "--porcelain")).toBe("");
     expect(git.isClean(repo.dir)).toBe(false);
+  });
+
+  test("the tree id follows the files in the work tree, untracked ones included, and leaves the index alone", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", ".gitignore": "ignored.txt\n" });
+    onTestFinished(repo.cleanup);
+    const clean = git.tree(repo.dir);
+    expect(clean).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
+    writeFileSync(join(repo.dir, "ignored.txt"), "x\n");
+    expect(git.tree(repo.dir)).toBe(clean);
+
+    writeFileSync(join(repo.dir, "new.txt"), "x\n");
+    const untracked = git.tree(repo.dir);
+    expect(untracked).not.toBe(clean);
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    const changed = git.tree(repo.dir);
+    expect(changed).not.toBe(untracked);
+    expect(git.tree(repo.dir)).toBe(changed);
+
+    // The work tree's own index is untouched: nothing is staged.
+    expect(repo.git("diff", "--cached", "--name-only")).toBe("");
+    rmSync(join(repo.dir, "new.txt"));
+    writeFileSync(join(repo.dir, "a.txt"), "a\n");
+    expect(git.tree(repo.dir)).toBe(clean);
   });
 });
 

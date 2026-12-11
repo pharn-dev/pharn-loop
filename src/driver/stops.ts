@@ -15,6 +15,7 @@ export const CAUSES = {
   "base-red": "blocked-at-entry",
   "agent-failed": "terminal",
   "gate-error": "terminal",
+  "git-error": "terminal",
   "interrupted-agent-turn": "terminal",
 } as const satisfies Record<string, Stop>;
 export type Cause = keyof typeof CAUSES;

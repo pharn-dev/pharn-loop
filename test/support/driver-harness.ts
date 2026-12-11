@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Context, type Io, main } from "../../src/cli.js";
-import { createCommandPorts, isAlive } from "../../src/command-ports.js";
+import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
 import type { Ports } from "../../src/driver/ports.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
@@ -67,9 +67,11 @@ export function fixturePorts(repo: FixtureRepo, overrides: Partial<Ports> = {}):
     ...createCommandPorts(env),
     store: createStore(join(repo.dir, ".git")),
     head: (root) => git.head(root),
+    tree: (root) => git.tree(root),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
+    processStart,
     selfPid: process.pid,
     output: (chunk) => {
       collected += chunk;

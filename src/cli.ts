@@ -1,11 +1,12 @@
 import { parseArgs } from "node:util";
-import { createCommandPorts, isAlive } from "./command-ports.js";
+import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { resumeRun, startRun } from "./driver/driver.js";
 import type { Ports } from "./driver/ports.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
 import type { RunState } from "./driver/state.js";
 import { createGit, type Git } from "./git.js";
+import { acquireLock, type Holder } from "./lock.js";
 import { version } from "./version.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
@@ -143,20 +144,27 @@ async function run(
     return refuse(io, "not inside a git work tree");
   }
   if (!git.hasCommit(root)) return refuse(io, "the repository has no commit to start from");
-  if (!git.isClean(root)) {
-    return refuse(io, "the work tree has changes: commit or stash them first. A run works in this checkout.");
-  }
-  const store = createStore(git.commonDir(root));
-  const active = activeRun(store);
-  if (active !== undefined) return refuse(io, `run ${active} is still running in this repository`);
-
+  const commonDir = git.commonDir(root);
+  const store = createStore(commonDir);
   const id = newRunId();
-  io.stdout(`run ${id}\n`);
-  const state = await startRun(
-    { id, task, base: git.head(root), root, agent: options.agent, gates, cap: ITERATION_CAP },
-    ports(git, store, io, context),
-  );
-  return report(io, state);
+  // Another run is looked for before the work tree: a running run's changes are its own, not the user's to stash.
+  const lock = takeLock(commonDir, id);
+  if (lock.kind === "busy") return refuse(io, stillRunning(lock.holder));
+  try {
+    const active = activeRun(store);
+    if (active !== undefined) return refuse(io, stillRunning(active));
+    if (!git.isClean(root)) {
+      return refuse(io, "the work tree has changes: commit or stash them first. A run works in this checkout.");
+    }
+    io.stdout(`run ${id}\n`);
+    const state = await startRun(
+      { id, task, base: git.head(root), root, agent: options.agent, gates, cap: ITERATION_CAP },
+      ports(git, store, io, context),
+    );
+    return report(io, state);
+  } finally {
+    lock.release();
+  }
 }
 
 function status(rest: readonly string[], io: Io, context: Context): number {
@@ -172,11 +180,12 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   try {
     state = store.read(id);
   } catch (error) {
-    return refuse(io, `run ${id}: cannot read its state: ${error instanceof Error ? error.message : error}`);
+    const reason = escapeControlCharacters(error instanceof Error ? error.message : String(error));
+    return refuse(io, `run ${id}: cannot read its state: ${reason}`);
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
   if (state.stop !== null) io.stdout(stopLine(state));
-  else if (isAlive(state.driverPid)) io.stdout(`running (driver ${state.driverPid})\n`);
+  else if (isAlive(state.driverPid, state.driverStart)) io.stdout(`running (driver ${state.driverPid})\n`);
   else io.stdout(`driver not running: pharn-loop resume ${state.id}\n`);
   return EXIT_OK;
 }
@@ -187,13 +196,29 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
   if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
   const git = createGit(context.env);
   const root = git.toplevel(context.cwd);
-  const store = createStore(git.commonDir(root));
+  const commonDir = git.commonDir(root);
+  const store = createStore(commonDir);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
-  const result = await resumeRun(id, ports(git, store, io, context));
-  if (result.kind === "refused")
-    return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
-  if (!result.ran) io.stdout(`run ${id} had already stopped\n`);
-  return report(io, result.state);
+  const lock = takeLock(commonDir, id);
+  if (lock.kind === "busy") {
+    const { holder } = lock;
+    const reason =
+      holder.run === id ? `it is still running: its driver is process ${holder.pid}` : stillRunning(holder);
+    return refuse(io, `cannot resume run ${id}: ${reason}`);
+  }
+  try {
+    // Another run in this checkout, whose driver is alive, would share the work tree with this one.
+    const active = activeRun(store, id);
+    if (active !== undefined) return refuse(io, `cannot resume run ${id}: ${stillRunning(active)}`);
+    const result = await resumeRun(id, ports(git, store, io, context));
+    if (result.kind === "refused") {
+      return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
+    }
+    if (!result.ran) io.stdout(`run ${id} had already stopped\n`);
+    return report(io, result.state);
+  } finally {
+    lock.release();
+  }
 }
 
 function ports(git: Git, store: Store, io: Io, context: Context): Ports {
@@ -203,9 +228,11 @@ function ports(git: Git, store: Store, io: Io, context: Context): Ports {
     gate,
     store,
     head: (root) => git.head(root),
+    tree: (root) => git.tree(root),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
+    processStart,
     selfPid: process.pid,
     output: io.stderr,
   };
@@ -216,18 +243,30 @@ function repositoryStore(context: Context): Store {
   return createStore(git.commonDir(git.toplevel(context.cwd)));
 }
 
-/** The id of a run that has not stopped and whose driver is alive, if there is one. */
-function activeRun(store: Store): string | undefined {
+/** Takes the repository's lock for this process, driving run `id`. */
+function takeLock(commonDir: string, id: string) {
+  return acquireLock(commonDir, { pid: process.pid, start: processStart(process.pid), run: id }, isAlive);
+}
+
+/** A run other than `except` that has not stopped and whose driver is alive, if there is one. */
+function activeRun(store: Store, except?: string): Holder | undefined {
   for (const id of store.list()) {
+    if (id === except) continue;
     let state: RunState;
     try {
       state = store.read(id);
     } catch {
       continue;
     }
-    if (state.stop === null && isAlive(state.driverPid)) return id;
+    if (state.stop === null && isAlive(state.driverPid, state.driverStart)) {
+      return { pid: state.driverPid, start: state.driverStart, run: id };
+    }
   }
   return undefined;
+}
+
+function stillRunning(holder: Holder): string {
+  return `run ${holder.run} is still running in this repository: its driver is process ${holder.pid}`;
 }
 
 function report(io: Io, state: RunState): number {

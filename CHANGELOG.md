@@ -14,13 +14,18 @@ All notable changes to pharn-loop are recorded here. The format follows
   transition reads an exit code. A gate command that is red on the base stops the run before any
   agent turn. At most three agent turns. `--agent` and `--gate` are interim: each runs with `sh -c`,
   and the agent gets the prompt on its standard input. The run works in the current checkout and
-  refuses one with changes.
-- The run's state and its log, one line per step with the command, exit code, duration and commit,
-  live under `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`, never in the work tree.
+  refuses one with changes. One driver at a time holds a lock in the repository. A work tree git
+  cannot read after a step stops the run `terminal (git-error)`.
+- The run's state and its log, one line per step with the command, exit code, duration, commit and
+  tree id, live under `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`, never in the work
+  tree.
 - `pharn-loop status [<id>]` prints a run's state and how it stopped, or whether its driver still
   runs.
 - `pharn-loop resume <id>` continues a run whose driver was killed, from its last recorded step. A
-  run killed during an agent turn ends `terminal` and names the turn.
+  run killed during an agent turn ends `terminal` and names the turn, which the log records as
+  interrupted. Resume refuses while another run is running, and when HEAD or the files of the work
+  tree changed since the run's last step. A driver is known by its process id and its start time, so
+  an id the system has reused does not block a run.
 
 - CLI skeleton: `pharn-loop --version` (`-v`) and `pharn-loop --help` (`-h`) exit 0. No argument,
   an unknown option or an unknown command, also next to one of these flags, exits 2. The error

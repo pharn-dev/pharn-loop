@@ -14,6 +14,9 @@ import { type Cause, stopReason } from "./stops.js";
 //   E8  gate, round done                    all 0                  green (gate-passed)
 //   E9  gate, round done                    red, iteration < cap   fix, iteration + 1
 //   E10 gate, round done                    red, iteration = cap   cap (iteration-cap)
+//
+// One stop does not come from an exit code: when HEAD or the work tree cannot be read after a step, the driver stops
+// the run terminal (git-error), because no later step could be judged against it.
 
 /**
  * Exit codes that mean a command could not start. Every command runs through `sh -c`, and sh reports a command that is
@@ -43,22 +46,22 @@ export function currentStep(state: RunState): Step {
 export function next(state: RunState, exitCode: number | null): RunState {
   const step = currentStep(state);
   if (step.kind === "build" || step.kind === "fix") {
-    if (exitCode !== 0) return stopped(state, "agent-failed", stepName(step)); // E6, E7
+    if (exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5
   }
-  if (exitCode === null || cannotStart(exitCode)) return stopped(state, "gate-error", stepName(step)); // E4
+  if (exitCode === null || cannotStart(exitCode)) return stopRun(state, "gate-error", stepName(step)); // E4
   const round = [...state.round, exitCode];
   if (round.length < state.gates.length) return { ...state, gateIndex: state.gateIndex + 1, round }; // E1
   const red = redCommands(state, round);
   if (step.kind === "entry") {
     if (red.length === 0) return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [] }; // E2
-    return stopped(state, "base-red", `entry gate: ${red.join(", ")}`); // E3
+    return stopRun(state, "base-red", `entry gate: ${red.join(", ")}`); // E3
   }
-  if (red.length === 0) return stopped(state, "gate-passed", `gate (iteration ${state.iteration})`); // E8
+  if (red.length === 0) return stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`); // E8
   if (state.iteration < state.cap) {
     return { ...state, phase: "fix", iteration: state.iteration + 1, gateIndex: 0, round: [] }; // E9
   }
-  return stopped(state, "iteration-cap", `gate (iteration ${state.iteration}): ${red.join(", ")}`); // E10
+  return stopRun(state, "iteration-cap", `gate (iteration ${state.iteration}): ${red.join(", ")}`); // E10
 }
 
 /** How a step is named in a stop reason: `build (iteration 1)`, `gate "pnpm test" (iteration 2)`. */
@@ -72,7 +75,8 @@ export function stepName(step: Step): string {
   return kinds[step.kind];
 }
 
-function stopped(state: RunState, cause: Cause, step: string): RunState {
+/** The state stopped with `cause` at the step named `step`. */
+export function stopRun(state: RunState, cause: Cause, step: string): RunState {
   return { ...state, phase: "stopped", gateIndex: 0, round: [], stop: stopReason(cause, step) };
 }
 

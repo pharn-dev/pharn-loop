@@ -40,7 +40,7 @@ describe("validateState", () => {
       phase: "stopped",
       steps: [sampleStep(), sampleStep({ seq: 2, exitCode: null, spawnError: "spawn sh ENOENT" })],
       stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
-      inFlight: { seq: 3, kind: "build", iteration: 1, command: "agent", pid: 99, startedAt: "t" },
+      inFlight: { seq: 3, kind: "build", iteration: 1, command: "agent", pid: 99, pidStart: null, startedAt: "t" },
     });
     expect(validateState(stopped)).toEqual(stopped);
   });
@@ -94,7 +94,11 @@ describe("validateState", () => {
 
   test.each([
     ["that is not an object", "x", /inFlight is not an object/],
-    ["with a pid of 0", { seq: 1, kind: "gate", iteration: 1, command: "c", pid: 0, startedAt: "t" }, /inFlight\.pid/],
+    [
+      "with a pid of 0",
+      { seq: 1, kind: "gate", iteration: 1, command: "c", pid: 0, pidStart: null, startedAt: "t" },
+      /inFlight\.pid/,
+    ],
   ])("refuses a step in flight %s", (_name, inFlight, message) => {
     expect(() => validateState(sampleState({ inFlight: inFlight as never }))).toThrow(message);
   });

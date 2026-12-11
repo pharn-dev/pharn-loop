@@ -20,21 +20,29 @@ export interface Step {
   command: string;
 }
 
-/** A step that has started and not finished. `pid` is set once its process has started. */
+/** A step that has started and not finished. `pid` is set once its process has started, with its start time. */
 export interface InFlight extends Step {
   seq: number;
   pid: number | null;
+  /** When the process `pid` started, so that a later process with the same id is not taken for it. */
+  pidStart: string | null;
   startedAt: string;
 }
 
-/** A finished step, as the log records it. `exitCode` is null when the process could not be spawned. */
+/**
+ * A finished step, as the log records it. `exitCode` is null when the process could not be spawned, or when the step was
+ * interrupted: its driver was killed during it, so its end and its duration are not known.
+ */
 export interface StepRecord extends Step {
   seq: number;
   exitCode: number | null;
   spawnError: string | null;
-  durationMs: number;
-  /** HEAD of the work tree after the step. */
-  commit: string;
+  interrupted: boolean;
+  durationMs: number | null;
+  /** HEAD of the work tree after the step, null when it could not be read. */
+  commit: string | null;
+  /** The tree the work tree held after the step (see `Git.tree`), null when it could not be read. */
+  tree: string | null;
   startedAt: string;
 }
 
@@ -44,6 +52,8 @@ export interface RunState {
   task: string;
   /** The commit the run started from. */
   base: string;
+  /** The tree the work tree held when the run started. */
+  baseTree: string;
   /** The work tree the agent and the gate run in. */
   root: string;
   agent: string;
@@ -56,6 +66,8 @@ export interface RunState {
   /** The exit codes of the current round's finished gate commands. */
   round: number[];
   driverPid: number;
+  /** When the driver's process started, null when that could not be read. */
+  driverStart: string | null;
   inFlight: InFlight | null;
   steps: StepRecord[];
   stop: StopReason | null;
@@ -81,7 +93,7 @@ export function validateState(value: unknown): RunState {
   const state = record(value, "the state");
   if (state.version !== STATE_VERSION) throw new StateError(`version is ${JSON.stringify(state.version)}, not 1`);
   if (!isRunId(state.id)) throw new StateError("id is not a run id");
-  for (const field of ["task", "base", "root", "agent", "startedAt"] as const) text(state[field], field);
+  for (const field of ["task", "base", "baseTree", "root", "agent", "startedAt"] as const) text(state[field], field);
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
   count(state.cap, "cap", 1);
@@ -91,6 +103,7 @@ export function validateState(value: unknown): RunState {
   if (!Array.isArray(state.round)) throw new StateError("round is not a list");
   for (const [index, code] of state.round.entries()) count(code, `round[${index}]`, 0);
   count(state.driverPid, "driverPid", 1);
+  textOrNull(state.driverStart, "driverStart");
   if (state.inFlight !== null) inFlight(state.inFlight);
   if (!Array.isArray(state.steps)) throw new StateError("steps is not a list");
   for (const [index, step] of state.steps.entries()) stepRecord(step, `steps[${index}]`);
@@ -105,17 +118,20 @@ function inFlight(value: unknown): void {
   const step = record(value, "inFlight");
   stepFields(step, "inFlight");
   if (step.pid !== null) count(step.pid, "inFlight.pid", 1);
+  textOrNull(step.pidStart, "inFlight.pidStart");
 }
 
 function stepRecord(value: unknown, name: string): void {
   const step = record(value, name);
   stepFields(step, name);
   if (step.exitCode !== null) count(step.exitCode, `${name}.exitCode`, 0);
-  if (step.spawnError !== null) text(step.spawnError, `${name}.spawnError`);
-  if (typeof step.durationMs !== "number" || !(step.durationMs >= 0)) {
+  textOrNull(step.spawnError, `${name}.spawnError`);
+  if (typeof step.interrupted !== "boolean") throw new StateError(`${name}.interrupted is not a boolean`);
+  if (step.durationMs !== null && (typeof step.durationMs !== "number" || !(step.durationMs >= 0))) {
     throw new StateError(`${name}.durationMs is not a duration`);
   }
-  text(step.commit, `${name}.commit`);
+  textOrNull(step.commit, `${name}.commit`);
+  textOrNull(step.tree, `${name}.tree`);
 }
 
 function stepFields(step: Record<string, unknown>, name: string): void {
@@ -147,6 +163,10 @@ function record(value: unknown, name: string): Record<string, unknown> {
 
 function text(value: unknown, name: string): void {
   if (typeof value !== "string") throw new StateError(`${name} is not a string`);
+}
+
+function textOrNull(value: unknown, name: string): void {
+  if (value !== null) text(value, name);
 }
 
 function count(value: unknown, name: string, min: number): void {

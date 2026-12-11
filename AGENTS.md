@@ -15,7 +15,8 @@ worktree per run and the configuration file are not built.
 - `CONSTITUTION.md`: the rules the project does not trade away. Read it before a design change.
 - `ARCHITECTURE.md`: how one run works. `FEATURES.md`: what is planned and what is built.
 - `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `git.ts` reads git facts,
-  `command-ports.ts` runs the interim `--agent` and `--gate` commands.
+  `command-ports.ts` runs the interim `--agent` and `--gate` commands, `lock.ts` lets one driver at a
+  time run in a repository.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, and the loop (`driver.ts`). It imports no
   adapter and no network module; `test/unit/driver-boundary.test.ts` checks that.

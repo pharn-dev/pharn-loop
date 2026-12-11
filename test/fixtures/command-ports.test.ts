@@ -1,9 +1,10 @@
 // The interim agent and gate: a command run with `sh -c`, reported by exit code only.
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { createCommandPorts, isAlive } from "../../src/command-ports.js";
+import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { fixturePorts, readRunLog } from "../support/driver-harness.js";
@@ -81,7 +82,7 @@ describe("a step that cannot be spawned", () => {
     const id = newRunId();
     const state = await startRun(
       { id, task: "t", base: "b", root: missing, agent: "true", gates: ["true"], cap: 3 },
-      fixturePorts(repo, { head: () => "b" }),
+      fixturePorts(repo, { head: () => "b", tree: () => "t" }),
     );
     expect(state.stop).toEqual({ stop: "terminal", cause: "gate-error", step: 'entry gate "true"' });
     const [step] = readRunLog(repo, id);
@@ -97,5 +98,25 @@ describe("isAlive", () => {
   test("is true for the parent process and false for a pid that does not exist", () => {
     expect(isAlive(process.ppid)).toBe(true);
     expect(isAlive(2 ** 22 + 12345)).toBe(false);
+  });
+
+  test("with a start, is true only for the process that started then: a reused process id is not taken for it", () => {
+    const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
+    onTestFinished(() => {
+      sleeper.kill("SIGKILL");
+    });
+    const pid = sleeper.pid as number;
+    const start = processStart(pid);
+    expect(start).not.toBeNull();
+    expect(processStart(pid)).toBe(start);
+    expect(isAlive(pid, start)).toBe(true);
+    expect(isAlive(pid, "another start")).toBe(false);
+  });
+});
+
+describe("processStart", () => {
+  test("names when a process started, and nothing for a process that does not exist", () => {
+    expect(processStart(process.ppid)).not.toBeNull();
+    expect(processStart(2 ** 22 + 12345)).toBeNull();
   });
 });

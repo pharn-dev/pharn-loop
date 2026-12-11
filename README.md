@@ -70,7 +70,6 @@ These are design goals. None is built or measured yet.
   timeout and runs your gate commands, and those differ on native Windows. CI runs the tests on
   macOS and on Linux.
 - Node 24.
-- git 2.31 or later.
 - A coding agent with a headless mode.
 - A test command that writes a coverage report, and a JUnit report for the swap check.
 

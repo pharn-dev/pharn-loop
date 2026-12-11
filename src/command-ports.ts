@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
 import type { AgentPort, GatePort, ProcessRequest, ProcessResult } from "./driver/ports.js";
 
@@ -41,14 +41,42 @@ function runShell(request: ProcessRequest, stdin: number | "ignore", env: NodeJS
   });
 }
 
-/** True when another process with this id is running. The current process is never "another". */
-export function isAlive(pid: number): boolean {
+/**
+ * When the process with this id started, as the system reports it, or null when that cannot be read. With the id it
+ * names one process: an id the system has given to a later process comes with another start.
+ */
+export function processStart(pid: number): string | null {
+  try {
+    // Linux: field 22 of /proc/<pid>/stat, the start in clock ticks after boot. The fields are counted after the
+    // command name, which is in parentheses and may hold spaces.
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    if (ticks !== undefined && ticks !== "") return `ticks ${ticks}`;
+  } catch {
+    // No /proc: macOS, or the process is gone.
+  }
+  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const start = ps.status === 0 ? ps.stdout.trim() : "";
+  return start === "" ? null : start;
+}
+
+/**
+ * True when another process with this id is running and, when `start` is given, started then. The current process is
+ * never "another". A process whose start cannot be read now is taken to be the recorded one.
+ */
+export function isAlive(pid: number, start: string | null = null): boolean {
   if (pid === process.pid) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     // EPERM: the process exists and belongs to someone else.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
   }
+  if (start === null) return true;
+  const now = processStart(pid);
+  return now === null || now === start;
 }

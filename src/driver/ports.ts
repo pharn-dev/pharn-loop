@@ -29,14 +29,21 @@ export interface Ports {
   agent: AgentPort;
   gate: GatePort;
   store: Store;
-  /** HEAD of the work tree at `root`. */
+  /** HEAD of the work tree at `root`. Throws when it cannot be read. */
   head: (root: string) => string;
+  /** The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. */
+  tree: (root: string) => string;
   /** The current time as an ISO string. */
   now: () => string;
   /** A monotonic clock in milliseconds, for durations. */
   monotonicMs: () => number;
-  /** True when another process with this id is running. Never true for the driver's own process. */
-  isAlive: (pid: number) => boolean;
+  /**
+   * True when another process with this id, started at `start` when it is not null, is running. Never true for the
+   * driver's own process.
+   */
+  isAlive: (pid: number, start: string | null) => boolean;
+  /** When the process with this id started, or null when that cannot be read. Recorded with every process id. */
+  processStart: (pid: number) => string | null;
   /** The driver's own process id, recorded so that a resume can tell whether the driver still runs. */
   selfPid: number;
   /** Where the output of agent turns and gate commands goes. */
