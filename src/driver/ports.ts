@@ -11,7 +11,10 @@ export interface ProcessRequest {
   cwd: string;
   /** Receives the process's standard output and standard error. */
   output: (chunk: string) => void;
-  /** Called with the process id once the process has started. */
+  /**
+   * Called with the process id once the process has started, before the command runs: the command runs only after it
+   * returns. When it throws, the command never runs, and the run rejects with that error.
+   */
   onStart: (pid: number) => void;
 }
 

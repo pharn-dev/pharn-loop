@@ -40,11 +40,12 @@ const RED_THEN_FIXED = {
 
 class Killed extends Error {}
 
-type KillPoint = "before-step" | "before-result" | "before-log";
+type KillPoint = "before-step" | "at-start" | "before-result" | "before-log";
 
 /**
  * A store that dies at one write of step `seq`, and refuses every write after it:
  * - before-step: before the state that marks step `seq` in flight. The step never starts.
+ * - at-start: before the state that records the process id of step `seq`. The process started; its command never runs.
  * - before-result: before the state that records step `seq`'s result. The step ran, and the state still has it in flight.
  * - before-log: before step `seq`'s log line. The state has the result, the log does not.
  */
@@ -62,6 +63,7 @@ function dyingStore(inner: Store, seq: number, point: KillPoint): Store {
     write: (state) => {
       alive();
       if (point === "before-step" && state.inFlight?.seq === seq && state.inFlight.pid === null) die();
+      if (point === "at-start" && state.inFlight?.seq === seq && state.inFlight.pid !== null) die();
       if (point === "before-result" && state.inFlight === null && state.steps.length === seq) die();
       inner.write(state);
     },
@@ -138,7 +140,7 @@ describe("resume after a kill at a step boundary, in process", () => {
 
   const cases: [number, KillPoint][] = [];
   for (const seq of [1, 2, 3, 4, 5]) {
-    for (const point of ["before-step", "before-result", "before-log"] as const) cases.push([seq, point]);
+    for (const point of ["before-step", "at-start", "before-result", "before-log"] as const) cases.push([seq, point]);
   }
 
   test.each(cases)("killed at step %i, %s: resume ends the run as an uninterrupted one would", async (seq, point) => {
@@ -174,9 +176,12 @@ describe("resume after a kill at a step boundary, in process", () => {
     expect(state.driverPid).toBe(process.pid);
   });
 
-  test("a failure to record a started process's id does not stop the run", async () => {
+  test("a process id that cannot be recorded stops the driver before the command runs, and resume runs it", async () => {
     const repo = createFixtureRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
+    const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-ran-"));
+    onTestFinished(() => rmSync(scratch, { recursive: true, force: true }));
+    const marker = join(scratch, "ran");
     const ports = fixturePorts(repo);
     const store: Store = {
       ...ports.store,
@@ -185,8 +190,16 @@ describe("resume after a kill at a step boundary, in process", () => {
         ports.store.write(state);
       },
     };
-    const state = await startRun(options(repo, "true", ["true"]), { ...ports, store });
-    expect(state.stop?.stop).toBe("green");
+    const run = options(repo, "true", [`echo ran >> ${JSON.stringify(marker)}`]);
+    await expect(startRun(run, { ...ports, store })).rejects.toThrow("disk full");
+    // The entry gate started, and its command never ran: the state holds it in flight with no process id.
+    expect(existsSync(marker)).toBe(false);
+    expect(readRunState(repo, run.id).inFlight).toMatchObject({ seq: 1, pid: null });
+
+    const result = await resumeRun(run.id, fixturePorts(repo));
+    expect(result.kind === "stopped" && result.state.stop?.stop).toBe("green");
+    // Run once by resume on the base, and once after the agent's turn.
+    expect(readFileSync(marker, "utf8")).toBe("ran\nran\n");
   });
 });
 

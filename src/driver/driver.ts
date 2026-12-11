@@ -76,7 +76,8 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   }
   const self = { driverPid: ports.selfPid, driverStart: ports.processStart(ports.selfPid) };
 
-  if (inFlight !== null && (inFlight.kind === "build" || inFlight.kind === "fix")) {
+  // A step in flight with no process id never ran: its command waits until its id is recorded. It is run again.
+  if (inFlight !== null && inFlight.pid !== null && (inFlight.kind === "build" || inFlight.kind === "fix")) {
     // A turn that did not finish may have left any change in the work tree, so it cannot be run again or judged. It is
     // recorded as interrupted, so the log shows that it ran.
     completeLog(state, ports);
@@ -132,11 +133,9 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
         ...inFlightState,
         inFlight: { ...step, seq, pid, pidStart: ports.processStart(pid), startedAt },
       };
-      try {
-        ports.store.write(inFlightState);
-      } catch {
-        // The process id only lets a resume see an orphaned process. Failing to record it must not stop the run.
-      }
+      // The command runs only once this returns. A process id that cannot be recorded stops the driver before the
+      // command runs, so a step in flight with no process id never ran.
+      ports.store.write(inFlightState);
     };
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
     const started = ports.monotonicMs();

@@ -1,12 +1,18 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
+import type { Writable } from "node:stream";
 import type { AgentPort, GatePort, ProcessRequest, ProcessResult } from "./driver/ports.js";
 
 // The interim agent and gate: a command line from `--agent` or `--gate`, run with `sh -c`. The agent adapters of
 // PL1.4 replace the agent, and the gate of PL1.5 the gate. The prompt reaches the agent as its standard input, opened
 // from the prompt file, so it is never part of a command line. Children stay in the driver's process group: killing
 // the group stops them too.
+//
+// A command is held until the driver has recorded its process id: the shell first waits for "go" on descriptor 3, and
+// exits without running the command when the driver closes it instead, or dies. So a step whose process id the state
+// does not hold never ran, and a resume can run it.
+const HOLD = 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec sh -c "$1"';
 
 export function createCommandPorts(env: NodeJS.ProcessEnv): { agent: AgentPort; gate: GatePort } {
   return {
@@ -26,18 +32,35 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { agent: AgentPort; 
 }
 
 function runShell(request: ProcessRequest, stdin: number | "ignore", env: NodeJS.ProcessEnv): Promise<ProcessResult> {
-  return new Promise((resolve) => {
-    const child = spawn("sh", ["-c", request.command], { cwd: request.cwd, env, stdio: [stdin, "pipe", "pipe"] });
+  return new Promise((resolve, reject) => {
+    const child = spawn("sh", ["-c", HOLD, "sh", request.command], {
+      cwd: request.cwd,
+      env,
+      stdio: [stdin, "pipe", "pipe", "pipe"],
+    });
+    const hold = child.stdio[3] as Writable;
+    // The shell may be gone before it reads "go": its exit is reported by "close".
+    hold.on("error", () => {});
+    let unrecorded: unknown;
     child.once("error", (error) => resolve({ spawnError: error.message }));
     child.once("spawn", () => {
-      if (child.pid !== undefined) request.onStart(child.pid);
+      try {
+        if (child.pid !== undefined) request.onStart(child.pid);
+      } catch (error) {
+        // Closed without "go": the shell exits, and the command never runs.
+        unrecorded = error;
+        hold.end();
+        return;
+      }
+      hold.end("go\n");
     });
     child.stdout?.setEncoding("utf8").on("data", request.output);
     child.stderr?.setEncoding("utf8").on("data", request.output);
-    // A process killed by a signal has no exit code. It is reported as a shell would: 128 plus the signal number.
-    child.once("close", (code, signal) =>
-      resolve({ exitCode: code ?? 128 + (signal ? constants.signals[signal] : 0) }),
-    );
+    child.once("close", (code, signal) => {
+      if (unrecorded !== undefined) return reject(unrecorded);
+      // A process killed by a signal has no exit code. It is reported as a shell would: 128 plus the signal number.
+      resolve({ exitCode: code ?? 128 + (signal ? constants.signals[signal] : 0) });
+    });
   });
 }
 

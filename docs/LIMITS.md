@@ -55,9 +55,11 @@
   unseen, and the gate command runs again with it. A run killed during an agent turn runs nothing on
   resume: the turn may have committed, so its record takes HEAD and the tree as resume finds them,
   and the run stops.
-- **A gate whose process id was not recorded is run again.** The driver records a step's process
-  id just after it starts it. If that write fails, or the driver is killed in between, a resume
-  cannot see that process and starts the gate command again, which may then run twice at once.
+- **A step's command waits for its process id to be recorded.** The driver starts the shell, records
+  its process id, and only then lets the command run. If that write fails, the driver stops before
+  the command runs; if the driver is killed in between, the shell exits without running it. A
+  resume runs such a step, agent turn or gate command, as one that never started. The command does
+  not see the descriptor the shell waits on: it is closed before the command runs.
 - **`--agent` and `--gate` are shell commands** run with `sh -c`, in the repository's top directory,
   with your environment. The agent gets the prompt on its standard input. Nothing limits what the
   agent can read or change, and there is no permission mode: run it only where that is acceptable.

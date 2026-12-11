@@ -1,6 +1,6 @@
 // The interim agent and gate: a command run with `sh -c`, reported by exit code only.
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -72,6 +72,46 @@ describe("the agent", () => {
     const req = request("cat", dir);
     expect(await ports.agent.run({ ...req, promptPath })).toEqual({ exitCode: 0 });
     expect(req.collected().output).toBe("the task\nline two\n");
+  });
+});
+
+describe("a command held until its process id is recorded", () => {
+  test("never runs when the process id cannot be recorded, and the run rejects with that error", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-held-"));
+    onTestFinished(() => rmSync(scratch, { recursive: true, force: true }));
+    const marker = join(scratch, "ran");
+    const { gate } = createCommandPorts(isolatedGitEnv());
+    let started = 0;
+    const result = gate.run({
+      command: `echo ran > ${JSON.stringify(marker)}`,
+      cwd: scratch,
+      output: () => {},
+      onStart: (pid) => {
+        started = pid;
+        throw new Error("disk full");
+      },
+    });
+    await expect(result).rejects.toThrow("disk full");
+    expect(started).toBeGreaterThan(0);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("runs as sh -c with the same process id once it is recorded", async () => {
+    const { gate } = createCommandPorts(isolatedGitEnv());
+    let started = 0;
+    let out = "";
+    const result = await gate.run({
+      command: 'echo "$$" "$0"; exit 3',
+      cwd: tmpdir(),
+      output: (chunk) => {
+        out += chunk;
+      },
+      onStart: (pid) => {
+        started = pid;
+      },
+    });
+    expect(result).toEqual({ exitCode: 3 });
+    expect(out).toBe(`${started} sh\n`);
   });
 });
 
