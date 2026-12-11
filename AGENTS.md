@@ -17,6 +17,7 @@ itself is not built.
   helpers in `support/`. [`CONTRIBUTING.md`](./CONTRIBUTING.md#tests) says what goes where.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.
 - `scripts/check-pack.mjs`: packs the package and runs the tarball from an empty directory.
+- `scripts/check.mjs`: `pnpm check`, the checks CI runs, in its order.
 - `docs/`: threat model, limits and release process.
 - `.github/`: workflows, rulesets as code, issue and pull request templates.
 
@@ -51,6 +52,8 @@ Node 24 and pnpm (`corepack enable` picks the version in `package.json`).
 
 ```bash
 pnpm install
+pnpm check           # everything below, in CI's order; run it before you push
+pnpm format:check    # biome: format only
 pnpm lint            # biome: format and lint
 pnpm typecheck
 pnpm test            # builds, then runs every test layer

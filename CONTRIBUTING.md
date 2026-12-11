@@ -16,6 +16,12 @@ pnpm test
 
 ## What CI checks
 
+Run `pnpm check` before you push. It runs what CI runs, in the same order, and stops at the first
+failure: an install from the lockfile, the format check, lint, typecheck, the tests with coverage
+(which build first), a clean build with the pack check, and the action pins check. It fails on a Node
+major version other than the one in `.nvmrc`, which is the one CI uses. It does not run
+`pnpm audit`, pharn-ci or the GitHub Apps.
+
 | Check                                  | What it runs                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------- |
 | `CI (Linux)`                           | `pnpm audit --prod --audit-level=moderate`, `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`, `pnpm check:pack`, pharn-ci |

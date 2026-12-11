@@ -19,6 +19,7 @@ Closes #<!-- issue number -->
 
 ## Checklist
 
+- [ ] `pnpm check` passes.
 - [ ] Tests added or updated, and none weakened, skipped or deleted.
 - [ ] No new dependency, or it is justified below.
 - [ ] User-visible changes have a line under **Unreleased** in `CHANGELOG.md`.

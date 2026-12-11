@@ -41,9 +41,11 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome check .",
     "format": "biome check --write .",
+    "format:check": "biome format .",
     "test": "pnpm build && vitest run",
     "test:coverage": "pnpm build && vitest run --coverage",
-    "check:pack": "node scripts/check-pack.mjs"
+    "check:pack": "node scripts/check-pack.mjs",
+    "check": "node scripts/check.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
