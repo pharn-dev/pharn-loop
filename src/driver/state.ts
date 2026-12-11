@@ -4,7 +4,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 
 /**
  * The longest time limit of one agent turn, in milliseconds: the longest delay a timer of the runtime waits. Past it
@@ -12,13 +12,13 @@ export const STATE_VERSION = 3;
  */
 export const MAX_AGENT_TIMEOUT_MS = 2_147_483_647;
 
-export const PHASES = ["setup", "entry", "build", "gate", "fix", "stopped"] as const;
+export const PHASES = ["setup", "entry", "build", "gate", "check", "fix", "stopped"] as const;
 export type Phase = (typeof PHASES)[number];
 
-export const STEP_KINDS = ["setup", "entry", "build", "gate", "fix"] as const;
+export const STEP_KINDS = ["setup", "entry", "build", "gate", "check", "fix"] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
 
-/** A step: one process the driver starts, the setup command, an agent turn or one gate command. */
+/** A step: one process the driver starts, the setup command, an agent turn, one gate command or the check. */
 export interface Step {
   kind: StepKind;
   /**
@@ -27,6 +27,8 @@ export interface Step {
    */
   iteration: number;
   command: string;
+  /** The step's time limit in milliseconds, or null for the setup command, which has none. */
+  timeoutMs: number | null;
 }
 
 /**
@@ -78,6 +80,24 @@ export interface StepRecord extends Step {
   finalMessage: string | null;
   /** Where the agent turn's transcript is, null when none was written or the step is not an agent turn. */
   transcript: string | null;
+  /** Where the check's report is, null when none was written or the step is not the check. Data, never read. */
+  report: string | null;
+}
+
+/** One finished command of the current entry or gate round. */
+export interface RoundEntry {
+  exitCode: number;
+  /** True when the command was killed at its time limit: it is unmeasured, never green. */
+  timedOut: boolean;
+  durationMs: number;
+}
+
+/** The check that runs after a green round of gate commands, as the command line set it up. */
+export interface Checker {
+  /** The version of the check's tool, pinned by the command line. */
+  version: string;
+  /** The check as the steps name it. The driver passes the run's base and coverage to the check port, never this. */
+  command: string;
 }
 
 export interface RunState {
@@ -101,13 +121,20 @@ export interface RunState {
   /** The time limit of one agent turn. */
   agentTimeoutMs: number;
   gates: string[];
+  /** The coverage report the gate commands write, relative to the worktree. The check reads it. */
+  coverage: string;
+  checker: Checker;
+  /** The time limit of each gate command at entry, before any duration is measured. */
+  entryTimeoutMs: number;
+  /** The time limit of each gate command after entry, taken from its entry duration; null until entry is green. */
+  gateTimeoutsMs: number[] | null;
   cap: number;
   phase: Phase;
   iteration: number;
   /** The gate command the current entry or gate round runs next. */
   gateIndex: number;
-  /** The exit codes of the current round's finished gate commands. */
-  round: number[];
+  /** The current round's finished gate commands. */
+  round: RoundEntry[];
   driverPid: number;
   /** When the driver's process started, null when that could not be read. */
   driverStart: string | null;
@@ -118,6 +145,9 @@ export interface RunState {
   squash: string | null;
   startedAt: string;
 }
+
+/** The phases that come after a green entry round, so the gate timeouts are measured. */
+const MEASURED_PHASES: ReadonlySet<Phase> = new Set(["build", "gate", "check", "fix"]);
 
 /** Thrown when a state file cannot be used. The message says which field is wrong. */
 export class StateError extends Error {}
@@ -140,22 +170,39 @@ export function validateState(value: unknown): RunState {
     throw new StateError(`version is ${JSON.stringify(state.version)}, not ${STATE_VERSION}`);
   }
   if (!isRunId(state.id)) throw new StateError("id is not a run id");
-  for (const field of ["task", "base", "baseTree", "root", "branch", "adapter", "agent", "startedAt"] as const) {
+  for (const field of [
+    "task",
+    "base",
+    "baseTree",
+    "root",
+    "branch",
+    "adapter",
+    "agent",
+    "coverage",
+    "startedAt",
+  ] as const) {
     text(state[field], field);
   }
   textOrNull(state.setup, "setup");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
-  count(state.agentTimeoutMs, "agentTimeoutMs", 1);
-  if ((state.agentTimeoutMs as number) > MAX_AGENT_TIMEOUT_MS) {
-    throw new StateError(`agentTimeoutMs is not an integer <= ${MAX_AGENT_TIMEOUT_MS}`);
+  timeout(state.agentTimeoutMs, "agentTimeoutMs");
+  const checker = record(state.checker, "checker");
+  text(checker.version, "checker.version");
+  text(checker.command, "checker.command");
+  timeout(state.entryTimeoutMs, "entryTimeoutMs");
+  if (state.gateTimeoutsMs !== null) {
+    if (!Array.isArray(state.gateTimeoutsMs) || state.gateTimeoutsMs.length !== state.gates.length) {
+      throw new StateError("gateTimeoutsMs is not null or a list with one limit per gate command");
+    }
+    for (const [index, limit] of state.gateTimeoutsMs.entries()) timeout(limit, `gateTimeoutsMs[${index}]`);
   }
   count(state.cap, "cap", 1);
   if (!oneOf(PHASES, state.phase)) throw new StateError("phase is not a known phase");
   count(state.iteration, "iteration", 0);
   count(state.gateIndex, "gateIndex", 0);
   if (!Array.isArray(state.round)) throw new StateError("round is not a list");
-  for (const [index, code] of state.round.entries()) count(code, `round[${index}]`, 0);
+  for (const [index, entry] of state.round.entries()) roundEntry(entry, `round[${index}]`);
   count(state.driverPid, "driverPid", 1);
   textOrNull(state.driverStart, "driverStart");
   if (state.inFlight !== null) inFlight(state.inFlight);
@@ -166,6 +213,9 @@ export function validateState(value: unknown): RunState {
     throw new StateError("phase and stop disagree: a run is stopped exactly when it has a stop");
   }
   if (state.phase === "setup" && state.setup === null) throw new StateError("phase is setup, and the run has no setup");
+  if (MEASURED_PHASES.has(state.phase as Phase) && state.gateTimeoutsMs === null) {
+    throw new StateError(`phase is ${state.phase as string}, and the run has no gate timeouts measured at entry`);
+  }
   textOrNull(state.squash, "squash");
   if (state.squash !== null && (state.stop as StopReason | null)?.stop !== "green") {
     throw new StateError("squash is set, and the run did not stop green");
@@ -195,6 +245,23 @@ function stepRecord(value: unknown, name: string): void {
   if (step.usage !== null) usage(step.usage, `${name}.usage`);
   textOrNull(step.finalMessage, `${name}.finalMessage`);
   textOrNull(step.transcript, `${name}.transcript`);
+  textOrNull(step.report, `${name}.report`);
+}
+
+function roundEntry(value: unknown, name: string): void {
+  const entry = record(value, name);
+  count(entry.exitCode, `${name}.exitCode`, 0);
+  if (typeof entry.timedOut !== "boolean") throw new StateError(`${name}.timedOut is not a boolean`);
+  if (typeof entry.durationMs !== "number" || !(entry.durationMs >= 0)) {
+    throw new StateError(`${name}.durationMs is not a duration`);
+  }
+}
+
+/** A time limit: an integer of milliseconds from 1 to the longest delay a timer waits. */
+function timeout(value: unknown, name: string): void {
+  count(value, name, 1);
+  if ((value as number) > MAX_AGENT_TIMEOUT_MS)
+    throw new StateError(`${name} is not an integer <= ${MAX_AGENT_TIMEOUT_MS}`);
 }
 
 /** A usage is "unknown" or the counts the agent reported. A count it did not report is not there, never 0. */
@@ -217,6 +284,7 @@ function stepFields(step: Record<string, unknown>, name: string): void {
   count(step.iteration, `${name}.iteration`, 0);
   text(step.command, `${name}.command`);
   text(step.startedAt, `${name}.startedAt`);
+  if (step.timeoutMs !== null) timeout(step.timeoutMs, `${name}.timeoutMs`);
 }
 
 function stop(value: unknown): void {

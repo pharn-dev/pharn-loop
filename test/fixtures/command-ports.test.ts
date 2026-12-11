@@ -1,5 +1,5 @@
-// The interim gate: a command run with `sh -c`, reported by exit code only. The agent port is tested in
-// agent-port.test.ts.
+// The gate port: a command run with `sh -c`, reported by exit code only, under its time limit. The agent port is tested
+// in agent-port.test.ts, the check port in pharn-ci.test.ts.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -24,12 +24,13 @@ function scratch(): string {
   return dir;
 }
 
-function request(command: string, cwd: string) {
+function request(command: string, cwd: string, timeoutMs: number | null = 60_000) {
   let output = "";
   const pids: number[] = [];
   return {
     command,
     cwd,
+    timeoutMs,
     output: (chunk: string) => {
       output += chunk;
     },
@@ -43,7 +44,7 @@ function request(command: string, cwd: string) {
 describe("the gate", () => {
   test("reports the exit code, passes both output streams on and reports the process id", async () => {
     const req = request("echo out; echo err >&2; exit 3", scratch());
-    expect(await ports.gate.run(req)).toEqual({ exitCode: 3 });
+    expect(await ports.gate.run(req)).toEqual({ exitCode: 3, timedOut: false });
     expect(req.collected().output).toContain("out\n");
     expect(req.collected().output).toContain("err\n");
     expect(req.collected().pids).toHaveLength(1);
@@ -52,13 +53,52 @@ describe("the gate", () => {
   test("runs in its working directory, with no standard input", async () => {
     const dir = scratch();
     writeFileSync(join(dir, "here.txt"), "x");
-    expect(await ports.gate.run(request("test -f here.txt", dir))).toEqual({ exitCode: 0 });
+    expect(await ports.gate.run(request("test -f here.txt", dir))).toEqual({ exitCode: 0, timedOut: false });
     // Standard input is empty: read finds no line and fails.
-    expect(await ports.gate.run(request("read -r line", dir))).toEqual({ exitCode: 1 });
+    expect(await ports.gate.run(request("read -r line", dir))).toEqual({ exitCode: 1, timedOut: false });
   });
 
   test("a command killed by a signal is reported as a shell would: 128 plus the signal number", async () => {
-    expect(await ports.gate.run(request("kill -9 $$", scratch()))).toEqual({ exitCode: 137 });
+    expect(await ports.gate.run(request("kill -9 $$", scratch()))).toEqual({ exitCode: 137, timedOut: false });
+  });
+
+  test("a command past its time limit is killed with every process it started, and reported timed out", async () => {
+    const dir = scratch();
+    const pidFile = join(dir, "child.pid");
+    // The command starts a child that would outlive it, then waits.
+    const req = request(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`, dir, 300);
+    const started = Date.now();
+    const result = await ports.gate.run(req);
+    expect(result).toMatchObject({ timedOut: true });
+    expect("exitCode" in result && result.exitCode).toBe(143);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const child = Number(readFileSync(pidFile, "utf8"));
+    await waitFor(() => !isAlive(child), "the command's child to be killed with its group");
+  });
+
+  test("a command that exits leaves nothing running: its group is killed after it", async () => {
+    const dir = scratch();
+    const pidFile = join(dir, "child.pid");
+    const result = await ports.gate.run(request(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; exit 0`, dir));
+    expect(result).toEqual({ exitCode: 0, timedOut: false });
+    const child = Number(readFileSync(pidFile, "utf8"));
+    await waitFor(() => !isAlive(child), "the command's child to be killed after it exited");
+  });
+
+  test("a command with no time limit, the setup command, stays in the driver's group and may leave a service running", async () => {
+    const dir = scratch();
+    const pidFile = join(dir, "child.pid");
+    const result = await ports.gate.run(request(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; exit 0`, dir, null));
+    expect(result).toEqual({ exitCode: 0, timedOut: false });
+    const child = Number(readFileSync(pidFile, "utf8"));
+    onTestFinished(() => {
+      try {
+        process.kill(child, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    });
+    expect(isAlive(child)).toBe(true);
   });
 
   test("a working directory that does not exist is a spawn error, with no exit code", async () => {
@@ -79,6 +119,7 @@ describe("a command held until its process id is recorded", () => {
     const result = gate.run({
       command: `echo ran > ${JSON.stringify(marker)}`,
       cwd: scratch,
+      timeoutMs: null,
       output: () => {},
       onStart: (pid) => {
         started = pid;
@@ -97,6 +138,7 @@ describe("a command held until its process id is recorded", () => {
     const result = await gate.run({
       command: 'echo "$$" "$0"; exit 3',
       cwd: tmpdir(),
+      timeoutMs: 60_000,
       output: (chunk) => {
         out += chunk;
       },
@@ -104,7 +146,7 @@ describe("a command held until its process id is recorded", () => {
         started = pid;
       },
     });
-    expect(result).toEqual({ exitCode: 3 });
+    expect(result).toEqual({ exitCode: 3, timedOut: false });
     expect(out).toBe(`${started} sh\n`);
   });
 
@@ -124,6 +166,7 @@ describe("a command held until its process id is recorded", () => {
       createCommandPorts(process.env).gate.run({
         command,
         cwd: process.cwd(),
+        timeoutMs: null,
         output: () => {},
         onStart: (pid) => {
           writeFileSync(pidFile + ".tmp", String(pid));
@@ -174,6 +217,9 @@ describe("a step that cannot be spawned", () => {
         agent: "true",
         agentTimeoutMs: 60_000,
         gates: ["true"],
+        coverage: "coverage.info",
+        checker: { version: "0.13.0", command: "pharn-ci@0.13.0 check" },
+        entryTimeoutMs: 60_000,
         cap: 3,
       },
       fixturePorts(repo, { head: () => "b", tree: () => "t" }),

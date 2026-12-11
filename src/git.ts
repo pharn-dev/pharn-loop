@@ -67,6 +67,8 @@ export interface Git {
    * ignored files are not read.
    */
   tree: (cwd: string) => string;
+  /** The text of the file at `path` in `commit`, or null when the commit has no file there. */
+  showFile: (cwd: string, commit: string, path: string) => string | null;
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
@@ -194,6 +196,16 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => git(cwd, "status", "--porcelain", "--untracked-files=all") === "",
     tree: (cwd) => tree(cwd),
+    showFile: (cwd, commit, path) => {
+      const object = `${commit}:${path}`;
+      if (!succeeds(cwd, "cat-file", "-e", object)) return null;
+      return execFileSync("git", ["cat-file", "blob", object], {
+        cwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    },
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });

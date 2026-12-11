@@ -50,7 +50,16 @@ describe("validateState", () => {
       phase: "stopped",
       steps: [sampleStep(), sampleStep({ seq: 2, exitCode: null, spawnError: "spawn sh ENOENT" })],
       stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
-      inFlight: { seq: 3, kind: "build", iteration: 1, command: "agent", pid: 99, pidStart: null, startedAt: "t" },
+      inFlight: {
+        seq: 3,
+        kind: "build",
+        iteration: 1,
+        command: "agent",
+        timeoutMs: 60_000,
+        pid: 99,
+        pidStart: null,
+        startedAt: "t",
+      },
     });
     expect(validateState(stopped)).toEqual(stopped);
   });
@@ -75,7 +84,7 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 3/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 4/],
     ["a branch that is not a string", { branch: null }, /branch is not a string/],
     ["a setup that is not a string", { setup: 1 }, /setup is not a string/],
     ["the setup phase without a setup", { phase: "setup", setup: null }, /phase is setup/],
@@ -100,7 +109,40 @@ describe("validateState", () => {
     ["an adapter that is not a string", { adapter: null }, /adapter is not a string/],
     ["an unknown phase", { phase: "review" }, /phase is not a known phase/],
     ["a round that is not a list", { round: {} }, /round is not a list/],
-    ["a negative exit code in the round", { round: [-1] }, /round\[0\]/],
+    ["a round entry that is a bare exit code, as in version 3", { round: [1] }, /round\[0\] is not an object/],
+    [
+      "a negative exit code in the round",
+      { round: [{ exitCode: -1, timedOut: false, durationMs: 1 }] },
+      /round\[0\]\.exitCode/,
+    ],
+    ["a round entry with no timedOut", { round: [{ exitCode: 0, durationMs: 1 }] }, /round\[0\]\.timedOut/],
+    ["a round entry with no duration", { round: [{ exitCode: 0, timedOut: true }] }, /round\[0\]\.durationMs/],
+    ["a coverage path that is not a string", { coverage: null }, /coverage is not a string/],
+    ["no checker", { checker: undefined }, /checker is not an object/],
+    ["a checker with no version", { checker: { command: "c" } }, /checker\.version is not a string/],
+    ["a checker with no command", { checker: { version: "0.13.0" } }, /checker\.command is not a string/],
+    ["an entry time limit of 0", { entryTimeoutMs: 0 }, /entryTimeoutMs is not an integer >= 1/],
+    ["gate time limits that are not a list", { gateTimeoutsMs: 5 }, /gateTimeoutsMs is not null or a list/],
+    [
+      "one gate time limit for two gate commands",
+      { gateTimeoutsMs: [120_000] },
+      /gateTimeoutsMs is not null or a list/,
+    ],
+    [
+      "a gate time limit past what a timer waits",
+      { gateTimeoutsMs: [120_000, 2_147_483_648] },
+      /gateTimeoutsMs\[1\] is not an integer <= 2147483647/,
+    ],
+    [
+      "a gate round with no measured time limits",
+      { phase: "gate", iteration: 1 },
+      /phase is gate, and the run has no gate timeouts/,
+    ],
+    [
+      "a check with no measured time limits",
+      { phase: "check", iteration: 1 },
+      /phase is check, and the run has no gate timeouts/,
+    ],
     ["a driver pid of 0", { driverPid: 0 }, /driverPid/],
     ["steps that are not a list", { steps: {} }, /steps is not a list/],
     ["a stopped phase without a stop", { phase: "stopped" }, /phase and stop disagree/],
@@ -127,6 +169,10 @@ describe("validateState", () => {
     ["a cost that is not finite", { usage: { ...USAGE, costUsd: Number.POSITIVE_INFINITY } }, /usage\.costUsd/],
     ["a final message that is not text", { finalMessage: 1 }, /steps\[0\]\.finalMessage/],
     ["a transcript that is not text", { transcript: false }, /steps\[0\]\.transcript/],
+    ["a report that is not text", { report: 1 }, /steps\[0\]\.report/],
+    ["no report", { report: undefined }, /steps\[0\]\.report/],
+    ["a time limit of 0", { timeoutMs: 0 }, /steps\[0\]\.timeoutMs/],
+    ["a time limit that is text", { timeoutMs: "60000" }, /steps\[0\]\.timeoutMs/],
   ])("refuses a step with %s", (_name, overrides, message) => {
     expect(() => validateState(sampleState({ steps: [{ ...sampleStep(), ...overrides } as never] }))).toThrow(message);
   });
@@ -144,7 +190,7 @@ describe("validateState", () => {
     ["that is not an object", "x", /inFlight is not an object/],
     [
       "with a pid of 0",
-      { seq: 1, kind: "gate", iteration: 1, command: "c", pid: 0, pidStart: null, startedAt: "t" },
+      { seq: 1, kind: "gate", iteration: 1, command: "c", timeoutMs: 60_000, pid: 0, pidStart: null, startedAt: "t" },
       /inFlight\.pid/,
     ],
   ])("refuses a step in flight %s", (_name, inFlight, message) => {

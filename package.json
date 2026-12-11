@@ -53,5 +53,8 @@
     "@vitest/coverage-v8": "5.1.2",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "pharn-ci": "0.13.0"
   }
 }

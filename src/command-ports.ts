@@ -3,14 +3,18 @@ import { readFileSync } from "node:fs";
 import type { GatePort } from "./driver/ports.js";
 import { runProcess } from "./process.js";
 
-// The interim gate: a command line from `--gate` or `--setup`, run with `sh -c` in the driver's process group, with no
-// standard input, and reported by exit code only. The gate of PL1.5 replaces it. The agent is started by the adapters
-// in `src/agents/`.
+// The gate commands and the setup command: each a command line from `--gate`, discovered from package.json, or from
+// `--setup`, run with `sh -c` and no standard input, and reported by exit code only. A gate command runs under its time
+// limit in a process group of its own: past the limit the whole group is killed, and once the command exits whatever it
+// left running in the group is killed too. The setup command has no limit and stays in the driver's process group, so
+// a service it starts in the background keeps running for the gate. The agent is started by the adapters in
+// `src/agents/`, and the check by `src/gate/pharn-ci.ts`.
 
 export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
   return {
     gate: {
       run: async (request) => {
+        const limited = request.timeoutMs !== null;
         const outcome = await runProcess({
           argv: ["sh", "-c", request.command],
           cwd: request.cwd,
@@ -18,8 +22,12 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
           stdin: "ignore",
           output: request.output,
           onStart: request.onStart,
+          ownGroup: limited,
+          timeoutMs: request.timeoutMs,
         });
-        return "exitCode" in outcome ? { exitCode: outcome.exitCode } : { spawnError: outcome.spawnError };
+        return "exitCode" in outcome
+          ? { exitCode: outcome.exitCode, timedOut: outcome.timedOut }
+          : { spawnError: outcome.spawnError, timedOut: false };
       },
     },
   };

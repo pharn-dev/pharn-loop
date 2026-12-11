@@ -27,6 +27,7 @@ import {
   readRunState,
   runCli,
   stepTrace,
+  TEST_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -133,7 +134,7 @@ describe("resume after a kill at a step boundary, in process", () => {
     }
   });
 
-  test("the uninterrupted run is green after five steps", () => {
+  test("the uninterrupted run is green after six steps", () => {
     expect(uninterrupted.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
     expect(uninterrupted.trace).toEqual([
       `entry 0 ${NO_BUG} -> 0`,
@@ -141,11 +142,12 @@ describe("resume after a kill at a step boundary, in process", () => {
       `gate 1 ${NO_BUG} -> 1`,
       "fix 2 AGENT -> 0",
       `gate 2 ${NO_BUG} -> 0`,
+      "check 2 CHECK -> 0",
     ]);
   });
 
   const cases: [number, KillPoint][] = [];
-  for (const seq of [1, 2, 3, 4, 5]) {
+  for (const seq of [1, 2, 3, 4, 5, 6]) {
     for (const point of ["before-step", "at-start", "before-result", "before-log"] as const) cases.push([seq, point]);
   }
 
@@ -158,7 +160,7 @@ describe("resume after a kill at a step boundary, in process", () => {
     expect(result.kind).toBe("stopped");
     if (result.kind !== "stopped") return;
     // Killed after the last state write, the run had already stopped: resume runs nothing, and completes the log.
-    expect(result.ran).toBe(!(seq === 5 && point === "before-log"));
+    expect(result.ran).toBe(!(seq === 6 && point === "before-log"));
     const state = readRunState(repo, id);
     expect(state).toEqual(result.state);
     // The log is complete: one line per recorded step, also when the driver died before writing the last one.
@@ -190,7 +192,7 @@ describe("resume after a kill at a step boundary, in process", () => {
   });
 
   test("killed after the squash and before its record: resume records the squash it finds", async () => {
-    const { repo, id } = await startAndKill(5, "before-squash");
+    const { repo, id } = await startAndKill(6, "before-squash");
     const before = readRunState(repo, id);
     expect(before.stop).toEqual(uninterruptedStop);
     expect(before.squash).toBeNull();
@@ -465,6 +467,18 @@ describe("pharn-loop resume, in process", () => {
     const unknown = "20261211T103500123Z-a1b2c3";
     expect((await runCli(["resume", unknown], repo)).stderr).toBe(`pharn-loop: no run ${unknown} in this repository\n`);
   });
+
+  test("names a state it cannot read, and changes nothing", async () => {
+    const { repo, id } = await startAndKill(2, "before-step");
+    writeFileSync(statePath(repo, id), "{");
+    const result = await runCli(["resume", id], repo);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(
+      new RegExp(`^pharn-loop: cannot resume run ${id}: cannot read its state: not JSON: `),
+    );
+    expect(readFileSync(statePath(repo, id), "utf8")).toBe("{");
+  });
 });
 
 describe("pharn-loop resume after SIGKILL, with the built binary", () => {
@@ -587,7 +601,8 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const state = readRunState(repo, id);
     expect(resumed.stdout).toBe(`stop: green (gate-passed): gate (iteration 1)\n${whereLines(state)}`);
     const trace = stepTrace(readRunLog(repo, id)).map((line) => line.split(" ")[0]);
-    expect(trace).toEqual(["entry", "build", "gate"]);
+    // The check is the real pinned pharn-ci, run by the built binary.
+    expect(trace).toEqual(["entry", "build", "gate", "check"]);
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(repo.git("diff", "--name-status", state.base, state.branch)).toBe("A\tfeature.txt\n");
     expectSquashed(repo, state);
@@ -611,7 +626,8 @@ async function startAndKillBinary(repo: FixtureRepo, args: string[], marker: str
 
 /** Starts `pharn-loop run` as its own process group and waits for `marker` and for the step's process id in the state. */
 async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
-  const driver = spawn(process.execPath, [BIN, "run", "Remove the bug", ...args], {
+  // The built binary calls the pinned pharn-ci itself: the coverage report is missing, so it warns and passes.
+  const driver = spawn(process.execPath, [BIN, "run", "Remove the bug", "--coverage", TEST_COVERAGE, ...args], {
     cwd: repo.dir,
     env: repo.env,
     detached: true,
@@ -704,6 +720,7 @@ function expectSquashed(repo: FixtureRepo, state: RunState): void {
 }
 
 /** The trace with the agent command replaced, so runs with different scenario paths compare equal. */
+/** `trace` with the agent command as AGENT and the check's command, which names the run's base, as CHECK. */
 function withoutAgent(trace: string[], agent: string): string[] {
-  return trace.map((line) => line.replace(agent, "AGENT"));
+  return trace.map((line) => line.replace(agent, "AGENT").replace(/^check (\d+) .* -> /, "check $1 CHECK -> "));
 }

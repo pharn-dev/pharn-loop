@@ -36,6 +36,8 @@ export interface ProcessSpec {
   stdin: number | "ignore";
   /** Receives standard output and standard error as they arrive. */
   output: (chunk: string) => void;
+  /** False to keep standard output from `output`: it then goes to the transcript and `onStdoutLine` only. */
+  echoStdout?: boolean;
   /** Called with the process id once it has started; the program runs only after it returns. A throw stops it. */
   onStart: (pid: number) => void;
   /** Where standard output is copied, created with mode 0600; null for nowhere. */
@@ -189,7 +191,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
       lines?.push(chunk);
       writeTranscript(chunk);
-      spec.output(chunk);
+      if (spec.echoStdout !== false) spec.output(chunk);
     });
     child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
       if (spec.transcriptStderr === true) writeTranscript(chunk);

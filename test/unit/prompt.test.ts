@@ -41,4 +41,28 @@ describe("the agent prompt", () => {
     expect(prompt.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(MAX_GATES);
     expect(addedBytes(prompt, commands)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
+
+  test("of a fix turn stays within the budget with every gate command killed at its time limit", () => {
+    const commands = Array.from({ length: MAX_GATES }, (_, index) => `gate ${index}`);
+    const steps = commands.map((command, index) =>
+      sampleStep({ seq: index + 3, kind: "gate", iteration: 99, command, exitCode: 143, timedOut: true }),
+    );
+    const prompt = promptFor(sampleState({ task: TASK, phase: "fix", iteration: 100, gates: commands, steps }));
+    expect(prompt).toContain(`- ${JSON.stringify("gate 0")} timed out\n`);
+    expect(prompt.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(MAX_GATES);
+    expect(addedBytes(prompt, commands)).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("of a fix turn after a red check names the check, and no green gate command", () => {
+    const check = sampleState().checker.command;
+    const steps = [
+      sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 0 }),
+      sampleStep({ seq: 4, kind: "check", iteration: 1, command: check, exitCode: 1 }),
+    ];
+    const prompt = promptFor(sampleState({ task: TASK, phase: "fix", iteration: 2, steps }));
+    expect(prompt).toBe(
+      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(check)} exited 1\n`,
+    );
+    expect(addedBytes(prompt, [check])).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
 });

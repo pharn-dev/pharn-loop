@@ -68,7 +68,9 @@ async function expectStop(ran: Ran, stop: StopReason): Promise<void> {
   const line = `stop: ${stop.stop} (${stop.cause}): ${stop.step}\n`;
   const state = readRunState(ran.repo, ran.id);
   const where = whereLines(state);
-  expect(ran.stdout).toBe(`run ${ran.id}\nbranch: ${state.branch}\nworktree: ${state.root}\n${line}${where}`);
+  expect(ran.stdout).toBe(
+    `run ${ran.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-ci 0.13.0\n${line}${where}`,
+  );
   expect(state.stop).toEqual(stop);
   expect(state.phase).toBe("stopped");
   expect(state.inFlight).toBeNull();
@@ -132,6 +134,7 @@ describe("transitions", () => {
       `build 1 ${stubCommandOf(ran)} -> 0`,
       "gate 1 test -f code.txt -> 0",
       `gate 1 ${NO_BUG} -> 0`,
+      `check 1 ${checkOf(ran)} -> 0`,
     ]);
     expect(ran.sessions).toBe(1);
     expectChange(ran, "A\tfeature.txt\n");
@@ -203,6 +206,7 @@ describe("transitions", () => {
       `gate 1 ${NO_BUG} -> 1`,
       `fix 2 ${stubCommandOf(ran)} -> 0`,
       `gate 2 ${NO_BUG} -> 0`,
+      `check 2 ${checkOf(ran)} -> 0`,
     ]);
     expect(ran.sessions).toBe(2);
     // The fix wrote code.txt back as it was on the base.
@@ -368,6 +372,7 @@ describe("a run that starts beside changes and other runs", () => {
         kind: "gate",
         iteration: 1,
         command: "true",
+        timeoutMs: 120_000,
         seq: 4,
         pid,
         pidStart: processStart(pid),
@@ -515,6 +520,7 @@ describe("status", () => {
         kind: "gate",
         iteration: 1,
         command: "make\ttest",
+        timeoutMs: 120_000,
         seq: 3,
         pid,
         pidStart: processStart(pid),
@@ -581,6 +587,11 @@ describe("status", () => {
 /** The --agent command `runTask` passed, as the state recorded it. */
 function stubCommandOf(ran: Ran): string {
   return readRunState(ran.repo, ran.id).agent;
+}
+
+/** The check as the run's steps name it. */
+function checkOf(ran: Ran): string {
+  return readRunState(ran.repo, ran.id).checker.command;
 }
 
 /**

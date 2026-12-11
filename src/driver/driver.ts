@@ -1,7 +1,8 @@
+import { CHECK_TIMEOUT_MS } from "./gate-timeout.js";
 import { currentStep, next, stepName, stopRun } from "./machine.js";
-import { type AgentResult, iterationsRef, type Ports, type ProcessResult } from "./ports.js";
+import { type AgentResult, type CheckResult, type CommandResult, iterationsRef, type Ports } from "./ports.js";
 import { promptFor } from "./prompt.js";
-import { type InFlight, type RunState, STATE_VERSION, type Step, type StepRecord } from "./state.js";
+import { type Checker, type InFlight, type RunState, STATE_VERSION, type Step, type StepRecord } from "./state.js";
 import { stopReason } from "./stops.js";
 
 // The driver: it runs the state machine until a stop, one step at a time. Every step goes through the same four
@@ -14,8 +15,9 @@ import { stopReason } from "./stops.js";
 // After each agent turn, whatever its exit code, the driver commits the work tree, so the run's branch holds every turn
 // and a gate that reads commits sees it. After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left. An agent turn has a time limit; the port kills a turn past
-// it and says so, and the run stops terminal (agent-timeout). The turn's usage, final message and transcript are
-// recorded as the port returns them, and never read. A green run is then squashed: one commit on the base with
+// it and says so, and the run stops terminal (agent-timeout). A gate command has one too, measured at entry, and the
+// check a fixed one; each step records the limit it ran under and its duration. The turn's usage, final message and
+// transcript, and the check's report, are recorded as the ports return them, and never read. A green run is then squashed: one commit on the base with
 // the last iteration's tree, the iterations kept under a ref of the run. The squash is recorded after the green stop,
 // and a resume finishes one that did not happen.
 
@@ -33,6 +35,11 @@ export interface RunOptions {
   agent: string;
   agentTimeoutMs: number;
   gates: string[];
+  /** The coverage report the gate commands write, relative to the worktree. */
+  coverage: string;
+  checker: Checker;
+  /** The time limit of each gate command at entry. */
+  entryTimeoutMs: number;
   cap: number;
 }
 
@@ -43,6 +50,8 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     ...options,
     baseTree: ports.tree(options.root),
     gates: [...options.gates],
+    checker: { ...options.checker },
+    gateTimeoutsMs: null,
     phase: options.setup === null ? "entry" : "setup",
     iteration: 0,
     gateIndex: 0,
@@ -180,19 +189,31 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     };
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
     const started = ports.monotonicMs();
-    const result: ProcessResult & Partial<AgentResult> =
-      promptPath !== null
-        ? await ports.agent.run({
-            ...request,
-            adapter: state.adapter,
-            promptPath,
-            transcriptPath: ports.store.transcriptPath(state.id, seq),
-            timeoutMs: state.agentTimeoutMs,
-          })
-        : await ports.gate.run(request);
+    let result: CommandResult & Partial<AgentResult> & Partial<CheckResult>;
+    if (promptPath !== null) {
+      result = await ports.agent.run({
+        ...request,
+        adapter: state.adapter,
+        promptPath,
+        transcriptPath: ports.store.transcriptPath(state.id, seq),
+        timeoutMs: state.agentTimeoutMs,
+      });
+    } else if (step.kind === "check") {
+      result = await ports.check.run({
+        base: state.base,
+        coverage: state.coverage,
+        cwd: state.root,
+        output: ports.output,
+        onStart,
+        reportPath: ports.store.reportPath(state.id, seq),
+        timeoutMs: step.timeoutMs ?? CHECK_TIMEOUT_MS,
+      });
+    } else {
+      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs });
+    }
 
     const exitCode = "exitCode" in result ? result.exitCode : null;
-    const timedOut = result.timedOut === true;
+    const timedOut = result.timedOut;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
     const committed = promptPath === null || commitTurn(ports, state, step);
     const workTree = readWorkTree(ports, state.root);
@@ -210,10 +231,13 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       usage: result.usage ?? null,
       finalMessage: result.finalMessage ?? null,
       transcript: result.transcriptPath ?? null,
+      report: result.report ?? null,
     };
     // A turn that cannot be committed, or a work tree that cannot be read, cannot be judged by any later step.
     const after =
-      workTree === null || !committed ? stopRun(state, "git-error", stepName(step)) : next(state, exitCode, timedOut);
+      workTree === null || !committed
+        ? stopRun(state, "git-error", stepName(step))
+        : next(state, { exitCode, timedOut, durationMs });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
@@ -287,6 +311,7 @@ function interruptedRecord(
     kind: step.kind,
     iteration: step.iteration,
     command: step.command,
+    timeoutMs: step.timeoutMs,
     seq: step.seq,
     exitCode: null,
     spawnError: null,
@@ -299,6 +324,7 @@ function interruptedRecord(
     usage: null,
     finalMessage: null,
     transcript,
+    report: null,
   };
 }
 

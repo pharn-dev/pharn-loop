@@ -20,6 +20,7 @@ import {
   readRunLog,
   readRunState,
   runCli,
+  TEST_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -131,7 +132,7 @@ describe("the acceptance criteria", () => {
     // The task is never committed: it lives in the run's state only.
     expect(repo.git("log", "--format=%B", `${state.base}..${ref}`)).not.toContain(TASK);
     expect(ran.stdout).toBe(
-      `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\n` +
+      `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-ci 0.13.0\n` +
         `stop: green (gate-passed): gate (iteration 2)\n${whereLines(state)}`,
     );
   });
@@ -157,7 +158,18 @@ describe("the acceptance criteria", () => {
       onTestFinished(stub.cleanup);
       const child = spawn(
         process.execPath,
-        [BIN, "run", TASK, "--agent-command", stubAgentCommand(stub.path), "--gate", "true"],
+        // The built binary calls the pinned pharn-ci itself: the coverage report is missing, so it warns and passes.
+        [
+          BIN,
+          "run",
+          TASK,
+          "--agent-command",
+          stubAgentCommand(stub.path),
+          "--gate",
+          "true",
+          "--coverage",
+          TEST_COVERAGE,
+        ],
         { cwd: repo.dir, env: repo.env, stdio: ["ignore", "pipe", "pipe"] },
       );
       onTestFinished(() => {
@@ -377,6 +389,7 @@ describe("--setup", () => {
       "entry 0",
       "build 1",
       "gate 1",
+      "check 1",
     ]);
   });
 
@@ -407,7 +420,8 @@ describe("--setup", () => {
     expect(ran.code).toBe(EXIT_USAGE);
     expect(
       ran.stderr.startsWith(
-        "pharn-loop: --agent, --agent-command, --agent-timeout, --gate and --setup are options of run, not of status\n",
+        "pharn-loop: --agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout and --setup are " +
+          "options of run, not of status\n",
       ),
     ).toBe(true);
   });
@@ -505,6 +519,7 @@ describe("clean", () => {
       kind: "build",
       iteration: 1,
       command: "a",
+      timeoutMs: 60_000,
       seq: 2,
       pid,
       pidStart: processStart(pid),

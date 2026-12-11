@@ -38,9 +38,34 @@
 
 `pharn-loop run` works, with interim parts that later tasks replace:
 
-- **Green means the `--gate` commands exited 0.** pharn-gate is not called yet, so nothing checks
-  coverage or test integrity, and the gate commands come from the command line, not from the base
-  commit.
+- **Green means every gate command exited 0, and then `pharn-ci check` exited 0.** pharn-ci 0.13.0
+  is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
+  other; `run` prints the version, and every check in the run's log names it. A run that has not
+  stopped is resumed only by a pharn-loop that pins the version it started with. pharn-ci is called
+  with `--base <base commit> --format json --coverage <report>`, in the run's worktree, only after
+  every gate command exited 0, never on the base. It reads `.pharn/ci.yml` from the base commit, so a
+  threshold the run's commits add or loosen does not count. Its report is kept in the run's state
+  directory. Exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
+  or a call past its limit of 10 minutes stops the run `terminal (check-error)`.
+- **pharn-ci passes what it can only warn about.** Test integrity runs in its default `warn` mode: a
+  deleted, skipped or loosened test is reported, not red; block mode is planned. Diff coverage is
+  red only below a threshold set in `.pharn/ci.yml` on the base. Without one, an uncovered change is
+  a warning. A coverage report that is missing or empty is a warning too, so a run whose
+  `--coverage` names the wrong file can end green with no coverage measured.
+- **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
+  `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
+  (or else `test`), `lint`, `typecheck` and `format:check`, each run as `npm run <name>`. Other
+  projects name their commands with `--gate`. `--gate` comes from the command line, not from the base
+  commit: the configuration file is planned. npm runs the scripts of the work tree's `package.json`,
+  which the agent can edit, and a changed gate command does not stop the run yet.
+- **Each gate command has a time limit measured on the base commit.** On the base each runs under
+  `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
+  and at least 2 minutes. The factor and the floor were chosen, not measured. A command past its
+  limit has its process group killed, SIGTERM then SIGKILL 5 seconds later, and is unmeasured. On the
+  base that stops the run `blocked-at-entry (base-unmeasured)`. Later it is red, and the fix turn is
+  told it timed out. A run is never green on an unmeasured command. What a gate command leaves
+  running in its group is killed when it exits. A process it started in a session of its own escapes
+  the group and is not killed.
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
   changes in your checkout that are not committed are not part of it, and your checkout is not
   touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or
@@ -110,7 +135,9 @@
   runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it, and
   a driver killed with SIGKILL leaves it running, so `resume` waits for it to end.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your
-  environment. They have no time limit yet: a hung gate command holds the run until you kill it.
+  environment. The setup command has no time limit, so a hung one holds the run until you kill it. It
+  runs in the driver's process group, so a service it starts in the background keeps running for the
+  gate.
 - **Usage is what the agent reports.** Claude Code and Codex report tokens, and Claude Code a cost
   estimate. They count cached input differently: Claude Code apart from `inputTokens`, Codex inside
   it, both the input read from the cache and the input written to it. Codex's reasoning tokens are

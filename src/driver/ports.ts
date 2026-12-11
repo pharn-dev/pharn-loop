@@ -71,14 +71,50 @@ export function runRefs(id: string): string {
   return `refs/pharn-loop/runs/${id}/`;
 }
 
+/** One gate command, or the setup command. */
+export interface GateRequest extends ProcessRequest {
+  /** The command's time limit. A command past it is killed with every process it started. Null for no limit. */
+  timeoutMs: number | null;
+}
+
+/** How a gate command, the setup command or the check ended. */
+export type CommandResult = ProcessResult & {
+  /** True when the command was killed at its time limit. */
+  timedOut: boolean;
+};
+
 /** Runs one gate command, or the setup command. */
 export interface GatePort {
-  run: (request: ProcessRequest) => Promise<ProcessResult>;
+  run: (request: GateRequest) => Promise<CommandResult>;
+}
+
+/**
+ * The check that runs after a green round of gate commands. The port that the command line builds knows the tool and
+ * builds its command from `base` and `coverage`: no other text of the run reaches it.
+ */
+export interface CheckRequest extends Omit<ProcessRequest, "command"> {
+  /** The commit the run started from: the check judges the run's commits against it. */
+  base: string;
+  /** The coverage report the gate commands wrote, relative to `cwd`. */
+  coverage: string;
+  /** Where the check's report goes. */
+  reportPath: string;
+  /** The check's time limit. A check past it is killed with every process it started. */
+  timeoutMs: number;
+}
+
+/** How the check ended, and its report: the file at `reportPath`, or null when none was written. Never read. */
+export type CheckResult = CommandResult & { report: string | null };
+
+/** Runs the check and returns how it ended. */
+export interface CheckPort {
+  run: (request: CheckRequest) => Promise<CheckResult>;
 }
 
 export interface Ports {
   agent: AgentPort;
   gate: GatePort;
+  check: CheckPort;
   store: Store;
   /** Commits every change in the work tree at `root`, even when there is none. Throws when it cannot. */
   commit: (root: string, message: string) => void;
@@ -105,6 +141,6 @@ export interface Ports {
   processStart: (pid: number) => string | null;
   /** The driver's own process id, recorded so that a resume can tell whether the driver still runs. */
   selfPid: number;
-  /** Where the output of agent turns and gate commands goes. */
+  /** Where the output of agent turns, gate commands and the check goes. */
   output: (chunk: string) => void;
 }

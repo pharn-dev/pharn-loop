@@ -1,8 +1,8 @@
 import type { RunState } from "./state.js";
 
-// The prompt of an agent turn. Interim: the build turn gets the task as it is, and a fix turn adds which gate commands
-// were red and their exit codes, never their output. The prompt templates of PL1.7 and the red result of PL1.6
-// replace this.
+// The prompt of an agent turn. Interim: the build turn gets the task as it is, and a fix turn adds which gate commands,
+// or the check, were red, with their exit codes or that they timed out, never their output. The prompt templates of
+// PL1.7 and the red result of PL1.6 replace this.
 
 /**
  * The most gate commands a run takes. A fix prompt adds one line for each red one, and its budget of 512 bytes
@@ -15,9 +15,10 @@ export function promptFor(state: RunState): string {
   if (state.phase !== "fix") return state.task;
   const lines = [state.task, "", `The gate is red after iteration ${state.iteration - 1}. These commands failed:`];
   for (const step of state.steps) {
-    if (step.kind === "gate" && step.iteration === state.iteration - 1 && step.exitCode !== 0) {
-      lines.push(`- ${JSON.stringify(step.command)} exited ${step.exitCode}`);
-    }
+    const judged = step.kind === "gate" || step.kind === "check";
+    if (!judged || step.iteration !== state.iteration - 1) continue;
+    if (step.timedOut) lines.push(`- ${JSON.stringify(step.command)} timed out`);
+    else if (step.exitCode !== 0) lines.push(`- ${JSON.stringify(step.command)} exited ${step.exitCode}`);
   }
   return `${lines.join("\n")}\n`;
 }

@@ -124,6 +124,16 @@ file that `calls()` reads, so a test can check the flags and that the prompt nev
 They run no model. Pass the returned `env` to `runCli`, or build the agent port with
 `createAgentPort(env)`.
 
+### The fake pharn-ci
+
+`fakePharnCi(scenario)` in `test/support/fake-pharn-ci.ts` plays pharn-ci for driver tests, so a
+run's check needs no coverage report. Its `--version` prints the pinned version, or the scenario's
+`version`. Each check exits with the next of the scenario's `exits` (the last one repeats), or hangs
+with `hang`, and appends its arguments and working directory to a file that `calls()` reads. Pass its
+`argv` to `runCli` as the fourth argument, or to `createCheckPort(env, argv)` for `fixturePorts`.
+Without one, `runCli` and `fixturePorts` use a fake that passes every check. The real pinned pharn-ci
+runs in `test/fixtures/pharn-ci.test.ts`.
+
 ### Reports
 
 `pnpm test:coverage` writes `coverage/lcov.info`, the coverage pharn-ci reads. Every test run writes

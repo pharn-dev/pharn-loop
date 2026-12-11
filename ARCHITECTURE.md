@@ -4,8 +4,11 @@
 > **Driver** and **Run state** rows below, and the stops and causes), and the worktree and branch of
 > each run with a commit per agent turn and the squash on green (**Where things live**), and the
 > **Agent adapter** row: Claude Code, Codex CLI and a command template, with a time limit per turn.
-> It runs the gate through an interim `--gate` command. Every other part is not built yet. A part is
-> described as built only after its code and tests are on `main`.
+> The **Gate** row is built in part: the project's commands, each with a time limit measured on the
+> base commit, then `pharn-ci check` with the base commit. The commands come from `--gate`, or from a
+> Node project's `package.json` at the base, not yet from the configuration file, and nothing yet
+> stops a run whose gate command changed. Every other part is not built yet. A part is described as
+> built only after its code and tests are on `main`.
 
 ## One run
 

@@ -84,8 +84,8 @@ describe("the same stub task through each adapter", () => {
       expect(transcript).toBe(join(repo.dir, ".git", "pharn-loop", "runs", state.id, "transcript-2.jsonl"));
       expect(readFileSync(transcript, "utf8")).toContain(agent.transcriptHolds);
       expect(statSync(transcript).mode & 0o777).toBe(0o600);
-      // Gate steps are no agent turns: they carry no usage.
-      expect(state.steps.filter((step) => step.kind !== "build").map((step) => step.usage)).toEqual([null, null]);
+      // Gate steps and the check are no agent turns: they carry no usage.
+      expect(state.steps.filter((step) => step.kind !== "build").map((step) => step.usage)).toEqual([null, null, null]);
     },
   );
 

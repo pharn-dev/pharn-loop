@@ -9,8 +9,10 @@ import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
+import { checkCommand, createCheckPort, PHARN_CI_VERSION } from "../../src/gate/pharn-ci.js";
 import { createGit } from "../../src/git.js";
 import { worktreePath } from "../../src/worktree-path.js";
+import { GREEN_PHARN_CI } from "./fake-pharn-ci.js";
 import { type FixtureRepo, isolatedGitEnv } from "./fixture-repo.js";
 
 // Helpers for driver tests that run in the test process, so that coverage sees the driver's code.
@@ -21,14 +23,20 @@ export interface CliResult {
   stderr: string;
 }
 
+/** The coverage report a test run names when its command line does not. */
+export const TEST_COVERAGE = "coverage.info";
+
 /**
  * Runs the command line in the test process. Given a fixture repository, in its work tree with its environment, so the
  * run's worktree goes in its state home; given a directory, there with `env`, by default the isolated git environment.
+ * pharn-ci is `pharnCi`, by default a fake that passes every check (`fake-pharn-ci.ts`), and a `run` that names no
+ * `--coverage` gets `--coverage coverage.info`, as every run needs one: give `--coverage` to test the option itself.
  */
 export async function runCli(
   argv: readonly string[],
   at: string | FixtureRepo,
   env: NodeJS.ProcessEnv = typeof at === "string" ? isolatedGitEnv() : at.env,
+  pharnCi: readonly [string, ...string[]] = GREEN_PHARN_CI,
 ): Promise<CliResult> {
   const cwd = typeof at === "string" ? at : at.dir;
   let stdout = "";
@@ -41,8 +49,9 @@ export async function runCli(
       stderr += text;
     },
   };
-  const context: Context = { cwd, env };
-  const code = await main(argv, io, context);
+  const context: Context = { cwd, env, pharnCi };
+  const args = argv[0] === "run" && !argv.includes("--coverage") ? [...argv, "--coverage", TEST_COVERAGE] : argv;
+  const code = await main(args, io, context);
   return { code, stdout, stderr };
 }
 
@@ -79,6 +88,7 @@ export function fixturePorts(repo: FixtureRepo, overrides: Partial<Ports> = {}):
   return {
     agent: createAgentPort(env),
     gate: createCommandPorts(env).gate,
+    check: createCheckPort(env, GREEN_PHARN_CI),
     store: createStore(join(repo.dir, ".git")),
     commit: (root, message) => git.commitAll(root, message),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
@@ -104,8 +114,8 @@ export function stepTrace(steps: readonly StepRecord[]): string[] {
 
 /**
  * The options of a new run in the fixture repository, as `pharn-loop run` makes them: a new id, and a worktree on the
- * run's branch at HEAD, created here. Fields can be replaced; the agent is the command template `true` and the gate
- * `true` unless given.
+ * run's branch at HEAD, created here. Fields can be replaced; the agent is the command template `true`, the gate
+ * `true` and the entry limit a minute unless given.
  */
 export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {}): RunOptions {
   const git = createGit(repo.env);
@@ -126,6 +136,9 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     agent: "true",
     agentTimeoutMs: 60_000,
     gates: ["true"],
+    coverage: TEST_COVERAGE,
+    checker: { version: PHARN_CI_VERSION, command: checkCommand(base, TEST_COVERAGE) },
+    entryTimeoutMs: 60_000,
     cap: 3,
     ...overrides,
   };
