@@ -62,7 +62,7 @@ export interface RunState {
   baseTree: string;
   /** The run's own worktree, where the setup command, the agent and the gate run. */
   root: string;
-  /** The run's branch, checked out in `root`, as a short name: `pharn-loop/<slug>`. */
+  /** The run's branch, checked out in `root`, as a short name: `pharn-loop/<slug>-<suffix>`. */
   branch: string;
   /** The command run once in the worktree before the entry gate, or null when there is none. */
   setup: string | null;

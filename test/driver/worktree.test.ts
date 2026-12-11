@@ -242,6 +242,23 @@ describe("a run's worktree and branch", () => {
     expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
   });
 
+  test("works in its own worktree when GIT_DIR and GIT_WORK_TREE name the checkout", async () => {
+    const repo = newRepo();
+    writeFileSync(join(repo.dir, "code.txt"), "edited\n");
+    const before = checkoutSnapshot(repo, ["code.txt"]);
+    const stub = writeScenario({ steps: [{ write: "feature.txt", content: "x\n" }] });
+    onTestFinished(stub.cleanup);
+    const env = { ...repo.env, GIT_DIR: join(repo.dir, ".git"), GIT_WORK_TREE: repo.dir };
+    // After the turn, the gate passes only when git, run in the worktree, finds the turn committed there.
+    const gate = "test ! -f feature.txt || git cat-file -e HEAD:feature.txt";
+    const ran = await runCli(["run", TASK, "--agent", stubAgentCommand(stub.path), "--gate", gate], repo, env);
+    expect(ran.code).toBe(EXIT_OK);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(checkoutSnapshot(repo, ["code.txt"])).toEqual(before);
+    expect(repo.git("show", `${state.branch}:feature.txt`)).toBe("x\n");
+    expectSquashed(repo, state);
+  });
+
   test("a green run whose worktree is gone before its squash is squashed by resume", async () => {
     const repo = newRepo();
     const ran = await runIn(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
@@ -404,6 +421,22 @@ describe("clean", () => {
     expect(repo.git("rev-parse", state.branch).trim()).toBe(state.base);
   });
 
+  test("refuses a locked worktree, and keeps the run's refs and state for another try", async () => {
+    const repo = newRepo();
+    const ran = await runIn(repo, { steps: [] }, ["true"]);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    repo.git("worktree", "lock", state.root);
+    const cleaned = await runCli(["clean", state.id], repo);
+    expect(cleaned).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: the worktree ${state.root} is locked: git worktree unlock ${state.root} lets clean remove it\n`,
+    });
+    expect(existsSync(state.root)).toBe(true);
+    expect(existsSync(join(fixtureRunsDir(repo), state.id))).toBe(true);
+    expect(repo.git("rev-parse", iterationsRef(state.id)).trim()).toBe(state.steps.at(-1)?.commit);
+  });
+
   test("whose worktree was removed by hand still removes the rest", async () => {
     const repo = newRepo();
     const ran = await runIn(repo, { steps: [] }, ["true"]);
@@ -554,6 +587,13 @@ describe("clean", () => {
     expect((await runCli(["clean", id], state.root)).stderr).toBe(
       `pharn-loop: cannot clean run ${id}: this directory is in its worktree; run clean from another checkout\n`,
     );
+    // A directory whose name starts with two dots is still inside the worktree.
+    const dotted = join(state.root, "..cache");
+    mkdirSync(dotted);
+    expect((await runCli(["clean", id], dotted)).stderr).toBe(
+      `pharn-loop: cannot clean run ${id}: this directory is in its worktree; run clean from another checkout\n`,
+    );
+    rmSync(dotted, { recursive: true });
 
     const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
     onTestFinished(() => {

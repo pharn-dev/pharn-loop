@@ -25,7 +25,7 @@ export interface AgentPort {
 
 /** What a squash needs: the run's branch, its base, the last commit of its iterations and the ref that keeps them. */
 export interface SquashRequest {
-  /** The branch as a short name, `pharn-loop/<slug>`. */
+  /** The branch as a short name, `pharn-loop/<slug>-<suffix>`. */
   branch: string;
   base: string;
   /** The last iteration commit: the branch's tip before the squash. */

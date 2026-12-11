@@ -75,7 +75,7 @@ interface, and a test checks the import boundary.
 ## Where things live
 
 - **The run's work:** a worktree under `$XDG_STATE_HOME/pharn-loop/worktrees/` (or
-  `~/.local/state/pharn-loop/worktrees/`) and a branch `pharn-loop/<slug>`. The developer's checkout
+  `~/.local/state/pharn-loop/worktrees/`) and a branch `pharn-loop/<slug>-<suffix>`, the suffix from the run id. The developer's checkout
   is not touched. Every agent turn is one commit; on `green` the turns are squashed into one commit
   and kept under `refs/pharn-loop/runs/<id>/iterations` until `pharn-loop clean`.
 - **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`.

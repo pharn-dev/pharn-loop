@@ -34,6 +34,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   runs, a run that `resume` can go on with, and a call from inside the run's worktree. A run that
   has not stopped and that no `resume` can go on with, its worktree changed or gone, is removed.
 - A run that fails before its state is written removes the worktree and the branch it made.
+- The setup, agent and gate commands and the driver's git run in the run's worktree without the
+  variables that point git elsewhere, such as `GIT_DIR` and `GIT_WORK_TREE`, so a run started with
+  them set never commits to your checkout. A turn's commit includes edits to files marked
+  assume-unchanged or skip-worktree, as the gate saw them. `clean` refuses a locked worktree.
 - The run's state and its log, one line per step with the command, exit code, duration, commit and
   tree id, live under `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`, never in the work
   tree.

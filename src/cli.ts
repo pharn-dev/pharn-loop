@@ -1,5 +1,5 @@
 import { realpathSync, rmSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
@@ -10,7 +10,7 @@ import { MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
 import type { RunState } from "./driver/state.js";
-import { createGit, type Git } from "./git.js";
+import { createGit, type Git, worktreeEnv } from "./git.js";
 import { acquireLock, lockPath } from "./lock.js";
 import { version } from "./version.js";
 import { worktreePath } from "./worktree-path.js";
@@ -55,8 +55,9 @@ Usage:
 
 A run starts from the commit HEAD points to and never touches this checkout: changes that are not
 committed are not part of it. It works in its own worktree under $XDG_STATE_HOME/pharn-loop (or
-~/.local/state/pharn-loop), on a branch pharn-loop/<slug>. Every agent turn is committed; a green
-run is squashed into one commit. Nothing is pushed. Runs in one repository can go on side by side.
+~/.local/state/pharn-loop), on a branch pharn-loop/<slug>-<suffix>, the suffix from the run id.
+Every agent turn is committed; a green run is squashed into one commit. Nothing is pushed. Runs in
+one repository can go on side by side.
 
 --setup runs once in the new worktree before the gate, to install what the gate needs. --agent,
 --gate and --setup are interim: each runs with sh -c, and the agent reads the prompt on its
@@ -195,7 +196,7 @@ async function run(
     try {
       state = await startRun(
         { id, task, base, root: path, branch, setup, agent: options.agent, gates, cap: ITERATION_CAP },
-        ports(git, store, io, context, commonDir),
+        ports(store, io, context, commonDir),
       );
     } catch (error) {
       undoStart(git, store, io, { root, path, branch, base, id });
@@ -258,7 +259,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     return refuse(io, `cannot resume run ${id}: it is still running: its driver is process ${lock.holder.pid}`);
   }
   try {
-    const result = await resumeRun(id, ports(git, store, io, context, commonDir));
+    const result = await resumeRun(id, ports(store, io, context, commonDir));
     if (result.kind === "refused") {
       return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
     }
@@ -290,7 +291,7 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
     } catch (error) {
       return refuse(io, `cannot clean run ${id}: cannot read its state: ${escapeControlCharacters(messageOf(error))}`);
     }
-    const unfinished = whyUnfinished(state, git);
+    const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)));
     if (unfinished.keep !== null) return refuse(io, `cannot clean run ${id}: ${unfinished.keep}`);
     if (isInside(context.cwd, state.root)) {
       return refuse(io, `cannot clean run ${id}: this directory is in its worktree; run clean from another checkout`);
@@ -298,7 +299,7 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
     if (unfinished.note !== null) io.stdout(`run ${id} ${unfinished.note}\n`);
     // A green run is squashed first, as a resume would. One whose squash cannot be done keeps its iterations under its
     // ref, so its last commit stays reachable once its worktree is gone.
-    state = squashGreen(state, ports(git, store, io, context, commonDir));
+    state = squashGreen(state, ports(store, io, context, commonDir));
     const unsquashed = state.stop?.stop === "green" && state.squash === null;
     if (state.squash !== null && unfinished.squashed !== state.squash) {
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
@@ -330,6 +331,7 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
  */
 function whyUnfinished(
   state: RunState,
+  /** Git for the run's worktree. */
   git: Git,
 ): { keep: string | null; note: string | null; squashed: string | null } {
   const result = { keep: null, note: null, squashed: state.squash };
@@ -351,7 +353,8 @@ function whyUnfinished(
 /** True when `path` is `dir` or inside it, symbolic links resolved. */
 function isInside(path: string, dir: string): boolean {
   const inside = relative(realPathOf(dir), realPathOf(path));
-  return inside === "" || (!inside.startsWith("..") && resolve(realPathOf(dir), inside) === realPathOf(path));
+  // Outside only when the first component is `..`: a child named `..cache` is inside.
+  return !(inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside));
 }
 
 function realPathOf(path: string): string {
@@ -362,9 +365,14 @@ function realPathOf(path: string): string {
   }
 }
 
-/** The driver's ports. `commonDir` is the repository's git common directory, where the squash runs. */
-function ports(git: Git, store: Store, io: Io, context: Context, commonDir: string): Ports {
-  const { agent, gate } = createCommandPorts(context.env);
+/**
+ * The driver's ports. `commonDir` is the repository's git common directory, where the squash runs. Everything they run
+ * runs in the run's worktree, with no variable that points git elsewhere.
+ */
+function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
+  const env = worktreeEnv(context.env);
+  const git = createGit(env);
+  const { agent, gate } = createCommandPorts(env);
   return {
     agent,
     gate,

@@ -53,7 +53,10 @@
   `blocked-at-entry (setup-failed)` before any agent turn.
 - **Every agent turn is committed, whatever its exit code, and nothing is pushed.** The driver
   commits with `git add --all`, so a file that the setup or a gate command writes, and that the
-  repository does not ignore, is committed with the next turn. The driver's commits run no git hook
+  repository does not ignore, is committed with the next turn, as is an edit to a file marked
+  assume-unchanged or skip-worktree. The setup, agent and gate commands and the driver's git run in
+  the worktree without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the other variables that
+  point git at another repository. The driver's commits run no git hook
   and are not signed, whatever the repository's configuration says. git needs a name and an email
   to commit with: without them, the run does not start. An agent or a gate command that commits,
   switches branch or resets in the worktree is not detected.
@@ -103,7 +106,8 @@
   lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
   run whose driver or step is alive and a run that `resume` can go on with. A run that has not
   stopped and that no resume can go on with, because its worktree changed since its last step or
-  is gone, is removed, and `clean` says why. `clean` with no id, for every stopped run, is planned.
+  is gone, is removed, and `clean` says why. A locked worktree is refused until `git worktree unlock`, and
+  the run's state stays. `clean` with no id, for every stopped run, is planned.
 
 ## Where a run may execute
 

@@ -253,7 +253,8 @@ test("two stubs that each mark and then await the other's marker both go on, so 
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       out += chunk;
     });
-    return once(child, "exit").then(([code]) => ({ code, out, pid: child.pid }));
+    // `close`, not `exit`: output can still arrive after the process has exited.
+    return once(child, "close").then(([code]) => ({ code, out, pid: child.pid }));
   };
   const [ranA, ranB] = await Promise.all([start(first.path), start(second.path)]);
 

@@ -26,6 +26,29 @@ const WRITE_CONFIG = [
   "maintenance.auto=false",
 ];
 
+/**
+ * The variables that point git at a repository, its objects, a work tree or an index: those of `git rev-parse
+ * --local-env-vars` that name a place. Set to the developer's checkout, they would make a command run in a run's
+ * worktree act on the checkout instead, so nothing that runs there inherits them.
+ */
+export const LOCATION_VARIABLES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+] as const;
+
+/** `env` without the LOCATION_VARIABLES, for git and every command that runs in a run's worktree. */
+export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const name of LOCATION_VARIABLES) delete out[name];
+  return out;
+}
+
 export interface Git {
   /** The top of the work tree that contains `cwd`. Throws when `cwd` is not inside a work tree. */
   toplevel: (cwd: string) => string;
@@ -62,7 +85,8 @@ export interface Git {
   deleteBranch: (root: string, branch: string, at: string) => void;
   /**
    * Removes the run's worktree at `path`, whose name must be a run id, and its record in the repository at `root`. A
-   * worktree whose directory is gone has its record removed; a directory git does not know as a worktree is refused.
+   * worktree whose directory is gone has its record removed; a directory git does not know as a worktree, and a locked
+   * worktree, are refused. Throws when git still records the worktree afterwards.
    */
   removeWorktree: (root: string, path: string) => void;
   /** Deletes every ref under `prefix`, which ends with a slash, and returns their names. */
@@ -81,6 +105,36 @@ function realPathOf(path: string): string {
 export function createGit(env: NodeJS.ProcessEnv): Git {
   const git = (cwd: string, ...args: string[]): string =>
     execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  /**
+   * Stages every change in the work tree at `cwd` into the index that `indexEnv` names, untracked files included. `tree`
+   * stages into a copy of the index and a turn's commit into the index itself, the same way, so the commit holds what
+   * the gate saw.
+   */
+  const stageAll = (cwd: string, indexEnv: NodeJS.ProcessEnv): void => {
+    const run = (args: string[], input?: string): string =>
+      execFileSync("git", args, { cwd, env: indexEnv, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] });
+    // A file marked assume-unchanged, or skip-worktree and present on disk, would keep the index's old contents: the
+    // marks are cleared. A skip-worktree file absent from a sparse checkout stays as it is.
+    // git applies one of these marks' options per call, so each mark is cleared on its own.
+    const entries = run(["ls-files", "-v", "-z"])
+      .split("\0")
+      .filter((entry) => entry.length > 2);
+    const assumed = entries.filter((entry) => /^[a-z]/.test(entry)).map((entry) => entry.slice(2));
+    const skipped = entries
+      .filter((entry) => /^[sS]/.test(entry) && existsSync(join(cwd, entry.slice(2))))
+      .map((entry) => entry.slice(2));
+    if (assumed.length > 0) run(["update-index", "--no-assume-unchanged", "-z", "--stdin"], `${assumed.join("\0")}\0`);
+    if (skipped.length > 0) run(["update-index", "--no-skip-worktree", "-z", "--stdin"], `${skipped.join("\0")}\0`);
+    // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
+    // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
+    // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
+    const sparse = spawnSync("git", ["config", "--type=bool", "--get", "core.sparseCheckout"], {
+      cwd,
+      env,
+      encoding: "utf8",
+    });
+    run(sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"]);
+  };
   const tree = (cwd: string): string => {
     // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
     // index's file stats, so git hashes only the files that changed.
@@ -90,30 +144,9 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       const copy = join(dir, "index");
       if (existsSync(index)) copyFileSync(index, copy);
       const scoped = { ...env, GIT_INDEX_FILE: copy };
-      const run = (args: string[], input?: string): string =>
-        execFileSync("git", args, { cwd, env: scoped, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] });
-      // A file marked assume-unchanged, or skip-worktree and present on disk, would keep the copy's old contents:
-      // the marks are cleared in the copy. A skip-worktree file absent from a sparse checkout stays as it is.
-      // git applies one of these marks' options per call, so each mark is cleared on its own.
-      const entries = run(["ls-files", "-v", "-z"])
-        .split("\0")
-        .filter((entry) => entry.length > 2);
-      const assumed = entries.filter((entry) => /^[a-z]/.test(entry)).map((entry) => entry.slice(2));
-      const skipped = entries
-        .filter((entry) => /^[sS]/.test(entry) && existsSync(join(cwd, entry.slice(2))))
-        .map((entry) => entry.slice(2));
-      if (assumed.length > 0)
-        run(["update-index", "--no-assume-unchanged", "-z", "--stdin"], `${assumed.join("\0")}\0`);
-      if (skipped.length > 0) run(["update-index", "--no-skip-worktree", "-z", "--stdin"], `${skipped.join("\0")}\0`);
-      // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
-      // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
-      // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
-      const sparse = spawnSync("git", ["config", "--type=bool", "--get", "core.sparseCheckout"], {
-        cwd,
-        env,
-        encoding: "utf8",
-      });
-      run(sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"]);
+      stageAll(cwd, scoped);
+      const run = (args: string[]): string =>
+        execFileSync("git", args, { cwd, env: scoped, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       const id = run(["write-tree"]).trim();
       // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is
       // added, so an edit inside one changes the result too.
@@ -130,6 +163,15 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     }
   };
   const write = (cwd: string, ...args: string[]): string => git(cwd, ...WRITE_CONFIG, ...args);
+  /** The worktrees of the repository at `root`, each as the lines of its `git worktree list --porcelain` record. */
+  const worktreeRecords = (root: string): string[][] => {
+    const records: string[][] = [[]];
+    for (const line of git(root, "worktree", "list", "--porcelain", "-z").split("\0")) {
+      if (line === "") records.push([]);
+      else records.at(-1)?.push(line);
+    }
+    return records.filter((lines) => lines.length > 0);
+  };
   const succeeds = (cwd: string, ...args: string[]): boolean =>
     spawnSync("git", args, { cwd, env, stdio: "ignore" }).status === 0;
   /** The commit `name` names, or null when it names none. */
@@ -158,7 +200,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       write(root, "worktree", "add", "--quiet", "-b", branch, path, base);
     },
     commitAll: (cwd, message) => {
-      write(cwd, "add", "--all");
+      stageAll(cwd, env);
       write(cwd, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
     },
     squash: (root, { branch, base, tip, ref, message }) => {
@@ -192,10 +234,16 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       if (!isRunId(basename(path))) throw new Error(`not a run's worktree: ${path}`);
       // Compared without symbolic links: git may record the path it was given or the one it resolved.
       const target = realPathOf(path);
-      const known = git(root, "worktree", "list", "--porcelain", "-z")
-        .split("\0")
-        .some((line) => line.startsWith("worktree ") && realPathOf(line.slice("worktree ".length)) === target);
-      if (known) {
+      const record = (): string[] | undefined =>
+        worktreeRecords(root).find(
+          ([first = ""]) => first.startsWith("worktree ") && realPathOf(first.slice("worktree ".length)) === target,
+        );
+      const known = record();
+      if (known !== undefined) {
+        // Someone locked it so that git keeps it: it is not removed, and nothing of it is.
+        if (known.some((line) => line === "locked" || line.startsWith("locked "))) {
+          throw new Error(`the worktree ${path} is locked: git worktree unlock ${path} lets clean remove it`);
+        }
         // --force: the run has stopped, and what its worktree still holds is not committed by anyone. git refuses to
         // remove a worktree with submodules: its directory is then removed here, and its record pruned below.
         const removed = spawnSync("git", [...WRITE_CONFIG, "worktree", "remove", "--force", path], {
@@ -208,6 +256,8 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         throw new Error(`${path} is not a worktree of this repository`);
       }
       write(root, "worktree", "prune");
+      // A worktree git still records is not removed, whatever the steps above returned.
+      if (record() !== undefined) throw new Error(`git still records the worktree ${path} after removing it`);
     },
     deleteRefs: (root, prefix) => {
       if (!prefix.endsWith("/")) throw new Error(`not a ref prefix: ${prefix}`);
