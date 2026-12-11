@@ -17,7 +17,8 @@ itself is not built.
   helpers in `support/`. [`CONTRIBUTING.md`](./CONTRIBUTING.md#tests) says what goes where.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.
 - `scripts/check-pack.mjs`: packs the package and runs the tarball from an empty directory.
-- `scripts/check.mjs`: `pnpm check`, the checks CI runs, in its order.
+- `scripts/check.mjs`: `pnpm check`, the checks CI runs, in its order. It leaves out `pnpm audit`,
+  pharn-ci and the GitHub Apps.
 - `docs/`: threat model, limits and release process.
 - `.github/`: workflows, rulesets as code, issue and pull request templates.
 
