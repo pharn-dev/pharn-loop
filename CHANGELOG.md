@@ -49,12 +49,18 @@ All notable changes to pharn-loop are recorded here. The format follows
   refuses to start when git has no name and email to commit with.
 - The gate runs pharn-ci after the gate commands: once every command exited 0,
   `pharn-ci check --base <base commit> --format json --coverage <report>` runs in the run's
-  worktree. pharn-ci 0.13.0 is a dependency, pinned to that exact version; `run` prints
-  `gate: pharn-ci 0.13.0`, every check in the run's log names it, and a run refuses to start with
-  any other version. Exit 0 is green; exit 1 sends the run to a fix turn, or stops it at the cap;
-  exit 2, any other code or a call past 10 minutes stops it `terminal (check-error)`. The report is
-  kept in the run's state directory. Test integrity runs in pharn-ci's `warn` mode, and a missing
-  coverage report is a warning, not red (`docs/LIMITS.md`).
+  worktree. pharn-ci 0.13.0 is a dependency, pinned to that exact version; `run` and `status` print
+  `gate: pharn-ci 0.13.0`, every check in the run's log names it, and `run` and `resume` refuse
+  any other installed version. Exit 0 is green; exit 1 sends the run to a fix turn, or stops it at
+  the cap; exit 2, any other code or a call past 10 minutes stops it `terminal (check-error)`. The
+  report is kept in the run's state directory. Test integrity runs in pharn-ci's `warn` mode
+  (`docs/LIMITS.md`).
+- pharn-ci also runs on the base commit, after the entry gate commands and before any agent turn:
+  exit 1 there stops the run `blocked-at-entry (base-red)`, exit 2 `terminal (check-error)`.
+- The coverage report must exist and not be empty before each check: pharn-ci is not started
+  without it. On the base the run stops `blocked-at-entry (coverage-missing)`; later the round is
+  red and the fix turn is told the report was not written. `--coverage` must be a relative path to
+  one file inside the repository.
 - Gate time limits measured on the base commit: each gate command runs on the base under
   `--gate-timeout <minutes>` (default 30), and later under 4 times what it took there, at least 2
   minutes. A command past its limit has its process group killed and is unmeasured, never green: on
@@ -62,8 +68,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   red and the fix turn is told it timed out. What a gate command leaves running is killed when it
   exits. Every step's record holds the limit it ran under.
 - With no `--gate`, the gate commands come from the `package.json` of the base commit: the scripts
-  `test:coverage` (or else `test`), `lint`, `typecheck` and `format:check`, each run as
-  `npm run <name>`, and `run` prints which it found. A repository with none of them needs `--gate`.
+  `test:coverage` (or else `test`), `lint`, `typecheck` and `format:check`, each run as the base
+  commit has it, with `node_modules/.bin` on the `PATH` and its `pre` and `post` scripts, so an
+  agent's edit to `package.json` does not change the gate. `run` prints which it found. A
+  repository with none of them needs `--gate`.
 - `--setup "<command>"` runs once in the run's worktree before the entry gate, to install what the
   gate needs. A setup command that fails stops the run `blocked-at-entry (setup-failed)`.
 - `pharn-loop clean <id>` removes a stopped run's worktree, its refs and its state, and keeps its

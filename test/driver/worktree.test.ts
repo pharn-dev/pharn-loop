@@ -15,6 +15,7 @@ import type { RunState } from "../../src/driver/state.js";
 import { lockPath } from "../../src/lock.js";
 import {
   type CliResult,
+  driverRepo,
   fixtureRunsDir,
   printedRunId,
   readRunLog,
@@ -23,7 +24,7 @@ import {
   TEST_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
@@ -47,7 +48,7 @@ async function runIn(repo: FixtureRepo, scenario: Scenario, gates: string[], ext
 }
 
 function newRepo(files: Record<string, string> = { "code.txt": "ok\n" }): FixtureRepo {
-  const repo = createFixtureRepo(files);
+  const repo = driverRepo(files);
   onTestFinished(repo.cleanup);
   return repo;
 }
@@ -195,8 +196,10 @@ describe("the acceptance criteria", () => {
 
 /** Both runs are green, each on its own branch and worktree with its own change only, and the checkout is untouched. */
 function expectApart(repo: FixtureRepo, first: CliResult, second: CliResult): void {
-  expect([first.code, first.stderr]).toEqual([EXIT_OK, ""]);
-  expect([second.code, second.stderr]).toEqual([EXIT_OK, ""]);
+  // The real pharn-ci, which the built binary calls, names the report format it found on standard error.
+  const own = (stderr: string): string => stderr.replaceAll("coverage: lcov (auto-detected)\n", "");
+  expect([first.code, own(first.stderr)]).toEqual([EXIT_OK, ""]);
+  expect([second.code, own(second.stderr)]).toEqual([EXIT_OK, ""]);
   const [one, two] = [first, second].map((result) => readRunState(repo, printedRunId(result.stdout)));
   if (one === undefined || two === undefined) throw new Error("no state");
   expect(one.id).not.toBe(two.id);
@@ -387,6 +390,7 @@ describe("--setup", () => {
     expect(readRunLog(repo, state.id).map((step) => `${step.kind} ${step.iteration}`)).toEqual([
       "setup 0",
       "entry 0",
+      "check 0",
       "build 1",
       "gate 1",
       "check 1",

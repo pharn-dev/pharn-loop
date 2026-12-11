@@ -8,13 +8,16 @@ import { sampleState } from "../support/sample-state.js";
 
 /** A step that ended on its own, with `exitCode`, after `durationMs`. */
 function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
-  return { exitCode, timedOut: false, durationMs };
+  return { exitCode, timedOut: false, durationMs, coverageMissing: false };
 }
 
 /** A step killed at its time limit: a signal's exit code, unless given. */
 function killed(exitCode = 143): StepOutcome {
-  return { exitCode, timedOut: true, durationMs: 1_800_000 };
+  return { exitCode, timedOut: true, durationMs: 1_800_000, coverageMissing: false };
 }
+
+/** A check that did not start, because the gate commands left no coverage report. */
+const NO_REPORT: StepOutcome = { exitCode: null, timedOut: false, durationMs: 0, coverageMissing: true };
 
 /** Applies the outcomes in order, from `state`; a number or null is a step that ended with that exit code. */
 function play(state: RunState, ...outcomes: (number | null | StepOutcome)[]): RunState {
@@ -74,16 +77,11 @@ describe("entry", () => {
     expect(currentStep(state)).toEqual({ kind: "entry", iteration: 0, command: "test", timeoutMs: 1_800_000 });
   });
 
-  test("E2: a green entry round starts the build turn, with each command's limit taken from its duration", () => {
+  test("E2: a green entry round runs the check on the base, with each command's limit taken from its duration", () => {
     const state = play(sampleState(), ended(0, 20_000), ended(0, 60_000));
-    expect(state).toMatchObject({ phase: "build", iteration: 1, gateIndex: 0, round: [], stop: null });
+    expect(state).toMatchObject({ phase: "check", iteration: 0, gateIndex: 0, round: [], stop: null });
     expect(state.gateTimeoutsMs).toEqual([120_000, 240_000]);
-    expect(currentStep(state)).toEqual({
-      kind: "build",
-      iteration: 1,
-      command: "agent --headless",
-      timeoutMs: 3_600_000,
-    });
+    expect(currentStep(state)).toEqual({ kind: "check", iteration: 0, command: CHECK, timeoutMs: CHECK_TIMEOUT_MS });
   });
 
   test("E3: a red command on the base stops the run blocked at entry and names every command that is not green", () => {
@@ -110,6 +108,49 @@ describe("entry", () => {
   test.each([[126], [127], [null]])("E4: exit %s at entry is a gate error, the round stops at once", (code) => {
     const state = next(sampleState(), ended(code));
     expect(state.stop).toEqual({ stop: "terminal", cause: "gate-error", step: 'entry gate "lint"' });
+  });
+});
+
+describe("the check at entry", () => {
+  const atEntry = sampleState({ phase: "check", iteration: 0, gateTimeoutsMs: MEASURED });
+
+  test("C0: a check that exits 0 on the base starts the build turn, iteration 1", () => {
+    const state = next(atEntry, ended(0));
+    expect(state).toMatchObject({ phase: "build", iteration: 1, gateIndex: 0, round: [], stop: null });
+    expect(currentStep(state)).toEqual({
+      kind: "build",
+      iteration: 1,
+      command: "agent --headless",
+      timeoutMs: 3_600_000,
+    });
+  });
+
+  test("C0r: a check that exits 1 on the base stops the run blocked at entry: no agent turn can make the base green", () => {
+    expect(next(atEntry, ended(1)).stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "base-red",
+      step: `entry check: ${JSON.stringify(CHECK)} exited 1`,
+    });
+  });
+
+  test("C0m: no coverage report on the base stops the run blocked at entry, naming the report", () => {
+    expect(next(atEntry, NO_REPORT).stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "coverage-missing",
+      step: 'entry check: the coverage report "coverage/lcov.info" is missing or empty',
+    });
+  });
+
+  test.each([
+    ["exit 2", ended(2)],
+    ["a spawn error", ended(null)],
+    ["the time limit", killed(0)],
+  ])("C3: a check that ends with %s on the base stops the run terminal", (_name, outcome) => {
+    expect(next(atEntry, outcome).stop).toEqual({
+      stop: "terminal",
+      cause: "check-error",
+      step: `entry check ${JSON.stringify(CHECK)}`,
+    });
   });
 });
 
@@ -158,6 +199,9 @@ describe("agent turns", () => {
     for (const code of [0, 143, 137]) {
       expect(next(state, killed(code)).stop).toEqual({ stop: "terminal", cause: "agent-timeout", step });
     }
+    // Killed before its process reported an exit code.
+    const noCode: StepOutcome = { exitCode: null, timedOut: true, durationMs: 1, coverageMissing: false };
+    expect(next(state, noCode).stop).toEqual({ stop: "terminal", cause: "agent-timeout", step });
   });
 
   test("a gate step is never taken for a timed-out turn", () => {
@@ -229,14 +273,14 @@ describe("gate rounds", () => {
   });
 
   test("a whole run: red after the build, green after the fix", () => {
-    // entry (2), build, gate (2) red, fix, gate (2) green, check green.
-    const state = play(sampleState(), 0, 0, 0, 0, 1, 0, 0, 0, 0);
+    // entry (2), entry check, build, gate (2) red, fix, gate (2) green, check green.
+    const state = play(sampleState(), 0, 0, 0, 0, 0, 1, 0, 0, 0, 0);
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
   });
 
   test("a whole run that never gets green stops at the cap after three agent turns", () => {
-    // entry, then three times: agent turn, red gate round.
-    const state = play(sampleState(), 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+    // entry and its check, then three times: agent turn, red gate round.
+    const state = play(sampleState(), 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
     expect(state.stop?.cause).toBe("iteration-cap");
     expect(state.iteration).toBe(3);
   });
@@ -291,18 +335,27 @@ describe("the check", () => {
       expect(next(checking(1), killed(code)).stop?.cause).toBe("check-error");
     },
   );
+
+  test("C2m: a round that left no coverage report is red: a fix turn, never green", () => {
+    expect(next(checking(1), NO_REPORT)).toMatchObject({ phase: "fix", iteration: 2, stop: null });
+    expect(next(checking(3), NO_REPORT).stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: 'check (iteration 3): the coverage report "coverage/lcov.info" is missing or empty',
+    });
+  });
 });
 
 describe("whole runs", () => {
   test("red check after the build, green after the fix", () => {
-    // entry (2), build, gate (2), check red, fix, gate (2), check green.
-    const state = play(sampleState(), 0, 0, 0, 0, 0, 1, 0, 0, 0, 0);
+    // entry (2), entry check, build, gate (2), check red, fix, gate (2), check green.
+    const state = play(sampleState(), 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0);
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
   });
 
   test("a run whose check stays red stops at the cap after three agent turns", () => {
-    // entry, then: agent turn and a red round, twice; then an agent turn, a green round and a red check.
-    const state = play(sampleState(), 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1);
+    // entry and its check, then: agent turn and a red round, twice; then an agent turn, a green round, a red check.
+    const state = play(sampleState(), 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1);
     expect(state.stop?.cause).toBe("iteration-cap");
     expect(state.iteration).toBe(3);
   });
@@ -341,6 +394,7 @@ describe("stepName", () => {
     expect(step("entry", 0, 'say "hi"')).toBe('entry gate "say \\"hi\\""');
     expect(step("gate", 2, "test")).toBe('gate "test" (iteration 2)');
     expect(step("check", 2, "pharn-ci check")).toBe('check "pharn-ci check" (iteration 2)');
+    expect(step("check", 0, "pharn-ci check")).toBe('entry check "pharn-ci check"');
     expect(step("build", 1, "agent")).toBe("build (iteration 1)");
     expect(step("fix", 3, "agent")).toBe("fix (iteration 3)");
   });

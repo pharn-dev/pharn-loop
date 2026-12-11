@@ -1,7 +1,11 @@
+import { shellWord } from "./shell.js";
+
 // Gate commands found in a Node project's package.json, for a run started without `--gate`. A convenience for Node
-// projects only: any other project names its commands with `--gate`. The scripts are taken from the base commit's
-// package.json, and only by name from a fixed list, so no text of the file reaches a command line but the name of a
-// script it has. Each runs as `npm run <script>`.
+// projects only: any other project names its commands with `--gate`. The scripts are chosen by name from a fixed list,
+// and each one's command is its text in the base commit's package.json, with its `pre` and `post` scripts, as npm would
+// run them. The gate runs that text, not `npm run <script>`: npm reads the package.json of the work tree, which the
+// agent can edit, so a script the run rewrote would judge the run. What npm adds is not reproduced: the `npm_*`
+// variables are not set, and a script that runs `npm run <other>` itself gets the work tree's `<other>`.
 
 /**
  * The scripts a run takes as gate commands, in this order, each when package.json has it. In a group the first one
@@ -14,8 +18,17 @@ export const DISCOVERED_SCRIPTS: readonly (readonly string[])[] = [
   ["format:check"],
 ];
 
+/** Puts the project's own `node_modules/.bin` first on the PATH, as npm does for a script. */
+const BIN_PATH = 'PATH="$PWD/node_modules/.bin:$PATH"; export PATH;';
+
+/** A script taken as a gate command: its name, and the command line that runs its base-commit text. */
+export interface DiscoveredGate {
+  script: string;
+  command: string;
+}
+
 /** The gate commands that the text of a package.json gives, or why it gives none. */
-export function discoverGates(manifest: string): { gates: string[] } | { error: string } {
+export function discoverGates(manifest: string): { gates: DiscoveredGate[] } | { error: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(manifest);
@@ -24,12 +37,29 @@ export function discoverGates(manifest: string): { gates: string[] } | { error: 
   }
   const scripts = typeof parsed === "object" && parsed !== null ? (parsed as { scripts?: unknown }).scripts : undefined;
   if (typeof scripts !== "object" || scripts === null || Array.isArray(scripts)) return { error: "it has no scripts" };
-  const gates: string[] = [];
+  const table = scripts as Record<string, unknown>;
+  const gates: DiscoveredGate[] = [];
   for (const group of DISCOVERED_SCRIPTS) {
-    // Object.hasOwn: a script named like a member of Object.prototype is there only when the file has it.
-    const name = group.find((script) => Object.hasOwn(scripts, script));
-    if (name !== undefined) gates.push(`npm run ${name}`);
+    const script = group.find((name) => scriptText(table, name) !== null);
+    if (script !== undefined) gates.push({ script, command: commandOf(table, script) });
   }
   if (gates.length === 0) return { error: `it has none of the scripts ${DISCOVERED_SCRIPTS.flat().join(", ")}` };
   return { gates };
+}
+
+/** The text of script `name`, or null when the file has no such script or it is not a command. */
+function scriptText(scripts: Record<string, unknown>, name: string): string | null {
+  // Object.hasOwn: a script named like a member of Object.prototype is there only when the file has it.
+  if (!Object.hasOwn(scripts, name)) return null;
+  const text = scripts[name];
+  return typeof text === "string" && text.trim() !== "" ? text : null;
+}
+
+/** Script `name` with its `pre` and `post` scripts, each run by its own sh, stopping at the first that fails. */
+function commandOf(scripts: Record<string, unknown>, name: string): string {
+  const parts = [`pre${name}`, name, `post${name}`]
+    .map((part) => scriptText(scripts, part))
+    .filter((text): text is string => text !== null);
+  if (parts.length === 1) return `${BIN_PATH} ${parts[0]}`;
+  return `${BIN_PATH} ${parts.map((text) => `sh -c ${shellWord(text)}`).join(" && ")}`;
 }

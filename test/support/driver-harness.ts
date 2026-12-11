@@ -13,7 +13,7 @@ import { checkCommand, createCheckPort, PHARN_CI_VERSION } from "../../src/gate/
 import { createGit } from "../../src/git.js";
 import { worktreePath } from "../../src/worktree-path.js";
 import { GREEN_PHARN_CI } from "./fake-pharn-ci.js";
-import { type FixtureRepo, isolatedGitEnv } from "./fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "./fixture-repo.js";
 
 // Helpers for driver tests that run in the test process, so that coverage sees the driver's code.
 
@@ -25,6 +25,18 @@ export interface CliResult {
 
 /** The coverage report a test run names when its command line does not. */
 export const TEST_COVERAGE = "coverage.info";
+
+/** A small lcov report: what a fixture's gate commands are taken to have written at `TEST_COVERAGE`. */
+export const TEST_LCOV = "TN:\nSF:code.txt\nDA:1,1\nLF:1\nLH:1\nend_of_record\n";
+
+/**
+ * A fixture repository for runs: `files` and, in its one commit, the coverage report at `TEST_COVERAGE`, so every run's
+ * worktree holds the report the check needs. A test of a missing report gives `{ [TEST_COVERAGE]: "" }`, or names
+ * another `--coverage`.
+ */
+export function driverRepo(files: Readonly<Record<string, string>> = { "README.md": "# fixture\n" }): FixtureRepo {
+  return createFixtureRepo({ [TEST_COVERAGE]: TEST_LCOV, ...files });
+}
 
 /**
  * Runs the command line in the test process. Given a fixture repository, in its work tree with its environment, so the

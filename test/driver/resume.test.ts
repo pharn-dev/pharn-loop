@@ -19,6 +19,7 @@ import type { RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { lockPath } from "../../src/lock.js";
 import {
+  driverRepo,
   fixturePorts,
   fixtureRun,
   fixtureRunsDir,
@@ -30,7 +31,7 @@ import {
   TEST_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import type { FixtureRepo } from "../support/fixture-repo.js";
 import { shellQuote, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -98,7 +99,7 @@ function options(repo: FixtureRepo, agent: string, gates = [NO_BUG]) {
 
 /** Starts a run of RED_THEN_FIXED whose driver is killed at `point` of step `seq`. */
 async function startAndKill(seq: number, point: KillPoint): Promise<Started> {
-  const repo = createFixtureRepo({ "code.txt": "ok\n" });
+  const repo = driverRepo({ "code.txt": "ok\n" });
   onTestFinished(repo.cleanup);
   const stub = writeScenario(RED_THEN_FIXED);
   onTestFinished(stub.cleanup);
@@ -110,11 +111,11 @@ async function startAndKill(seq: number, point: KillPoint): Promise<Started> {
 }
 
 test("an interrupted turn that wrote no transcript records none", async () => {
-  const { repo, id } = await startAndKill(2, "before-result");
-  rmSync(fixturePorts(repo).store.transcriptPath(id, 2));
+  const { repo, id } = await startAndKill(3, "before-result");
+  rmSync(fixturePorts(repo).store.transcriptPath(id, 3));
   const result = await resumeRun(id, fixturePorts(repo));
   expect(result.kind).toBe("stopped");
-  expect(readRunState(repo, id).steps.at(-1)).toMatchObject({ seq: 2, interrupted: true, transcript: null });
+  expect(readRunState(repo, id).steps.at(-1)).toMatchObject({ seq: 3, interrupted: true, transcript: null });
 });
 
 describe("resume after a kill at a step boundary, in process", () => {
@@ -122,7 +123,7 @@ describe("resume after a kill at a step boundary, in process", () => {
 
   beforeAll(async () => {
     // Each run has its own scenario file, so traces are compared with the agent command left out.
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     const stub = writeScenario(RED_THEN_FIXED);
     try {
       const agent = stubAgentCommand(stub.path);
@@ -134,10 +135,11 @@ describe("resume after a kill at a step boundary, in process", () => {
     }
   });
 
-  test("the uninterrupted run is green after six steps", () => {
+  test("the uninterrupted run is green after seven steps", () => {
     expect(uninterrupted.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
     expect(uninterrupted.trace).toEqual([
       `entry 0 ${NO_BUG} -> 0`,
+      "check 0 CHECK -> 0",
       "build 1 AGENT -> 0",
       `gate 1 ${NO_BUG} -> 1`,
       "fix 2 AGENT -> 0",
@@ -147,7 +149,7 @@ describe("resume after a kill at a step boundary, in process", () => {
   });
 
   const cases: [number, KillPoint][] = [];
-  for (const seq of [1, 2, 3, 4, 5, 6]) {
+  for (const seq of [1, 2, 3, 4, 5, 6, 7]) {
     for (const point of ["before-step", "at-start", "before-result", "before-log"] as const) cases.push([seq, point]);
   }
 
@@ -160,20 +162,20 @@ describe("resume after a kill at a step boundary, in process", () => {
     expect(result.kind).toBe("stopped");
     if (result.kind !== "stopped") return;
     // Killed after the last state write, the run had already stopped: resume runs nothing, and completes the log.
-    expect(result.ran).toBe(!(seq === 6 && point === "before-log"));
+    expect(result.ran).toBe(!(seq === 7 && point === "before-log"));
     const state = readRunState(repo, id);
     expect(state).toEqual(result.state);
     // The log is complete: one line per recorded step, also when the driver died before writing the last one.
     expect(readRunLog(repo, id)).toEqual(state.steps);
 
-    const agentTurn = seq === 2 || seq === 4;
+    const agentTurn = seq === 3 || seq === 5;
     if (point === "before-result" && agentTurn) {
       // The turn ran and its end was not recorded: whatever it left cannot be judged, so the run stops and names it.
       // The turn is recorded as interrupted, with no exit code and no duration.
       expect(before.inFlight?.seq).toBe(seq);
-      const step = seq === 2 ? "build (iteration 1)" : "fix (iteration 2)";
+      const step = seq === 3 ? "build (iteration 1)" : "fix (iteration 2)";
       expect(state.stop).toEqual({ stop: "terminal", cause: "interrupted-agent-turn", step });
-      const turn = seq === 2 ? "build 1 AGENT -> null" : "fix 2 AGENT -> null";
+      const turn = seq === 3 ? "build 1 AGENT -> null" : "fix 2 AGENT -> null";
       expect(withoutAgent(stepTrace(state.steps), agent)).toEqual([...uninterrupted.trace.slice(0, seq - 1), turn]);
       expect(state.steps.at(-1)).toMatchObject({ seq, interrupted: true, exitCode: null, durationMs: null });
       // The transcript the turn wrote before the kill is kept.
@@ -192,7 +194,7 @@ describe("resume after a kill at a step boundary, in process", () => {
   });
 
   test("killed after the squash and before its record: resume records the squash it finds", async () => {
-    const { repo, id } = await startAndKill(6, "before-squash");
+    const { repo, id } = await startAndKill(7, "before-squash");
     const before = readRunState(repo, id);
     expect(before.stop).toEqual(uninterruptedStop);
     expect(before.squash).toBeNull();
@@ -207,7 +209,7 @@ describe("resume after a kill at a step boundary, in process", () => {
   });
 
   test("a process id that cannot be recorded stops the driver before the command runs, and resume runs it", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-ran-"));
     onTestFinished(() => rmSync(scratch, { recursive: true, force: true }));
@@ -235,7 +237,7 @@ describe("resume after a kill at a step boundary, in process", () => {
 
 describe("a squash that fails", () => {
   test("leaves the run green and not squashed, exits 1 and says so; resume squashes it", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     const stub = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
     onTestFinished(stub.cleanup);
@@ -265,7 +267,7 @@ describe("a squash that fails", () => {
   });
 
   test("run exits 1 for a green run whose iterations it cannot squash, and names the resume", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     // Green on the base. After the build turn, the gate deletes the run's branch, so there is nothing to squash.
     const gate =
@@ -286,7 +288,7 @@ describe("a squash that fails", () => {
 
 describe("resume after a prompt that could not be written", () => {
   test("runs the turn, which never started, instead of stopping it as interrupted", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     const stub = writeScenario(RED_THEN_FIXED);
     onTestFinished(stub.cleanup);
@@ -312,7 +314,7 @@ describe("resume after a prompt that could not be written", () => {
 
 describe("resume refuses", () => {
   test("a run whose driver is still running", async () => {
-    const { repo, id } = await startAndKill(2, "before-step");
+    const { repo, id } = await startAndKill(3, "before-step");
     const sleeper = sleeping();
     plant(repo, id, { driverPid: sleeper.pid, driverStart: processStart(sleeper.pid) });
     const before = readFileSync(statePath(repo, id), "utf8");
@@ -325,7 +327,7 @@ describe("resume refuses", () => {
   });
 
   test("a run whose interrupted step still has a process running", async () => {
-    const { repo, id } = await startAndKill(3, "before-result");
+    const { repo, id } = await startAndKill(4, "before-result");
     const sleeper = sleeping();
     const state = readRunState(repo, id);
     plant(repo, id, { inFlight: { ...state.inFlight, pid: sleeper.pid, pidStart: processStart(sleeper.pid) } });
@@ -337,7 +339,7 @@ describe("resume refuses", () => {
   });
 
   test("a state it cannot read, and changes nothing", async () => {
-    const { repo, id } = await startAndKill(2, "before-step");
+    const { repo, id } = await startAndKill(3, "before-step");
     writeFileSync(statePath(repo, id), "{");
     const result = await resumeRun(id, fixturePorts(repo));
     expect(result.kind).toBe("refused");
@@ -347,7 +349,7 @@ describe("resume refuses", () => {
 
   test("a work tree whose files changed since the last recorded step, and changes nothing", async () => {
     // Killed before the gate after the build turn: the build turn wrote the bug into code.txt, and it was committed.
-    const { repo, id } = await startAndKill(3, "before-step");
+    const { repo, id } = await startAndKill(4, "before-step");
     const root = readRunState(repo, id).root;
     // The agent's change is undone by hand in the run's worktree.
     writeFileSync(join(root, "code.txt"), "ok\n");
@@ -388,7 +390,7 @@ describe("resume refuses", () => {
   });
 
   test("nothing to do for a run that has stopped: it runs no step", async () => {
-    const repo = createFixtureRepo();
+    const repo = driverRepo();
     onTestFinished(repo.cleanup);
     const done = await startRun(options(repo, "true", ["true"]), fixturePorts(repo));
     const result = await resumeRun(done.id, fixturePorts(repo));
@@ -398,11 +400,11 @@ describe("resume refuses", () => {
 
 describe("pharn-loop resume, in process", () => {
   test("goes on from the last recorded step and prints the stop", async () => {
-    const { repo, id } = await startAndKill(3, "before-step");
+    const { repo, id } = await startAndKill(4, "before-step");
     const status = await runCli(["status", id], repo);
     const where = whereLines(readRunState(repo, id));
     expect(status.stdout).toBe(
-      `run ${id}\nphase: gate\niteration: 1 of 3\n${where}driver not running: pharn-loop resume ${id}\n`,
+      `run ${id}\nphase: gate\niteration: 1 of 3\ngate: pharn-ci 0.13.0\n${where}driver not running: pharn-loop resume ${id}\n`,
     );
     const resumed = await runCli(["resume", id], repo);
     expect(resumed).toEqual({
@@ -445,7 +447,7 @@ describe("pharn-loop resume, in process", () => {
   });
 
   test("says when the run had already stopped", async () => {
-    const { repo, id } = await startAndKill(2, "before-result");
+    const { repo, id } = await startAndKill(3, "before-result");
     await runCli(["resume", id], repo);
     const where = whereLines(readRunState(repo, id));
     expect(await runCli(["resume", id], repo)).toEqual({
@@ -456,7 +458,7 @@ describe("pharn-loop resume, in process", () => {
   });
 
   test("names why it cannot resume", async () => {
-    const { repo, id } = await startAndKill(2, "before-step");
+    const { repo, id } = await startAndKill(3, "before-step");
     const sleeper = sleeping();
     plant(repo, id, { driverPid: sleeper.pid, driverStart: processStart(sleeper.pid) });
     expect(await runCli(["resume", id], repo)).toEqual({
@@ -487,7 +489,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
   });
 
   test("during an agent turn: the run ends terminal and names the turn", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     const marker = markerPath();
     const stub = writeScenario({ steps: [{ hang: marker }] });
@@ -501,7 +503,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
 
     const where = whereLines(readRunState(repo, id));
     expect(pharnLoop(repo, "status", id).stdout).toBe(
-      `run ${id}\nphase: build\niteration: 1 of 3\n${where}driver not running: pharn-loop resume ${id}\n`,
+      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-ci 0.13.0\n${where}driver not running: pharn-loop resume ${id}\n`,
     );
     const resumed = pharnLoop(repo, "resume", id);
     expect(resumed.status).toBe(EXIT_STOPPED);
@@ -509,17 +511,18 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const log = readRunLog(repo, id);
     expect(stepTrace(log).map((line) => line.replace(stubAgentCommand(stub.path), "AGENT"))).toEqual([
       "entry 0 true -> 0",
+      `check 0 ${readRunState(repo, id).checker.command} -> 0`,
       "build 1 AGENT -> null",
     ]);
-    expect(log[1]).toMatchObject({ seq: 2, interrupted: true, durationMs: null });
-    expect(log[1]?.transcript).toMatch(/transcript-2\.jsonl$/);
+    expect(log[2]).toMatchObject({ seq: 3, interrupted: true, durationMs: null });
+    expect(log[2]?.transcript).toMatch(/transcript-3\.jsonl$/);
     // The developer's checkout was never touched, and the run's worktree is kept as the killed turn left it.
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(existsSync(readRunState(repo, id).root)).toBe(true);
   });
 
   test("a driver killed alone leaves its agent turn running: status names it and resume waits for it", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     const marker = markerPath();
     const stub = writeScenario({ steps: [{ hang: marker }] });
@@ -538,7 +541,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const where = whereLines(readRunState(repo, id));
     const running = `the process of its step build (iteration 1) is still running: process ${stepPid}`;
     expect(pharnLoop(repo, "status", id).stdout).toBe(
-      `run ${id}\nphase: build\niteration: 1 of 3\n${where}driver not running; ${running}\n`,
+      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-ci 0.13.0\n${where}driver not running; ${running}\n`,
     );
     const waiting = pharnLoop(repo, "resume", id);
     expect(waiting.status).toBe(EXIT_STOPPED);
@@ -551,7 +554,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
   });
 
   test("SIGTERM to the driver during an agent turn is passed on to the agent's process group", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     const marker = markerPath();
     const stub = writeScenario({ steps: [{ hang: marker }] });
@@ -568,7 +571,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
   });
 
   test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     const marker = markerPath();
     const child = `${marker}.child`;
@@ -585,7 +588,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
   });
 
   test("during a gate command: resume runs the command again and the run goes on to green", async () => {
-    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
     const marker = markerPath();
     // Hangs on its first call only, the entry round. The marker tells the test it has started.
@@ -596,13 +599,14 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const id = await startAndKillBinary(repo, ["--agent-command", stubAgentCommand(stub.path), "--gate", gate], marker);
 
     const resumed = pharnLoop(repo, "resume", id);
-    expect(resumed.stderr).toBe("");
+    // Standard error holds only what each of the two checks prints there: the report format it found.
+    expect(resumed.stderr).toBe("coverage: lcov (auto-detected)\n".repeat(2));
     expect(resumed.status).toBe(EXIT_OK);
     const state = readRunState(repo, id);
     expect(resumed.stdout).toBe(`stop: green (gate-passed): gate (iteration 1)\n${whereLines(state)}`);
     const trace = stepTrace(readRunLog(repo, id)).map((line) => line.split(" ")[0]);
     // The check is the real pinned pharn-ci, run by the built binary.
-    expect(trace).toEqual(["entry", "build", "gate", "check"]);
+    expect(trace).toEqual(["entry", "check", "build", "gate", "check"]);
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(repo.git("diff", "--name-status", state.base, state.branch)).toBe("A\tfeature.txt\n");
     expectSquashed(repo, state);

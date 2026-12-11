@@ -8,7 +8,7 @@ import { type Cause, stopReason } from "./stops.js";
 //   S1  setup                               0                      entry, command 1
 //   S2  setup                               not 0, cannot-start    blocked-at-entry (setup-failed)
 //   E1  entry or gate, more commands left   any but cannot-start   same phase, next command
-//   E2  entry, round done                   all 0                  build, iteration 1, gate timeouts measured
+//   E2  entry, round done                   all 0                  entry check, gate timeouts measured
 //   E3  entry, round done                   any not 0              blocked-at-entry (base-red)
 //   E3u entry, round done                   none red, any killed   blocked-at-entry (base-unmeasured)
 //   E4  entry or gate                       cannot-start           terminal (gate-error)
@@ -19,10 +19,14 @@ import { type Cause, stopReason } from "./stops.js";
 //   E8  gate, round done                    all 0                  check
 //   E9  gate, round done                    red, iteration < cap   fix, iteration + 1
 //   E10 gate, round done                    red, iteration = cap   cap (iteration-cap)
+//   C0  entry check                         0                      build, iteration 1
+//   C0r entry check                         1                      blocked-at-entry (base-red)
+//   C0m entry check                         no coverage report     blocked-at-entry (coverage-missing)
 //   C1  check                               0                      green (gate-passed)
 //   C2  check                               1, iteration < cap     fix, iteration + 1
 //   C2  check                               1, iteration = cap     cap (iteration-cap)
-//   C3  check                               any other, killed      terminal (check-error)
+//   C2m check                               no coverage report     as C2: red
+//   C3  check, entry check                  any other, killed      terminal (check-error)
 //
 // E11 is checked first: a turn killed at its time limit stops the run whatever its exit code, because the port says
 // it killed the turn, not because of what the turn printed. A gate command killed at its time limit is unmeasured: it
@@ -30,7 +34,10 @@ import { type Cause, stopReason } from "./stops.js";
 // command runs under the run's entry limit; E2 sets the limit of each one for the rest of the run from its duration
 // there (gate-timeout.ts). The check runs only after a green round: it reads the coverage report the gate commands
 // wrote, which a red round may not have written. Its tool answers 0 for pass, 1 for fail and 2 for an error of its own,
-// so only 1 sends the run to a fix turn: an error of the check is not a red gate an agent could fix.
+// so only 1 sends the run to a fix turn: an error of the check is not a red gate an agent could fix. The check also
+// runs once at entry, on the base, at iteration 0: an error of its own that the base already has, or a coverage report
+// the gate commands do not write, stops the run before any agent turn. A round that leaves no coverage report is never
+// green: the port says so without starting the tool, on the base it blocks the run, later it is red.
 //
 // One stop does not come from an exit code: when the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
@@ -42,6 +49,8 @@ export interface StepOutcome {
   /** True when the step was killed at its time limit. */
   timedOut: boolean;
   durationMs: number;
+  /** True when the step was the check and the gate commands left no coverage report for it: it did not start. */
+  coverageMissing: boolean;
 }
 
 /** The exit code of a check that ran and found the change red. */
@@ -95,9 +104,19 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5
   }
   if (step.kind === "check") {
-    if (!timedOut && exitCode === 0) return stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`); // C1
+    const entry = state.iteration === 0;
+    const where = entry ? "entry check" : `check (iteration ${state.iteration})`;
+    if (outcome.coverageMissing) {
+      const missing = `${where}: the coverage report ${JSON.stringify(state.coverage)} is missing or empty`;
+      return entry ? stopRun(state, "coverage-missing", missing) : redGate(state, missing); // C0m, C2m
+    }
+    if (!timedOut && exitCode === 0) {
+      if (entry) return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [] }; // C0
+      return stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`); // C1
+    }
     if (!timedOut && exitCode === CHECK_RED) {
-      return redGate(state, `check (iteration ${state.iteration}): ${JSON.stringify(step.command)} exited ${exitCode}`); // C2
+      const red = `${where}: ${JSON.stringify(step.command)} exited ${exitCode}`;
+      return entry ? stopRun(state, "base-red", red) : redGate(state, red); // C0r, C2
     }
     return stopRun(state, "check-error", stepName(step)); // C3
   }
@@ -108,7 +127,7 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
   if (step.kind === "entry") {
     if (failed.length === 0) {
       const gateTimeoutsMs = round.map((entry) => gateTimeoutMs(entry.durationMs));
-      return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [], gateTimeoutsMs }; // E2
+      return { ...state, phase: "check", gateIndex: 0, round: [], gateTimeoutsMs }; // E2
     }
     const red = round.some((entry) => !entry.timedOut && entry.exitCode !== 0);
     return stopRun(state, red ? "base-red" : "base-unmeasured", `entry gate: ${failed.join(", ")}`); // E3, E3u
@@ -125,13 +144,19 @@ function redGate(state: RunState, step: string): RunState {
   return stopRun(state, "iteration-cap", step); // E10, C2
 }
 
-/** How a step is named in a stop reason: `build (iteration 1)`, `gate "pnpm test" (iteration 2)`. */
+/**
+ * How a step is named in a stop reason: `build (iteration 1)`, `gate "pnpm test" (iteration 2)`. The check at
+ * iteration 0 is the one at entry.
+ */
 export function stepName(step: Step): string {
   const kinds: Record<StepKind, string> = {
     setup: `setup ${JSON.stringify(step.command)}`,
     entry: `entry gate ${JSON.stringify(step.command)}`,
     gate: `gate ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
-    check: `check ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
+    check:
+      step.iteration === 0
+        ? `entry check ${JSON.stringify(step.command)}`
+        : `check ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
     build: `build (iteration ${step.iteration})`,
     fix: `fix (iteration ${step.iteration})`,
   };

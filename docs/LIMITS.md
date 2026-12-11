@@ -42,22 +42,32 @@
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
   other; `run` prints the version, and every check in the run's log names it. A run that has not
   stopped is resumed only by a pharn-loop that pins the version it started with. pharn-ci is called
-  with `--base <base commit> --format json --coverage <report>`, in the run's worktree, only after
-  every gate command exited 0, never on the base. It reads `.pharn/ci.yml` from the base commit, so a
-  threshold the run's commits add or loosen does not count. Its report is kept in the run's state
-  directory. Exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
-  or a call past its limit of 10 minutes stops the run `terminal (check-error)`.
+  with `--base <base commit> --format json --coverage <report>`, in the run's worktree, after every
+  gate command exited 0. It runs on the base too, before any agent turn: there exit 1 stops the run
+  `blocked-at-entry (base-red)`, so a base pharn-ci fails is never handed to an agent. It reads
+  `.pharn/ci.yml` from the base commit, so a threshold the run's commits add or loosen does not
+  count. Its report is kept in the run's state directory; the driver does not read it. After an
+  agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
+  or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the base too.
 - **pharn-ci passes what it can only warn about.** Test integrity runs in its default `warn` mode: a
   deleted, skipped or loosened test is reported, not red; block mode is planned. Diff coverage is
   red only below a threshold set in `.pharn/ci.yml` on the base. Without one, an uncovered change is
-  a warning. A coverage report that is missing or empty is a warning too, so a run whose
-  `--coverage` names the wrong file can end green with no coverage measured.
+  a warning.
+- **The coverage report must be there, and not empty, before each check.** pharn-ci only warns about
+  a missing report, so pharn-loop checks it first and does not start pharn-ci without one. On the
+  base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
+  turn is told the report was not written. `--coverage` is one file, relative to the repository and
+  inside it. A report that a gate command does not write again is still the one an earlier round, or
+  the base commit, left: pharn-loop does not check that it is new. A report git does not ignore is
+  committed with the next agent turn, and with the squash, so add it to `.gitignore`.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
-  (or else `test`), `lint`, `typecheck` and `format:check`, each run as `npm run <name>`. Other
-  projects name their commands with `--gate`. `--gate` comes from the command line, not from the base
-  commit: the configuration file is planned. npm runs the scripts of the work tree's `package.json`,
-  which the agent can edit, and a changed gate command does not stop the run yet.
+  (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,
+  with the worktree's `node_modules/.bin` first on the `PATH` and its `pre` and `post` scripts
+  around it, not through `npm run`, so an agent that edits `package.json` does not change the gate.
+  npm's `npm_*` variables are not set, and a script that calls `npm run <other>` itself runs the
+  work tree's `<other>`, which the agent can edit. Other projects name their commands with `--gate`.
+  `--gate` comes from the command line, not from the base commit: the configuration file is planned.
 - **Each gate command has a time limit measured on the base commit.** On the base each runs under
   `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
   and at least 2 minutes. The factor and the floor were chosen, not measured. A command past its

@@ -126,10 +126,14 @@ They run no model. Pass the returned `env` to `runCli`, or build the agent port 
 
 ### The fake pharn-ci
 
-`fakePharnCi(scenario)` in `test/support/fake-pharn-ci.ts` plays pharn-ci for driver tests, so a
-run's check needs no coverage report. Its `--version` prints the pinned version, or the scenario's
-`version`. Each check exits with the next of the scenario's `exits` (the last one repeats), or hangs
-with `hang`, and appends its arguments and working directory to a file that `calls()` reads. Pass its
+`fakePharnCi(scenario)` in `test/support/fake-pharn-ci.ts` plays pharn-ci for driver tests. Its
+`--version` prints the pinned version, or the scenario's `version`. Each check exits with the next of
+the scenario's `exits` (the last one repeats), or hangs with `hang`, and appends its arguments and
+working directory to a file that `calls()` reads. Every run whose entry commands pass checks the base
+first, so its first call, and its first exit, is the one at entry. The check port starts it only
+when the coverage report is there and not empty: `driverRepo(files)` in
+`test/support/driver-harness.ts` is `createFixtureRepo` with a small report at `TEST_COVERAGE` in the
+base commit, for the driver tests. Pass its
 `argv` to `runCli` as the fourth argument, or to `createCheckPort(env, argv)` for `fixturePorts`.
 Without one, `runCli` and `fixturePorts` use a fake that passes every check. The real pinned pharn-ci
 runs in `test/fixtures/pharn-ci.test.ts`.

@@ -133,6 +133,26 @@ describe("usage errors of the commands", () => {
     ],
     [["run", "task", "--agent-command", "x", "--coverage", "c", "--gate", "g", "--gate", ""], "--gate takes a command"],
     [
+      ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", "/tmp/lcov.info"],
+      '--coverage "/tmp/lcov.info": takes a path relative to the repository root, not an absolute one',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", "../lcov.info"],
+      '--coverage "../lcov.info": takes a path inside the repository',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", "coverage/"],
+      '--coverage "coverage/": takes a file, not a directory',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage=-x"],
+      '--coverage "-x": takes a path that does not start with -',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", "coverage/*.info"],
+      '--coverage "coverage/*.info": takes one file, not a glob',
+    ],
+    [
       ["run", "task", "--agent", "codex", "--gate-timeout", "0", "--coverage", "c"],
       '--gate-timeout takes a whole number of minutes, 1 to 35791: "0"',
     ],

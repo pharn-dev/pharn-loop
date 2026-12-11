@@ -14,6 +14,7 @@ export const CAUSES = {
   "iteration-cap": "cap",
   "base-red": "blocked-at-entry",
   "base-unmeasured": "blocked-at-entry",
+  "coverage-missing": "blocked-at-entry",
   "setup-failed": "blocked-at-entry",
   "agent-failed": "terminal",
   "agent-timeout": "terminal",

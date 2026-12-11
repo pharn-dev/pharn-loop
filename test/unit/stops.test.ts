@@ -171,6 +171,8 @@ describe("validateState", () => {
     ["a transcript that is not text", { transcript: false }, /steps\[0\]\.transcript/],
     ["a report that is not text", { report: 1 }, /steps\[0\]\.report/],
     ["no report", { report: undefined }, /steps\[0\]\.report/],
+    ["no coverageMissing", { coverageMissing: undefined }, /steps\[0\]\.coverageMissing is not a boolean/],
+    ["a coverageMissing that is text", { coverageMissing: "no" }, /steps\[0\]\.coverageMissing/],
     ["a time limit of 0", { timeoutMs: 0 }, /steps\[0\]\.timeoutMs/],
     ["a time limit that is text", { timeoutMs: "60000" }, /steps\[0\]\.timeoutMs/],
   ])("refuses a step with %s", (_name, overrides, message) => {

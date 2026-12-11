@@ -13,9 +13,9 @@ import { EXIT_OK } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
 import type { RunState, StepRecord } from "../../src/driver/state.js";
-import { fixturePorts, fixtureRun, printedRunId, readRunState, runCli } from "../support/driver-harness.js";
+import { driverRepo, fixturePorts, fixtureRun, printedRunId, readRunState, runCli } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -25,7 +25,7 @@ const BUILD = { steps: [{ write: "feature.txt", content: "built\n" }, { print: "
 const GATE = "! grep -q bug code.txt";
 
 function newRepo(): FixtureRepo {
-  const repo = createFixtureRepo({ "code.txt": "ok\n" });
+  const repo = driverRepo({ "code.txt": "ok\n" });
   onTestFinished(repo.cleanup);
   return repo;
 }
@@ -81,11 +81,16 @@ describe("the same stub task through each adapter", () => {
       expect(build).toMatchObject({ command: agent.name, exitCode: 0, timedOut: false, usage: agent.usage });
       expect(build.finalMessage).toBe("done: wrote feature.txt\n");
       const transcript = build.transcript as string;
-      expect(transcript).toBe(join(repo.dir, ".git", "pharn-loop", "runs", state.id, "transcript-2.jsonl"));
+      expect(transcript).toBe(join(repo.dir, ".git", "pharn-loop", "runs", state.id, "transcript-3.jsonl"));
       expect(readFileSync(transcript, "utf8")).toContain(agent.transcriptHolds);
       expect(statSync(transcript).mode & 0o777).toBe(0o600);
-      // Gate steps and the check are no agent turns: they carry no usage.
-      expect(state.steps.filter((step) => step.kind !== "build").map((step) => step.usage)).toEqual([null, null, null]);
+      // Gate steps and the checks are no agent turns: they carry no usage.
+      expect(state.steps.filter((step) => step.kind !== "build").map((step) => step.usage)).toEqual([
+        null,
+        null,
+        null,
+        null,
+      ]);
     },
   );
 

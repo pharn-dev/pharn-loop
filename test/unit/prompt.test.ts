@@ -53,6 +53,20 @@ describe("the agent prompt", () => {
     expect(addedBytes(prompt, commands)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
+  test("of a fix turn after a round that left no coverage report names the report, within the budget", () => {
+    const check = sampleState().checker.command;
+    const steps = [
+      sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 0 }),
+      sampleStep({ seq: 4, kind: "check", iteration: 1, command: check, exitCode: null, coverageMissing: true }),
+    ];
+    const prompt = promptFor(sampleState({ task: TASK, phase: "fix", iteration: 2, steps }));
+    expect(prompt).toBe(
+      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n` +
+        `- the coverage report "coverage/lcov.info" was not written\n`,
+    );
+    expect(addedBytes(prompt, ["coverage/lcov.info"])).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
   test("of a fix turn after a red check names the check, and no green gate command", () => {
     const check = sampleState().checker.command;
     const steps = [

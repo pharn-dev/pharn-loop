@@ -1,5 +1,5 @@
 import { realpathSync, rmSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS } from "./agents/index.js";
 import { branchName } from "./branch.js";
@@ -98,13 +98,15 @@ ${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is kille
 
 The gate is the --gate commands, each run with sh -c, then pharn-ci check (pharn-ci ${PHARN_CI_VERSION},
 pinned) on the run's commits against the commit it started from, once every command passed.
---coverage names the lcov or Cobertura report the commands write, relative to the repository
-root; pharn-ci reads it. Without --gate, a Node project's commands are taken from package.json at
-that commit: the first of test:coverage and test, then lint, typecheck and format:check, each as
-npm run <script>. The gate runs once on the starting commit before any agent turn: a command that
-fails there, or does not finish within --gate-timeout (default ${GATE_TIMEOUT_MINUTES} minutes), stops the run. Each
-command's limit after that is 4 times the time it took there, and at least 2 minutes. A command
-killed at its limit is unmeasured, never passed. pharn-ci exit 2 ends the run terminal.
+--coverage names the lcov or Cobertura report the commands write, a file relative to the
+repository root; pharn-ci reads it, and a round that leaves it missing or empty is not green.
+Without --gate, a Node project's commands are taken from package.json at that commit: the first
+of test:coverage and test, then lint, typecheck and format:check, each run as that commit's
+script text, with its pre and post scripts, and node_modules/.bin on the PATH. The gate runs once
+on the starting commit before any agent turn, pharn-ci included: a command that fails there, or
+does not finish within --gate-timeout (default ${GATE_TIMEOUT_MINUTES} minutes), or no coverage report, stops the run.
+Each command's limit after that is 4 times the time it took there, and at least 2 minutes. A
+command killed at its limit is unmeasured, never passed. pharn-ci exit 2 ends the run terminal.
 
 --setup runs once in the new worktree before the gate, to install what the gate needs.
 
@@ -242,6 +244,8 @@ async function run(
   if (coverage === undefined || coverage.trim() === "") {
     return usageError(io, "run needs --coverage <report>: the coverage report the gate commands write");
   }
+  const coverageError = coverageProblem(coverage);
+  if (coverageError !== null) return usageError(io, `--coverage ${shown(coverage)}: ${coverageError}`);
   const given = options.gate ?? [];
   if (given.some((gate) => gate.trim() === "")) return usageError(io, "--gate takes a command, not an empty one");
   if (given.length > MAX_GATES) return usageError(io, `run takes at most ${MAX_GATES} --gate`);
@@ -261,12 +265,22 @@ async function run(
   if (!git.canCommit(root)) {
     return refuse(io, "git has no name and email to commit the run's work with: set user.name and user.email");
   }
-  const pharnCi = context.pharnCi ?? pharnCiArgv();
-  const installed = installedVersion(pharnCi, worktreeEnv(context.env));
-  if (installed !== PHARN_CI_VERSION) {
-    const answer = installed === null ? "does not answer --version" : `is version ${shown(installed)}`;
-    return refuse(io, `the gate's ${PHARN_CI_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_CI_VERSION}`);
+  // The base and the gate commands are settled before anything is made for the run: a run that cannot start leaves
+  // nothing behind.
+  const base = git.head(root);
+  let gates = given;
+  let discovered: string[] = [];
+  if (gates.length === 0) {
+    const manifest = git.showFile(root, base, "package.json");
+    const found = manifest === null ? { error: "there is none" } : discoverGates(manifest);
+    if ("error" in found) {
+      return usageError(io, `run needs --gate: no gate command found in package.json at ${base}: ${found.error}`);
+    }
+    gates = found.gates.map((gate) => gate.command);
+    discovered = found.gates.map((gate) => gate.script);
   }
+  const mismatch = pharnCiMismatch(context);
+  if (mismatch !== null) return refuse(io, mismatch);
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
   const id = newRunId();
@@ -274,16 +288,6 @@ async function run(
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
   try {
-    const base = git.head(root);
-    let gates = given;
-    if (gates.length === 0) {
-      const manifest = git.showFile(root, base, "package.json");
-      const found = manifest === null ? { error: "there is none" } : discoverGates(manifest);
-      if ("error" in found) {
-        return usageError(io, `run needs --gate: no gate command found in package.json at ${base}: ${found.error}`);
-      }
-      gates = found.gates;
-    }
     const branch = branchName(task, id);
     try {
       git.addWorktree(root, path, branch, base);
@@ -291,7 +295,9 @@ async function run(
       return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_CI_PACKAGE} ${PHARN_CI_VERSION}\n`);
-    if (given.length === 0) io.stdout(`gate commands from package.json at ${base}: ${gates.join(", ")}\n`);
+    if (discovered.length > 0) {
+      io.stdout(`gate commands from package.json at ${base}: the scripts ${discovered.join(", ")}\n`);
+    }
     if (!git.isClean(root)) {
       io.stderr(
         `pharn-loop: the run starts from HEAD ${base}: the changes not committed in this checkout are not in it\n`,
@@ -325,6 +331,30 @@ async function run(
   } finally {
     lock.release();
   }
+}
+
+/**
+ * Why `coverage` cannot name the coverage report, or null when it can: a file inside the repository, given relative to
+ * its root, that pharn-ci cannot read as an option.
+ */
+function coverageProblem(coverage: string): string | null {
+  if (isAbsolute(coverage)) return "takes a path relative to the repository root, not an absolute one";
+  const path = normalize(coverage);
+  if (path === ".." || path.startsWith(`..${sep}`)) return "takes a path inside the repository";
+  if (path === "." || coverage.endsWith("/")) return "takes a file, not a directory";
+  if (coverage.startsWith("-")) return "takes a path that does not start with -";
+  if (/[*?[\]{}]/.test(coverage)) return "takes one file, not a glob";
+  return null;
+}
+
+/**
+ * Why the pharn-ci this run would call is not the pinned one, or null when it is: the program is asked its version.
+ */
+function pharnCiMismatch(context: Context): string | null {
+  const installed = installedVersion(context.pharnCi ?? pharnCiArgv(), worktreeEnv(context.env));
+  if (installed === PHARN_CI_VERSION) return null;
+  const answer = installed === null ? "does not answer --version" : `is version ${shown(installed)}`;
+  return `the gate's ${PHARN_CI_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_CI_VERSION}`;
 }
 
 /** True for a whole number of minutes from 1 to the longest a timer waits. */
@@ -367,6 +397,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
     return refuse(io, `run ${id}: cannot read its state: ${reason}`);
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
+  io.stdout(`gate: ${PHARN_CI_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
   io.stdout(whereLines(state));
   io.stdout(runningLine(state));
   return EXIT_OK;
@@ -408,6 +439,11 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
         `cannot resume run ${id}: it started with ${PHARN_CI_PACKAGE} ${escapeControlCharacters(pinned)}, and this ` +
           `pharn-loop calls ${PHARN_CI_VERSION}: a run is judged by one version`,
       );
+    }
+    // A run that goes on may run the check: the program it would call must answer the pinned version, as at `run`.
+    if (pinned !== null) {
+      const mismatch = pharnCiMismatch(context);
+      if (mismatch !== null) return refuse(io, `cannot resume run ${id}: ${mismatch}`);
     }
     const result = await resumeRun(id, ports(store, io, context, commonDir));
     if (result.kind === "refused") {

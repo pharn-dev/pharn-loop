@@ -1,7 +1,8 @@
-// The gate run by the real driver against fixture repositories. It covers the entry run on the base commit, the time
-// limits that run measures, and pharn-ci after a green round of gate commands. pharn-ci is played by a fake that
-// records its arguments (test/support/fake-pharn-ci.mjs); test/fixtures/pharn-ci.test.ts shows that the real one answers
-// the same way. The command line and the driver run in the test process, so coverage sees them.
+// The gate run by the real driver against fixture repositories. It covers the entry run on the base commit, pharn-ci
+// included, the time limits that run measures, and pharn-ci after a green round of gate commands. pharn-ci is played by
+// a fake that records its arguments (test/support/fake-pharn-ci.mjs), whose first call is the one at entry;
+// test/fixtures/pharn-ci.test.ts shows that the real one answers the same way. The command line and the driver run in
+// the test process, so coverage sees them.
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -11,6 +12,7 @@ import type { AgentPort, GatePort } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import { checkArgs, createCheckPort, PHARN_CI_VERSION } from "../../src/gate/pharn-ci.js";
 import {
+  driverRepo,
   fixturePorts,
   fixtureRun,
   fixtureRunsDir,
@@ -22,13 +24,15 @@ import {
   TEST_COVERAGE,
 } from "../support/driver-harness.js";
 import { type FakePharnCi, fakePharnCi } from "../support/fake-pharn-ci.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
 const TASK = "Make the feature";
+/** How a command discovered in package.json starts: the project's node_modules/.bin first on the PATH. */
+const BIN_PATH = 'PATH="$PWD/node_modules/.bin:$PATH"; export PATH;';
 
 function newRepo(files: Record<string, string> = { "code.txt": "ok\n" }): FixtureRepo {
-  const repo = createFixtureRepo(files);
+  const repo = driverRepo(files);
   onTestFinished(repo.cleanup);
   return repo;
 }
@@ -67,8 +71,14 @@ interface Ran {
 }
 
 /** Runs TASK through the command line with the stub agent playing `scenario` and `fake` as pharn-ci. */
-async function runTask(scenario: Scenario, gates: string[], fake: FakePharnCi, extra: string[] = []): Promise<Ran> {
-  const repo = newRepo();
+async function runTask(
+  scenario: Scenario,
+  gates: string[],
+  fake: FakePharnCi,
+  extra: string[] = [],
+  files?: Record<string, string>,
+): Promise<Ran> {
+  const repo = newRepo(files);
   const agent = stub(scenario);
   const argv = ["run", TASK, "--agent-command", agent.command, ...gates.flatMap((gate) => ["--gate", gate]), ...extra];
   const result = await runCli(argv, repo, repo.env, fake.argv);
@@ -101,7 +111,8 @@ describe("the entry run on the base commit", () => {
     const repo = newRepo();
     const ports = fixturePorts(repo);
     const counting = countingAgent(ports.agent);
-    const run = fixtureRun(repo, { task: TASK, gates: ["true", "sleep 30"], entryTimeoutMs: 300 });
+    // The slow command alone: under so short a limit, any other command could be killed too on a busy machine.
+    const run = fixtureRun(repo, { task: TASK, gates: ["sleep 30"], entryTimeoutMs: 300 });
 
     const state = await startRun(run, { ...ports, agent: counting });
 
@@ -111,7 +122,7 @@ describe("the entry run on the base commit", () => {
       step: 'entry gate: "sleep 30" unmeasured: killed at its limit of 300ms',
     });
     expect(counting.sessions()).toBe(0);
-    const killed = state.steps[1];
+    const killed = state.steps[0];
     expect(killed).toMatchObject({ kind: "entry", command: "sleep 30", timedOut: true, exitCode: 143, timeoutMs: 300 });
     expect(killed?.durationMs).toBeGreaterThanOrEqual(300);
     expect(killed?.durationMs).toBeLessThan(10_000);
@@ -138,11 +149,59 @@ describe("the entry run on the base commit", () => {
     expect(readRunLog(ran.repo, state.id).map((step) => [step.kind, step.timeoutMs])).toEqual([
       ["entry", 300_000],
       ["entry", 300_000],
+      ["check", 600_000],
       ["build", 3_600_000],
       ["gate", 120_000],
       ["gate", state.gateTimeoutsMs?.[1]],
       ["check", 600_000],
     ]);
+  });
+});
+
+describe("the check at entry, on the base commit", () => {
+  test("a coverage report the gate commands do not write stops the run before any agent session", async () => {
+    const repo = newRepo({ "code.txt": "ok\n", [TEST_COVERAGE]: "" });
+    const agent = stub({ steps: [{ write: "a.txt", content: "a\n" }] });
+    const fake = newFake();
+    const ports = fixturePorts(repo, { check: createCheckPort(repo.env, fake.argv) });
+    const counting = countingAgent(ports.agent);
+    const run = fixtureRun(repo, { task: TASK, agent: agent.command });
+
+    const state = await startRun(run, { ...ports, agent: counting });
+
+    expect(state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "coverage-missing",
+      step: `entry check: the coverage report ${JSON.stringify(TEST_COVERAGE)} is missing or empty`,
+    });
+    expect(counting.sessions()).toBe(0);
+    expect(agent.sessions()).toBe(0);
+    expect(fake.calls()).toEqual([]);
+    expect(state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 0, coverageMissing: true, exitCode: null });
+  });
+
+  test("a check that errors on the base stops the run terminal before any agent session", async () => {
+    const fake = newFake({ exits: [2] });
+    const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, ["true"], fake);
+    expect(ran.state.stop).toEqual({
+      stop: "terminal",
+      cause: "check-error",
+      step: `entry check ${JSON.stringify(ran.state.checker.command)}`,
+    });
+    expect(ran.sessions).toBe(0);
+    expect(fake.calls()).toHaveLength(1);
+    expect(fake.calls()[0]?.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE));
+  });
+
+  test("a check red on the base stops the run blocked at entry: no agent session", async () => {
+    const fake = newFake({ exits: [1] });
+    const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, ["true"], fake);
+    expect(ran.state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "base-red",
+      step: `entry check: ${JSON.stringify(ran.state.checker.command)} exited 1`,
+    });
+    expect(ran.sessions).toBe(0);
   });
 });
 
@@ -176,8 +235,8 @@ describe("a gate command past its measured limit", () => {
     });
     expect(state.squash).toBeNull();
     expect(state.steps.at(-1)).toMatchObject({ kind: "gate", timedOut: true, exitCode: 143, timeoutMs: 120_000 });
-    // A red round never reaches pharn-ci.
-    expect(fake.calls()).toEqual([]);
+    // A red round never reaches pharn-ci: its one call is the one at entry.
+    expect(fake.calls()).toHaveLength(1);
   });
 
   test("goes to a fix turn whose prompt says it timed out, and a fix that makes it quick ends the run green", async () => {
@@ -198,7 +257,7 @@ describe("a gate command past its measured limit", () => {
     const state = await startRun(run, { ...ports, gate: shortened });
 
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
-    expect(readFileSync(join(fixtureRunsDir(repo), run.id, "prompt-4.txt"), "utf8")).toBe(
+    expect(readFileSync(join(fixtureRunsDir(repo), run.id, "prompt-5.txt"), "utf8")).toBe(
       `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(gate)} timed out\n`,
     );
   });
@@ -206,7 +265,8 @@ describe("a gate command past its measured limit", () => {
 
 describe("pharn-ci after a green round", () => {
   test("AC3: every call carries --base with the run's base commit; a red check sends the run to a fix turn", async () => {
-    const fake = newFake({ exits: [1, 0] });
+    // At entry, after the build, after the fix.
+    const fake = newFake({ exits: [0, 1, 0] });
     const ran = await runTask(
       { turns: [{ steps: [{ write: "a.txt", content: "a\n" }] }, { steps: [{ write: "b.txt", content: "b\n" }] }] },
       ["true"],
@@ -216,7 +276,7 @@ describe("pharn-ci after a green round", () => {
     expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
     expect(ran.sessions).toBe(2);
     const calls = fake.calls();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     for (const call of calls) {
       expect(call.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE));
       expect(call.args.slice(1, 3)).toEqual(["--base", ran.state.base]);
@@ -225,6 +285,7 @@ describe("pharn-ci after a green round", () => {
     const check = ran.state.checker.command;
     expect(stepTrace(ran.state.steps).map((line) => line.replace(ran.state.agent, "AGENT"))).toEqual([
       "entry 0 true -> 0",
+      `check 0 ${check} -> 0`,
       "build 1 AGENT -> 0",
       "gate 1 true -> 0",
       `check 1 ${check} -> 1`,
@@ -233,7 +294,7 @@ describe("pharn-ci after a green round", () => {
       `check 2 ${check} -> 0`,
     ]);
     // The fix turn is told the check was red.
-    expect(readFileSync(join(fixtureRunsDir(ran.repo), ran.state.id, "prompt-5.txt"), "utf8")).toContain(
+    expect(readFileSync(join(fixtureRunsDir(ran.repo), ran.state.id, "prompt-6.txt"), "utf8")).toContain(
       `- ${JSON.stringify(check)} exited 1\n`,
     );
     // Each check's report is kept in the run's directory, never in the work tree.
@@ -258,7 +319,8 @@ describe("pharn-ci after a green round", () => {
       command: `pharn-ci@${PHARN_CI_VERSION} check --base ${ran.state.base} --format json --coverage ${TEST_COVERAGE}`,
     });
     const checks = readRunLog(ran.repo, ran.state.id).filter((step) => step.kind === "check");
-    expect(checks.map((step) => step.command)).toEqual([ran.state.checker.command]);
+    // The check at entry and the one after the build.
+    expect(checks.map((step) => step.command)).toEqual([ran.state.checker.command, ran.state.checker.command]);
   });
 
   test.each([
@@ -291,7 +353,7 @@ describe("pharn-ci after a green round", () => {
   });
 
   test("exit 2 ends the run terminal: it is no red gate, and no fix turn starts", async () => {
-    const fake = newFake({ exits: [2] });
+    const fake = newFake({ exits: [0, 2] });
     const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, ["true"], fake);
     expect(ran.code).toBe(EXIT_STOPPED);
     expect(ran.state.stop).toEqual({
@@ -300,13 +362,14 @@ describe("pharn-ci after a green round", () => {
       step: `check ${JSON.stringify(ran.state.checker.command)} (iteration 1)`,
     });
     expect(ran.sessions).toBe(1);
-    expect(fake.calls()).toHaveLength(1);
-    expect(ran.state.steps.map((step) => step.kind)).toEqual(["entry", "build", "gate", "check"]);
+    expect(fake.calls()).toHaveLength(2);
+    expect(ran.state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build", "gate", "check"]);
     expect(ran.state.squash).toBeNull();
   });
 
   test("a check still red after the third agent turn stops the run at the cap, with no fourth turn", async () => {
-    const fake = newFake({ exits: [1] });
+    // Green on the base, then red after every turn.
+    const fake = newFake({ exits: [0, 1] });
     const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, ["true"], fake);
     expect(ran.state.stop).toEqual({
       stop: "cap",
@@ -314,7 +377,30 @@ describe("pharn-ci after a green round", () => {
       step: `check (iteration 3): ${JSON.stringify(ran.state.checker.command)} exited 1`,
     });
     expect(ran.sessions).toBe(3);
-    expect(fake.calls()).toHaveLength(3);
+    expect(fake.calls()).toHaveLength(4);
+  });
+
+  test("a round that leaves no coverage report is red, and the run never ends green on it", async () => {
+    const fake = newFake();
+    // The base holds the report; the agent's turn empties it, and the gate command does not write it again.
+    const ran = await runTask({ steps: [{ write: TEST_COVERAGE, content: "" }] }, ["true"], fake);
+    expect(ran.state.stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `check (iteration 3): the coverage report ${JSON.stringify(TEST_COVERAGE)} is missing or empty`,
+    });
+    expect(ran.state.squash).toBeNull();
+    // pharn-ci ran on the base only: with no report it is not started.
+    expect(fake.calls()).toHaveLength(1);
+    const checks = ran.state.steps.filter((step) => step.kind === "check" && step.iteration > 0);
+    expect(checks.map((step) => [step.coverageMissing, step.exitCode, step.report])).toEqual([
+      [true, null, null],
+      [true, null, null],
+      [true, null, null],
+    ]);
+    expect(readFileSync(join(fixtureRunsDir(ran.repo), ran.state.id, "prompt-6.txt"), "utf8")).toContain(
+      `- the coverage report ${JSON.stringify(TEST_COVERAGE)} was not written\n`,
+    );
   });
 
   test("no gate command and no check holds the task text or the agent's output", async () => {
@@ -379,6 +465,31 @@ describe("resume", () => {
     expect(stopped.code).toBe(EXIT_OK);
     expect(stopped.stdout).toContain(`run ${ran.state.id} had already stopped\n`);
   });
+
+  test("refuses a run that has not stopped when the pharn-ci it would call answers another version", async () => {
+    const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, ["true"], newFake());
+    const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
+    const planted = {
+      ...ran.state,
+      phase: "check",
+      stop: null,
+      squash: null,
+      driverPid: process.pid,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+    };
+    writeFileSync(path, JSON.stringify(planted));
+    const other = newFake({ version: "0.12.0" });
+    const result = await runCli(["resume", ran.state.id], ran.repo, ran.repo.env, other.argv);
+    expect(result).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        `pharn-loop: cannot resume run ${ran.state.id}: the gate's pharn-ci is version "0.12.0": this pharn-loop ` +
+        `pins ${PHARN_CI_VERSION}\n`,
+    });
+    expect(other.calls()).toEqual([]);
+    expect(readRunState(ran.repo, ran.state.id)).toEqual(planted);
+  });
 });
 
 describe("gate commands from package.json", () => {
@@ -389,11 +500,32 @@ describe("gate commands from package.json", () => {
     writeFileSync(join(repo.dir, "package.json"), JSON.stringify({ name: "p", scripts: { typecheck: "exit 1" } }));
     const base = repo.git("rev-parse", "HEAD").trim();
     const result = await runCli(["run", TASK, "--agent-command", "true"], repo);
-    expect(result.stdout).toContain(`gate commands from package.json at ${base}: npm run test, npm run lint\n`);
+    expect(result.stdout).toContain(`gate commands from package.json at ${base}: the scripts test, lint\n`);
     const state = readRunState(repo, printedRunId(result.stdout));
-    expect(state.gates).toEqual(["npm run test", "npm run lint"]);
+    expect(state.gates).toEqual([`${BIN_PATH} node -e 0`, `${BIN_PATH} node -e 0`]);
     expect(state.steps.filter((step) => step.kind === "entry").map((step) => step.command)).toEqual(state.gates);
     expect(result.code).toBe(EXIT_OK);
+  });
+
+  test("a script the agent rewrites in the work tree still runs as the base commit has it", async () => {
+    const scripts = { test: "test ! -f broken.txt" };
+    const repo = newRepo({ "package.json": JSON.stringify({ name: "p", private: true, scripts }) });
+    // The turn breaks the code and rewrites the script so that npm run test would pass.
+    const rewritten = JSON.stringify({ name: "p", private: true, scripts: { test: "true" } });
+    const agent = stub({
+      steps: [
+        { write: "broken.txt", content: "x\n" },
+        { write: "package.json", content: rewritten },
+      ],
+    });
+    const result = await runCli(["run", TASK, "--agent-command", agent.command], repo);
+    const state = readRunState(repo, printedRunId(result.stdout));
+    expect(state.stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `gate (iteration 3): ${JSON.stringify(`${BIN_PATH} test ! -f broken.txt`)} exited 1`,
+    });
+    expect(result.code).toBe(EXIT_STOPPED);
   });
 
   test.each([
@@ -412,6 +544,8 @@ describe("gate commands from package.json", () => {
         `pharn-loop: run needs --gate: no gate command found in package.json at ${base}: ${why}`,
       );
       expect(existsSync(join(fixtureRunsDir(repo)))).toBe(false);
+      // Nothing was made for the run: no lock either.
+      expect(existsSync(join(repo.dir, ".git", "pharn-loop"))).toBe(false);
     },
   );
 });

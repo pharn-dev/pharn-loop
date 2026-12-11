@@ -103,8 +103,12 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
   timeoutMs: number;
 }
 
-/** How the check ended, and its report: the file at `reportPath`, or null when none was written. Never read. */
-export type CheckResult = CommandResult & { report: string | null };
+/**
+ * How the check ended, and its report: the file at `reportPath`, or null when none was written. Never read.
+ * `coverageMissing` is true when the coverage report is not there or is empty: the check then did not start, and the
+ * result holds no exit code.
+ */
+export type CheckResult = CommandResult & { report: string | null; coverageMissing: boolean };
 
 /** Runs the check and returns how it ended. */
 export interface CheckPort {
