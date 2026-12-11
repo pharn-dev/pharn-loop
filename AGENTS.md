@@ -5,14 +5,20 @@ Instructions for AI coding agents (and humans) working in this repo. They govern
 ## What this is
 
 pharn-loop is an agent-agnostic delivery loop: a task in, a green branch out, checked by a gate the
-agent cannot game. The code so far is a CLI skeleton: `pharn-loop --version` and `--help`. The loop
-itself is not built.
+agent cannot game. The code so far is the CLI and the driver: `pharn-loop run`, `status` and
+`resume` run a task as a state machine and keep its state under the git directory. The agent and
+the gate are interim commands (`--agent`, `--gate`). Agent adapters, the gate with pharn-ci, the
+worktree per run and the configuration file are not built.
 
 ## Layout
 
 - `CONSTITUTION.md`: the rules the project does not trade away. Read it before a design change.
 - `ARCHITECTURE.md`: how one run works. `FEATURES.md`: what is planned and what is built.
-- `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line.
+- `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `git.ts` reads git facts,
+  `command-ports.ts` runs the interim `--agent` and `--gate` commands.
+- `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
+  causes (`stops.ts`), the run state and its store, and the loop (`driver.ts`). It imports no
+  adapter and no network module; `test/unit/driver-boundary.test.ts` checks that.
 - `test/`: one directory per test layer (`unit/`, `driver/`, `fixtures/`, `cli/`) and the shared
   helpers in `support/`. [`CONTRIBUTING.md`](./CONTRIBUTING.md#tests) says what goes where.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.

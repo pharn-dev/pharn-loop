@@ -57,8 +57,12 @@ Write a new test in the lowest layer that can show the behaviour.
 | Fixtures   | `test/fixtures/` | The fixture helper itself, and anything that only needs a real git repository.                   |
 | CLI        | `test/cli/`      | The built binary, started as a process: exit codes and output.                                   |
 
-The driver does not exist yet (PL1.2). Until it does, `test/driver/` holds one example that starts
-the stub agent itself in a fixture repository, the way the driver will.
+Driver tests run the command line (`main` from `src/cli.ts`) or `startRun` and `resumeRun` in the
+test process, with `runCli()` and `fixturePorts()` from `test/support/driver-harness.ts`. Coverage
+counts only code that runs in the test process, and pharn-ci fails a pull request whose new lines are
+less than 80% covered, so a test that starts `dist/bin.js` as a process covers nothing. Start the
+built binary only for what needs a real process, such as killing the driver and resuming the run
+(`test/driver/resume.test.ts`).
 
 Runs with a real agent are not part of pull request CI: they cost money and need keys. They are
 added with the first end-to-end task (PL1.8) and the weekly smoke job (PL12.5).
@@ -84,9 +88,20 @@ fixture repository and returns its path and a cleanup.
 ```
 
 Steps run in order: `write` writes a file relative to the working directory, `print` writes to
-standard output. `exit` is the exit code, 0 when left out. A bad scenario exits 2 before any step
-runs: a file that cannot be read or is not JSON, an unknown step, a `write` path outside the working
-directory or a bad exit code.
+standard output, `hang` writes its marker file (an absolute path outside the work tree, holding the
+stub's process id) and then waits until the stub is killed. `exit` is the exit code, 0 when left
+out. For a different answer on each agent turn, give `turns` instead of `steps` and `exit`:
+
+```json
+{ "turns": [{ "steps": [{ "write": "code.txt", "content": "bug\n" }] }, { "steps": [], "exit": 1 }] }
+```
+
+The n-th start plays the n-th turn, and the last turn repeats. Every start is counted in
+`<scenario.json>.turn`, next to the scenario; `turnsPlayed(path)` reads it, so a test can count the
+agent sessions. `stubAgentCommand(path)` gives the `--agent` command that starts the stub. A bad
+scenario exits 2 before any step runs and is not counted: a file that cannot be read or is not JSON,
+an unknown step, a `write` path outside the working directory, a `hang` marker path that is not
+absolute or a bad exit code.
 Add a step kind only when a driver test needs it.
 
 ### Reports

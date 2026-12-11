@@ -1,7 +1,8 @@
 # pharn-loop: Features
 
-> **Status:** one row is **built**, the command line skeleton. Every other row is **planned**, and
-> nothing is released. A row is changed to "built"
+> **Status:** three rows are **built**: the command line skeleton, the run state under the git
+> directory, and the closed list of stops and causes. Every other row is **planned**, and nothing is
+> released. A row is changed to "built"
 > by the pull request that adds its code and its test, with a link to the test, so the row is true
 > from the moment that pull request is on `main`.
 
@@ -13,10 +14,10 @@
 | `pharn-loop init`: configuration, a pinned version, a thin command per agent    | planned |
 | `pharn-loop run "<task>"`: one task to a green branch                           | planned |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | planned |
-| Run state under the git directory, nothing in the work tree                     | planned |
+| Run state under the git directory, nothing in the work tree                     | built ([test](./test/driver/transitions.test.ts)) |
 | Gate timeouts measured on the base commit, not fixed                            | planned |
 | A fix loop that gives the agent only what is red, with an iteration cap         | planned |
-| A closed list of stops and causes, shown by `pharn-loop status`                 | planned |
+| A closed list of stops and causes, shown by `pharn-loop status`                 | built ([test](./test/unit/stops.test.ts)) |
 | One configuration file with a schema, and a command-line form for every key     | planned |
 | Tasks from an argument, a file or standard input                                | planned |
 

@@ -1,7 +1,9 @@
 # pharn-loop: Architecture
 
-> **Status:** design. None of this is built yet. A part is described as built only after its code
-> and tests are on `main`.
+> **Status:** design, with one part built: the driver's state machine and the run state (the
+> **Driver** and **Run state** rows below, and the stops and causes). It runs the agent and the gate
+> through interim `--agent` and `--gate` commands in the current checkout. Every other part is not
+> built yet. A part is described as built only after its code and tests are on `main`.
 
 ## One run
 

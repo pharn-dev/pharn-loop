@@ -1,13 +1,14 @@
-// Driver tests start the real driver against a fixture repository, with the stub agent as the agent command. The driver
-// is PL1.2 (CORE-676) and does not exist yet, so this example runs the stub agent itself in a fixture repository, the
-// way the driver will. PL1.2 replaces it with a test of the driver.
-import { spawnSync } from "node:child_process";
+// The stub agent's own tests. It plays a headless coding agent in the work tree it is started in, so the driver tests in
+// this directory run the real driver without a model.
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { createFixtureRepo } from "../support/fixture-repo.js";
-import { STUB_AGENT, writeScenario } from "../support/stub-agent-scenario.js";
+import { STUB_AGENT, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
+import { waitFor } from "../support/wait.js";
 
 test("the stub agent plays its scenario in the work tree it is started in", () => {
   const repo = createFixtureRepo();
@@ -139,4 +140,83 @@ test("a write path whose name starts with two dots stays inside the working dire
 
   expect(result.status).toBe(0);
   expect(readFileSync(join(repo.dir, "..config/settings.txt"), "utf8")).toBe("kept\n");
+});
+
+test("each start plays the next turn, the last turn repeats, and every start is counted", () => {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  const scenario = writeScenario({
+    turns: [{ steps: [{ write: "turn.txt", content: "one\n" }], exit: 1 }, { steps: [{ print: "two\n" }] }],
+  });
+  onTestFinished(scenario.cleanup);
+  const start = () => spawnSync(process.execPath, [STUB_AGENT, scenario.path], { cwd: repo.dir, encoding: "utf8" });
+
+  expect(start().status).toBe(1);
+  expect(readFileSync(join(repo.dir, "turn.txt"), "utf8")).toBe("one\n");
+  for (let index = 0; index < 2; index++) {
+    const result = start();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("two\n");
+  }
+  expect(turnsPlayed(scenario.path)).toBe(3);
+});
+
+test("a scenario with steps is counted too", () => {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  const scenario = writeScenario({ steps: [] });
+  onTestFinished(scenario.cleanup);
+
+  expect(turnsPlayed(scenario.path)).toBe(0);
+  spawnSync(process.execPath, [STUB_AGENT, scenario.path], { cwd: repo.dir });
+  expect(turnsPlayed(scenario.path)).toBe(1);
+});
+
+test.each([
+  [
+    "turns next to steps",
+    '{"turns":[{}],"steps":[]}',
+    /^stub-agent: a scenario has "turns", or "steps" and "exit", not both\n$/,
+  ],
+  ["turns that are empty", '{"turns":[]}', /^stub-agent: "turns" is not a non-empty list: \[\]\n$/],
+  ["a turn that is not an object", '{"turns":[1]}', /^stub-agent: a turn is not a JSON object: 1\n$/],
+  ["a bad step in a later turn", '{"turns":[{},{"steps":[{"x":1}]}]}', /^stub-agent: unknown step \{"x":1\}\n$/],
+  [
+    "a relative hang marker",
+    '{"steps":[{"hang":"marker"}]}',
+    /^stub-agent: hang marker path is not absolute "marker"\n$/,
+  ],
+])("a scenario with %s stops the stub agent with exit code 2 and is not counted", (_name, text, stderr) => {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  const path = writeRawScenario(text);
+
+  const result = spawnSync(process.execPath, [STUB_AGENT, path], { cwd: repo.dir, encoding: "utf8" });
+
+  expect(result.status).toBe(2);
+  expect(result.stderr).toMatch(stderr);
+  expect(turnsPlayed(path)).toBe(0);
+});
+
+test("a hang step writes its marker with the stub's process id and waits until the stub is killed", async () => {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  const marker = join(mkdtempSync(join(tmpdir(), "pharn-loop-marker-")), "started");
+  onTestFinished(() => rmSync(dirname(marker), { recursive: true, force: true }));
+  const scenario = writeScenario({ steps: [{ hang: marker }, { write: "never.txt", content: "x\n" }] });
+  onTestFinished(scenario.cleanup);
+
+  const child = spawn(process.execPath, [STUB_AGENT, scenario.path], { cwd: repo.dir, stdio: "ignore" });
+  const exited = once(child, "exit");
+  onTestFinished(() => {
+    child.kill("SIGKILL");
+  });
+  await waitFor(() => existsSync(marker) && readFileSync(marker, "utf8") !== "");
+  expect(readFileSync(marker, "utf8")).toBe(`${child.pid}\n`);
+  expect(child.exitCode).toBeNull();
+
+  child.kill("SIGKILL");
+  const [code, signal] = await exited;
+  expect([code, signal]).toEqual([null, "SIGKILL"]);
+  expect(repo.git("status", "--porcelain")).toBe("");
 });

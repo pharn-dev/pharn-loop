@@ -1,0 +1,131 @@
+import { currentStep, next, stepName } from "./machine.js";
+import type { Ports } from "./ports.js";
+import { promptFor } from "./prompt.js";
+import { type RunState, STATE_VERSION, type StepRecord } from "./state.js";
+import { stopReason } from "./stops.js";
+
+// The driver: it runs the state machine until a stop, one step at a time. Every step goes through the same four
+// writes, so a driver killed at any point leaves a state that `resumeRun` can read:
+//   1. the state with the step in flight (and again with its process id, once it has started);
+//   2. the step runs;
+//   3. the state with the step recorded and the transition applied. The state is the source of truth;
+//   4. the step appended to the log. A log behind the state is completed from the state on resume.
+
+export interface RunOptions {
+  id: string;
+  task: string;
+  base: string;
+  root: string;
+  agent: string;
+  gates: string[];
+  cap: number;
+}
+
+/** Starts a new run and drives it to a stop. */
+export async function startRun(options: RunOptions, ports: Ports): Promise<RunState> {
+  const state: RunState = {
+    version: STATE_VERSION,
+    ...options,
+    gates: [...options.gates],
+    phase: "entry",
+    iteration: 0,
+    gateIndex: 0,
+    round: [],
+    driverPid: ports.selfPid,
+    inFlight: null,
+    steps: [],
+    stop: null,
+    startedAt: ports.now(),
+  };
+  ports.store.create(state);
+  return drive(state, ports);
+}
+
+export type ResumeResult =
+  /** The run went on and stopped, or had already stopped: `ran` says which. */
+  | { kind: "stopped"; state: RunState; ran: boolean }
+  /** The run cannot be resumed now, and `reason` says why. Nothing was changed. */
+  | { kind: "refused"; reason: string };
+
+/** Continues a run whose driver is gone, from the last step its state records. */
+export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult> {
+  let state: RunState;
+  try {
+    state = ports.store.read(id);
+  } catch (error) {
+    return { kind: "refused", reason: `cannot read its state: ${error instanceof Error ? error.message : error}` };
+  }
+  if (state.stop !== null) {
+    // A driver killed after recording the stop and before its last log line leaves the log one line short.
+    completeLog(state, ports);
+    return { kind: "stopped", state, ran: false };
+  }
+  if (ports.isAlive(state.driverPid)) {
+    return { kind: "refused", reason: `it is still running: its driver is process ${state.driverPid}` };
+  }
+  const { inFlight } = state;
+  if (inFlight !== null && inFlight.pid !== null && ports.isAlive(inFlight.pid)) {
+    return {
+      kind: "refused",
+      reason: `the process of its step ${stepName(inFlight)} is still running: process ${inFlight.pid}`,
+    };
+  }
+
+  completeLog(state, ports);
+  state = { ...state, driverPid: ports.selfPid, inFlight: null };
+  if (inFlight !== null && (inFlight.kind === "build" || inFlight.kind === "fix")) {
+    // A turn that did not finish may have left any change in the work tree, so it cannot be run again or judged.
+    state = { ...state, phase: "stopped", stop: stopReason("interrupted-agent-turn", stepName(inFlight)) };
+    ports.store.write(state);
+    return { kind: "stopped", state, ran: true };
+  }
+  // A gate command that did not finish is run again: the state still points at it.
+  ports.store.write(state);
+  return { kind: "stopped", state: await drive(state, ports), ran: true };
+}
+
+async function drive(initial: RunState, ports: Ports): Promise<RunState> {
+  let state = initial;
+  while (state.stop === null) {
+    const step = currentStep(state);
+    const seq = state.steps.length + 1;
+    const startedAt = ports.now();
+    let inFlightState: RunState = { ...state, inFlight: { ...step, seq, pid: null, startedAt } };
+    ports.store.write(inFlightState);
+
+    const onStart = (pid: number): void => {
+      inFlightState = { ...inFlightState, inFlight: { ...step, seq, pid, startedAt } };
+      try {
+        ports.store.write(inFlightState);
+      } catch {
+        // The process id only lets a resume see an orphaned process. Failing to record it must not stop the run.
+      }
+    };
+    const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
+    const started = ports.monotonicMs();
+    const result =
+      step.kind === "build" || step.kind === "fix"
+        ? await ports.agent.run({ ...request, promptPath: ports.store.writePrompt(state.id, seq, promptFor(state)) })
+        : await ports.gate.run(request);
+
+    const exitCode = "exitCode" in result ? result.exitCode : null;
+    const record: StepRecord = {
+      ...step,
+      seq,
+      exitCode,
+      spawnError: "spawnError" in result ? result.spawnError : null,
+      durationMs: Math.max(0, Math.round(ports.monotonicMs() - started)),
+      commit: ports.head(state.root),
+      startedAt,
+    };
+    state = { ...next(state, exitCode), inFlight: null, steps: [...state.steps, record] };
+    ports.store.write(state);
+    ports.store.appendLog(state.id, record);
+  }
+  return state;
+}
+
+/** Appends the steps the state records and the log does not: a driver killed between its last two writes. */
+function completeLog(state: RunState, ports: Ports): void {
+  for (const step of state.steps.slice(ports.store.logLength(state.id))) ports.store.appendLog(state.id, step);
+}

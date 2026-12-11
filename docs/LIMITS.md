@@ -1,7 +1,9 @@
 # pharn-loop: Limits
 
-> **Status:** design. The loop is not built yet, so nothing below is enforced today. Each guarantee
-> gets the name of its check and of the fixture that proves it when that check ships.
+> **Status:** design. Only the driver's state machine and its run state are built, so no guarantee
+> below is enforced today. Each guarantee gets the name of its check and of the fixture that proves
+> it when that check ships. What the driver does until then is under
+> [The driver today](#the-driver-today).
 
 ## What a green run is meant to guarantee
 
@@ -31,6 +33,27 @@
 - **The agent ignored hostile text.** The driver follows no text it reads. It cannot stop an agent
   from following text in a task, an issue or a file.
 - **A fix is fixed in production.** A fix run proves a failing test and a green gate.
+
+## The driver today
+
+`pharn-loop run` works, with interim parts that later tasks replace:
+
+- **Green means the `--gate` commands exited 0.** pharn-gate is not called yet, so nothing checks
+  coverage or test integrity, and the gate commands come from the command line, not from the base
+  commit.
+- **The run works in the current checkout.** It refuses to start when the work tree has any change,
+  untracked files included, and while another run in the same repository is running. The agent's
+  changes stay in the work tree, uncommitted: there is no worktree, branch or commit per run yet.
+- **`--agent` and `--gate` are shell commands** run with `sh -c`, in the repository's top directory,
+  with your environment. The agent gets the prompt on its standard input. Nothing limits what the
+  agent can read or change, and there is no permission mode: run it only where that is acceptable.
+- **No time limit.** A hung agent or gate command holds the run until you kill it.
+- **Resume trusts process ids.** `pharn-loop resume` refuses while the run's driver, or the process
+  of its interrupted step, is alive. A process id the system has reused for another process makes
+  it refuse wrongly: the message names the id, so you can check it.
+- **The run's state is never removed.** It holds the task text and the prompts, in a directory only
+  your user can read, under `.git/pharn-loop/runs/`. Delete it by hand; `pharn-loop clean` is
+  planned.
 
 ## Where a run may execute
 

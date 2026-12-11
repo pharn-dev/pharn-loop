@@ -1,0 +1,101 @@
+// The interim agent and gate: a command run with `sh -c`, reported by exit code only.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { createCommandPorts, isAlive } from "../../src/command-ports.js";
+import { startRun } from "../../src/driver/driver.js";
+import { newRunId } from "../../src/driver/run-id.js";
+import { fixturePorts, readRunLog } from "../support/driver-harness.js";
+import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+
+const ports = createCommandPorts(isolatedGitEnv());
+
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-ports-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function request(command: string, cwd: string) {
+  let output = "";
+  const pids: number[] = [];
+  return {
+    command,
+    cwd,
+    output: (chunk: string) => {
+      output += chunk;
+    },
+    onStart: (pid: number) => {
+      pids.push(pid);
+    },
+    collected: () => ({ output, pids }),
+  };
+}
+
+describe("the gate", () => {
+  test("reports the exit code, passes both output streams on and reports the process id", async () => {
+    const req = request("echo out; echo err >&2; exit 3", scratch());
+    expect(await ports.gate.run(req)).toEqual({ exitCode: 3 });
+    expect(req.collected().output).toContain("out\n");
+    expect(req.collected().output).toContain("err\n");
+    expect(req.collected().pids).toHaveLength(1);
+  });
+
+  test("runs in its working directory, with no standard input", async () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "here.txt"), "x");
+    expect(await ports.gate.run(request("test -f here.txt", dir))).toEqual({ exitCode: 0 });
+    // Standard input is empty: read finds no line and fails.
+    expect(await ports.gate.run(request("read -r line", dir))).toEqual({ exitCode: 1 });
+  });
+
+  test("a command killed by a signal is reported as a shell would: 128 plus the signal number", async () => {
+    expect(await ports.gate.run(request("kill -9 $$", scratch()))).toEqual({ exitCode: 137 });
+  });
+
+  test("a working directory that does not exist is a spawn error, with no exit code", async () => {
+    const req = request("true", join(scratch(), "missing"));
+    const result = await ports.gate.run(req);
+    expect(result).toMatchObject({ spawnError: expect.stringContaining("ENOENT") });
+    expect(req.collected().pids).toEqual([]);
+  });
+});
+
+describe("the agent", () => {
+  test("reads the prompt file on its standard input", async () => {
+    const dir = scratch();
+    const promptPath = join(dir, "prompt.txt");
+    writeFileSync(promptPath, "the task\nline two\n");
+    const req = request("cat", dir);
+    expect(await ports.agent.run({ ...req, promptPath })).toEqual({ exitCode: 0 });
+    expect(req.collected().output).toBe("the task\nline two\n");
+  });
+});
+
+describe("a step that cannot be spawned", () => {
+  test("stops the run terminal as a gate error, and the log records the spawn error", async () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const missing = join(scratch(), "gone");
+    const id = newRunId();
+    const state = await startRun(
+      { id, task: "t", base: "b", root: missing, agent: "true", gates: ["true"], cap: 3 },
+      fixturePorts(repo, { head: () => "b" }),
+    );
+    expect(state.stop).toEqual({ stop: "terminal", cause: "gate-error", step: 'entry gate "true"' });
+    const [step] = readRunLog(repo, id);
+    expect(step).toMatchObject({ kind: "entry", exitCode: null, spawnError: expect.stringContaining("ENOENT") });
+  });
+});
+
+describe("isAlive", () => {
+  test("is false for the current process, which is never another driver", () => {
+    expect(isAlive(process.pid)).toBe(false);
+  });
+
+  test("is true for the parent process and false for a pid that does not exist", () => {
+    expect(isAlive(process.ppid)).toBe(true);
+    expect(isAlive(2 ** 22 + 12345)).toBe(false);
+  });
+});

@@ -2,16 +2,23 @@
 // Plays a headless coding agent from a scenario file, so driver tests run the real driver without a model.
 // Usage: node stub-agent.mjs <scenario.json>. It runs in its working directory, which the driver sets to the run's
 // work tree. Scenario format (see CONTRIBUTING.md, Tests):
-//   { "steps": [{ "write": "<relative path>", "content": "<text>" }, { "print": "<text>" }], "exit": <code> }
-// Steps run in order. "exit" defaults to 0. A bad scenario exits 2 before any step runs: a file that cannot be read or
-// is not JSON, an unknown step, a write path outside the working directory or a bad exit code.
+//   { "steps": [<step>, ...], "exit": <code> }
+//   { "turns": [{ "steps": [<step>, ...], "exit": <code> }, ...] }
+// A step is { "write": "<relative path>", "content": "<text>" }, { "print": "<text>" } or
+// { "hang": "<absolute marker path>" }. Steps run in order. "exit" defaults to 0. With "turns", the n-th start plays
+// the n-th turn, and the last turn repeats after the list ends. Every start that plays is counted in
+// <scenario.json>.turn, next to the scenario. A "hang" step writes the marker, holding the stub's process id, and then
+// waits until the stub is killed; no later step runs.
+// A bad scenario exits 2 before any step runs and is not counted: a file that cannot be read or is not JSON, an
+// unknown step, a write path outside the working directory, a marker path that is not absolute or a bad exit code.
 // It sets process.exitCode and returns rather than calling process.exit, so its output is flushed before it ends.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, normalize, resolve, sep } from "node:path";
 
 const EXIT_BAD_SCENARIO = 2;
+const HANG = Symbol("hang");
 
-/** Plays the scenario at `scenarioPath` and returns the exit code. */
+/** Plays the scenario at `scenarioPath` and returns the exit code, or HANG. */
 function play(scenarioPath) {
   if (scenarioPath === undefined) return bad("usage: stub-agent.mjs <scenario.json>");
   let scenario;
@@ -21,27 +28,56 @@ function play(scenarioPath) {
     return bad(`cannot read the scenario: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!isObject(scenario)) return bad("the scenario is not a JSON object");
-  const steps = scenario.steps ?? [];
-  if (!Array.isArray(steps)) return bad(`"steps" is not a list: ${JSON.stringify(steps)}`);
-  // Every step is checked before the first one runs, so a bad scenario leaves the work tree as it was.
-  for (const step of steps) {
-    const problem = stepProblem(step);
+  let turns = [scenario];
+  if (scenario.turns !== undefined) {
+    if (scenario.steps !== undefined || scenario.exit !== undefined) {
+      return bad('a scenario has "turns", or "steps" and "exit", not both');
+    }
+    if (!Array.isArray(scenario.turns) || scenario.turns.length === 0) {
+      return bad(`"turns" is not a non-empty list: ${JSON.stringify(scenario.turns)}`);
+    }
+    turns = scenario.turns;
+  }
+  // Every turn is checked before anything runs, so a bad scenario leaves the work tree as it was.
+  for (const turn of turns) {
+    const problem = turnProblem(turn);
     if (problem !== undefined) return bad(problem);
   }
-  // Only a missing "exit" means 0. A null, which JSON writes for NaN and the infinities, is a bad exit code.
-  const exit = scenario.exit === undefined ? 0 : scenario.exit;
-  if (!Number.isInteger(exit) || exit < 0 || exit > 255) return bad(`bad exit code ${JSON.stringify(exit)}`);
 
-  for (const step of steps) {
-    if (typeof step.write === "string" && typeof step.content === "string") {
+  const counter = `${scenarioPath}.turn`;
+  const played = readCount(counter);
+  writeFileSync(counter, `${played + 1}\n`);
+  const turn = turns[Math.min(played, turns.length - 1)];
+
+  for (const step of turn.steps ?? []) {
+    if (typeof step.write === "string") {
       const target = resolve(step.write);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, step.content);
+    } else if (typeof step.hang === "string") {
+      writeFileSync(step.hang, `${process.pid}\n`);
+      return HANG;
     } else {
       process.stdout.write(step.print);
     }
   }
-  return exit;
+  // Only a missing "exit" means 0.
+  return turn.exit === undefined ? 0 : turn.exit;
+}
+
+/** Returns why `turn` cannot be played, or undefined when it can. */
+function turnProblem(turn) {
+  if (!isObject(turn)) return `a turn is not a JSON object: ${JSON.stringify(turn)}`;
+  const steps = turn.steps ?? [];
+  if (!Array.isArray(steps)) return `"steps" is not a list: ${JSON.stringify(steps)}`;
+  for (const step of steps) {
+    const problem = stepProblem(step);
+    if (problem !== undefined) return problem;
+  }
+  // A null, which JSON writes for NaN and the infinities, is a bad exit code.
+  const exit = turn.exit === undefined ? 0 : turn.exit;
+  if (!Number.isInteger(exit) || exit < 0 || exit > 255) return `bad exit code ${JSON.stringify(exit)}`;
+  return undefined;
 }
 
 /** Returns why `step` cannot run, or undefined when it can. */
@@ -55,7 +91,20 @@ function stepProblem(step) {
     return undefined;
   }
   if (isObject(step) && typeof step.print === "string") return undefined;
+  if (isObject(step) && typeof step.hang === "string") {
+    // The marker goes outside the work tree, so it never shows in the run's git status.
+    return isAbsolute(step.hang) ? undefined : `hang marker path is not absolute ${JSON.stringify(step.hang)}`;
+  }
   return `unknown step ${JSON.stringify(step)}`;
+}
+
+/** The number in the turn counter file, 0 when there is none yet. */
+function readCount(path) {
+  try {
+    return Number.parseInt(readFileSync(path, "utf8"), 10) || 0;
+  } catch {
+    return 0;
+  }
 }
 
 function isObject(value) {
@@ -67,4 +116,7 @@ function bad(message) {
   return EXIT_BAD_SCENARIO;
 }
 
-process.exitCode = play(process.argv[2]);
+const result = play(process.argv[2]);
+// A hanging stub keeps the event loop busy until it is killed.
+if (result === HANG) setInterval(() => {}, 1 << 30);
+else process.exitCode = result;

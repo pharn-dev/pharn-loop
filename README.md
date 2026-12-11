@@ -13,9 +13,10 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 
 </div>
 
-> **Status:** early. The code is a CLI skeleton that prints its version and help; the loop is not
-> built, and nothing is released. This page describes the design. It makes no claim about results,
-> because nothing has been measured.
+> **Status:** early. The driver runs a task as a state machine and keeps its state under the git
+> directory, but it starts the agent and the gate through interim `--agent` and `--gate` commands:
+> no agent adapter, no pharn-ci gate and no worktree per run exist yet. Nothing is released. This
+> page describes the design. It makes no claim about results, because nothing has been measured.
 
 ## What it will do
 
@@ -69,6 +70,7 @@ These are design goals. None is built or measured yet.
   timeout and runs your gate commands, and those differ on native Windows. CI runs the tests on
   macOS and on Linux.
 - Node 24.
+- git 2.31 or later.
 - A coding agent with a headless mode.
 - A test command that writes a coverage report, and a JUnit report for the swap check.
 

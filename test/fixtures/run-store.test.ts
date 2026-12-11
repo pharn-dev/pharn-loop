@@ -1,0 +1,154 @@
+// Where a run's state lives, and the git facts the command line reads, in real repositories.
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { createStore, runsDir } from "../../src/driver/run-store.js";
+import { createGit } from "../../src/git.js";
+import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+import { sampleState, sampleStep } from "../support/sample-state.js";
+
+const git = createGit(isolatedGitEnv());
+
+describe("the git common directory", () => {
+  test("is the repository's .git, as an absolute path, also from a subdirectory", () => {
+    const repo = createFixtureRepo({ "src/index.js": "export {};\n" });
+    onTestFinished(repo.cleanup);
+    expect(git.commonDir(join(repo.dir, "src"))).toBe(join(repo.dir, ".git"));
+    expect(git.toplevel(join(repo.dir, "src"))).toBe(repo.dir);
+  });
+
+  test("is the main repository's .git inside a linked worktree, so every worktree shares the runs", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const worktree = join(realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-worktree-"))), "wt");
+    onTestFinished(() => rmSync(join(worktree, ".."), { recursive: true, force: true }));
+    repo.git("worktree", "add", "--quiet", "-b", "side", worktree);
+
+    expect(git.toplevel(worktree)).toBe(worktree);
+    expect(git.commonDir(worktree)).toBe(join(repo.dir, ".git"));
+    expect(runsDir(git.commonDir(worktree))).toBe(join(repo.dir, ".git", "pharn-loop", "runs"));
+  });
+
+  test("cannot be read outside a work tree", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-no-repo-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const outside = createGit({ ...isolatedGitEnv(), GIT_CEILING_DIRECTORIES: tmpdir() });
+    expect(() => outside.toplevel(dir)).toThrow();
+  });
+});
+
+describe("git facts", () => {
+  test("a repository with a commit has a head, and a new one has none", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    expect(git.hasCommit(repo.dir)).toBe(true);
+    expect(git.head(repo.dir)).toBe(repo.git("rev-parse", "HEAD").trim());
+
+    // Deleting the branch's only ref leaves HEAD on an unborn branch, as in a repository just made with `git init`.
+    const unborn = createFixtureRepo({});
+    onTestFinished(unborn.cleanup);
+    unborn.git("update-ref", "-d", "HEAD");
+    expect(git.hasCommit(unborn.dir)).toBe(false);
+  });
+
+  test("a work tree is clean only when git status lists nothing", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    expect(git.isClean(repo.dir)).toBe(true);
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    expect(git.isClean(repo.dir)).toBe(false);
+  });
+
+  test("an untracked file makes the work tree unclean, even when the repository hides untracked files", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    repo.git("config", "status.showUntrackedFiles", "no");
+    writeFileSync(join(repo.dir, "new.txt"), "x\n");
+    expect(repo.git("status", "--porcelain")).toBe("");
+    expect(git.isClean(repo.dir)).toBe(false);
+  });
+});
+
+describe("the store", () => {
+  function store() {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const commonDir = join(repo.dir, ".git");
+    return { repo, store: createStore(commonDir), dir: join(runsDir(commonDir), sampleState().id) };
+  }
+
+  test("creates a private run directory under the git directory and nothing in the work tree", () => {
+    const { repo, store: runs, dir } = store();
+    runs.create(sampleState());
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(dir, "state.json")).mode & 0o777).toBe(0o600);
+    expect(runs.read(sampleState().id)).toEqual(sampleState());
+    expect(repo.git("status", "--porcelain", "--untracked-files=all", "--ignored")).toBe("");
+  });
+
+  test("never creates the same run twice", () => {
+    const { store: runs } = store();
+    runs.create(sampleState());
+    expect(() => runs.create(sampleState())).toThrow(/EEXIST/);
+  });
+
+  test("replaces the state in one rename and leaves no temporary file", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    runs.write(sampleState({ phase: "build", iteration: 1 }));
+    expect(readdirSync(dir)).toEqual(["state.json"]);
+    expect(runs.read(sampleState().id).phase).toBe("build");
+    expect(statSync(join(dir, "state.json")).mode & 0o777).toBe(0o600);
+  });
+
+  test("appends one log line per step and counts them", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    expect(runs.logLength(id)).toBe(0);
+    runs.appendLog(id, sampleStep());
+    runs.appendLog(id, sampleStep({ seq: 2, command: "test", exitCode: 1 }));
+    expect(runs.logLength(id)).toBe(2);
+    const lines = readFileSync(join(dir, "log.jsonl"), "utf8").split("\n");
+    expect(lines.slice(0, 2).map((line) => JSON.parse(line))).toEqual([
+      sampleStep(),
+      sampleStep({ seq: 2, command: "test", exitCode: 1 }),
+    ]);
+    expect(lines[2]).toBe("");
+    expect(statSync(join(dir, "log.jsonl")).mode & 0o777).toBe(0o600);
+  });
+
+  test("writes a prompt file, private to the user", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const path = runs.writePrompt(sampleState().id, 2, "the task\n");
+    expect(path).toBe(join(dir, "prompt-2.txt"));
+    expect(readFileSync(path, "utf8")).toBe("the task\n");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  test("lists the runs oldest first and ignores anything that is not a run", () => {
+    const { store: runs, repo } = store();
+    expect(runs.list()).toEqual([]);
+    const later = "20261211T103500999Z-ffffff";
+    runs.create(sampleState({ id: later }));
+    runs.create(sampleState());
+    writeFileSync(join(runsDir(join(repo.dir, ".git")), "notes.txt"), "x\n");
+    expect(runs.list()).toEqual([sampleState().id, later]);
+  });
+
+  test.each([[".."], ["../../hooks"], ["a/b"], [""]])("refuses %j as a run id before building a path", (id) => {
+    const { store: runs } = store();
+    expect(() => runs.read(id)).toThrow("not a run id");
+    expect(() => runs.writePrompt(id, 1, "x")).toThrow("not a run id");
+    expect(() => runs.create(sampleState({ id }))).toThrow("not a run id");
+  });
+
+  test("refuses a state file that is not valid, naming why", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ ...sampleState(), phase: "review" }));
+    expect(() => runs.read(sampleState().id)).toThrow("phase is not a known phase");
+  });
+});

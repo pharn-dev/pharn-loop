@@ -5,7 +5,7 @@ import { readVersion, version } from "../../src/version.js";
 
 const packageVersion: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
 
-function run(...argv: string[]): { code: number; stdout: string; stderr: string } {
+async function run(...argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
   const io: Io = {
@@ -16,49 +16,51 @@ function run(...argv: string[]): { code: number; stdout: string; stderr: string 
       stderr += text;
     },
   };
-  const code = main(argv, io);
+  const code = await main(argv, io);
   return { code, stdout, stderr };
 }
 
 describe("main", () => {
-  test.each([["--version"], ["-v"]])("%s prints the package version", (flag) => {
-    expect(run(flag)).toEqual({ code: EXIT_OK, stdout: `${packageVersion}\n`, stderr: "" });
+  test.each([["--version"], ["-v"]])("%s prints the package version", async (flag) => {
+    expect(await run(flag)).toEqual({ code: EXIT_OK, stdout: `${packageVersion}\n`, stderr: "" });
   });
 
-  test.each([["--help"], ["-h"]])("%s prints the help", (flag) => {
-    expect(run(flag)).toEqual({ code: EXIT_OK, stdout: HELP, stderr: "" });
+  test.each([["--help"], ["-h"]])("%s prints the help", async (flag) => {
+    expect(await run(flag)).toEqual({ code: EXIT_OK, stdout: HELP, stderr: "" });
   });
 
   test("the help lists only the options that exist", () => {
     expect(HELP).toContain("--help");
     expect(HELP).toContain("--version");
-    expect(HELP).not.toMatch(/pharn-loop (run|init)\b/);
+    for (const command of ["run", "status", "resume"]) expect(HELP).toMatch(new RegExp(`pharn-loop ${command}\\b`));
+    // init is planned (PL1.12). It is listed in the pull request that builds it.
+    expect(HELP).not.toMatch(/pharn-loop init\b/);
   });
 
-  test("no argument is a usage error", () => {
-    const result = run();
+  test("no argument is a usage error", async () => {
+    const result = await run();
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(`pharn-loop: no command given\n\n${HELP}`);
   });
 
-  test("an unknown command is a usage error, shown as a JSON string", () => {
-    const result = run("deploy\u001b[2J");
+  test("an unknown command is a usage error, shown as a JSON string", async () => {
+    const result = await run("deploy\u001b[2J");
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain('unknown command "deploy\\u001b[2J"');
     expect(result.stderr).not.toContain("\u001b");
   });
 
-  test("an unknown command's DEL and C1 control characters are escaped too", () => {
-    const result = run("deploy\u009b2J\u007f");
+  test("an unknown command's DEL and C1 control characters are escaped too", async () => {
+    const result = await run("deploy\u009b2J\u007f");
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.stderr).toContain('unknown command "deploy\\u009b2J\\u007f"');
     expect(result.stderr).not.toMatch(/[\u007f-\u009f]/);
   });
 
-  test("an unknown option is a usage error", () => {
-    const result = run("--nope");
+  test("an unknown option is a usage error", async () => {
+    const result = await run("--nope");
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.stdout).toBe("");
     expect(result.stderr).toMatch(/^pharn-loop: Unknown option '--nope'/);
@@ -69,18 +71,47 @@ describe("main", () => {
     ["--version", "deploy"],
     ["--help", "deploy"],
     ["-h", "deploy"],
-  ])("an unknown command next to a flag is still a usage error: %s %s", (...argv) => {
-    const result = run(...argv);
+  ])("an unknown command next to a flag is still a usage error: %s %s", async (...argv) => {
+    const result = await run(...argv);
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain('unknown command "deploy"');
   });
 
-  test("an unknown option's control characters are escaped in the message", () => {
-    const result = run("--bad\u001b[2J");
+  test("an unknown option's control characters are escaped in the message", async () => {
+    const result = await run("--bad\u001b[2J");
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.stderr).toContain("--bad\\u001b[2J");
     expect(result.stderr).not.toContain("\u001b");
+  });
+});
+
+describe("usage errors of the commands", () => {
+  test.each([
+    [["run"], "run needs a task"],
+    [["run", "  "], "run needs a task"],
+    [["run", "a", "b", "--agent", "x", "--gate", "g"], "run takes one task"],
+    [["run", "task", "--gate", "g"], "run needs --agent"],
+    [["run", "task", "--agent", " ", "--gate", "g"], "run needs --agent"],
+    [["run", "task", "--agent", "x"], "run needs at least one --gate"],
+    [["run", "task", "--agent", "x", "--gate", "g", "--gate", ""], "run needs at least one --gate"],
+    [["status", "--agent", "x"], "--agent and --gate are options of run, not of status"],
+    [["resume", "--gate", "g"], "--agent and --gate are options of run, not of resume"],
+    [["status", "a", "b"], "status takes at most one run id"],
+    [["status", "../x"], 'not a run id: "../x"'],
+    [["resume"], "resume takes one run id"],
+    [["resume", "a", "b"], "resume takes one run id"],
+    [["resume", "x\u001b[2J"], 'not a run id: "x\\u001b[2J"'],
+  ])("%j: %s", async (argv, message) => {
+    const result = await run(...argv);
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(`pharn-loop: ${message}`);
+    expect(result.stderr).not.toContain("\u001b");
+  });
+
+  test.each([["run"], ["status"], ["resume"]])("%s --help prints the help", async (command) => {
+    expect(await run(command, "--help")).toEqual({ code: EXIT_OK, stdout: HELP, stderr: "" });
   });
 });
 

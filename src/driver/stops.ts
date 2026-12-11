@@ -1,0 +1,42 @@
+// The two closed lists of the driver: how a run can stop, and why. A task that adds a stop or a cause adds it here, and
+// the state validator refuses any value that is not in them.
+
+/** Every way a run can end. */
+export const STOPS = ["green", "cap", "terminal", "needs-person", "blocked-at-entry"] as const;
+export type Stop = (typeof STOPS)[number];
+
+/**
+ * Every cause a stop can carry, each with the one stop it belongs to. Only causes the driver can produce are listed.
+ * `needs-person` has no cause yet, so no code reaches it.
+ */
+export const CAUSES = {
+  "gate-passed": "green",
+  "iteration-cap": "cap",
+  "base-red": "blocked-at-entry",
+  "agent-failed": "terminal",
+  "gate-error": "terminal",
+  "interrupted-agent-turn": "terminal",
+} as const satisfies Record<string, Stop>;
+export type Cause = keyof typeof CAUSES;
+
+/** The stop of a run: what ended it, why, and at which step. */
+export interface StopReason {
+  stop: Stop;
+  cause: Cause;
+  step: string;
+}
+
+const STOP_SET: ReadonlySet<string> = new Set(STOPS);
+
+export function isStop(value: unknown): value is Stop {
+  return typeof value === "string" && STOP_SET.has(value);
+}
+
+export function isCause(value: unknown): value is Cause {
+  return typeof value === "string" && Object.hasOwn(CAUSES, value);
+}
+
+/** The stop reason for `cause`, with its stop taken from `CAUSES`. */
+export function stopReason(cause: Cause, step: string): StopReason {
+  return { stop: CAUSES[cause], cause, step };
+}
