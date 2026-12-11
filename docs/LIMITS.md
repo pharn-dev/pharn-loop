@@ -1,7 +1,7 @@
 # pharn-loop: Limits
 
-> **Status:** design. Only the driver's state machine and its run state are built, so no guarantee
-> below is enforced today. Each guarantee gets the name of its check and of the fixture that proves
+> **Status:** design. Only the driver's state machine, its run state and the worktree and branch of
+> each run are built, so no guarantee below is enforced today. Each guarantee gets the name of its check and of the fixture that proves
 > it when that check ships. What the driver does until then is under
 > [The driver today](#the-driver-today).
 
@@ -41,14 +41,39 @@
 - **Green means the `--gate` commands exited 0.** pharn-gate is not called yet, so nothing checks
   coverage or test integrity, and the gate commands come from the command line, not from the base
   commit.
-- **The run works in the current checkout.** It refuses to start when the work tree has any change,
-  untracked files included, and while another run in the same repository is running: one driver at
-  a time holds a lock under the git directory. The agent's changes stay in the work tree,
-  uncommitted: there is no worktree, branch or commit per run yet.
+- **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
+  changes in your checkout that are not committed are not part of it, and your checkout is not
+  touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or
+  `~/.local/state/pharn-loop/worktrees/…` without `XDG_STATE_HOME`; the branch is
+  `pharn-loop/<slug>-<suffix>`, the slug made from the task and the suffix from the run id. Runs in
+  one repository go on side by side: each has its own worktree, branch and lock.
+- **The worktree holds only what git tracks.** No dependency is installed in it, and an ignored
+  file such as `.env` is not there. `--setup "<command>"` runs once in the worktree before the entry
+  gate, for example to install dependencies; a setup command that fails stops the run
+  `blocked-at-entry (setup-failed)` before any agent turn.
+- **Every agent turn is committed, whatever its exit code, and nothing is pushed.** The driver
+  commits with `git add --all`, so a file that the setup or a gate command writes, and that the
+  repository does not ignore, is committed with the next turn, as is an edit to a file marked
+  assume-unchanged or skip-worktree. The setup, agent and gate commands and the driver's git run in
+  the worktree without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the other variables that
+  point git at another repository. The driver's commits run no git hook
+  and are not signed, whatever the repository's configuration says. git needs a name and an email
+  to commit with: without them, the run does not start. An agent or a gate command that commits,
+  switches branch or resets in the worktree is not detected.
+- **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
+  iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that fails
+  leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>`
+  or `pharn-loop clean <id>` squashes it, even once its worktree is gone. A squash that cannot be
+  done, because the branch moved off the run's last commit, still keeps that commit under the ref,
+  and `clean` then keeps the ref. Any other stop keeps the branch and the worktree as they are, and `run` and `status`
+  name them.
+- **A driver killed while it creates the worktree** can leave a worktree named by the run id, and its
+  branch, with no state. `git worktree remove` and `git branch -D` remove them. A run that fails
+  with an error before its state is written removes them itself.
 - **A resumed run needs the work tree its last step left.** The driver records HEAD and the work
   tree's tree id after every step. Before it runs the next step, or runs again a gate command that
-  did not finish, `pharn-loop resume` refuses when either has changed since, for example after
-  `git stash`, a commit or another run, and refuses while another run is running. The tree id covers
+  did not finish, `pharn-loop resume` refuses when either has changed since in the run's worktree,
+  for example after an edit or a commit there. The tree id covers
   tracked and untracked files, files marked assume-unchanged or skip-worktree, files present outside
   a sparse checkout's definition (this needs git 2.34 or later; an older git stops the run), and the
   files of checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes
@@ -60,24 +85,29 @@
   the command runs; if the driver is killed in between, the shell exits without running it. A
   resume runs such a step, agent turn or gate command, as one that never started. The command does
   not see the descriptor the shell waits on: it is closed before the command runs.
-- **`--agent` and `--gate` are shell commands** run with `sh -c`, in the repository's top directory,
+- **`--agent`, `--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree,
   with your environment. The agent gets the prompt on its standard input. Nothing limits what the
   agent can read or change, and there is no permission mode: run it only where that is acceptable.
 - **No time limit.** A hung agent or gate command holds the run until you kill it.
 - **A running driver is known by its process id and start time.** A process counts as alive while
-  a process with the recorded id and the recorded start time exists and has not ended. `run` and
-  `resume` refuse while the driver of another unfinished run, or the process of its step, is alive;
-  `resume` also waits for the process of its own interrupted step. `status` names that process
+  a process with the recorded id and the recorded start time exists and has not ended. `resume` and
+  `clean` refuse while the run's driver, or the process of its step, is alive;
+  `resume` waits for the process of its interrupted step. `status` names that process
   while it runs, with its step, and tells you to resume only once it has ended. The start time is
   read from `/proc` or from `ps`. Where neither can be read, the id alone counts, and an id the system
   has reused for another process makes them refuse wrongly: the message names the id, so you can
   check it.
 - **A run takes at most 16 `--gate` commands**, so the prompt of a fix turn stays within its
   budget.
-- **The run's state is never removed.** It holds the task text and the prompts, in a directory only
-  your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/` (`.git/` in the
-  main work tree, the main repository's `.git/` in a linked worktree). Delete it by hand;
-  `pharn-loop clean` is planned.
+- **A run's state stays until `pharn-loop clean <id>`.** It holds the task text and the prompts, in
+  a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`
+  (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). `clean <id>`
+  removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state and its
+  lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
+  run whose driver or step is alive and a run that `resume` can go on with. A run that has not
+  stopped and that no resume can go on with, because its worktree changed since its last step or
+  is gone, is removed, and `clean` says why. A locked worktree is refused until `git worktree unlock`, and
+  the run's state stays. `clean` with no id, for every stopped run, is planned.
 
 ## Where a run may execute
 

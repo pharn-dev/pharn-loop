@@ -4,6 +4,8 @@ import { type Cause, stopReason } from "./stops.js";
 // The state machine. `next` is pure: it reads the state and the exit code of the step that just finished, and returns
 // the next state. It never sees a process's output, so no transition can depend on text.
 //
+//   S1  setup                               0                      entry, command 1
+//   S2  setup                               not 0, cannot-start    blocked-at-entry (setup-failed)
 //   E1  entry or gate, more commands left   any but cannot-start   same phase, next command
 //   E2  entry, round done                   all 0                  build, iteration 1
 //   E3  entry, round done                   any not 0              blocked-at-entry (base-red)
@@ -15,8 +17,8 @@ import { type Cause, stopReason } from "./stops.js";
 //   E9  gate, round done                    red, iteration < cap   fix, iteration + 1
 //   E10 gate, round done                    red, iteration = cap   cap (iteration-cap)
 //
-// One stop does not come from an exit code: when HEAD or the work tree cannot be read after a step, the driver stops
-// the run terminal (git-error), because no later step could be judged against it.
+// One stop does not come from an exit code: when the driver cannot commit an agent turn, or HEAD or the work tree cannot
+// be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
 
 /**
  * Exit codes that mean a command could not start. Every command runs through `sh -c`, and sh reports a command that is
@@ -31,6 +33,9 @@ export function cannotStart(exitCode: number | null): boolean {
 /** The step the driver runs next in `state`. A stopped run has none. */
 export function currentStep(state: RunState): Step {
   switch (state.phase) {
+    case "setup":
+      if (state.setup === null) throw new Error(`run ${state.id} has no setup command`);
+      return { kind: "setup", iteration: 0, command: state.setup };
     case "entry":
     case "gate":
       return { kind: state.phase, iteration: state.iteration, command: gateAt(state, state.gateIndex) };
@@ -45,6 +50,10 @@ export function currentStep(state: RunState): Step {
 /** The state after the current step finished with `exitCode` (null: the process could not be spawned). */
 export function next(state: RunState, exitCode: number | null): RunState {
   const step = currentStep(state);
+  if (step.kind === "setup") {
+    if (exitCode !== 0) return stopRun(state, "setup-failed", stepName(step)); // S2
+    return { ...state, phase: "entry", gateIndex: 0, round: [] }; // S1
+  }
   if (step.kind === "build" || step.kind === "fix") {
     if (exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5
@@ -67,6 +76,7 @@ export function next(state: RunState, exitCode: number | null): RunState {
 /** How a step is named in a stop reason: `build (iteration 1)`, `gate "pnpm test" (iteration 2)`. */
 export function stepName(step: Step): string {
   const kinds: Record<StepKind, string> = {
+    setup: `setup ${JSON.stringify(step.command)}`,
     entry: `entry gate ${JSON.stringify(step.command)}`,
     gate: `gate ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
     build: `build (iteration ${step.iteration})`,

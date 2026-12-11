@@ -70,8 +70,14 @@ added with the first end-to-end task (PL1.8) and the weekly smoke job (PL12.5).
 ### Fixture repositories
 
 `createFixtureRepo(files)` in `test/support/fixture-repo.ts` creates a git repository in a temporary
-directory with one commit on `main` holding `files` (relative path to content). It returns
-`{ dir, git, cleanup }`; call `onTestFinished(repo.cleanup)`. Every git call runs with your global
+directory with one commit on `main` holding `files` (relative path to content), and a state home
+next to it. It returns `{ dir, stateHome, env, git, cleanup }`; call `onTestFinished(repo.cleanup)`,
+which removes both. Run the command line with `runCli(argv, repo)`, so it gets `repo.env`, whose
+`XDG_STATE_HOME` puts the runs' worktrees in the state home. `isolatedGitEnv()` alone points
+`XDG_STATE_HOME` at a directory that cannot be created, so a run started without the fixture's
+environment fails instead of writing a worktree into your own state home. `fixtureRun(repo)` in
+`test/support/driver-harness.ts` gives the options of a new run, with its worktree created, for a
+test that calls `startRun` itself. Every git call runs with your global
 and system git configuration turned off (`isolatedGitEnv()`), so your commit signing, hooks or
 templates cannot change a test. Fixture repositories are built at test time. Never commit one as a
 nested repository.
@@ -89,7 +95,10 @@ fixture repository and returns its path and a cleanup.
 
 Steps run in order: `write` writes a file relative to the working directory, `print` writes to
 standard output, `hang` writes its marker file (an absolute path outside the work tree, holding the
-stub's process id) and then waits until the stub is killed. `exit` is the exit code, 0 when left
+stub's process id) and then waits until the stub is killed. `mark` writes its marker the same way and
+goes on; `await` waits until its marker exists, and exits 3 after 30 seconds without it. Two stubs
+that each `mark` and then `await` the other's marker are a barrier: both go on only once both run
+at the same time, so a test of runs side by side cannot pass by luck. `exit` is the exit code, 0 when left
 out. For a different answer on each agent turn, give `turns` instead of `steps` and `exit`:
 
 ```json
@@ -101,7 +110,7 @@ The n-th start plays the n-th turn, and the last turn repeats. Every start is co
 agent sessions. `stubAgentCommand(path)` gives the `--agent` command that starts the stub. A bad
 scenario exits 2 before any step runs and is not counted: a file that cannot be read or is not JSON,
 an unknown step, a `write` path outside the working directory, a `hang` marker path that is not
-absolute or a bad exit code.
+absolute, a `mark` or `await` path that is not absolute, or a bad exit code.
 Add a step kind only when a driver test needs it.
 
 ### Reports

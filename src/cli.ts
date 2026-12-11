@@ -1,15 +1,19 @@
+import { realpathSync, rmSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
-import { resumeRun, startRun } from "./driver/driver.js";
+import { resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { stepName } from "./driver/machine.js";
-import type { Ports } from "./driver/ports.js";
+import { type Ports, runRefs } from "./driver/ports.js";
 import { MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
 import type { RunState } from "./driver/state.js";
-import { createGit, type Git } from "./git.js";
-import { acquireLock, type Holder } from "./lock.js";
+import { createGit, type Git, worktreeEnv } from "./git.js";
+import { acquireLock, lockPath } from "./lock.js";
 import { version } from "./version.js";
+import { worktreePath } from "./worktree-path.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
 export interface Io {
@@ -35,18 +39,29 @@ export const ITERATION_CAP = 3;
 export const HELP = `pharn-loop: a task in, a green branch out, checked by a gate the agent cannot game.
 
 Usage:
-  pharn-loop run "<task>" --agent "<command>" --gate "<command>" [--gate "<command>" ...]
-      Run the task until the gate commands all pass or the run stops. Prints the run id first.
+  pharn-loop run "<task>" --agent "<command>" --gate "<command>" [--gate "<command>" ...] [--setup "<command>"]
+      Run the task in a new worktree on a new branch until the gate commands all pass or the run
+      stops. Prints the run id, the branch and the worktree first.
   pharn-loop status [<id>]
-      Show a run's state and how it stopped. Without an id, the latest run.
+      Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
+      the latest run.
   pharn-loop resume <id>
       Continue a run whose driver was killed.
+  pharn-loop clean <id>
+      Remove a stopped run's worktree, its refs and its state, squashing a green run first. Its
+      branch is kept.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
---agent and --gate are interim. Each runs with sh -c, and the agent reads the prompt on its
-standard input. Agent adapters and a configuration file will replace them. Until runs get their own
-worktree, a run works in the current checkout, which must have no changes, and one run at a time.
+A run starts from the commit HEAD points to and never touches this checkout: changes that are not
+committed are not part of it. It works in its own worktree under $XDG_STATE_HOME/pharn-loop (or
+~/.local/state/pharn-loop), on a branch pharn-loop/<slug>-<suffix>, the suffix from the run id.
+Every agent turn is committed; a green run is squashed into one commit. Nothing is pushed. Runs in
+one repository can go on side by side.
+
+--setup runs once in the new worktree before the gate, to install what the gate needs. --agent,
+--gate and --setup are interim: each runs with sh -c, and the agent reads the prompt on its
+standard input. Agent adapters and a configuration file will replace them.
 
 The run's state is kept under the git directory, never in the work tree.
 Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error.
@@ -54,7 +69,7 @@ Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage e
 https://github.com/pharn-dev/pharn-loop
 `;
 
-const COMMANDS: ReadonlySet<string> = new Set(["run", "status", "resume"]);
+const COMMANDS: ReadonlySet<string> = new Set(["run", "status", "resume", "clean"]);
 
 /** Runs the command line and returns the exit code. Writes only through io. */
 export async function main(
@@ -85,12 +100,14 @@ export async function main(
     return EXIT_OK;
   }
   if (command === undefined) return usageError(io, "no command given");
-  if (command !== "run" && (parsed.values.agent !== undefined || parsed.values.gate !== undefined)) {
-    return usageError(io, `--agent and --gate are options of run, not of ${command}`);
+  const { agent, gate, setup } = parsed.values;
+  if (command !== "run" && (agent !== undefined || gate !== undefined || setup !== undefined)) {
+    return usageError(io, `--agent, --gate and --setup are options of run, not of ${command}`);
   }
   try {
     if (command === "run") return await run(rest, parsed.values, io, context);
     if (command === "status") return status(rest, io, context);
+    if (command === "clean") return clean(rest, io, context);
     return await resume(rest, io, context);
   } catch (error) {
     io.stderr(`pharn-loop: ${escapeControlCharacters(error instanceof Error ? error.message : String(error))}\n`);
@@ -117,6 +134,7 @@ function parse(argv: readonly string[]) {
       version: { type: "boolean", short: "v" },
       agent: { type: "string" },
       gate: { type: "string", multiple: true },
+      setup: { type: "string", multiple: true },
     },
     allowPositionals: true,
     strict: true,
@@ -125,7 +143,7 @@ function parse(argv: readonly string[]) {
 
 async function run(
   rest: readonly string[],
-  options: { agent?: string | undefined; gate?: string[] | undefined },
+  options: { agent?: string | undefined; gate?: string[] | undefined; setup?: string[] | undefined },
   io: Io,
   context: Context,
 ): Promise<number> {
@@ -138,6 +156,10 @@ async function run(
     return usageError(io, "run needs at least one --gate, and no empty one");
   }
   if (gates.length > MAX_GATES) return usageError(io, `run takes at most ${MAX_GATES} --gate`);
+  const setups = options.setup ?? [];
+  if (setups.length > 1) return usageError(io, "run takes at most one --setup");
+  const [setup = null] = setups;
+  if (setup !== null && setup.trim() === "") return usageError(io, "--setup takes a command, not an empty one");
 
   const git = createGit(context.env);
   let root: string;
@@ -147,23 +169,39 @@ async function run(
     return refuse(io, "not inside a git work tree");
   }
   if (!git.hasCommit(root)) return refuse(io, "the repository has no commit to start from");
+  if (!git.canCommit(root)) {
+    return refuse(io, "git has no name and email to commit the run's work with: set user.name and user.email");
+  }
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
   const id = newRunId();
-  // Another run is looked for before the work tree: a running run's changes are its own, not the user's to stash.
+  const path = worktreePath(context.env, commonDir, id);
   const lock = takeLock(commonDir, id);
-  if (lock.kind === "busy") return refuse(io, stillRunning(lock.holder));
+  if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
   try {
-    const active = activeRun(store);
-    if (active !== undefined) return refuse(io, stillRunning(active));
-    if (!git.isClean(root)) {
-      return refuse(io, "the work tree has changes: commit or stash them first. A run works in this checkout.");
+    const base = git.head(root);
+    const branch = branchName(task, id);
+    try {
+      git.addWorktree(root, path, branch, base);
+    } catch (error) {
+      return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
-    io.stdout(`run ${id}\n`);
-    const state = await startRun(
-      { id, task, base: git.head(root), root, agent: options.agent, gates, cap: ITERATION_CAP },
-      ports(git, store, io, context),
-    );
+    io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\n`);
+    if (!git.isClean(root)) {
+      io.stderr(
+        `pharn-loop: the run starts from HEAD ${base}: the changes not committed in this checkout are not in it\n`,
+      );
+    }
+    let state: RunState;
+    try {
+      state = await startRun(
+        { id, task, base, root: path, branch, setup, agent: options.agent, gates, cap: ITERATION_CAP },
+        ports(store, io, context, commonDir),
+      );
+    } catch (error) {
+      undoStart(git, store, io, { root, path, branch, base, id });
+      throw error;
+    }
     return report(io, state);
   } finally {
     lock.release();
@@ -187,6 +225,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
     return refuse(io, `run ${id}: cannot read its state: ${reason}`);
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
+  io.stdout(whereLines(state));
   io.stdout(runningLine(state));
   return EXIT_OK;
 }
@@ -217,16 +256,10 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") {
-    const { holder } = lock;
-    const reason =
-      holder.run === id ? `it is still running: its driver is process ${holder.pid}` : stillRunning(holder);
-    return refuse(io, `cannot resume run ${id}: ${reason}`);
+    return refuse(io, `cannot resume run ${id}: it is still running: its driver is process ${lock.holder.pid}`);
   }
   try {
-    // Another run in this checkout, whose driver is alive, would share the work tree with this one.
-    const active = activeRun(store, id);
-    if (active !== undefined) return refuse(io, `cannot resume run ${id}: ${stillRunning(active)}`);
-    const result = await resumeRun(id, ports(git, store, io, context));
+    const result = await resumeRun(id, ports(store, io, context, commonDir));
     if (result.kind === "refused") {
       return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
     }
@@ -237,12 +270,115 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
   }
 }
 
-function ports(git: Git, store: Store, io: Io, context: Context): Ports {
-  const { agent, gate } = createCommandPorts(context.env);
+function clean(rest: readonly string[], io: Io, context: Context): number {
+  const [id, ...extra] = rest;
+  if (id === undefined || extra.length > 0) return usageError(io, "clean takes one run id");
+  if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
+  const git = createGit(context.env);
+  const root = git.toplevel(context.cwd);
+  const commonDir = git.commonDir(root);
+  const store = createStore(commonDir);
+  if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
+  const lock = takeLock(commonDir, id);
+  if (lock.kind === "busy") {
+    return refuse(io, `cannot clean run ${id}: process ${lock.holder.pid} is working on it`);
+  }
+  let cleaned = false;
+  try {
+    let state: RunState;
+    try {
+      state = store.read(id);
+    } catch (error) {
+      return refuse(io, `cannot clean run ${id}: cannot read its state: ${escapeControlCharacters(messageOf(error))}`);
+    }
+    const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)));
+    if (unfinished.keep !== null) return refuse(io, `cannot clean run ${id}: ${unfinished.keep}`);
+    if (isInside(context.cwd, state.root)) {
+      return refuse(io, `cannot clean run ${id}: this directory is in its worktree; run clean from another checkout`);
+    }
+    if (unfinished.note !== null) io.stdout(`run ${id} ${unfinished.note}\n`);
+    // A green run is squashed first, as a resume would. One whose squash cannot be done keeps its iterations under its
+    // ref, so its last commit stays reachable once its worktree is gone.
+    state = squashGreen(state, ports(store, io, context, commonDir));
+    const unsquashed = state.stop?.stop === "green" && state.squash === null;
+    if (state.squash !== null && unfinished.squashed !== state.squash) {
+      io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
+    }
+    git.removeWorktree(root, state.root);
+    io.stdout(`removed the worktree ${state.root}\n`);
+    if (unsquashed) {
+      const tip = state.steps.at(-1)?.commit ?? "none";
+      io.stdout(`kept the refs under ${runRefs(id)}: the run is green and not squashed; its last commit is ${tip}\n`);
+    } else {
+      const refs = git.deleteRefs(root, runRefs(id));
+      io.stdout(`removed ${refs.length} ${refs.length === 1 ? "ref" : "refs"} under ${runRefs(id)}\n`);
+    }
+    store.remove(id);
+    cleaned = true;
+    io.stdout(`removed the state of run ${id}\n`);
+    io.stdout(`kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`);
+    return EXIT_OK;
+  } finally {
+    lock.release();
+    if (cleaned) rmSync(lockPath(commonDir, id), { recursive: true, force: true });
+  }
+}
+
+/**
+ * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
+ * on with it. A run that has not stopped and that no resume can ever go on with, because its worktree is not the one
+ * its last step left, is removed, and `note` says why. `squashed` is the squash the state recorded before `clean`.
+ */
+function whyUnfinished(
+  state: RunState,
+  /** Git for the run's worktree. */
+  git: Git,
+): { keep: string | null; note: string | null; squashed: string | null } {
+  const result = { keep: null, note: null, squashed: state.squash };
+  if (state.stop !== null) return result;
+  if (isAlive(state.driverPid, state.driverStart)) {
+    return { ...result, keep: `it is still running: its driver is process ${state.driverPid}` };
+  }
+  const step = state.inFlight;
+  if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
+    return { ...result, keep: `the process of its step is still running: process ${step.pid}` };
+  }
+  const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree });
+  if (blocked === null) {
+    return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
+  }
+  return { ...result, note: `had not stopped and cannot be resumed: ${escapeControlCharacters(blocked.reason)}` };
+}
+
+/** True when `path` is `dir` or inside it, symbolic links resolved. */
+function isInside(path: string, dir: string): boolean {
+  const inside = relative(realPathOf(dir), realPathOf(path));
+  // Outside only when the first component is `..`: a child named `..cache` is inside.
+  return !(inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside));
+}
+
+function realPathOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * The driver's ports. `commonDir` is the repository's git common directory, where the squash runs. Everything they run
+ * runs in the run's worktree, with no variable that points git elsewhere.
+ */
+function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
+  const env = worktreeEnv(context.env);
+  const git = createGit(env);
+  const { agent, gate } = createCommandPorts(env);
   return {
     agent,
     gate,
     store,
+    commit: (root, message) => git.commitAll(root, message),
+    squash: (request) => git.squash(commonDir, request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
     now: () => new Date().toISOString(),
@@ -259,44 +395,58 @@ function repositoryStore(context: Context): Store {
   return createStore(git.commonDir(git.toplevel(context.cwd)));
 }
 
-/** Takes the repository's lock for this process, driving run `id`. */
+/** Takes run `id`'s lock for this process. */
 function takeLock(commonDir: string, id: string) {
-  return acquireLock(commonDir, { pid: process.pid, start: processStart(process.pid), run: id }, isAlive);
-}
-
-/**
- * A run other than `except` that has not stopped and whose driver, or the process of its step in flight, is alive, if
- * there is one. A step's process outlives a driver killed on its own, and still works in the checkout.
- */
-function activeRun(store: Store, except?: string): (Holder & { step: boolean }) | undefined {
-  for (const id of store.list()) {
-    if (id === except) continue;
-    let state: RunState;
-    try {
-      state = store.read(id);
-    } catch {
-      continue;
-    }
-    if (state.stop !== null) continue;
-    if (isAlive(state.driverPid, state.driverStart)) {
-      return { pid: state.driverPid, start: state.driverStart, run: id, step: false };
-    }
-    const step = state.inFlight;
-    if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
-      return { pid: step.pid, start: step.pidStart, run: id, step: true };
-    }
-  }
-  return undefined;
-}
-
-function stillRunning(holder: Holder & { step?: boolean }): string {
-  const whose = holder.step === true ? "the process of its step is" : "its driver is";
-  return `run ${holder.run} is still running in this repository: ${whose} process ${holder.pid}`;
+  return acquireLock(lockPath(commonDir, id), { pid: process.pid, start: processStart(process.pid), run: id }, isAlive);
 }
 
 function report(io: Io, state: RunState): number {
   io.stdout(stopLine(state));
-  return state.stop?.stop === "green" ? EXIT_OK : EXIT_STOPPED;
+  io.stdout(whereLines(state));
+  // A green run whose iterations are not squashed is not done: its branch is not the one change yet.
+  return state.stop?.stop === "green" && state.squash !== null ? EXIT_OK : EXIT_STOPPED;
+}
+
+/** Where the run's work is: its branch and worktree, and for a green run its squashed commit. */
+function whereLines(state: RunState): string {
+  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n`;
+  if (state.stop?.stop === "green") {
+    lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
+  }
+  return lines;
+}
+
+/**
+ * Removes what `run` made before the driver failed, when it failed before the run's state was written: the worktree,
+ * the branch and the run's directory. With no state, no `clean` could find them. A run whose state was written keeps
+ * everything, for `resume` and `clean`.
+ */
+function undoStart(
+  git: Git,
+  store: Store,
+  io: Io,
+  made: { root: string; path: string; branch: string; base: string; id: string },
+): void {
+  try {
+    store.read(made.id);
+    return;
+  } catch {
+    // No state to resume or clean the run from: what it made is removed below.
+  }
+  try {
+    git.removeWorktree(made.root, made.path);
+    git.deleteBranch(made.root, made.branch, made.base);
+    store.remove(made.id);
+  } catch (error) {
+    io.stderr(
+      `pharn-loop: cannot remove the worktree ${made.path} and the branch ${made.branch} of run ${made.id}, which did ` +
+        `not start: ${escapeControlCharacters(messageOf(error))}\n`,
+    );
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function stopLine(state: RunState): string {

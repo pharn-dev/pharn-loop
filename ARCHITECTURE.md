@@ -1,9 +1,10 @@
 # pharn-loop: Architecture
 
-> **Status:** design, with one part built: the driver's state machine and the run state (the
-> **Driver** and **Run state** rows below, and the stops and causes). It runs the agent and the gate
-> through interim `--agent` and `--gate` commands in the current checkout. Every other part is not
-> built yet. A part is described as built only after its code and tests are on `main`.
+> **Status:** design, with these parts built: the driver's state machine and the run state (the
+> **Driver** and **Run state** rows below, and the stops and causes), and the worktree and branch of
+> each run with a commit per agent turn and the squash on green (**Where things live**). It runs the
+> agent and the gate through interim `--agent` and `--gate` commands. Every other part is not built
+> yet. A part is described as built only after its code and tests are on `main`.
 
 ## One run
 
@@ -15,7 +16,8 @@ entry ──> build ──> gate ──> green
 ```
 
 1. **Entry.** The driver records the base commit, creates a git worktree and a branch for the run,
-   and runs the gate once on the base. A command that is red on the base stops the run before any
+   runs the setup command once in it when there is one (to install what the gate needs), and runs
+   the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
@@ -72,8 +74,10 @@ interface, and a test checks the import boundary.
 
 ## Where things live
 
-- **The run's work:** a worktree and a branch `pharn-loop/<slug>`. The developer's checkout is not
-  touched.
+- **The run's work:** a worktree under `$XDG_STATE_HOME/pharn-loop/worktrees/` (or
+  `~/.local/state/pharn-loop/worktrees/`) and a branch `pharn-loop/<slug>-<suffix>`, the suffix from the run id. The developer's checkout
+  is not touched. Every agent turn is one commit; on `green` the turns are squashed into one commit
+  and kept under `refs/pharn-loop/runs/<id>/iterations` until `pharn-loop clean`.
 - **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`.
 - **The task text:** in the run's state. It is never committed.
 - **Configuration:** one file in the repository, read from the base commit. Every value also has a

@@ -173,7 +173,17 @@ describe("a step that cannot be spawned", () => {
     const missing = join(scratch(), "gone");
     const id = newRunId();
     const state = await startRun(
-      { id, task: "t", base: "b", root: missing, agent: "true", gates: ["true"], cap: 3 },
+      {
+        id,
+        task: "t",
+        base: "b",
+        root: missing,
+        branch: "pharn-loop/t",
+        setup: null,
+        agent: "true",
+        gates: ["true"],
+        cap: 3,
+      },
       fixturePorts(repo, { head: () => "b", tree: () => "t" }),
     );
     expect(state.stop).toEqual({ stop: "terminal", cause: "gate-error", step: 'entry gate "true"' });

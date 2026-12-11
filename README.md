@@ -13,10 +13,11 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 
 </div>
 
-> **Status:** early. The driver runs a task as a state machine and keeps its state under the git
-> directory, but it starts the agent and the gate through interim `--agent` and `--gate` commands:
-> no agent adapter, no pharn-ci gate and no worktree per run exist yet. Nothing is released. This
-> page describes the design. It makes no claim about results, because nothing has been measured.
+> **Status:** early. The driver runs a task as a state machine in a worktree and on a branch of its
+> own, commits every agent turn, squashes a green run into one commit, and keeps its state under the
+> git directory. It starts the agent and the gate through interim `--agent` and `--gate` commands:
+> no agent adapter and no pharn-ci gate exist yet. Nothing is released. This page describes the
+> design. It makes no claim about results, because nothing has been measured.
 
 ## What it will do
 

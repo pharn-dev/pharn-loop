@@ -32,7 +32,10 @@ describe("main", () => {
   test("the help lists only the options that exist", () => {
     expect(HELP).toContain("--help");
     expect(HELP).toContain("--version");
-    for (const command of ["run", "status", "resume"]) expect(HELP).toMatch(new RegExp(`pharn-loop ${command}\\b`));
+    for (const command of ["run", "status", "resume", "clean"]) {
+      expect(HELP).toMatch(new RegExp(`pharn-loop ${command}\\b`));
+    }
+    expect(HELP).toContain("--setup");
     // init is planned (PL1.12). It is listed in the pull request that builds it.
     expect(HELP).not.toMatch(/pharn-loop init\b/);
   });
@@ -99,8 +102,11 @@ describe("usage errors of the commands", () => {
       ["run", "task", "--agent", "x", ...Array.from({ length: 17 }, () => ["--gate", "g"]).flat()],
       "run takes at most 16 --gate",
     ],
-    [["status", "--agent", "x"], "--agent and --gate are options of run, not of status"],
-    [["resume", "--gate", "g"], "--agent and --gate are options of run, not of resume"],
+    [["status", "--agent", "x"], "--agent, --gate and --setup are options of run, not of status"],
+    [["resume", "--gate", "g"], "--agent, --gate and --setup are options of run, not of resume"],
+    [["clean", "--setup", "s"], "--agent, --gate and --setup are options of run, not of clean"],
+    [["clean"], "clean takes one run id"],
+    [["clean", "../x"], 'not a run id: "../x"'],
     [["status", "a", "b"], "status takes at most one run id"],
     [["status", "../x"], 'not a run id: "../x"'],
     [["resume"], "resume takes one run id"],

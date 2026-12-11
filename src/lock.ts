@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE, FILE_MODE } from "./driver/run-store.js";
 
-// One driver at a time in a repository. `run` and `resume` take the lock before they look at the work tree and hold it
-// until their driver stops. The lock is a directory under the git common directory of numbered files, each naming a
-// holder: its process id, the start of that process, and the run it drives. The highest number is the lock. A taker
+// One process at a time for a run. Each run has its own lock, so runs in one repository go on side by side, each in its
+// own worktree. `run`, `resume` and `clean` take the run's lock before they look at the run and hold it until they are
+// done. The lock is a directory under the git common directory of numbered files, each naming a holder: its process id,
+// the start of that process, and the run it acts on. The highest number is the lock. A taker
 // that finds its holder gone does not remove it: it creates the next number, and only one taker can create a number. A
 // file is removed only by its own holder, so no taker ever removes or replaces a lock that another taker holds.
 
@@ -18,21 +19,24 @@ export interface Holder {
 
 export type LockResult = { kind: "held"; release: () => void } | { kind: "busy"; holder: Holder };
 
-/** The directory of the lock's numbered files. */
-export function lockPath(commonDir: string): string {
-  return join(commonDir, "pharn-loop", "lock");
+/** The directory of the numbered files of run `id`'s lock. */
+export function lockPath(commonDir: string, id: string): string {
+  if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
+  return join(commonDir, "pharn-loop", "locks", id);
 }
 
 /** How many times a taker tries before it gives up: each lost try means another taker created a lock meanwhile. */
 const ATTEMPTS = 100;
 
-/** Takes the repository's lock for `holder`, or says who holds it. `isAlive` tells a live holder from a stale lock. */
+/**
+ * Takes the lock whose directory is `dir` (see `lockPath`) for `holder`, or says who holds it. `isAlive` tells a live
+ * holder from a stale lock.
+ */
 export function acquireLock(
-  commonDir: string,
+  dir: string,
   holder: Holder,
   isAlive: (pid: number, start: string | null) => boolean,
 ): LockResult {
-  const dir = lockPath(commonDir);
   mkdirSync(dir, { recursive: true, mode: DIR_MODE });
   const text = JSON.stringify(holder);
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {

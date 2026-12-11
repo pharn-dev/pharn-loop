@@ -10,6 +10,35 @@ function play(state: RunState, ...exitCodes: (number | null)[]): RunState {
   return exitCodes.reduce<RunState>((current, code) => next(current, code), state);
 }
 
+describe("setup", () => {
+  const settingUp = sampleState({ phase: "setup", setup: "pnpm install --frozen-lockfile" });
+
+  test("S1: a setup command that exits 0 starts the entry round at its first command", () => {
+    const state = next(settingUp, 0);
+    expect(state).toMatchObject({ phase: "entry", iteration: 0, gateIndex: 0, round: [], stop: null });
+    expect(currentStep(state)).toEqual({ kind: "entry", iteration: 0, command: "lint" });
+  });
+
+  test.each([[1], [126], [127], [null]])(
+    "S2: a setup command that ends with %s stops the run blocked at entry",
+    (code) => {
+      expect(next(settingUp, code).stop).toEqual({
+        stop: "blocked-at-entry",
+        cause: "setup-failed",
+        step: 'setup "pnpm install --frozen-lockfile"',
+      });
+    },
+  );
+
+  test("the setup step runs the setup command, at iteration 0", () => {
+    expect(currentStep(settingUp)).toEqual({ kind: "setup", iteration: 0, command: "pnpm install --frozen-lockfile" });
+  });
+
+  test("a state in the setup phase with no setup command is refused", () => {
+    expect(() => currentStep(sampleState({ phase: "setup" }))).toThrow("has no setup command");
+  });
+});
+
 describe("entry", () => {
   test("E1: a finished command that is not the last moves to the next command of the round", () => {
     const state = next(sampleState(), 1);
@@ -133,6 +162,8 @@ describe("cannotStart", () => {
 
 describe("stepName", () => {
   test("names each kind of step, with the command as a JSON string", () => {
+    expect(stepName({ kind: "setup", iteration: 0, command: "pnpm i" })).toBe('setup "pnpm i"');
+    expect(stepName({ kind: "setup", iteration: 0, command: "pnpm i" })).toBe('setup "pnpm i"');
     expect(stepName({ kind: "entry", iteration: 0, command: 'say "hi"' })).toBe('entry gate "say \\"hi\\""');
     expect(stepName({ kind: "gate", iteration: 2, command: "test" })).toBe('gate "test" (iteration 2)');
     expect(stepName({ kind: "build", iteration: 1, command: "agent" })).toBe("build (iteration 1)");

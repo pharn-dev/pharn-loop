@@ -1,0 +1,291 @@
+// The git writes of a run, against a real repository: its worktree and branch, a commit per agent turn, the squash, and
+// what `clean` removes. None of them pushes, runs a hook or signs.
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+
+const REF = "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/iterations";
+const BRANCH = "pharn-loop/feature-a1b2c3";
+const RUN = "20261211T103500123Z-a1b2c3";
+
+interface Setup {
+  repo: FixtureRepo;
+  git: ReturnType<typeof createGit>;
+  base: string;
+  within: string;
+  path: string;
+}
+
+/** A fixture repository with a run's worktree on its own branch at the base. */
+function withWorktree(): Setup {
+  const repo = createFixtureRepo({ "README.md": "# app\n" });
+  onTestFinished(repo.cleanup);
+  const git = createGit(repo.env);
+  const base = git.head(repo.dir);
+  const within = join(repo.stateHome, "worktrees");
+  const path = join(within, RUN);
+  git.addWorktree(repo.dir, path, BRANCH, base);
+  return { repo, git, base, within, path };
+}
+
+/** A hook that would leave a mark when git runs it. */
+function installHook(repo: FixtureRepo, name: string): string {
+  const mark = join(repo.stateHome, `${name}.ran`);
+  const hook = join(repo.dir, ".git", "hooks", name);
+  mkdirSync(join(repo.dir, ".git", "hooks"), { recursive: true });
+  writeFileSync(hook, `#!/bin/sh\ntouch "${mark}"\nexit 1\n`);
+  chmodSync(hook, 0o755);
+  return mark;
+}
+
+describe("addWorktree", () => {
+  test("checks the new branch out at the base in a new worktree, and leaves the checkout as it was", () => {
+    const repo = createFixtureRepo({ "README.md": "# app\n" });
+    onTestFinished(repo.cleanup);
+    writeFileSync(join(repo.dir, "README.md"), "# changed\n");
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    const path = join(repo.stateHome, "a", "b", "run");
+
+    git.addWorktree(repo.dir, path, BRANCH, base);
+
+    expect(git.head(path)).toBe(base);
+    expect(repo.git("-C", path, "branch", "--show-current").trim()).toBe(BRANCH);
+    expect(readFileSync(join(path, "README.md"), "utf8")).toBe("# app\n");
+    expect(repo.git("branch", "--show-current").trim()).toBe("main");
+    expect(repo.git("status", "--porcelain")).toBe(" M README.md\n");
+  });
+
+  test("runs no hook of the repository", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const mark = installHook(repo, "post-checkout");
+    const git = createGit(repo.env);
+    git.addWorktree(repo.dir, join(repo.stateHome, "run"), BRANCH, git.head(repo.dir));
+    expect(existsSync(mark)).toBe(false);
+  });
+
+  test("refuses a branch that exists, and creates no worktree", () => {
+    const { repo, git, base } = withWorktree();
+    const other = join(repo.stateHome, "other");
+    expect(() => git.addWorktree(repo.dir, other, BRANCH, base)).toThrow();
+    expect(existsSync(join(other, "README.md"))).toBe(false);
+  });
+});
+
+describe("commitAll", () => {
+  test("commits every change, untracked files included, on the run's branch", () => {
+    const { git, base, path, repo } = withWorktree();
+    writeFileSync(join(path, "README.md"), "# changed\n");
+    writeFileSync(join(path, "new.txt"), "new\n");
+
+    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+
+    const head = git.head(path);
+    expect(repo.git("-C", path, "rev-parse", `${head}^`).trim()).toBe(base);
+    expect(repo.git("-C", path, "diff", "--name-only", `${base}...${head}`)).toBe("README.md\nnew.txt\n");
+    expect(repo.git("-C", path, "status", "--porcelain")).toBe("");
+    expect(repo.git("-C", path, "log", "-1", "--format=%s").trim()).toBe("pharn-loop: iteration 1 (build)");
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(head);
+  });
+
+  test("commits an edit to a file marked assume-unchanged or skip-worktree, as the work tree's tree id reads it", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", "b.txt": "b\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+    repo.git("-C", path, "update-index", "--assume-unchanged", "a.txt");
+    repo.git("-C", path, "update-index", "--skip-worktree", "b.txt");
+    writeFileSync(join(path, "a.txt"), "a edited\n");
+    writeFileSync(join(path, "b.txt"), "b edited\n");
+    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    expect(repo.git("show", `${BRANCH}:a.txt`)).toBe("a edited\n");
+    expect(repo.git("show", `${BRANCH}:b.txt`)).toBe("b edited\n");
+    expect(git.tree(path)).toBe(repo.git("rev-parse", `${BRANCH}^{tree}`).trim());
+  });
+
+  test("commits a turn that changed nothing too, so every turn has its commit", () => {
+    const { git, base, path, repo } = withWorktree();
+    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    const head = git.head(path);
+    expect(head).not.toBe(base);
+    expect(repo.git("rev-parse", `${head}^{tree}`)).toBe(repo.git("rev-parse", `${base}^{tree}`));
+  });
+
+  test("runs no hook and signs nothing, whatever the repository asks", () => {
+    const { git, path, repo } = withWorktree();
+    const mark = installHook(repo, "pre-commit");
+    repo.git("config", "commit.gpgSign", "true");
+    repo.git("config", "gpg.program", "false");
+    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    expect(existsSync(mark)).toBe(false);
+    expect(repo.git("-C", path, "log", "-1", "--format=%G?").trim()).toBe("N");
+  });
+});
+
+describe("worktreeEnv", () => {
+  test("drops every variable that points git at a place, and keeps the rest", () => {
+    const env: NodeJS.ProcessEnv = {
+      HOME: "/home/a",
+      GIT_AUTHOR_NAME: "a",
+      ...Object.fromEntries(LOCATION_VARIABLES.map((n) => [n, "/x"])),
+    };
+    expect(worktreeEnv(env)).toEqual({ HOME: "/home/a", GIT_AUTHOR_NAME: "a" });
+    expect(env.GIT_DIR).toBe("/x");
+  });
+});
+
+describe("canCommit", () => {
+  test("is true with an identity and false without one", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    expect(git.canCommit(repo.dir)).toBe(true);
+    repo.git("config", "--unset", "user.email");
+    repo.git("config", "--unset", "user.name");
+    repo.git("config", "user.useConfigOnly", "true");
+    expect(git.canCommit(repo.dir)).toBe(false);
+  });
+});
+
+describe("squash", () => {
+  /** A worktree with two iteration commits. */
+  function iterated(): Setup & { tip: string } {
+    const setup = withWorktree();
+    writeFileSync(join(setup.path, "a.txt"), "a\n");
+    setup.git.commitAll(setup.path, "pharn-loop: iteration 1 (build)");
+    writeFileSync(join(setup.path, "b.txt"), "b\n");
+    setup.git.commitAll(setup.path, "pharn-loop: iteration 2 (fix)");
+    return { ...setup, tip: setup.git.head(setup.path) };
+  }
+
+  test("leaves one commit on the base with the last iteration's tree, and keeps the iterations under the ref", () => {
+    const { repo, git, base, path, tip } = iterated();
+    const squashed = git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
+
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
+    expect(git.head(path)).toBe(squashed);
+    expect(repo.git("rev-list", "--parents", "-n", "1", squashed).trim()).toBe(`${squashed} ${base}`);
+    expect(repo.git("rev-parse", `${squashed}^{tree}`)).toBe(repo.git("rev-parse", `${tip}^{tree}`));
+    expect(repo.git("rev-parse", REF).trim()).toBe(tip);
+    expect(repo.git("rev-list", "--count", `${base}..${REF}`).trim()).toBe("2");
+    expect(repo.git("-C", path, "status", "--porcelain")).toBe("");
+  });
+
+  test("done again, changes nothing and returns the same commit", () => {
+    const { git, base, path, tip } = iterated();
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" };
+    const squashed = git.squash(path, request);
+    expect(git.squash(path, request)).toBe(squashed);
+  });
+
+  test("throws on a branch that moved from the last iteration, leaves it as it is and keeps the iterations", () => {
+    const { repo, git, base, path, tip } = iterated();
+    writeFileSync(join(path, "c.txt"), "c\n");
+    git.commitAll(path, "someone else");
+    const moved = git.head(path);
+    expect(() => git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow(
+      `the branch ${BRANCH} is at ${moved}, not at the run's last commit ${tip}`,
+    );
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(moved);
+    expect(repo.git("rev-parse", REF).trim()).toBe(tip);
+  });
+
+  test("needs no worktree: it runs from the git directory, with the run's worktree gone", () => {
+    const { repo, git, base, path, tip } = iterated();
+    rmSync(path, { recursive: true, force: true });
+    const squashed = git.squash(join(repo.dir, ".git"), { branch: BRANCH, base, tip, ref: REF, message: "m" });
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
+    expect(repo.git("rev-list", "--parents", "-n", "1", squashed).trim()).toBe(`${squashed} ${base}`);
+    expect(repo.git("rev-parse", REF).trim()).toBe(tip);
+  });
+
+  test("throws on a branch that is gone", () => {
+    const { repo, git, base, path, tip } = iterated();
+    repo.git("-C", path, "checkout", "--quiet", "--detach");
+    repo.git("branch", "-D", BRANCH);
+    expect(() => git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow("is at no commit");
+  });
+});
+
+describe("deleteBranch", () => {
+  test("deletes a branch that is still at the given commit", () => {
+    const { repo, git, base, path } = withWorktree();
+    git.removeWorktree(repo.dir, path);
+    git.deleteBranch(repo.dir, BRANCH, base);
+    expect(repo.git("branch", "--list", BRANCH)).toBe("");
+  });
+
+  test("keeps a branch that moved, and throws", () => {
+    const { repo, git, base, path } = withWorktree();
+    git.commitAll(path, "moved");
+    const moved = git.head(path);
+    git.removeWorktree(repo.dir, path);
+    expect(() => git.deleteBranch(repo.dir, BRANCH, base)).toThrow();
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(moved);
+  });
+});
+
+describe("removeWorktree and deleteRefs", () => {
+  test("remove the worktree, with its untracked files, and the run's refs, and keep the branch", () => {
+    const { repo, git, path, base } = withWorktree();
+    writeFileSync(join(path, "untracked.txt"), "x\n");
+    repo.git("update-ref", REF, base);
+    repo.git("update-ref", "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/other", base);
+    repo.git("update-ref", "refs/pharn-loop/runs/20261211T103500999Z-ffffff/iterations", base);
+
+    git.removeWorktree(repo.dir, path);
+    const deleted = git.deleteRefs(repo.dir, "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/");
+
+    expect(existsSync(path)).toBe(false);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(path);
+    expect(deleted.sort()).toEqual([REF, "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/other"]);
+    expect(repo.git("for-each-ref", "--format=%(refname)", "refs/pharn-loop/")).toBe(
+      "refs/pharn-loop/runs/20261211T103500999Z-ffffff/iterations\n",
+    );
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
+  });
+
+  test("a worktree whose directory was removed by hand has its record removed, and a second removal does nothing", () => {
+    const { repo, git, path } = withWorktree();
+    rmSync(path, { recursive: true, force: true });
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(path);
+    git.removeWorktree(repo.dir, path);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(path);
+    git.removeWorktree(repo.dir, path);
+  });
+
+  test("refuse a path whose name is not a run id, and a directory git does not know as a worktree", () => {
+    const { repo, git, within } = withWorktree();
+    expect(() => git.removeWorktree(repo.dir, repo.dir)).toThrow("not a run's worktree");
+    const stray = join(within, "20261211T103500999Z-ffffff");
+    mkdirSync(stray);
+    writeFileSync(join(stray, "keep.txt"), "x\n");
+    expect(() => git.removeWorktree(repo.dir, stray)).toThrow("is not a worktree of this repository");
+    expect(existsSync(join(stray, "keep.txt"))).toBe(true);
+    expect(existsSync(join(repo.dir, "README.md"))).toBe(true);
+  });
+
+  test("refuse a locked worktree and leave it as it is, until it is unlocked", () => {
+    const { repo, git, path } = withWorktree();
+    repo.git("worktree", "lock", "--reason", "kept by hand", path);
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(
+      `the worktree ${path} is locked: git worktree unlock ${path} lets clean remove it`,
+    );
+    expect(existsSync(path)).toBe(true);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(RUN);
+    repo.git("worktree", "unlock", path);
+    git.removeWorktree(repo.dir, path);
+    expect(existsSync(path)).toBe(false);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+  });
+
+  test("deleteRefs takes only a prefix that ends with a slash", () => {
+    const { repo, git } = withWorktree();
+    expect(() => git.deleteRefs(repo.dir, "refs/pharn-loop/runs/2026")).toThrow("not a ref prefix");
+    expect(git.deleteRefs(repo.dir, "refs/pharn-loop/runs/none/")).toEqual([]);
+  });
+});

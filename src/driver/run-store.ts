@@ -38,6 +38,8 @@ export interface Store {
   writePrompt: (id: string, seq: number, prompt: string) => string;
   /** The ids of the runs in this repository, oldest first. */
   list: () => string[];
+  /** Removes the run's directory: its state, its log and its prompts. */
+  remove: (id: string) => void;
 }
 
 export const DIR_MODE = 0o700;
@@ -117,5 +119,6 @@ export function createStore(commonDir: string): Store {
       }
       return names.filter((name) => isRunId(name)).sort();
     },
+    remove: (id) => rmSync(runDir(id), { recursive: true, force: true }),
   };
 }

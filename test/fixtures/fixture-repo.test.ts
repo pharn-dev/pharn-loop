@@ -15,10 +15,13 @@ test("a fixture repository has one unsigned commit on main and a clean work tree
   expect(repo.git("log", "-1", "--format=%G?").trim()).toBe("N");
 });
 
-test("cleanup removes the repository", () => {
+test("cleanup removes the repository and its state home", () => {
   const repo = createFixtureRepo();
+  expect(existsSync(repo.stateHome)).toBe(true);
+  expect(repo.env.XDG_STATE_HOME).toBe(repo.stateHome);
   repo.cleanup();
   expect(existsSync(repo.dir)).toBe(false);
+  expect(existsSync(repo.stateHome)).toBe(false);
 });
 
 test("a path outside the repository is refused", () => {

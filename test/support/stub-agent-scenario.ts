@@ -6,7 +6,12 @@ import { fileURLToPath } from "node:url";
 /** Absolute path of the stub agent script. Start it as `node <STUB_AGENT> <scenario.json>`. */
 export const STUB_AGENT = fileURLToPath(new URL("./stub-agent.mjs", import.meta.url));
 
-export type StubStep = { write: string; content: string } | { print: string } | { hang: string };
+export type StubStep =
+  | { write: string; content: string }
+  | { print: string }
+  | { hang: string }
+  | { mark: string }
+  | { await: string };
 
 export interface Turn {
   steps: StubStep[];

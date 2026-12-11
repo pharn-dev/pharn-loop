@@ -4,18 +4,24 @@
 // work tree. Scenario format (see CONTRIBUTING.md, Tests):
 //   { "steps": [<step>, ...], "exit": <code> }
 //   { "turns": [{ "steps": [<step>, ...], "exit": <code> }, ...] }
-// A step is { "write": "<relative path>", "content": "<text>" }, { "print": "<text>" } or
-// { "hang": "<absolute marker path>" }. Steps run in order. "exit" defaults to 0. With "turns", the n-th start plays
+// A step is { "write": "<relative path>", "content": "<text>" }, { "print": "<text>" },
+// { "hang": "<absolute marker path>" }, { "mark": "<absolute marker path>" } or { "await": "<absolute marker path>" }.
+// Steps run in order. "exit" defaults to 0. With "turns", the n-th start plays
 // the n-th turn, and the last turn repeats after the list ends. Every start that plays is counted in
 // <scenario.json>.turn, next to the scenario. A "hang" step writes the marker, holding the stub's process id, and then
-// waits until the stub is killed; no later step runs.
+// waits until the stub is killed; no later step runs. A "mark" step writes its marker, holding the stub's process id,
+// and goes on. An "await" step waits until its marker exists, at most AWAIT_MS, and exits 3 when it does not appear.
+// Two stubs that each mark and then await the other's marker are running at the same time once both go on.
 // A bad scenario exits 2 before any step runs and is not counted: a file that cannot be read or is not JSON, an
 // unknown step, a write path outside the working directory, a marker path that is not absolute or a bad exit code.
 // It sets process.exitCode and returns rather than calling process.exit, so its output is flushed before it ends.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, normalize, resolve, sep } from "node:path";
 
 const EXIT_BAD_SCENARIO = 2;
+const EXIT_AWAIT_TIMEOUT = 3;
+const AWAIT_MS = 30_000;
+const KEYS = ["write", "print", "hang", "mark", "await"];
 const HANG = Symbol("hang");
 
 /** Plays the scenario at `scenarioPath` and returns the exit code, or HANG. */
@@ -57,6 +63,13 @@ function play(scenarioPath) {
     } else if (typeof step.hang === "string") {
       writeFileSync(step.hang, `${process.pid}\n`);
       return HANG;
+    } else if (typeof step.mark === "string") {
+      writeFileSync(step.mark, `${process.pid}\n`);
+    } else if (typeof step.await === "string") {
+      if (!awaitFile(step.await)) {
+        process.stderr.write(`stub-agent: ${step.await} did not appear within ${AWAIT_MS} ms\n`);
+        return EXIT_AWAIT_TIMEOUT;
+      }
     } else {
       process.stdout.write(step.print);
     }
@@ -83,8 +96,8 @@ function turnProblem(turn) {
 /** Returns why `step` cannot run, or undefined when it can. */
 function stepProblem(step) {
   // A step is one action: validation and play pick it the same way only when there is one to pick.
-  if (isObject(step) && ["write", "print", "hang"].filter((key) => key in step).length > 1) {
-    return `a step has more than one of "write", "print" and "hang": ${JSON.stringify(step)}`;
+  if (isObject(step) && KEYS.filter((key) => key in step).length > 1) {
+    return `a step has more than one of ${KEYS.map((key) => JSON.stringify(key)).join(", ")}: ${JSON.stringify(step)}`;
   }
   if (isObject(step) && typeof step.write === "string" && typeof step.content === "string") {
     const relative = normalize(step.write);
@@ -99,7 +112,23 @@ function stepProblem(step) {
     // The marker goes outside the work tree, so it never shows in the run's git status.
     return isAbsolute(step.hang) ? undefined : `hang marker path is not absolute ${JSON.stringify(step.hang)}`;
   }
+  for (const key of ["mark", "await"]) {
+    if (isObject(step) && typeof step[key] === "string") {
+      return isAbsolute(step[key]) ? undefined : `${key} marker path is not absolute ${JSON.stringify(step[key])}`;
+    }
+  }
   return `unknown step ${JSON.stringify(step)}`;
+}
+
+/** Waits until `path` exists, for at most AWAIT_MS. True when it appeared. Sleeps without a timer, so play stays sync. */
+function awaitFile(path) {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + AWAIT_MS;
+  while (!existsSync(path)) {
+    if (Date.now() > deadline) return false;
+    Atomics.wait(pause, 0, 0, 10);
+  }
+  return true;
 }
 
 /** The number in the turn counter file, 0 when there is none yet. */
