@@ -26,8 +26,20 @@ entry ──> build ──> gate ──> green
 
 ## Steps that run only when they are needed
 
-A small, clear change goes entry, build, gate, green: one agent session. Three more steps exist for
-the cases one session does not cover. None of them runs by default.
+The shortest run goes entry, build, gate, green: one agent session. Four more steps exist for the
+cases that run does not cover. Test-first is on by default where the project can run tests. The
+other three do not run by default.
+
+- **Test-first.** Before the build turn, a test turn writes the tests for the task and nothing
+  else. The driver runs them and must see at least one fail, by an assertion or because the code
+  does not exist yet. Then the build turn starts. The configuration sets `testFirst` to `auto`,
+  `always` or `never`, read from the base commit. `auto` is on when the entry run found a test
+  command that ran at least one test and was green on the base. Otherwise it is off, and the summary
+  says why. If every new test passes before the build, the run stops for a person with the cause
+  `tests-do-not-detect-change`. A test turn that changes a file that is not a test stops for a
+  person too. The agent may answer that the task has no behaviour to test, and the run goes on
+  without a test turn. The tests are not pinned: the build turn may edit them, and pharn-gate still
+  fails a deleted, skipped or loosened test. It costs one more agent session per task.
 
 - **Questions on an unclear task.** The build turn may return a short list of questions and build
   nothing. The run stops for a person with the cause `task-unclear` and continues after
@@ -40,7 +52,8 @@ the cases one session does not cover. None of them runs by default.
   The configuration can set review to `signals`, `always` or `never`, and it is read from the base
   commit.
 
-Each of the three stays only if the benchmark shows that it changes the result.
+Each of the four stays only if the benchmark shows that it changes the result. For test-first that
+also decides whether it stays on by default.
 
 ## Parts
 
@@ -80,7 +93,9 @@ interface, and a test checks the import boundary.
 - The loop reads its own configuration from the base commit too.
 - A gate command whose definition differs between the base and the head stops the run for a person.
 - After a green gate, the tests the run added or changed are run against the base code. If all of
-  them pass there, they do not detect the change, and the run is not green.
+  them pass there, they do not detect the change, and the run is not green. A run with a test turn
+  already has this proof: the driver saw the tests fail before the build, so the check is not run
+  again.
 
 ## What a run leaves in the repository
 
