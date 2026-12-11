@@ -5,7 +5,7 @@
 // what a killed process does. With the built binary, the process group is killed with SIGKILL.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -338,7 +338,8 @@ describe("pharn-loop resume, in process", () => {
   test("refuses while a live driver holds the repository's lock", async () => {
     const { repo, id } = await startAndKill(1, "before-step");
     const sleeper = sleeping();
-    const lock = lockPath(join(repo.dir, ".git"));
+    mkdirSync(lockPath(join(repo.dir, ".git")), { recursive: true });
+    const lock = join(lockPath(join(repo.dir, ".git")), "1");
     const start = processStart(sleeper.pid);
     writeFileSync(lock, JSON.stringify({ pid: sleeper.pid, start, run: id }));
     expect((await runCli(["resume", id], repo.dir)).stderr).toBe(

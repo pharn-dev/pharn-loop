@@ -3,7 +3,7 @@
 // Edges E1 to E10 are the table in src/driver/machine.ts. After every run, `git status` lists only what the stub agent
 // wrote: the driver writes nothing in the work tree.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -355,7 +355,7 @@ describe("a run that cannot start", () => {
     });
     const pid = sleeper.pid as number;
     const other = "20261211T103500123Z-a1b2c3";
-    const lock = lockPath(join(repo.dir, ".git"));
+    const lock = join(lockPath(join(repo.dir, ".git")), "1");
     const argv = ["run", TASK, "--agent", "true", "--gate", "true"];
     await runCli(argv, repo.dir);
     writeFileSync(lock, JSON.stringify({ pid, start: processStart(pid), run: other }));
@@ -369,8 +369,8 @@ describe("a run that cannot start", () => {
     sleeper.kill("SIGKILL");
     await new Promise((resolve) => sleeper.once("exit", resolve));
     expect((await runCli(argv, repo.dir)).code).toBe(EXIT_OK);
-    // A run releases the lock when it stops.
-    expect(existsSync(lock)).toBe(false);
+    // A run releases the lock when it stops: only the stale lock it took over is left.
+    expect(readdirSync(lockPath(join(repo.dir, ".git")))).toEqual(["1"]);
   });
 
   test("is not blocked by a run whose state cannot be read", async () => {
