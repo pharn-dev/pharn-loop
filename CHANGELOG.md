@@ -22,14 +22,18 @@ All notable changes to pharn-loop are recorded here. The format follows
   committed, whatever its exit code, with no hook and no signature; a turn that cannot be committed
   stops the run `terminal (git-error)`. A green run is squashed into one commit on the base, and its
   iteration commits are kept under `refs/pharn-loop/runs/<id>/iterations`; a squash that fails
-  leaves the run green and not squashed, exits 1, and `resume` squashes it. Any other stop keeps the
+  leaves the run green and not squashed, exits 1, and `resume` or `clean` squashes it; the squash
+  needs the repository only, not the run's worktree. Any other stop keeps the
   branch and the worktree, and `run` and `status` print where they are. Nothing is pushed. A run
   refuses to start when git has no name and email to commit with.
 - `--setup "<command>"` runs once in the run's worktree before the entry gate, to install what the
   gate needs. A setup command that fails stops the run `blocked-at-entry (setup-failed)`.
 - `pharn-loop clean <id>` removes a stopped run's worktree, its refs and its state, and keeps its
-  branch. It refuses a run that has not stopped, a green run that is not squashed, and a call from
-  inside the run's worktree.
+  branch. A green run that is not squashed is squashed first; when its squash cannot be done, its
+  iterations stay under `refs/pharn-loop/runs/<id>/`. It refuses a run whose driver or step still
+  runs, a run that `resume` can go on with, and a call from inside the run's worktree. A run that
+  has not stopped and that no `resume` can go on with, its worktree changed or gone, is removed.
+- A run that fails before its state is written removes the worktree and the branch it made.
 - The run's state and its log, one line per step with the command, exit code, duration, commit and
   tree id, live under `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`, never in the work
   tree.

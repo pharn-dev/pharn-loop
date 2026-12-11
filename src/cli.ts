@@ -3,7 +3,7 @@ import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
-import { resumeRun, startRun } from "./driver/driver.js";
+import { resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { stepName } from "./driver/machine.js";
 import { type Ports, runRefs } from "./driver/ports.js";
 import { MAX_GATES } from "./driver/prompt.js";
@@ -48,7 +48,8 @@ Usage:
   pharn-loop resume <id>
       Continue a run whose driver was killed.
   pharn-loop clean <id>
-      Remove a stopped run's worktree, its refs and its state. Its branch is kept.
+      Remove a stopped run's worktree, its refs and its state, squashing a green run first. Its
+      branch is kept.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
@@ -190,10 +191,16 @@ async function run(
         `pharn-loop: the run starts from HEAD ${base}: the changes not committed in this checkout are not in it\n`,
       );
     }
-    const state = await startRun(
-      { id, task, base, root: path, branch, setup, agent: options.agent, gates, cap: ITERATION_CAP },
-      ports(git, store, io, context),
-    );
+    let state: RunState;
+    try {
+      state = await startRun(
+        { id, task, base, root: path, branch, setup, agent: options.agent, gates, cap: ITERATION_CAP },
+        ports(git, store, io, context, commonDir),
+      );
+    } catch (error) {
+      undoStart(git, store, io, { root, path, branch, base, id });
+      throw error;
+    }
     return report(io, state);
   } finally {
     lock.release();
@@ -251,7 +258,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     return refuse(io, `cannot resume run ${id}: it is still running: its driver is process ${lock.holder.pid}`);
   }
   try {
-    const result = await resumeRun(id, ports(git, store, io, context));
+    const result = await resumeRun(id, ports(git, store, io, context, commonDir));
     if (result.kind === "refused") {
       return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
     }
@@ -283,17 +290,30 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
     } catch (error) {
       return refuse(io, `cannot clean run ${id}: cannot read its state: ${escapeControlCharacters(messageOf(error))}`);
     }
-    const unfinished = whyUnfinished(state);
-    if (unfinished !== null) return refuse(io, `cannot clean run ${id}: ${unfinished}`);
+    const unfinished = whyUnfinished(state, git);
+    if (unfinished.keep !== null) return refuse(io, `cannot clean run ${id}: ${unfinished.keep}`);
     if (isInside(context.cwd, state.root)) {
       return refuse(io, `cannot clean run ${id}: this directory is in its worktree; run clean from another checkout`);
     }
+    if (unfinished.note !== null) io.stdout(`run ${id} ${unfinished.note}\n`);
+    // A green run is squashed first, as a resume would. One whose squash cannot be done keeps its iterations under its
+    // ref, so its last commit stays reachable once its worktree is gone.
+    state = squashGreen(state, ports(git, store, io, context, commonDir));
+    const unsquashed = state.stop?.stop === "green" && state.squash === null;
+    if (state.squash !== null && unfinished.squashed !== state.squash) {
+      io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
+    }
     git.removeWorktree(root, state.root);
-    const refs = git.deleteRefs(root, runRefs(id));
+    io.stdout(`removed the worktree ${state.root}\n`);
+    if (unsquashed) {
+      const tip = state.steps.at(-1)?.commit ?? "none";
+      io.stdout(`kept the refs under ${runRefs(id)}: the run is green and not squashed; its last commit is ${tip}\n`);
+    } else {
+      const refs = git.deleteRefs(root, runRefs(id));
+      io.stdout(`removed ${refs.length} ${refs.length === 1 ? "ref" : "refs"} under ${runRefs(id)}\n`);
+    }
     store.remove(id);
     cleaned = true;
-    io.stdout(`removed the worktree ${state.root}\n`);
-    io.stdout(`removed ${refs.length} ${refs.length === 1 ? "ref" : "refs"} under ${runRefs(id)}\n`);
     io.stdout(`removed the state of run ${id}\n`);
     io.stdout(`kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`);
     return EXIT_OK;
@@ -303,21 +323,29 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
   }
 }
 
-/** Why `clean` must keep a run, or null when it has stopped and holds nothing left to do. */
-function whyUnfinished(state: RunState): string | null {
-  if (state.stop === null) {
-    if (isAlive(state.driverPid, state.driverStart))
-      return `it is still running: its driver is process ${state.driverPid}`;
-    const step = state.inFlight;
-    if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
-      return `the process of its step is still running: process ${step.pid}`;
-    }
-    return `it has not stopped: pharn-loop resume ${state.id} goes on with it`;
+/**
+ * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
+ * on with it. A run that has not stopped and that no resume can ever go on with, because its worktree is not the one
+ * its last step left, is removed, and `note` says why. `squashed` is the squash the state recorded before `clean`.
+ */
+function whyUnfinished(
+  state: RunState,
+  git: Git,
+): { keep: string | null; note: string | null; squashed: string | null } {
+  const result = { keep: null, note: null, squashed: state.squash };
+  if (state.stop !== null) return result;
+  if (isAlive(state.driverPid, state.driverStart)) {
+    return { ...result, keep: `it is still running: its driver is process ${state.driverPid}` };
   }
-  if (state.stop.stop === "green" && state.squash === null) {
-    return `it is green and not squashed: pharn-loop resume ${state.id} squashes it`;
+  const step = state.inFlight;
+  if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
+    return { ...result, keep: `the process of its step is still running: process ${step.pid}` };
   }
-  return null;
+  const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree });
+  if (blocked === null) {
+    return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
+  }
+  return { ...result, note: `had not stopped and cannot be resumed: ${escapeControlCharacters(blocked.reason)}` };
 }
 
 /** True when `path` is `dir` or inside it, symbolic links resolved. */
@@ -334,14 +362,15 @@ function realPathOf(path: string): string {
   }
 }
 
-function ports(git: Git, store: Store, io: Io, context: Context): Ports {
+/** The driver's ports. `commonDir` is the repository's git common directory, where the squash runs. */
+function ports(git: Git, store: Store, io: Io, context: Context, commonDir: string): Ports {
   const { agent, gate } = createCommandPorts(context.env);
   return {
     agent,
     gate,
     store,
     commit: (root, message) => git.commitAll(root, message),
-    squash: (request) => git.squash(request),
+    squash: (request) => git.squash(commonDir, request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
     now: () => new Date().toISOString(),
@@ -377,6 +406,35 @@ function whereLines(state: RunState): string {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
   }
   return lines;
+}
+
+/**
+ * Removes what `run` made before the driver failed, when it failed before the run's state was written: the worktree,
+ * the branch and the run's directory. With no state, no `clean` could find them. A run whose state was written keeps
+ * everything, for `resume` and `clean`.
+ */
+function undoStart(
+  git: Git,
+  store: Store,
+  io: Io,
+  made: { root: string; path: string; branch: string; base: string; id: string },
+): void {
+  try {
+    store.read(made.id);
+    return;
+  } catch {
+    // No state to resume or clean the run from: what it made is removed below.
+  }
+  try {
+    git.removeWorktree(made.root, made.path);
+    git.deleteBranch(made.root, made.branch, made.base);
+    store.remove(made.id);
+  } catch (error) {
+    io.stderr(
+      `pharn-loop: cannot remove the worktree ${made.path} and the branch ${made.branch} of run ${made.id}, which did ` +
+        `not start: ${escapeControlCharacters(messageOf(error))}\n`,
+    );
+  }
 }
 
 function messageOf(error: unknown): string {

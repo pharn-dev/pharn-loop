@@ -53,9 +53,13 @@ export interface Git {
   /**
    * Replaces the branch's iterations, `base..tip`, with one commit that holds the tree of `tip`, and points `ref` at
    * `tip`. Returns the new commit. Done again after it was done, it changes nothing and returns the same commit; on a
-   * branch that is not at `tip` and not squashed from it, it throws.
+   * branch that is not at `tip` and not squashed from it, it points `ref` at `tip` all the same and throws. `repo` is
+   * any directory of the repository, its git directory included: the squash reads and writes refs only, so it needs no
+   * worktree.
    */
-  squash: (request: SquashRequest) => string;
+  squash: (repo: string, request: SquashRequest) => string;
+  /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
+  deleteBranch: (root: string, branch: string, at: string) => void;
   /**
    * Removes the run's worktree at `path`, whose name must be a run id, and its record in the repository at `root`. A
    * worktree whose directory is gone has its record removed; a directory git does not know as a worktree is refused.
@@ -157,7 +161,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       write(cwd, "add", "--all");
       write(cwd, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
     },
-    squash: ({ root, branch, base, tip, ref, message }) => {
+    squash: (root, { branch, base, tip, ref, message }) => {
       const head = `refs/heads/${branch}`;
       const current = commitOf(root, head);
       if (current === tip) {
@@ -173,7 +177,14 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         const sameTree = git(root, "rev-parse", `${current}^{tree}`) === git(root, "rev-parse", `${tip}^{tree}`);
         if (parents.length === 1 && parents[0] === base && sameTree) return current;
       }
+      // Kept all the same: the run's last commit stays reachable whatever the branch holds, even once its worktree, and
+      // with it a detached HEAD that held the commit, is removed.
+      write(root, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
       throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
+    },
+    deleteBranch: (root, branch, at) => {
+      // Deleted only from `at`, so a branch that someone moved meanwhile is kept.
+      write(root, "update-ref", "-m", "pharn-loop: the run did not start", "-d", `refs/heads/${branch}`, at);
     },
     removeWorktree: (root, path) => {
       // Only a worktree of this repository named by a run id is removed: a path from a state file that names anything

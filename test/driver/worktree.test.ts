@@ -3,7 +3,7 @@
 // The acceptance criteria of PL1.3 (CORE-677) are the first four tests.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -242,6 +242,57 @@ describe("a run's worktree and branch", () => {
     expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
   });
 
+  test("a green run whose worktree is gone before its squash is squashed by resume", async () => {
+    const repo = newRepo();
+    const ran = await runIn(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const tip = state.steps.at(-1)?.commit as string;
+    repo.git("update-ref", `refs/heads/${state.branch}`, tip);
+    repo.git("update-ref", "-d", iterationsRef(state.id));
+    plant(repo, state.id, { squash: null });
+    rmSync(state.root, { recursive: true, force: true });
+
+    const resumed = await runCli(["resume", state.id], repo);
+    expect(resumed.code).toBe(EXIT_OK);
+    expect(resumed.stderr).toBe("");
+    const after = readRunState(repo, state.id);
+    expect(after.squash).not.toBeNull();
+    expect(resumed.stdout).toContain(`squash: ${after.squash}\n`);
+    expectSquashed(repo, after);
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a run that fails before its state is written removes its worktree and branch, or says it cannot",
+    async () => {
+      const repo = newRepo();
+      const runs = fixtureRunsDir(repo);
+      mkdirSync(runs, { recursive: true });
+      chmodSync(runs, 0o500);
+      onTestFinished(() => chmodSync(runs, 0o700));
+      const ran = await runCli(["run", TASK, "--agent", "true", "--gate", "true"], repo);
+      expect(ran.code).toBe(EXIT_STOPPED);
+      const id = printedRunId(ran.stdout);
+      expect(ran.stderr).toMatch(/^pharn-loop: .*EACCES/);
+      const path = /^worktree: (.*)$/m.exec(ran.stdout)?.[1] as string;
+      expect(path.endsWith(`/${id}`)).toBe(true);
+      expect(existsSync(path)).toBe(false);
+      expect(repo.git("worktree", "list", "--porcelain")).not.toContain(id);
+      expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+      expect(existsSync(join(runs, id))).toBe(false);
+
+      // A branch that cannot be deleted, while git holds another lock on the refs, is named on the error output.
+      const packedLock = join(repo.dir, ".git", "packed-refs.lock");
+      writeFileSync(packedLock, "");
+      onTestFinished(() => rmSync(packedLock, { force: true }));
+      const again = await runCli(["run", TASK, "--agent", "true", "--gate", "true"], repo);
+      const second = printedRunId(again.stdout);
+      expect(again.code).toBe(EXIT_STOPPED);
+      expect(again.stderr).toContain(`pharn-loop: cannot remove the worktree `);
+      expect(again.stderr).toContain(` of run ${second}, which did not start: `);
+      expect(again.stderr).toMatch(/\npharn-loop: .*EACCES/);
+    },
+  );
+
   test("a run whose worktree cannot be created refuses, and creates nothing", async () => {
     const repo = newRepo();
     const notADir = join(repo.stateHome, "file");
@@ -367,6 +418,9 @@ describe("clean", () => {
     const repo = newRepo();
     const ran = await runIn(repo, { steps: [] }, ["true"]);
     const id = printedRunId(ran.stdout);
+    // The worktree as the run's last step left it, before the squash: a resume could go on from there.
+    const state = readRunState(repo, id);
+    repo.git("update-ref", `refs/heads/${state.branch}`, state.steps.at(-1)?.commit as string);
     const sleeper = spawn("sleep", ["30"], { stdio: "ignore" });
     onTestFinished(() => {
       sleeper.kill("SIGKILL");
@@ -398,12 +452,97 @@ describe("clean", () => {
     expect((await runCli(["clean", id], repo)).stderr).toBe(
       `pharn-loop: cannot clean run ${id}: it has not stopped: pharn-loop resume ${id} goes on with it\n`,
     );
+    expect(existsSync(state.root)).toBe(true);
+    expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(true);
+  });
 
-    plant(repo, id, { phase: "stopped", stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" } });
-    expect((await runCli(["clean", id], repo)).stderr).toBe(
-      `pharn-loop: cannot clean run ${id}: it is green and not squashed: pharn-loop resume ${id} squashes it\n`,
+  test("removes a run that has not stopped when no resume can go on with it: its worktree changed", async () => {
+    const repo = newRepo();
+    const ran = await runIn(repo, { steps: [] }, ["true"]);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const { id } = state;
+    // A driver killed during a gate step whose command wrote a file: the worktree is not the one its last step left.
+    plant(repo, id, {
+      phase: "gate",
+      stop: null,
+      squash: null,
+      inFlight: null,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+    });
+    writeFileSync(join(state.root, "coverage.txt"), "x\n");
+    const resumed = await runCli(["resume", id], repo);
+    expect(resumed.stderr).toMatch(
+      new RegExp(`^pharn-loop: cannot resume run ${id}: its work tree .* changed since the run's last step`),
     );
-    expect(existsSync(readRunState(repo, id).root)).toBe(true);
+
+    const cleaned = await runCli(["clean", id], repo);
+    expect(cleaned.code).toBe(EXIT_OK);
+    expect(cleaned.stderr).toBe("");
+    expect(cleaned.stdout).toMatch(
+      new RegExp(
+        `^run ${id} had not stopped and cannot be resumed: its work tree .* changed since the run's last step`,
+      ),
+    );
+    expect(cleaned.stdout).toContain(`removed the worktree ${state.root}\nremoved 1 ref under ${runRefs(id)}\n`);
+    expect(existsSync(state.root)).toBe(false);
+    expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(false);
+    expect(repo.git("rev-parse", state.branch).trim()).toBe(state.squash);
+  });
+
+  test("squashes a green run that is not squashed, then removes it", async () => {
+    const repo = newRepo();
+    const ran = await runIn(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const { id } = state;
+    const tip = state.steps.at(-1)?.commit as string;
+    // A driver killed after the green stop and before the squash.
+    repo.git("update-ref", `refs/heads/${state.branch}`, tip);
+    repo.git("update-ref", "-d", iterationsRef(id));
+    plant(repo, id, { squash: null });
+
+    const cleaned = await runCli(["clean", id], repo);
+    const squash = repo.git("rev-parse", state.branch).trim();
+    expect(cleaned).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `squashed the iterations of run ${id}: ${squash}\n` +
+        `removed the worktree ${state.root}\n` +
+        `removed 1 ref under ${runRefs(id)}\n` +
+        `removed the state of run ${id}\n` +
+        `kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`,
+      stderr: "",
+    });
+    expect(repo.git("rev-list", "--parents", "-n", "1", state.branch).trim()).toBe(`${squash} ${state.base}`);
+    expect(repo.git("rev-parse", `${state.branch}^{tree}`)).toBe(repo.git("rev-parse", `${tip}^{tree}`));
+    expect(existsSync(state.root)).toBe(false);
+  });
+
+  test("keeps the iterations of a green run whose squash cannot be done, and removes the rest", async () => {
+    const repo = newRepo();
+    const ran = await runIn(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const { id } = state;
+    const tip = state.steps.at(-1)?.commit as string;
+    // The branch moved away from the run's last commit, as when an agent switches branch in the worktree.
+    repo.git("update-ref", `refs/heads/${state.branch}`, state.base);
+    repo.git("update-ref", "-d", iterationsRef(id));
+    plant(repo, id, { squash: null });
+
+    const cleaned = await runCli(["clean", id], repo);
+    expect(cleaned.code).toBe(EXIT_OK);
+    expect(cleaned.stderr).toBe(
+      `pharn-loop: cannot squash the iterations of run ${id}: the branch ${state.branch} is at ${state.base}, ` +
+        `not at the run's last commit ${tip}\n`,
+    );
+    expect(cleaned.stdout).toBe(
+      `removed the worktree ${state.root}\n` +
+        `kept the refs under ${runRefs(id)}: the run is green and not squashed; its last commit is ${tip}\n` +
+        `removed the state of run ${id}\n` +
+        `kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`,
+    );
+    expect(repo.git("rev-parse", iterationsRef(id)).trim()).toBe(tip);
+    expect(existsSync(state.root)).toBe(false);
+    expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(false);
   });
 
   test("refuses while another process holds the run's lock, a state it cannot read, and from inside the worktree", async () => {

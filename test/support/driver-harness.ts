@@ -79,7 +79,7 @@ export function fixturePorts(repo: FixtureRepo, overrides: Partial<Ports> = {}):
     ...createCommandPorts(env),
     store: createStore(join(repo.dir, ".git")),
     commit: (root, message) => git.commitAll(root, message),
-    squash: (request) => git.squash(request),
+    squash: (request) => git.squash(join(repo.dir, ".git"), request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
     now: () => new Date().toISOString(),

@@ -60,10 +60,13 @@
 - **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
   iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that fails
   leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>`
-  squashes it. Any other stop keeps the branch and the worktree as they are, and `run` and `status`
+  or `pharn-loop clean <id>` squashes it, even once its worktree is gone. A squash that cannot be
+  done, because the branch moved off the run's last commit, still keeps that commit under the ref,
+  and `clean` then keeps the ref. Any other stop keeps the branch and the worktree as they are, and `run` and `status`
   name them.
 - **A driver killed while it creates the worktree** can leave a worktree named by the run id, and its
-  branch, with no state. `git worktree remove` and `git branch -D` remove them.
+  branch, with no state. `git worktree remove` and `git branch -D` remove them. A run that fails
+  with an error before its state is written removes them itself.
 - **A resumed run needs the work tree its last step left.** The driver records HEAD and the work
   tree's tree id after every step. Before it runs the next step, or runs again a gate command that
   did not finish, `pharn-loop resume` refuses when either has changed since in the run's worktree,
@@ -97,8 +100,10 @@
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`
   (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). `clean <id>`
   removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state and its
-  lock, and keeps its branch. It refuses a run that has not stopped and a green run that is not
-  squashed yet. `clean` with no id, for every stopped run, is planned.
+  lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
+  run whose driver or step is alive and a run that `resume` can go on with. A run that has not
+  stopped and that no resume can go on with, because its worktree changed since its last step or
+  is gone, is removed, and `clean` says why. `clean` with no id, for every stopped run, is planned.
 
 ## Where a run may execute
 

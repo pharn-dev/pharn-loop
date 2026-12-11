@@ -73,20 +73,13 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     completeLog(state, ports);
     return { kind: "stopped", state: squashGreen(state, ports), ran: false };
   }
-  if (ports.isAlive(state.driverPid, state.driverStart)) {
-    return { kind: "refused", reason: `it is still running: its driver is process ${state.driverPid}` };
-  }
+  const blocked = resumeBlocker(state, ports);
+  if (blocked !== null) return { kind: "refused", reason: blocked.reason };
   const { inFlight } = state;
-  if (inFlight !== null && inFlight.pid !== null && ports.isAlive(inFlight.pid, inFlight.pidStart)) {
-    return {
-      kind: "refused",
-      reason: `the process of its step ${stepName(inFlight)} is still running: process ${inFlight.pid}`,
-    };
-  }
   const self = { driverPid: ports.selfPid, driverStart: ports.processStart(ports.selfPid) };
 
   // A step in flight with no process id never ran: its command waits until its id is recorded. It is run again.
-  if (inFlight !== null && inFlight.pid !== null && (inFlight.kind === "build" || inFlight.kind === "fix")) {
+  if (inFlight !== null && isInterruptedTurn(inFlight)) {
     // A turn that did not finish may have left any change in the work tree, so it cannot be run again or judged. It is
     // recorded as interrupted, so the log shows that it ran.
     completeLog(state, ports);
@@ -104,24 +97,53 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     return { kind: "stopped", state, ran: true };
   }
 
-  // The next step, or the gate command that did not finish and is run again, must find the work tree as the last
-  // recorded step left it. A work tree changed since, by hand or by another run, is not the one this run built.
-  const now = readWorkTree(ports, state.root);
-  if (now === null) return { kind: "refused", reason: `its work tree ${state.root} cannot be read` };
-  const last = state.steps.at(-1);
-  const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
-  if (now.commit !== recorded.commit || now.tree !== recorded.tree) {
-    return {
-      kind: "refused",
-      reason:
-        `its work tree ${state.root} changed since the run's last step: HEAD ${now.commit} and tree ${now.tree}, ` +
-        `the run recorded HEAD ${recorded.commit} and tree ${recorded.tree}`,
-    };
-  }
   completeLog(state, ports);
   state = { ...state, ...self, inFlight: null };
   ports.store.write(state);
   return { kind: "stopped", state: await drive(state, ports), ran: true };
+}
+
+/**
+ * Why `resumeRun` cannot go on with `state`, a run that has not stopped, or null when it can. `waits` is true when a
+ * process of the run still runs, so a later resume may go on; false when the run's worktree is not the one its last
+ * step left, so no resume ever will. Nothing is changed.
+ */
+export function resumeBlocker(
+  state: RunState,
+  ports: Pick<Ports, "isAlive" | "head" | "tree">,
+): { reason: string; waits: boolean } | null {
+  if (ports.isAlive(state.driverPid, state.driverStart)) {
+    return { reason: `it is still running: its driver is process ${state.driverPid}`, waits: true };
+  }
+  const { inFlight } = state;
+  if (inFlight !== null && inFlight.pid !== null && ports.isAlive(inFlight.pid, inFlight.pidStart)) {
+    return {
+      reason: `the process of its step ${stepName(inFlight)} is still running: process ${inFlight.pid}`,
+      waits: true,
+    };
+  }
+  // A turn that did not finish is recorded as interrupted, whatever its work tree holds.
+  if (inFlight !== null && isInterruptedTurn(inFlight)) return null;
+  // The next step, or the gate command that did not finish and is run again, must find the work tree as the last
+  // recorded step left it. A work tree changed since, by hand or by another run, is not the one this run built.
+  const now = readWorkTree(ports, state.root);
+  if (now === null) return { reason: `its work tree ${state.root} cannot be read`, waits: false };
+  const last = state.steps.at(-1);
+  const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
+  if (now.commit !== recorded.commit || now.tree !== recorded.tree) {
+    return {
+      reason:
+        `its work tree ${state.root} changed since the run's last step: HEAD ${now.commit} and tree ${now.tree}, ` +
+        `the run recorded HEAD ${recorded.commit} and tree ${recorded.tree}`,
+      waits: false,
+    };
+  }
+  return null;
+}
+
+/** True for an agent turn whose process started: it may have changed anything, so it is not run again. */
+function isInterruptedTurn(step: InFlight): boolean {
+  return step.pid !== null && (step.kind === "build" || step.kind === "fix");
 }
 
 async function drive(initial: RunState, ports: Ports): Promise<RunState> {
@@ -191,14 +213,13 @@ function commitTurn(ports: Ports, state: RunState, step: Step): boolean {
  * is returned as it is. A squash that fails leaves the run green and not squashed, and says why on the output: a resume
  * tries it again.
  */
-function squashGreen(state: RunState, ports: Ports): RunState {
+export function squashGreen(state: RunState, ports: Pick<Ports, "squash" | "store" | "output">): RunState {
   if (state.stop?.stop !== "green" || state.squash !== null) return state;
   const tip = state.steps.at(-1)?.commit ?? null;
   let squash: string;
   try {
     if (tip === null) throw new Error("the run recorded no commit");
     squash = ports.squash({
-      root: state.root,
       branch: state.branch,
       base: state.base,
       tip,
@@ -221,7 +242,7 @@ function message(error: unknown): string {
 }
 
 /** HEAD and the tree id of the work tree at `root`, or null when git cannot read them. */
-function readWorkTree(ports: Ports, root: string): { commit: string; tree: string } | null {
+function readWorkTree(ports: Pick<Ports, "head" | "tree">, root: string): { commit: string; tree: string } | null {
   try {
     return { commit: ports.head(root), tree: ports.tree(root) };
   } catch {

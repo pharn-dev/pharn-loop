@@ -136,7 +136,7 @@ describe("squash", () => {
 
   test("leaves one commit on the base with the last iteration's tree, and keeps the iterations under the ref", () => {
     const { repo, git, base, path, tip } = iterated();
-    const squashed = git.squash({ root: path, branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
+    const squashed = git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
 
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
     expect(git.head(path)).toBe(squashed);
@@ -149,29 +149,55 @@ describe("squash", () => {
 
   test("done again, changes nothing and returns the same commit", () => {
     const { git, base, path, tip } = iterated();
-    const request = { root: path, branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" };
-    const squashed = git.squash(request);
-    expect(git.squash(request)).toBe(squashed);
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" };
+    const squashed = git.squash(path, request);
+    expect(git.squash(path, request)).toBe(squashed);
   });
 
-  test("throws on a branch that moved from the last iteration, and leaves it as it is", () => {
+  test("throws on a branch that moved from the last iteration, leaves it as it is and keeps the iterations", () => {
     const { repo, git, base, path, tip } = iterated();
     writeFileSync(join(path, "c.txt"), "c\n");
     git.commitAll(path, "someone else");
     const moved = git.head(path);
-    expect(() => git.squash({ root: path, branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow(
+    expect(() => git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow(
       `the branch ${BRANCH} is at ${moved}, not at the run's last commit ${tip}`,
     );
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(moved);
+    expect(repo.git("rev-parse", REF).trim()).toBe(tip);
+  });
+
+  test("needs no worktree: it runs from the git directory, with the run's worktree gone", () => {
+    const { repo, git, base, path, tip } = iterated();
+    rmSync(path, { recursive: true, force: true });
+    const squashed = git.squash(join(repo.dir, ".git"), { branch: BRANCH, base, tip, ref: REF, message: "m" });
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
+    expect(repo.git("rev-list", "--parents", "-n", "1", squashed).trim()).toBe(`${squashed} ${base}`);
+    expect(repo.git("rev-parse", REF).trim()).toBe(tip);
   });
 
   test("throws on a branch that is gone", () => {
     const { repo, git, base, path, tip } = iterated();
     repo.git("-C", path, "checkout", "--quiet", "--detach");
     repo.git("branch", "-D", BRANCH);
-    expect(() => git.squash({ root: path, branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow(
-      "is at no commit",
-    );
+    expect(() => git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow("is at no commit");
+  });
+});
+
+describe("deleteBranch", () => {
+  test("deletes a branch that is still at the given commit", () => {
+    const { repo, git, base, path } = withWorktree();
+    git.removeWorktree(repo.dir, path);
+    git.deleteBranch(repo.dir, BRANCH, base);
+    expect(repo.git("branch", "--list", BRANCH)).toBe("");
+  });
+
+  test("keeps a branch that moved, and throws", () => {
+    const { repo, git, base, path } = withWorktree();
+    git.commitAll(path, "moved");
+    const moved = git.head(path);
+    git.removeWorktree(repo.dir, path);
+    expect(() => git.deleteBranch(repo.dir, BRANCH, base)).toThrow();
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(moved);
   });
 });
 

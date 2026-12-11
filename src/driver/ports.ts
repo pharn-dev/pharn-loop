@@ -25,8 +25,6 @@ export interface AgentPort {
 
 /** What a squash needs: the run's branch, its base, the last commit of its iterations and the ref that keeps them. */
 export interface SquashRequest {
-  /** The run's worktree. */
-  root: string;
   /** The branch as a short name, `pharn-loop/<slug>`. */
   branch: string;
   base: string;
@@ -60,7 +58,8 @@ export interface Ports {
   commit: (root: string, message: string) => void;
   /**
    * Replaces the branch's iterations with one commit holding the last iteration's tree, keeps the iterations under
-   * `ref`, and returns the new commit. Done again after it was done, it returns the same commit. Throws when it cannot.
+   * `ref`, and returns the new commit. Done again after it was done, it returns the same commit. Throws when it cannot,
+   * with the iterations kept under `ref` all the same. It needs the repository only, not the run's worktree.
    */
   squash: (request: SquashRequest) => string;
   /** HEAD of the work tree at `root`. Throws when it cannot be read. */
