@@ -58,7 +58,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   and `status` print `check report: <path>` for a run that stopped on the check. Test integrity runs
   in pharn-ci's `warn` mode (`docs/LIMITS.md`).
 - pharn-ci also runs on the base commit, after the entry gate commands and before any agent turn:
-  exit 1 there stops the run `blocked-at-entry (base-red)`, exit 2 `terminal (check-error)`.
+  exit 1 there stops the run `blocked-at-entry (base-red)`, exit 2 `terminal (check-error)`. A base
+  whose `.pharn/ci.yml` sets a coverage threshold or test integrity in `block` mode is not blocked
+  for having no change to measure: a check whose only error is `DIFF_UNAVAILABLE` passes on the
+  base, and stays red after an agent turn.
 - The coverage report must exist and not be empty before each check: pharn-ci is not started
   without it. The driver removes it before every round, so only a report that round's commands wrote
   counts, not one an earlier round, the base commit or the agent left. On the base the run stops

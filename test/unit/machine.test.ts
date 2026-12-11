@@ -8,16 +8,31 @@ import { sampleState } from "../support/sample-state.js";
 
 /** A step that ended on its own, with `exitCode`, after `durationMs`. */
 function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
-  return { exitCode, timedOut: false, durationMs, coverageMissing: false };
+  return { exitCode, timedOut: false, durationMs, coverageMissing: false, noChange: false };
 }
 
 /** A step killed at its time limit: a signal's exit code, unless given. */
 function killed(exitCode = 143): StepOutcome {
-  return { exitCode, timedOut: true, durationMs: 1_800_000, coverageMissing: false };
+  return { exitCode, timedOut: true, durationMs: 1_800_000, coverageMissing: false, noChange: false };
 }
 
+/** A check that exited 1 only because there was no change to measure. */
+const NO_CHANGE: StepOutcome = {
+  exitCode: 1,
+  timedOut: false,
+  durationMs: 1_000,
+  coverageMissing: false,
+  noChange: true,
+};
+
 /** A check that did not start, because the gate commands left no coverage report. */
-const NO_REPORT: StepOutcome = { exitCode: null, timedOut: false, durationMs: 0, coverageMissing: true };
+const NO_REPORT: StepOutcome = {
+  exitCode: null,
+  timedOut: false,
+  durationMs: 0,
+  coverageMissing: true,
+  noChange: false,
+};
 
 /** Applies the outcomes in order, from `state`; a number or null is a step that ended with that exit code. */
 function play(state: RunState, ...outcomes: (number | null | StepOutcome)[]): RunState {
@@ -156,6 +171,15 @@ describe("the check at entry", () => {
     });
   });
 
+  test("C0: a check that exits 1 on the base only for having no change to measure starts the build turn", () => {
+    // A base that sets a coverage threshold: at entry the work tree is the base, so the diff is from the base to itself.
+    expect(next(atEntry, NO_CHANGE)).toMatchObject({ phase: "build", iteration: 1, stop: null });
+  });
+
+  test("C3: a check killed at its limit on the base stops the run terminal, even with no change to measure", () => {
+    expect(next(atEntry, { ...NO_CHANGE, timedOut: true }).stop).toMatchObject({ cause: "check-error" });
+  });
+
   test("C0m: no coverage report on the base stops the run blocked at entry, naming the report", () => {
     expect(next(atEntry, NO_REPORT).stop).toEqual({
       stop: "blocked-at-entry",
@@ -223,7 +247,13 @@ describe("agent turns", () => {
       expect(next(state, killed(code)).stop).toEqual({ stop: "terminal", cause: "agent-timeout", step });
     }
     // Killed before its process reported an exit code.
-    const noCode: StepOutcome = { exitCode: null, timedOut: true, durationMs: 1, coverageMissing: false };
+    const noCode: StepOutcome = {
+      exitCode: null,
+      timedOut: true,
+      durationMs: 1,
+      coverageMissing: false,
+      noChange: false,
+    };
     expect(next(state, noCode).stop).toEqual({ stop: "terminal", cause: "agent-timeout", step });
   });
 
@@ -358,6 +388,11 @@ describe("the check", () => {
       expect(next(checking(1), killed(code)).stop?.cause).toBe("check-error");
     },
   );
+
+  test("C2: after a round, a check red for no change to measure is red: an empty change is never green", () => {
+    expect(next(checking(1), NO_CHANGE)).toMatchObject({ phase: "fix", iteration: 2, stop: null });
+    expect(next(checking(3), NO_CHANGE).stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+  });
 
   test("C2m: a round that left no coverage report is red: a fix turn, never green", () => {
     expect(next(checking(1), NO_REPORT)).toMatchObject({ phase: "fix", iteration: 2, stop: null });

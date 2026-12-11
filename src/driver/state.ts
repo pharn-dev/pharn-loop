@@ -91,6 +91,8 @@ export interface StepRecord extends Step {
   report: string | null;
   /** True when the step was the check and it did not start, because the gate commands left no coverage report. */
   coverageMissing: boolean;
+  /** True when the step was the check and it exited 1 only because there was no change to measure. */
+  noChange: boolean;
 }
 
 /** One finished command of the current entry or gate round. */
@@ -268,6 +270,7 @@ function stepRecord(value: unknown, name: string): void {
   textOrNull(step.transcript, `${name}.transcript`);
   textOrNull(step.report, `${name}.report`);
   if (typeof step.coverageMissing !== "boolean") throw new StateError(`${name}.coverageMissing is not a boolean`);
+  if (typeof step.noChange !== "boolean") throw new StateError(`${name}.noChange is not a boolean`);
 }
 
 function roundEntry(value: unknown, name: string): void {

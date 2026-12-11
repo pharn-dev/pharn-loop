@@ -10,8 +10,12 @@ import { shellWord } from "./shell.js";
 // package pins as a dependency, never imported (its packages other than the command are private). It is started with
 // node from the dependency's own `bin`, so no other `pharn-ci` on the PATH can stand in for it. Its command is built
 // from the run's base commit and coverage path only: no task text and no agent output reaches it. It answers with its
-// exit code, 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that alone. Its JSON report
-// is kept in the run's directory, never read by the driver: the red result of PL1.6 is what will hand it to a fix turn.
+// exit code, 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that and the fields the port
+// sets. Its JSON report is kept in the run's directory, never read by the driver: the red result of PL1.6 is what will
+// hand it to a fix turn. The port reads one thing in it. At entry the work tree is the base, so there is no change to
+// measure, and pharn-ci says so with DIFF_UNAVAILABLE: an error, and exit 1, when the base sets a coverage threshold or
+// test integrity in block mode. A failed check whose only errors are that one is `noChange`, which the driver accepts
+// at entry only.
 // pharn-ci only warns when the coverage report is missing or empty, so the port looks for it first and, without one,
 // does not start pharn-ci and says so: no round is green without the coverage the gate commands must write. So that the
 // report is one this round's commands wrote, not one an earlier round, the base commit or the agent left, the driver
@@ -78,6 +82,7 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
           timedOut: false,
           report: null,
           coverageMissing: true,
+          noChange: false,
         };
       }
       const outcome = await runProcess({
@@ -93,7 +98,13 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
         timeoutMs: request.timeoutMs,
       });
       if (!("exitCode" in outcome)) {
-        return { spawnError: outcome.spawnError, timedOut: false, report: null, coverageMissing: false };
+        return {
+          spawnError: outcome.spawnError,
+          timedOut: false,
+          report: null,
+          coverageMissing: false,
+          noChange: false,
+        };
       }
       // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
       let report = outcome.transcript;
@@ -101,9 +112,34 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
         rmSync(report, { force: true });
         report = null;
       }
-      return { exitCode: outcome.exitCode, timedOut: outcome.timedOut, report, coverageMissing: false };
+      const noChange = !outcome.timedOut && outcome.exitCode === 1 && report !== null && failsForNoChangeOnly(report);
+      return { exitCode: outcome.exitCode, timedOut: outcome.timedOut, report, coverageMissing: false, noChange };
     },
   };
+}
+
+/** pharn-ci's message for a diff it could not compute, such as one from the base to itself. */
+const DIFF_UNAVAILABLE = "DIFF_UNAVAILABLE";
+
+/**
+ * True when the JSON report at `path` fails the check for no reason but a diff that could not be computed: its verdict is
+ * fail, and every message of level error, one at least, is DIFF_UNAVAILABLE. A report that cannot be read, or that has
+ * another error, is false.
+ */
+export function failsForNoChangeOnly(path: string): boolean {
+  let report: unknown;
+  try {
+    report = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return false;
+  }
+  if (typeof report !== "object" || report === null) return false;
+  const { verdict, messages } = report as { verdict?: unknown; messages?: unknown };
+  if (verdict !== "fail" || !Array.isArray(messages)) return false;
+  const errors = messages.filter(
+    (message) => typeof message !== "object" || message === null || (message as { level?: unknown }).level === "error",
+  );
+  return errors.length > 0 && errors.every((message) => (message as { code?: unknown }).code === DIFF_UNAVAILABLE);
 }
 
 /**

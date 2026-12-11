@@ -259,6 +259,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const exitCode = "exitCode" in result ? result.exitCode : null;
     const timedOut = result.timedOut;
     const coverageMissing = result.coverageMissing === true;
+    const noChange = result.noChange === true;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
     const committed = promptPath === null || commitTurn(ports, state, step);
     const workTree = readWorkTree(ports, state.root);
@@ -278,12 +279,13 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       transcript: result.transcriptPath ?? null,
       report: result.report ?? null,
       coverageMissing,
+      noChange,
     };
     // A turn that cannot be committed, or a work tree that cannot be read, cannot be judged by any later step.
     const after =
       workTree === null || !committed
         ? stopRun(state, "git-error", stepName(step))
-        : next(state, { exitCode, timedOut, durationMs, coverageMissing });
+        : next(state, { exitCode, timedOut, durationMs, coverageMissing, noChange });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
@@ -372,6 +374,7 @@ function interruptedRecord(
     transcript,
     report: null,
     coverageMissing: false,
+    noChange: false,
   };
 }
 

@@ -20,8 +20,8 @@ import { type Cause, stopReason } from "./stops.js";
 //   E8  gate, round done                    all 0                  check
 //   E9  gate, round done                    red, iteration < cap   fix, iteration + 1
 //   E10 gate, round done                    red, iteration = cap   cap (iteration-cap)
-//   C0  entry check                         0                      build, iteration 1
-//   C0r entry check                         1                      blocked-at-entry (base-red)
+//   C0  entry check                         0, or 1 for no change  build, iteration 1
+//   C0r entry check                         1, other errors        blocked-at-entry (base-red)
 //   C0m entry check                         no coverage report     blocked-at-entry (coverage-missing)
 //   C1  check                               0                      green (gate-passed)
 //   C2  check                               1, iteration < cap     fix, iteration + 1
@@ -53,6 +53,8 @@ export interface StepOutcome {
   durationMs: number;
   /** True when the step was the check and the gate commands left no coverage report for it: it did not start. */
   coverageMissing: boolean;
+  /** True when the step was the check and it exited 1 only because there was no change to measure. */
+  noChange: boolean;
 }
 
 /** The exit code of a check that ran and found the change red. */
@@ -112,7 +114,10 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
       const missing = `${where}: the coverage report ${JSON.stringify(state.coverage)} is missing or empty`;
       return entry ? stopRun(state, "coverage-missing", missing) : redGate(state, missing); // C0m, C2m
     }
-    if (!timedOut && exitCode === 0) {
+    // At entry the work tree is the base, so there is no change to measure: a check red for that alone passes there,
+    // as a base with a coverage threshold makes it. After a round, a change that is empty stays red.
+    const passedEntry = entry && !timedOut && exitCode === CHECK_RED && outcome.noChange;
+    if ((!timedOut && exitCode === 0) || passedEntry) {
       if (entry) return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [] }; // C0
       return stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`); // C1
     }

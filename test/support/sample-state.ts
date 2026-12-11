@@ -62,6 +62,7 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     transcript: null,
     report: null,
     coverageMissing: false,
+    noChange: false,
     ...overrides,
   };
 }

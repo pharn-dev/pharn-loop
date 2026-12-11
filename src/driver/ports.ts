@@ -106,11 +106,14 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
 }
 
 /**
- * How the check ended, and its report: the file at `reportPath`, or null when none was written. Never read.
+ * How the check ended, and its report: the file at `reportPath`, or null when none was written. The driver never reads
+ * it.
+ * `noChange` is true when the check exited 1 only because it found no change to measure: the run's commits hold none,
+ * as at entry, where the work tree is the base.
  * `coverageMissing` is true when the round's commands left no coverage report, or an empty one: the check then did not
  * start, and the result holds no exit code.
  */
-export type CheckResult = CommandResult & { report: string | null; coverageMissing: boolean };
+export type CheckResult = CommandResult & { report: string | null; coverageMissing: boolean; noChange: boolean };
 
 /** Runs the check and returns how it ended. */
 export interface CheckPort {

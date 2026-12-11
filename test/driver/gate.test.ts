@@ -20,7 +20,7 @@ import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { startRun } from "../../src/driver/driver.js";
 import type { AgentPort, GatePort } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
-import { checkArgs, createCheckPort, PHARN_CI_VERSION } from "../../src/gate/pharn-ci.js";
+import { checkArgs, createCheckPort, PHARN_CI_VERSION, pharnCiArgv } from "../../src/gate/pharn-ci.js";
 import {
   driverRepo,
   fixturePorts,
@@ -117,6 +117,24 @@ describe("the entry run on the base commit", () => {
     expect(fake.calls()).toEqual([]);
     expect(stepTrace(state.steps)).toEqual(["entry 0 true -> 0", "entry 0 exit 4 -> 4", "entry 0 true -> 0"]);
     expect(state.gateTimeoutsMs).toBeNull();
+  });
+
+  test("a base whose .pharn/ci.yml sets a coverage threshold passes the entry check, with the pinned pharn-ci", async () => {
+    // At entry the work tree is the base: pharn-ci finds no change to measure, an error under a threshold, and exits 1.
+    const repo = newRepo({ "code.txt": "ok\n", ".pharn/ci.yml": "coverage:\n  threshold: 80\n" });
+    const agent = stub({ steps: [{ write: "code.txt", content: "changed\n" }] });
+    const ports = fixturePorts(repo);
+    const run = fixtureRun(repo, { task: TASK, agent: agent.command, gates: ["true"] });
+
+    const state = await startRun(run, { ...ports, check: createCheckPort(repo.env, pharnCiArgv()) });
+
+    expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    const checks = state.steps.filter((step) => step.kind === "check");
+    expect(checks.map(({ iteration, exitCode, noChange }) => ({ iteration, exitCode, noChange }))).toEqual([
+      { iteration: 0, exitCode: 1, noChange: true },
+      { iteration: 1, exitCode: 0, noChange: false },
+    ]);
+    expect(agent.sessions()).toBe(1);
   });
 
   test("AC2: a command killed at the entry limit is unmeasured, never green: the run stops before any session", async () => {

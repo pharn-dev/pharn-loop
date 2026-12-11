@@ -44,9 +44,14 @@
   stopped is resumed only by a pharn-loop that pins the version it started with. pharn-ci is called
   with `--base <base commit> --format json --coverage <report>`, in the run's worktree, after every
   gate command exited 0. It runs on the base too, before any agent turn: there exit 1 stops the run
-  `blocked-at-entry (base-red)`, so a base pharn-ci fails is never handed to an agent. It reads
+  `blocked-at-entry (base-red)`, so a base pharn-ci fails is never handed to an agent. On the base
+  there is no change to measure, which pharn-ci reports as `DIFF_UNAVAILABLE`: an error, and exit 1,
+  when `.pharn/ci.yml` sets a coverage threshold or test integrity in `block` mode. A check on the
+  base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
+  turn the same result stays red: a run never ends green on an empty change. pharn-ci reads
   `.pharn/ci.yml` from the base commit, so a threshold the run's commits add or loosen does not
-  count. Its report is kept in the run's state directory; the driver does not read it. After an
+  count. Its report is kept in the run's state directory; the driver does not read it, and the check
+  port reads only its verdict and the codes of its errors. After an
   agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
   or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the base too.
 - **pharn-ci passes what it can only warn about.** Test integrity runs in its default `warn` mode: a

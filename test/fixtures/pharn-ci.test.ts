@@ -17,6 +17,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import {
   clearCoverage,
   createCheckPort,
+  failsForNoChangeOnly,
   installedVersion,
   PHARN_CI_VERSION,
   pharnCiArgv,
@@ -71,7 +72,13 @@ describe("the pinned pharn-ci", () => {
   test("exits 0 on a covered change, and its JSON report goes to the report file only, readable by the user alone", async () => {
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     const { result, reportPath, output } = await check(repo, base);
-    expect(result).toEqual({ exitCode: 0, timedOut: false, report: reportPath, coverageMissing: false });
+    expect(result).toEqual({
+      exitCode: 0,
+      timedOut: false,
+      report: reportPath,
+      coverageMissing: false,
+      noChange: false,
+    });
     const report = JSON.parse(readFileSync(reportPath, "utf8")) as { tool: { name: string; version: string } };
     expect(report.tool).toEqual({ name: "pharn-ci", version: PHARN_CI_VERSION });
     expect(statSync(reportPath).mode & 0o777).toBe(0o600);
@@ -80,7 +87,7 @@ describe("the pinned pharn-ci", () => {
 
   test("exits 1 on a change below the threshold the base commit's .pharn/ci.yml sets", async () => {
     const { repo, base } = changedRepo({ ".pharn/ci.yml": "coverage:\n  threshold: 80\n" }, UNCOVERED);
-    expect((await check(repo, base)).result).toMatchObject({ exitCode: 1, timedOut: false });
+    expect((await check(repo, base)).result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false });
   });
 
   test("exits 2 when it cannot diff against the base", async () => {
@@ -95,9 +102,31 @@ describe("the pinned pharn-ci", () => {
     writeFileSync(join(repo.dir, "lcov.info"), COVERED);
     const base = repo.git("rev-parse", "HEAD").trim();
     const { result, reportPath } = await check(repo, base);
-    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false, noChange: false });
     expect(readFileSync(reportPath, "utf8")).toContain('"code": "DIFF_UNAVAILABLE"');
   });
+
+  // The same check, when the base makes a diff that cannot be computed an error: exit 1, for no change to measure alone.
+  test.each([
+    ["a coverage threshold", "coverage:\n  threshold: 80\n"],
+    ["test integrity in block mode", "test_integrity:\n  mode: block\n"],
+  ])(
+    "exits 1 on the base itself when its .pharn/ci.yml sets %s, and says it found no change",
+    async (_name, config) => {
+      const repo = createFixtureRepo({ "README.md": "r\n", ".pharn/ci.yml": config });
+      onTestFinished(repo.cleanup);
+      writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+      const base = repo.git("rev-parse", "HEAD").trim();
+      const { result, reportPath } = await check(repo, base);
+      expect(result).toEqual({
+        exitCode: 1,
+        timedOut: false,
+        report: reportPath,
+        coverageMissing: false,
+        noChange: true,
+      });
+    },
+  );
 
   // So the check at entry finds an error of its own that the base has before any agent turn.
   test("exits 2 on the base itself when the base commit's .pharn/ci.yml is not valid", async () => {
@@ -127,6 +156,7 @@ describe("the check port", () => {
       timedOut: false,
       report: null,
       coverageMissing: true,
+      noChange: false,
     });
     expect(fake.calls()).toEqual([]);
   });
@@ -180,6 +210,7 @@ describe("the check port", () => {
       timedOut: false,
       report: null,
       coverageMissing: false,
+      noChange: false,
     });
     expect(existsSync(reportPath)).toBe(false);
   });
@@ -267,5 +298,38 @@ describe("the check port", () => {
 
   test("a program that does not answer --version has no version", () => {
     expect(installedVersion(["/bin/sh", "-c", "exit 3"], process.env)).toBeNull();
+  });
+});
+
+describe("failsForNoChangeOnly", () => {
+  const diffUnavailable = { level: "error", code: "DIFF_UNAVAILABLE", text: "no change" };
+
+  /** Writes `report` to a file, as JSON unless it is text, and reads it back. */
+  function reads(report: unknown): boolean {
+    const path = join(scratchDir(), "report.json");
+    writeFileSync(path, typeof report === "string" ? report : JSON.stringify(report));
+    return failsForNoChangeOnly(path);
+  }
+
+  test("is true for a failed report whose only error is a diff that could not be computed", () => {
+    const info = { level: "info", code: "NO_AGENT_SETUP_FILES", text: "none" };
+    expect(reads({ verdict: "fail", messages: [diffUnavailable, info] })).toBe(true);
+  });
+
+  test.each([
+    ["another error with it", { verdict: "fail", messages: [diffUnavailable, { level: "error", code: "POLICY_P13" }] }],
+    ["another error only", { verdict: "fail", messages: [{ level: "error", code: "DIFF_COVERAGE_BELOW_THRESHOLD" }] }],
+    ["no error at all", { verdict: "fail", messages: [{ level: "warn", code: "DIFF_UNAVAILABLE" }] }],
+    ["a verdict that is not fail", { verdict: "warn", messages: [diffUnavailable] }],
+    ["a message that is not an object", { verdict: "fail", messages: [diffUnavailable, "DIFF_UNAVAILABLE"] }],
+    ["no messages", { verdict: "fail" }],
+    ["a report that is not an object", [diffUnavailable]],
+    ["a report that is not JSON", "{ not json"],
+  ])("is false with %s", (_name, report) => {
+    expect(reads(report)).toBe(false);
+  });
+
+  test("is false when the report cannot be read", () => {
+    expect(failsForNoChangeOnly(join(scratchDir(), "absent.json"))).toBe(false);
   });
 });
