@@ -1,7 +1,7 @@
 // The process runner and the agent port, with real processes: a turn past its time limit is killed with its children
 // and grandchildren, what a turn leaves running is killed when it exits, the prompt reaches the agent as a file or its
 // standard input and never as an argument, and the transcript is private to the user.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -261,6 +261,26 @@ describe("the process runner", () => {
       timedOut: false,
     });
     expect(started).toBe(false);
+  });
+  test("a process that cannot be spawned leaves no empty transcript file behind", async () => {
+    const dir = scratch();
+    const transcript = join(dir, "transcript.jsonl");
+    const result = await runProcess({
+      argv: ["/no/such/program"],
+      cwd: dir,
+      env: { PATH: join(dir, "empty") },
+      stdin: "ignore",
+      output: () => {},
+      onStart: () => {},
+      transcript,
+      ownGroup: true,
+    });
+    expect(result).toEqual({
+      spawnError: expect.stringContaining("ENOENT"),
+      timedOut: false,
+      transcript: null,
+    });
+    expect(existsSync(transcript)).toBe(false);
   });
 });
 

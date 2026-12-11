@@ -216,7 +216,7 @@ describe("the store", () => {
   test("replaces the state in one rename and leaves no temporary file", () => {
     const { store: runs, dir } = store();
     runs.create(sampleState());
-    runs.write(sampleState({ phase: "build", iteration: 1 }));
+    runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }));
     expect(readdirSync(dir)).toEqual(["state.json"]);
     expect(runs.read(sampleState().id).phase).toBe("build");
     expect(statSync(join(dir, "state.json")).mode & 0o777).toBe(0o600);

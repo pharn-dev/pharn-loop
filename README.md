@@ -16,8 +16,11 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > **Status:** early. The driver runs a task as a state machine in a worktree and on a branch of its
 > own, commits every agent turn, squashes a green run into one commit, and keeps its state under the
 > git directory. It starts Claude Code, Codex CLI or any other headless agent through an adapter,
-> with a time limit per turn. The gate is still an interim `--gate` command: no pharn-ci gate exists
-> yet. No agent has done a real run through the loop yet, so none is listed as supported. Nothing is
+> with a time limit per turn. The gate runs your project's commands, each with a time limit measured
+> on the base commit, then `pharn-ci check` at a pinned version, on the base too before any agent
+> turn. The commands come from `--gate`, or from the base commit's `package.json` scripts of a Node
+> project, until the configuration file exists. No agent
+> has done a real run through the loop yet, so none is listed as supported. Nothing is
 > released. This page describes the design. It makes no claim about results, because nothing has
 > been measured.
 

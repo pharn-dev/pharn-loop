@@ -1,7 +1,8 @@
 // Packs the package as npm would publish it and runs the tarball from an empty directory, the way a user's
 // `npx pharn-loop` would. Fails unless `--version` prints the version in package.json and `--help` exits 0.
 // `--offline` keeps npx on the tarball: 0.0.0 is also the version of the placeholder that reserves the name on npm, so a
-// registry fallback could otherwise pass. The check against the published package is PL1.11.
+// registry fallback could otherwise pass. The runtime dependencies, each pinned to an exact version, are put in the
+// empty npm cache first, so the offline install finds them. The check against the published package is PL1.11.
 // It removes dist/ and builds it again first, so the tarball holds the current source and no file left by an old build.
 // Run from the repo root: node scripts/check-pack.mjs
 import { spawnSync } from "node:child_process";
@@ -9,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+const { version, dependencies = {} } = JSON.parse(readFileSync("package.json", "utf8"));
 rmSync("dist", { recursive: true, force: true });
 const build = spawnSync("pnpm", ["run", "build"], { stdio: "inherit" });
 if (build.error || build.status !== 0) {
@@ -36,6 +37,10 @@ let failed = false;
 try {
   mkdirSync(packDir);
   mkdirSync(emptyDir);
+  for (const [name, pin] of Object.entries(dependencies)) {
+    const add = run("npm", ["cache", "add", `${name}@${pin}`], process.cwd());
+    if (add.status !== 0) throw new Error(`npm cache add ${name}@${pin} failed:\n${add.stderr}`);
+  }
   const pack = run("npm", ["pack", "--json", "--pack-destination", packDir], process.cwd());
   if (pack.status !== 0) throw new Error(`npm pack failed:\n${pack.stderr}`);
   const [{ filename, files }] = JSON.parse(pack.stdout);

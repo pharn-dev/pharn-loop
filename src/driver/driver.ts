@@ -1,23 +1,28 @@
+import { CHECK_TIMEOUT_MS } from "./gate-timeout.js";
 import { currentStep, next, stepName, stopRun } from "./machine.js";
-import { type AgentResult, iterationsRef, type Ports, type ProcessResult } from "./ports.js";
+import { type AgentResult, type CheckResult, type CommandResult, iterationsRef, type Ports } from "./ports.js";
 import { promptFor } from "./prompt.js";
-import { type InFlight, type RunState, STATE_VERSION, type Step, type StepRecord } from "./state.js";
+import { type Checker, type InFlight, type RunState, STATE_VERSION, type Step, type StepRecord } from "./state.js";
 import { stopReason } from "./stops.js";
 
 // The driver: it runs the state machine until a stop, one step at a time. Every step goes through the same four
 // writes, so a driver killed at any point leaves a state that `resumeRun` can read:
-//   1. the state with the step in flight (and again with its process id, once it has started: its command runs only
-//      after that write);
+//   1. the state with the step in flight. For the first command of a round this names the tree with the coverage
+//      report removed, and the report is then removed. The state is written again with the process id once the process
+//      has started: the command runs only after that write.
 //   2. the step runs;
 //   3. the state with the step recorded and the transition applied. The state is the source of truth;
 //   4. the step appended to the log. A log behind the state is completed from the state on resume.
 // After each agent turn, whatever its exit code, the driver commits the work tree, so the run's branch holds every turn
 // and a gate that reads commits sees it. After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left. An agent turn has a time limit; the port kills a turn past
-// it and says so, and the run stops terminal (agent-timeout). The turn's usage, final message and transcript are
-// recorded as the port returns them, and never read. A green run is then squashed: one commit on the base with
-// the last iteration's tree, the iterations kept under a ref of the run. The squash is recorded after the green stop,
-// and a resume finishes one that did not happen.
+// it and says so, and the run stops terminal (agent-timeout). A gate command has one too, measured at entry, and the
+// check a fixed one; each step records the limit it ran under and its duration. The check runs once at entry, after the
+// gate commands passed on the base, and then after every green round; before each round the coverage report is
+// removed, so the check reads only the one that round wrote. The turn's usage, final message and transcript,
+// and the check's report, are recorded as the ports return them, and never read. A green run is then squashed: one
+// commit on the base with the last iteration's tree, the iterations kept under a ref of the run. The squash is recorded
+// after the green stop, and a resume finishes one that did not happen.
 
 export interface RunOptions {
   id: string;
@@ -33,6 +38,15 @@ export interface RunOptions {
   agent: string;
   agentTimeoutMs: number;
   gates: string[];
+  /** Directories, relative to the worktree, that go first on the PATH of each gate command. */
+  gatePath: string[];
+  /** The coverage report the gate commands write, relative to the worktree. */
+  coverage: string;
+  checker: Checker;
+  /** The time limit of each gate command at entry. */
+  entryTimeoutMs: number;
+  /** The shortest time limit of a gate command after entry. */
+  gateFloorMs: number;
   cap: number;
 }
 
@@ -43,6 +57,9 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     ...options,
     baseTree: ports.tree(options.root),
     gates: [...options.gates],
+    gatePath: [...options.gatePath],
+    checker: { ...options.checker },
+    gateTimeoutsMs: null,
     phase: options.setup === null ? "entry" : "setup",
     iteration: 0,
     gateIndex: 0,
@@ -108,7 +125,10 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   }
 
   completeLog(state, ports);
-  state = { ...state, ...self, inFlight: null };
+  // Keep `workTree` until `drive` writes the next step in flight: a report already removed before the previous crash
+  // stays accounted for if this resumed driver dies before `drive` writes its own `inFlight`.
+  const keptInFlight = inFlight?.workTree != null ? { ...inFlight, pid: null, pidStart: null } : null;
+  state = { ...state, ...self, inFlight: keptInFlight };
   ports.store.write(state);
   return { kind: "stopped", state: await drive(state, ports), ran: true };
 }
@@ -135,12 +155,13 @@ export function resumeBlocker(
   // A turn that did not finish is recorded as interrupted, whatever its work tree holds.
   if (inFlight !== null && isInterruptedTurn(inFlight)) return null;
   // The next step, or the gate command that did not finish and is run again, must find the work tree as the last
-  // recorded step left it. A work tree changed since, by hand or by another run, is not the one this run built.
+  // recorded step left it. The first command of a round may also find the tree with the coverage report removed: the
+  // driver records that tree, then removes the report, before the command starts. Any other change is not this run's.
   const now = readWorkTree(ports, state.root);
   if (now === null) return { reason: `its work tree ${state.root} cannot be read`, waits: false };
   const last = state.steps.at(-1);
   const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
-  if (now.commit !== recorded.commit || now.tree !== recorded.tree) {
+  if (now.commit !== recorded.commit || !treeLeftFor(state, recorded.tree, now.tree)) {
     return {
       reason:
         `its work tree ${state.root} changed since the run's last step: HEAD ${now.commit} and tree ${now.tree}, ` +
@@ -149,6 +170,19 @@ export function resumeBlocker(
     };
   }
   return null;
+}
+
+/**
+ * Whether `now` is a tree the step in flight may resume from. `recorded` is the tree the previous step left. A step that
+ * removes the coverage report names the tree that removal leaves (`workTree`): until its process starts, the report may
+ * still be there, so either tree is the one the driver left. Once the process has started, the report is already gone.
+ */
+function treeLeftFor(state: RunState, recorded: string | null, now: string): boolean {
+  if (recorded === null) return false;
+  const flight = state.inFlight;
+  if (flight?.workTree == null) return now === recorded;
+  if (flight.pid === null) return now === recorded || now === flight.workTree;
+  return now === flight.workTree;
 }
 
 /** True for an agent turn whose process started: it may have changed anything, so it is not run again. */
@@ -166,13 +200,30 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     // with no turn in flight, and a resume runs the turn, which never started.
     const promptPath =
       step.kind === "build" || step.kind === "fix" ? ports.store.writePrompt(state.id, seq, promptFor(state)) : null;
-    let inFlightState: RunState = { ...state, inFlight: { ...step, seq, pid: null, pidStart: null, startedAt } };
+    // The first command of a round removes the coverage report, so the check reads only one that round wrote. The tree
+    // that removal leaves is recorded first: a resume can tell it from any other change. The report is removed before
+    // the process starts, and a resume that runs this command again removes it again.
+    const clearsReport = (step.kind === "entry" || step.kind === "gate") && state.gateIndex === 0;
+    let reportTree: string | null = null;
+    if (clearsReport) {
+      try {
+        reportTree = ports.treeWithout(state.root, state.coverage);
+      } catch {
+        // The tree cannot be read: the report stays, and the step records the git error after it runs.
+        reportTree = null;
+      }
+    }
+    let inFlightState: RunState = {
+      ...state,
+      inFlight: { ...step, seq, pid: null, pidStart: null, startedAt, workTree: reportTree },
+    };
     ports.store.write(inFlightState);
+    if (reportTree !== null) ports.check.clear({ cwd: state.root, coverage: state.coverage });
 
     const onStart = (pid: number): void => {
       inFlightState = {
         ...inFlightState,
-        inFlight: { ...step, seq, pid, pidStart: ports.processStart(pid), startedAt },
+        inFlight: { ...step, seq, pid, pidStart: ports.processStart(pid), startedAt, workTree: reportTree },
       };
       // The command runs only once this returns. A process id that cannot be recorded stops the driver before the
       // command runs, so a step in flight with no process id never ran.
@@ -180,19 +231,35 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     };
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
     const started = ports.monotonicMs();
-    const result: ProcessResult & Partial<AgentResult> =
-      promptPath !== null
-        ? await ports.agent.run({
-            ...request,
-            adapter: state.adapter,
-            promptPath,
-            transcriptPath: ports.store.transcriptPath(state.id, seq),
-            timeoutMs: state.agentTimeoutMs,
-          })
-        : await ports.gate.run(request);
+    let result: CommandResult & Partial<AgentResult> & Partial<CheckResult>;
+    if (promptPath !== null) {
+      result = await ports.agent.run({
+        ...request,
+        adapter: state.adapter,
+        promptPath,
+        transcriptPath: ports.store.transcriptPath(state.id, seq),
+        timeoutMs: state.agentTimeoutMs,
+      });
+    } else if (step.kind === "check") {
+      result = await ports.check.run({
+        base: state.base,
+        coverage: state.coverage,
+        cwd: state.root,
+        output: ports.output,
+        onStart,
+        reportPath: ports.store.reportPath(state.id, seq),
+        timeoutMs: step.timeoutMs ?? CHECK_TIMEOUT_MS,
+      });
+    } else {
+      // The setup command runs with the PATH as it is; the gate commands with the run's directories first on it.
+      const path = step.kind === "setup" ? [] : state.gatePath;
+      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path });
+    }
 
     const exitCode = "exitCode" in result ? result.exitCode : null;
-    const timedOut = result.timedOut === true;
+    const timedOut = result.timedOut;
+    const coverageMissing = result.coverageMissing === true;
+    const noChange = result.noChange === true;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
     const committed = promptPath === null || commitTurn(ports, state, step);
     const workTree = readWorkTree(ports, state.root);
@@ -210,10 +277,15 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       usage: result.usage ?? null,
       finalMessage: result.finalMessage ?? null,
       transcript: result.transcriptPath ?? null,
+      report: result.report ?? null,
+      coverageMissing,
+      noChange,
     };
     // A turn that cannot be committed, or a work tree that cannot be read, cannot be judged by any later step.
     const after =
-      workTree === null || !committed ? stopRun(state, "git-error", stepName(step)) : next(state, exitCode, timedOut);
+      workTree === null || !committed
+        ? stopRun(state, "git-error", stepName(step))
+        : next(state, { exitCode, timedOut, durationMs, coverageMissing, noChange });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
@@ -287,6 +359,7 @@ function interruptedRecord(
     kind: step.kind,
     iteration: step.iteration,
     command: step.command,
+    timeoutMs: step.timeoutMs,
     seq: step.seq,
     exitCode: null,
     spawnError: null,
@@ -299,6 +372,9 @@ function interruptedRecord(
     usage: null,
     finalMessage: null,
     transcript,
+    report: null,
+    coverageMissing: false,
+    noChange: false,
   };
 }
 

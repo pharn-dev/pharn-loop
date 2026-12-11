@@ -16,7 +16,8 @@
 | `pharn-loop clean <id>`: a stopped run's worktree, refs and state removed       | built ([test](./test/driver/worktree.test.ts)) |
 | A setup command run once in the run's worktree before the entry gate            | built ([test](./test/driver/worktree.test.ts)) |
 | Run state under the git directory, nothing in the work tree                     | built ([test](./test/driver/transitions.test.ts)) |
-| Gate timeouts measured on the base commit, not fixed                            | planned |
+| Gate timeouts measured on the base commit, not fixed                            | built ([test](./test/driver/gate.test.ts)) |
+| Gate commands found in a Node project's `package.json` at the base commit       | built ([test](./test/driver/gate.test.ts)) |
 | A fix loop that gives the agent only what is red, with an iteration cap         | planned |
 | A closed list of stops and causes, shown by `pharn-loop status`                 | built ([test](./test/unit/stops.test.ts)) |
 | One configuration file with a schema, and a command-line form for every key     | planned |
@@ -37,6 +38,7 @@
 
 | Feature                                                                   | Status  |
 | ------------------------------------------------------------------------- | ------- |
+| pharn-ci at a pinned version after the project's commands, with the base  | built ([test](./test/driver/gate.test.ts)) |
 | The gate's and the loop's configuration read from the base commit         | planned |
 | Test integrity in block mode: a deleted, skipped or loosened test is red  | planned |
 | Swap check: the run's new tests must fail on the base code                | planned |

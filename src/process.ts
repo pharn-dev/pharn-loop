@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { closeSync, openSync, writeSync } from "node:fs";
+import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import { constants } from "node:os";
 import type { Writable } from "node:stream";
 import type { ProcessResult } from "./driver/ports.js";
@@ -16,7 +16,8 @@ import type { ProcessResult } from "./driver/ports.js";
 // driver's group only. The driver then waits for the agent to exit, kills the group with SIGKILL if it has not exited
 // after the grace, or at once on a second signal, and only then stops as the signal asks: an agent that ignores the
 // signal does not outlive its driver. A driver killed with SIGKILL cannot pass anything on: its agent runs on, and a
-// resume waits for it. The gate and setup commands stay in the driver's group.
+// resume waits for it. A gate command and the check run under a time limit in a group of their own too; the setup
+// command, which has no limit, stays in the driver's group.
 const HOLD = 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec "$@"';
 
 /** How long a process group killed at its time limit, or by a signal to the driver, gets before SIGKILL. */
@@ -36,6 +37,8 @@ export interface ProcessSpec {
   stdin: number | "ignore";
   /** Receives standard output and standard error as they arrive. */
   output: (chunk: string) => void;
+  /** False to keep standard output from `output`: it then goes to the transcript and `onStdoutLine` only. */
+  echoStdout?: boolean;
   /** Called with the process id once it has started; the program runs only after it returns. A throw stops it. */
   onStart: (pid: number) => void;
   /** Where standard output is copied, created with mode 0600; null for nowhere. */
@@ -85,7 +88,9 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       }
     };
     const closeTranscript = (): void => {
-      if (transcriptFd !== null) closeSync(transcriptFd);
+      if (transcriptFd === null) return;
+      closeSync(transcriptFd);
+      transcriptFd = null;
     };
 
     const child = spawn("sh", ["-c", HOLD, "sh", ...spec.argv], {
@@ -162,6 +167,13 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       for (const timer of timers) clearTimeout(timer);
       removeForwarding();
       closeTranscript();
+      if (spec.transcript != null) {
+        try {
+          rmSync(spec.transcript, { force: true });
+        } catch {
+          // Best-effort cleanup of the empty file; the spawn error is still reported.
+        }
+      }
       resolve({ spawnError: error.message, ...noOutput() });
     });
     child.once("spawn", () => {
@@ -189,7 +201,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
       lines?.push(chunk);
       writeTranscript(chunk);
-      spec.output(chunk);
+      if (spec.echoStdout !== false) spec.output(chunk);
     });
     child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
       if (spec.transcriptStderr === true) writeTranscript(chunk);

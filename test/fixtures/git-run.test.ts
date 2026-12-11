@@ -1,8 +1,19 @@
 // The git writes of a run, against a real repository: its worktree and branch, a commit per agent turn, the squash, and
 // what `clean` removes. None of them pushes, runs a hook or signs.
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { clearCoverage } from "../../src/gate/pharn-ci.js";
 import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
@@ -281,6 +292,57 @@ describe("removeWorktree and deleteRefs", () => {
     git.removeWorktree(repo.dir, path);
     expect(existsSync(path)).toBe(false);
     expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+  });
+
+  test("treeWithout is the tree with one relative path absent, and the file stays", () => {
+    const repo = createFixtureRepo({ "README.md": "r\n", "lcov.info": "old\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const withFile = git.tree(repo.dir);
+    const without = git.treeWithout(repo.dir, "lcov.info");
+    expect(without).not.toBe(withFile);
+    expect(readFileSync(join(repo.dir, "lcov.info"), "utf8")).toBe("old\n");
+    rmSync(join(repo.dir, "lcov.info"));
+    expect(git.tree(repo.dir)).toBe(without);
+    expect(git.treeWithout(repo.dir, "no-such.info")).toBe(git.tree(repo.dir));
+    writeFileSync(join(repo.dir, ".gitignore"), "skip.info\n");
+    writeFileSync(join(repo.dir, "skip.info"), "x\n");
+    expect(git.treeWithout(repo.dir, "skip.info")).toBe(git.tree(repo.dir));
+  });
+
+  test("treeWithout matches clearCoverage for internal directory symlinks, escaping symlinks and directories", () => {
+    const repo = createFixtureRepo({ "README.md": "r\n", "realdir/lcov.info": "old\n", "covdir/a.txt": "x\n" });
+    onTestFinished(repo.cleanup);
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-outside-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(join(outside, "lcov.info"), "outside\n");
+    symlinkSync("realdir", join(repo.dir, "link"));
+    symlinkSync(outside, join(repo.dir, "out"));
+    const git = createGit(repo.env);
+
+    // Escaping symlink and directory are left alone by both treeWithout and clearCoverage.
+    const before = git.tree(repo.dir);
+    expect(git.treeWithout(repo.dir, "out/lcov.info")).toBe(before);
+    expect(git.treeWithout(repo.dir, "covdir")).toBe(before);
+    expect(git.treeWithout(repo.dir, join(outside, "lcov.info"))).toBe(before);
+
+    // Internal directory symlink resolves to realdir/lcov.info, matching clearCoverage.
+    const without = git.treeWithout(repo.dir, "link/lcov.info");
+    expect(without).not.toBe(before);
+    clearCoverage({ cwd: repo.dir, coverage: "link/lcov.info" });
+    expect(existsSync(join(repo.dir, "realdir", "lcov.info"))).toBe(false);
+    expect(git.tree(repo.dir)).toBe(without);
+  });
+
+  test("showFile reads a blob at a commit and returns null for missing paths or directories", () => {
+    const repo = createFixtureRepo({ "package.json": '{"name":"p"}\n', "dir/file.txt": "inside\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    writeFileSync(join(repo.dir, "package.json"), '{"name":"dirty"}\n');
+    expect(git.showFile(repo.dir, base, "package.json")).toBe('{"name":"p"}\n');
+    expect(git.showFile(repo.dir, base, "missing.json")).toBeNull();
+    expect(git.showFile(repo.dir, base, "dir")).toBeNull();
   });
 
   test("deleteRefs takes only a prefix that ends with a slash", () => {

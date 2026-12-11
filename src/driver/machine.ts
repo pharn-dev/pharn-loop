@@ -1,28 +1,64 @@
-import type { RunState, Step, StepKind } from "./state.js";
+import { CHECK_TIMEOUT_MS, gateTimeoutMs } from "./gate-timeout.js";
+import type { RoundEntry, RunState, Step, StepKind } from "./state.js";
 import { type Cause, stopReason } from "./stops.js";
 
-// The state machine. `next` is pure: it reads the state and the exit code of the step that just finished, and returns
-// the next state. It never sees a process's output, so no transition can depend on text.
+// The state machine. `next` is pure: it reads the state and how the step that just finished ended, and returns the
+// next state. It never sees a process's output, so no transition can depend on text.
 //
 //   S1  setup                               0                      entry, command 1
 //   S2  setup                               not 0, cannot-start    blocked-at-entry (setup-failed)
-//   E1  entry or gate, more commands left   any but cannot-start   same phase, next command
-//   E2  entry, round done                   all 0                  build, iteration 1
+//   E1  entry or gate, more commands left   any but cannot-start   same phase, next command (not after a kill
+//                                                                  at entry: that ends the entry round)
+//   E2  entry, round done                   all 0                  entry check, gate timeouts measured
 //   E3  entry, round done                   any not 0              blocked-at-entry (base-red)
+//   E3u entry, round done                   none red, any killed   blocked-at-entry (base-unmeasured)
 //   E4  entry or gate                       cannot-start           terminal (gate-error)
 //   E11 build or fix                        killed at time limit   terminal (agent-timeout)
 //   E5  build or fix                        0                      gate, command 1
 //   E6  build                               not 0, cannot-start    terminal (agent-failed)
 //   E7  fix                                 not 0, cannot-start    terminal (agent-failed)
-//   E8  gate, round done                    all 0                  green (gate-passed)
+//   E8  gate, round done                    all 0                  check
 //   E9  gate, round done                    red, iteration < cap   fix, iteration + 1
 //   E10 gate, round done                    red, iteration = cap   cap (iteration-cap)
+//   C0  entry check                         0, or 1 for no change  build, iteration 1
+//   C0r entry check                         1, other errors        blocked-at-entry (base-red)
+//   C0m entry check                         no coverage report     blocked-at-entry (coverage-missing)
+//   C1  check                               0                      green (gate-passed)
+//   C2  check                               1, iteration < cap     fix, iteration + 1
+//   C2  check                               1, iteration = cap     cap (iteration-cap)
+//   C2m check                               no coverage report     as C2: red
+//   C3  check, entry check                  any other, killed      terminal (check-error)
 //
 // E11 is checked first: a turn killed at its time limit stops the run whatever its exit code, because the port says
-// it killed the turn, not because of what the turn printed.
+// it killed the turn, not because of what the turn printed. A gate command killed at its time limit is unmeasured: it
+// counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
+// command runs under the run's entry limit; E2 sets the limit of each one for the rest of the run from its duration
+// there (gate-timeout.ts). The check runs only after a green round: it reads the coverage report the gate commands
+// wrote, which a red round may not have written. Its tool answers 0 for pass, 1 for fail and 2 for an error of its own,
+// so only 1 sends the run to a fix turn: an error of the check is not a red gate an agent could fix. The check also
+// runs once at entry, on the base, at iteration 0: an error of its own that the base already has, or a coverage report
+// the gate commands do not write, stops the run before any agent turn. A round that leaves no coverage report is never
+// green: the report is removed before each round, the port says so without starting the tool, on the base it blocks
+// the run, later it is red.
 //
 // One stop does not come from an exit code: when the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
+
+/** How the step that just finished ended. */
+export interface StepOutcome {
+  /** The exit code, or null when the process could not be spawned. */
+  exitCode: number | null;
+  /** True when the step was killed at its time limit. */
+  timedOut: boolean;
+  durationMs: number;
+  /** True when the step was the check and the gate commands left no coverage report for it: it did not start. */
+  coverageMissing: boolean;
+  /** True when the step was the check and it exited 1 only because there was no change to measure. */
+  noChange: boolean;
+}
+
+/** The exit code of a check that ran and found the change red. */
+const CHECK_RED = 1;
 
 /**
  * Exit codes that mean a command could not start. Every command runs through `sh -c`, and sh reports a command that is
@@ -39,24 +75,29 @@ export function currentStep(state: RunState): Step {
   switch (state.phase) {
     case "setup":
       if (state.setup === null) throw new Error(`run ${state.id} has no setup command`);
-      return { kind: "setup", iteration: 0, command: state.setup };
+      return { kind: "setup", iteration: 0, command: state.setup, timeoutMs: null };
     case "entry":
     case "gate":
-      return { kind: state.phase, iteration: state.iteration, command: gateAt(state, state.gateIndex) };
+      return {
+        kind: state.phase,
+        iteration: state.iteration,
+        command: gateAt(state, state.gateIndex),
+        timeoutMs: limitAt(state, state.phase, state.gateIndex),
+      };
+    case "check":
+      return { kind: "check", iteration: state.iteration, command: state.checker.command, timeoutMs: CHECK_TIMEOUT_MS };
     case "build":
     case "fix":
-      return { kind: state.phase, iteration: state.iteration, command: state.agent };
+      return { kind: state.phase, iteration: state.iteration, command: state.agent, timeoutMs: state.agentTimeoutMs };
     case "stopped":
       throw new Error(`run ${state.id} has stopped: it has no next step`);
   }
 }
 
-/**
- * The state after the current step finished with `exitCode` (null: the process could not be spawned). `timedOut` is
- * true when the step was an agent turn killed at its time limit.
- */
-export function next(state: RunState, exitCode: number | null, timedOut = false): RunState {
+/** The state after the current step finished as `outcome` says. */
+export function next(state: RunState, outcome: StepOutcome): RunState {
   const step = currentStep(state);
+  const { exitCode, timedOut } = outcome;
   if (step.kind === "setup") {
     if (exitCode !== 0) return stopRun(state, "setup-failed", stepName(step)); // S2
     return { ...state, phase: "entry", gateIndex: 0, round: [] }; // S1
@@ -66,27 +107,66 @@ export function next(state: RunState, exitCode: number | null, timedOut = false)
     if (exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5
   }
-  if (exitCode === null || cannotStart(exitCode)) return stopRun(state, "gate-error", stepName(step)); // E4
-  const round = [...state.round, exitCode];
-  if (round.length < state.gates.length) return { ...state, gateIndex: state.gateIndex + 1, round }; // E1
-  const red = redCommands(state, round);
+  if (step.kind === "check") {
+    const entry = state.iteration === 0;
+    const where = entry ? "entry check" : `check (iteration ${state.iteration})`;
+    if (outcome.coverageMissing) {
+      const missing = `${where}: the coverage report ${JSON.stringify(state.coverage)} is missing or empty`;
+      return entry ? stopRun(state, "coverage-missing", missing) : redGate(state, missing); // C0m, C2m
+    }
+    // At entry the work tree is the base, so there is no change to measure: a check red for that alone passes there,
+    // as a base with a coverage threshold makes it. After a round, a change that is empty stays red.
+    const passedEntry = entry && !timedOut && exitCode === CHECK_RED && outcome.noChange;
+    if ((!timedOut && exitCode === 0) || passedEntry) {
+      if (entry) return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [] }; // C0
+      return stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`); // C1
+    }
+    if (!timedOut && exitCode === CHECK_RED) {
+      const red = `${where}: ${JSON.stringify(step.command)} exited ${exitCode}`;
+      return entry ? stopRun(state, "base-red", red) : redGate(state, red); // C0r, C2
+    }
+    return stopRun(state, "check-error", stepName(step)); // C3
+  }
+  if (exitCode === null || (!timedOut && cannotStart(exitCode))) return stopRun(state, "gate-error", stepName(step)); // E4
+  const round = [...state.round, { exitCode, timedOut, durationMs: outcome.durationMs }];
+  // At entry a command killed at its limit ends the round: the run is blocked whatever the others do, and each of them
+  // could take the whole entry limit too.
+  const roundDone = round.length === state.gates.length || (step.kind === "entry" && timedOut);
+  if (!roundDone) return { ...state, gateIndex: state.gateIndex + 1, round }; // E1
+  const failed = failedCommands(state, step.kind, round);
   if (step.kind === "entry") {
-    if (red.length === 0) return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [] }; // E2
-    return stopRun(state, "base-red", `entry gate: ${red.join(", ")}`); // E3
+    if (failed.length === 0) {
+      const gateTimeoutsMs = round.map((entry) => gateTimeoutMs(entry.durationMs, state.gateFloorMs));
+      return { ...state, phase: "check", gateIndex: 0, round: [], gateTimeoutsMs }; // E2
+    }
+    const red = round.some((entry) => !entry.timedOut && entry.exitCode !== 0);
+    return stopRun(state, red ? "base-red" : "base-unmeasured", `entry gate: ${failed.join(", ")}`); // E3, E3u
   }
-  if (red.length === 0) return stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`); // E8
-  if (state.iteration < state.cap) {
-    return { ...state, phase: "fix", iteration: state.iteration + 1, gateIndex: 0, round: [] }; // E9
-  }
-  return stopRun(state, "iteration-cap", `gate (iteration ${state.iteration}): ${red.join(", ")}`); // E10
+  if (failed.length === 0) return { ...state, phase: "check", gateIndex: 0, round: [] }; // E8
+  return redGate(state, `gate (iteration ${state.iteration}): ${failed.join(", ")}`); // E9, E10
 }
 
-/** How a step is named in a stop reason: `build (iteration 1)`, `gate "pnpm test" (iteration 2)`. */
+/** The state after a red gate: a fix turn while the cap allows one, else the cap. `step` names what was red. */
+function redGate(state: RunState, step: string): RunState {
+  if (state.iteration < state.cap) {
+    return { ...state, phase: "fix", iteration: state.iteration + 1, gateIndex: 0, round: [] }; // E9, C2
+  }
+  return stopRun(state, "iteration-cap", step); // E10, C2
+}
+
+/**
+ * How a step is named in a stop reason: `build (iteration 1)`, `gate "pnpm test" (iteration 2)`. The check at
+ * iteration 0 is the one at entry.
+ */
 export function stepName(step: Step): string {
   const kinds: Record<StepKind, string> = {
     setup: `setup ${JSON.stringify(step.command)}`,
     entry: `entry gate ${JSON.stringify(step.command)}`,
     gate: `gate ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
+    check:
+      step.iteration === 0
+        ? `entry check ${JSON.stringify(step.command)}`
+        : `check ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
     build: `build (iteration ${step.iteration})`,
     fix: `fix (iteration ${step.iteration})`,
   };
@@ -98,17 +178,43 @@ export function stopRun(state: RunState, cause: Cause, step: string): RunState {
   return { ...state, phase: "stopped", gateIndex: 0, round: [], stop: stopReason(cause, step) };
 }
 
-/** The red commands of a finished round, each as `"<command>" exited <code>`. */
-function redCommands(state: RunState, round: readonly number[]): string[] {
-  const red: string[] = [];
-  for (const [index, code] of round.entries()) {
-    if (code !== 0) red.push(`${JSON.stringify(gateAt(state, index))} exited ${code}`);
+/**
+ * The commands of a finished round that are not green, each as `"<command>" exited <code>` or, when it was killed at
+ * its time limit, `"<command>" unmeasured: killed at its limit of <limit>`.
+ */
+function failedCommands(state: RunState, kind: "entry" | "gate", round: readonly RoundEntry[]): string[] {
+  const failed: string[] = [];
+  for (const [index, entry] of round.entries()) {
+    const command = JSON.stringify(gateAt(state, index));
+    if (entry.timedOut)
+      failed.push(`${command} unmeasured: killed at its limit of ${duration(limitAt(state, kind, index))}`);
+    else if (entry.exitCode !== 0) failed.push(`${command} exited ${entry.exitCode}`);
   }
-  return red;
+  return failed;
 }
 
 function gateAt(state: RunState, index: number): string {
   const command = state.gates[index];
   if (command === undefined) throw new Error(`run ${state.id} has no gate command ${index + 1}`);
   return command;
+}
+
+/** The time limit of gate command `index`: the entry limit at entry, then the one measured there. */
+function limitAt(state: RunState, kind: "entry" | "gate", index: number): number {
+  if (kind === "entry") return state.entryTimeoutMs;
+  const limit = state.gateTimeoutsMs?.[index];
+  if (limit === undefined) throw new Error(`run ${state.id} has no measured time limit for gate command ${index + 1}`);
+  return limit;
+}
+
+/** A duration as `300ms`, `45s`, `2m0s` or `1h0m5s`. */
+export function duration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const total = Math.round(ms / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return `${hours}h${minutes}m${seconds}s`;
+  if (minutes > 0) return `${minutes}m${seconds}s`;
+  return `${seconds}s`;
 }

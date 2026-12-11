@@ -9,8 +9,9 @@ agent cannot game. The code so far is the CLI and the driver: `pharn-loop run`, 
 `resume` run a task as a state machine and keep its state under the git directory. Each run works in
 its own worktree and branch, commits every agent turn and squashes a green run; `pharn-loop clean`
 removes a stopped run. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
-command template), with a time limit per turn. The gate is an interim command (`--gate`). The gate
-with pharn-ci and the configuration file are not built.
+command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
+Node project's `package.json` scripts at the base commit), each with a time limit measured on the
+base, then pharn-ci at a pinned version. The configuration file is not built.
 
 ## Layout
 
@@ -20,11 +21,15 @@ with pharn-ci and the configuration file are not built.
   and makes a run's git writes (worktree, commits, squash, clean), `branch.ts` names a run's branch,
   `worktree-path.ts` places its worktree, `process.ts` starts every process a run runs (held until
   its process id is recorded; an agent in a process group of its own, killed at its time limit),
-  `command-ports.ts` runs the interim `--gate` and `--setup` commands, `lock.ts` lets one process at
+  `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
+  `lock.ts` lets one process at
   a time act on a run.
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
   `template.ts` say how each agent is started and read its final message and usage; `index.ts` is the
   agent port. Each CLI flag is read from the agent's current documentation, never from memory.
+- `src/gate/`: the gate's parts outside the driver core. `pharn-ci.ts` starts pharn-ci, a dependency
+  pinned to one exact version, through its package's bin, never imported; `discover.ts` finds the
+  gate commands in a Node project's `package.json`.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, and the loop (`driver.ts`). It imports no
   adapter and no network module, and names no agent; `test/unit/driver-boundary.test.ts` checks

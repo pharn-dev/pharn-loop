@@ -28,12 +28,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   are passed on to it, and the driver stops only once the agent has exited, killing its group with
   SIGKILL 5 s after the signal, or at once on a second signal. A turn cut off by a killed driver
   keeps its transcript in the run's state.
-- `pharn-loop run "<task>" (--agent <agent> | --agent-command "<command>") --gate "<command>"`: the
+- `pharn-loop run "<task>" (--agent <agent> | --agent-command "<command>") --coverage <report>`: the
   driver runs the task as a
   state machine, entry, build, gate, fix, until one stop from a closed list (`green`, `cap`,
   `terminal`, `needs-person`, `blocked-at-entry`), each with a cause from a second closed list. Every
   transition reads an exit code. A gate command that is red on the base stops the run before any
-  agent turn. At most three agent turns. `--gate` is interim: it runs with `sh -c`. The agent gets
+  agent turn. At most three agent turns. Each `--gate "<command>"` runs with `sh -c`. The agent gets
   the prompt on its standard input. A work tree git cannot read after a step stops
   the run `terminal (git-error)`. A run takes at most 16 `--gate`.
 - Each run works in its own git worktree, under `$XDG_STATE_HOME/pharn-loop/worktrees/` (or
@@ -47,6 +47,41 @@ All notable changes to pharn-loop are recorded here. The format follows
   needs the repository only, not the run's worktree. Any other stop keeps the
   branch and the worktree, and `run` and `status` print where they are. Nothing is pushed. A run
   refuses to start when git has no name and email to commit with.
+- The gate runs pharn-ci after the gate commands: once every command exited 0,
+  `pharn-ci check --base <base commit> --format json --coverage <report>` runs in the run's
+  worktree. pharn-ci 0.13.0 is a dependency, pinned to that exact version; `run` and `status` print
+  `gate: pharn-ci 0.13.0`, every check in the run's log names it, and `run` and `resume` refuse
+  any other installed version; `clean` removes a run that has not stopped and started with another
+  version, which no resume goes on with. Exit 0 is green; exit 1 sends the run to a fix turn, or
+  stops it at the cap; exit 2, any other code or a call past 10 minutes stops it
+  `terminal (check-error)`. The report is kept in the run's state directory, and `run`, `resume`
+  and `status` print `check report: <path>` for a run that stopped on the check. Test integrity runs
+  in pharn-ci's `warn` mode (`docs/LIMITS.md`).
+- pharn-ci also runs on the base commit, after the entry gate commands and before any agent turn:
+  exit 1 there stops the run `blocked-at-entry (base-red)`, exit 2 `terminal (check-error)`. A base
+  whose `.pharn/ci.yml` sets a coverage threshold or test integrity in `block` mode is not blocked
+  for having no change to measure: a check whose only error is `DIFF_UNAVAILABLE` passes on the
+  base, and stays red after an agent turn.
+- The coverage report must exist and not be empty before each check: pharn-ci is not started
+  without it. The driver removes it before every round, so only a report that round's commands wrote
+  counts, not one an earlier round, the base commit or the agent left. On the base the run stops
+  `blocked-at-entry (coverage-missing)`; later the round is red and the fix turn is told the report
+  was not written. `--coverage` must be a relative path to one file inside the repository. A
+  symbolic link does not count. A report reached through a link out of the worktree counts as
+  missing and is never removed.
+- Gate time limits measured on the base commit: each gate command runs on the base under
+  `--gate-timeout <minutes>` (default 30), and later under 4 times what it took there, at least
+  `--gate-floor <minutes>` (default 2), which only lengthens a limit. A value below 2 minutes is a
+  usage error. A command past its limit has
+  its process group killed and is unmeasured, never green: on the base the round ends there and the
+  run stops `blocked-at-entry (base-unmeasured)` before any agent turn, later it is red and the fix
+  turn is told it timed out. What a gate command leaves running is killed when it
+  exits. Every step's record holds the limit it ran under.
+- With no `--gate`, the gate commands come from the `package.json` of the base commit: the scripts
+  `test:coverage` (or else `test`), `lint`, `typecheck` and `format:check`, each run as the base
+  commit has it, with `node_modules/.bin` first on the `PATH` and its `pre` and `post` scripts, so an
+  agent's edit to `package.json` does not change the gate. `run` prints which it found. A
+  repository with none of them needs `--gate`.
 - `--setup "<command>"` runs once in the run's worktree before the entry gate, to install what the
   gate needs. A setup command that fails stops the run `blocked-at-entry (setup-failed)`.
 - `pharn-loop clean <id>` removes a stopped run's worktree, its refs and its state, and keeps its
@@ -84,8 +119,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
-- `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. The run
-  state is version 3: a run started by an earlier build can be neither resumed nor cleaned. Remove
+- `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. `run`
+  needs `--coverage <report>`, the coverage report the gate commands write, and `--gate` is optional
+  where `package.json` names the commands. The run state is version 5: a run started by an earlier
+  build can be neither resumed nor cleaned. Remove
   one by hand: `git worktree remove --force <root>`, with `<root>` from its `state.json`, delete its
   refs under `refs/pharn-loop/runs/<id>/` with `git update-ref -d`, and remove
   `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createAgentPort } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
@@ -9,9 +9,11 @@ import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
+import { checkCommand, createCheckPort, PHARN_CI_VERSION } from "../../src/gate/pharn-ci.js";
 import { createGit } from "../../src/git.js";
 import { worktreePath } from "../../src/worktree-path.js";
-import { type FixtureRepo, isolatedGitEnv } from "./fixture-repo.js";
+import { GREEN_PHARN_CI } from "./fake-pharn-ci.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "./fixture-repo.js";
 
 // Helpers for driver tests that run in the test process, so that coverage sees the driver's code.
 
@@ -21,14 +23,41 @@ export interface CliResult {
   stderr: string;
 }
 
+/** The coverage report a test run names when its command line does not. */
+export const TEST_COVERAGE = "coverage.info";
+
+/** A small lcov report: what a fixture's gate commands write at `TEST_COVERAGE`. */
+export const TEST_LCOV = "TN:\nSF:code.txt\nDA:1,1\nLF:1\nLH:1\nend_of_record\n";
+
+/** Where a fixture repository keeps `TEST_LCOV`, for a gate command to copy. */
+export const FIXTURE_LCOV = "fixture.lcov";
+
+/**
+ * A gate command that passes and writes the coverage report, as a project's tests do. The driver removes the report
+ * before each round, so a run started from the command line needs one such command to pass the check.
+ */
+export const WRITES_COVERAGE = `cp ${FIXTURE_LCOV} ${TEST_COVERAGE}`;
+
+/**
+ * A fixture repository for runs: `files`, `FIXTURE_LCOV`, and a `.gitignore` that ignores the coverage report at
+ * `TEST_COVERAGE`, which no commit holds: a round's gate commands write it (`WRITES_COVERAGE`, or the ports of
+ * `fixturePorts`).
+ */
+export function driverRepo(files: Readonly<Record<string, string>> = { "README.md": "# fixture\n" }): FixtureRepo {
+  return createFixtureRepo({ ".gitignore": `${TEST_COVERAGE}\n`, [FIXTURE_LCOV]: TEST_LCOV, ...files });
+}
+
 /**
  * Runs the command line in the test process. Given a fixture repository, in its work tree with its environment, so the
  * run's worktree goes in its state home; given a directory, there with `env`, by default the isolated git environment.
+ * pharn-ci is `pharnCi`, by default a fake that passes every check (`fake-pharn-ci.ts`), and a `run` that names no
+ * `--coverage` gets `--coverage coverage.info`, as every run needs one: give `--coverage` to test the option itself.
  */
 export async function runCli(
   argv: readonly string[],
   at: string | FixtureRepo,
   env: NodeJS.ProcessEnv = typeof at === "string" ? isolatedGitEnv() : at.env,
+  pharnCi: readonly [string, ...string[]] = GREEN_PHARN_CI,
 ): Promise<CliResult> {
   const cwd = typeof at === "string" ? at : at.dir;
   let stdout = "";
@@ -41,8 +70,10 @@ export async function runCli(
       stderr += text;
     },
   };
-  const context: Context = { cwd, env };
-  const code = await main(argv, io, context);
+  const context: Context = { cwd, env, pharnCi };
+  const hasCoverage = argv.some((arg) => arg === "--coverage" || arg.startsWith("--coverage="));
+  const args = argv[0] === "run" && !hasCoverage ? [...argv, "--coverage", TEST_COVERAGE] : argv;
+  const code = await main(args, io, context);
   return { code, stdout, stderr };
 }
 
@@ -71,19 +102,42 @@ export function readRunLog(repo: FixtureRepo, id: string): StepRecord[] {
     .map((line) => JSON.parse(line) as StepRecord);
 }
 
-/** The ports the command line builds, for the fixture repository, with the output collected. */
-export function fixturePorts(repo: FixtureRepo, overrides: Partial<Ports> = {}): Ports & { collected: () => string } {
+/**
+ * The ports the command line builds, for the fixture repository, with the output collected. Each gate command that ran
+ * then writes `TEST_LCOV` at `TEST_COVERAGE`, as a project's tests write their coverage, unless `writesCoverage` is
+ * false.
+ */
+export function fixturePorts(
+  repo: FixtureRepo,
+  overrides: Partial<Ports> = {},
+  { writesCoverage = true }: { writesCoverage?: boolean } = {},
+): Ports & { collected: () => string } {
   const env = repo.env;
   const git = createGit(env);
   let collected = "";
+  const { gate } = createCommandPorts(env);
   return {
     agent: createAgentPort(env),
-    gate: createCommandPorts(env).gate,
+    gate: writesCoverage
+      ? {
+          run: async (request) => {
+            const result = await gate.run(request);
+            // Only a passing gate command writes coverage: setup (`timeoutMs === null`), a failed command,
+            // a timed-out command, or one that could not be spawned writes nothing.
+            if (request.timeoutMs !== null && "exitCode" in result && result.exitCode === 0 && !result.timedOut) {
+              writeFileSync(join(request.cwd, TEST_COVERAGE), TEST_LCOV);
+            }
+            return result;
+          },
+        }
+      : gate,
+    check: createCheckPort(env, GREEN_PHARN_CI),
     store: createStore(join(repo.dir, ".git")),
     commit: (root, message) => git.commitAll(root, message),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
+    treeWithout: (root, path) => git.treeWithout(root, path),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
@@ -104,8 +158,8 @@ export function stepTrace(steps: readonly StepRecord[]): string[] {
 
 /**
  * The options of a new run in the fixture repository, as `pharn-loop run` makes them: a new id, and a worktree on the
- * run's branch at HEAD, created here. Fields can be replaced; the agent is the command template `true` and the gate
- * `true` unless given.
+ * run's branch at HEAD, created here. Fields can be replaced; the agent is the command template `true`, the gate
+ * `true` and the entry limit a minute unless given.
  */
 export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {}): RunOptions {
   const git = createGit(repo.env);
@@ -126,6 +180,11 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     agent: "true",
     agentTimeoutMs: 60_000,
     gates: ["true"],
+    gatePath: [],
+    coverage: TEST_COVERAGE,
+    checker: { version: PHARN_CI_VERSION, command: checkCommand(base, TEST_COVERAGE) },
+    entryTimeoutMs: 60_000,
+    gateFloorMs: 120_000,
     cap: 3,
     ...overrides,
   };
@@ -136,6 +195,9 @@ export function whereLines(state: RunState): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
+  } else if (state.stop !== null) {
+    const last = state.steps.at(-1);
+    if (last?.kind === "check" && last.report !== null) lines += `check report: ${last.report}\n`;
   }
   return lines;
 }

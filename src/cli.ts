@@ -1,16 +1,27 @@
 import { realpathSync, rmSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS } from "./agents/index.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
+import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
 import { type Ports, runRefs } from "./driver/ports.js";
 import { MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
 import { MAX_AGENT_TIMEOUT_MS, type RunState } from "./driver/state.js";
+import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
+import {
+  checkCommand,
+  clearCoverage,
+  createCheckPort,
+  installedVersion,
+  PHARN_CI_PACKAGE,
+  PHARN_CI_VERSION,
+  pharnCiArgv,
+} from "./gate/pharn-ci.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
 import { acquireLock, lockPath } from "./lock.js";
 import { version } from "./version.js";
@@ -26,6 +37,11 @@ export interface Io {
 export interface Context {
   cwd: string;
   env: NodeJS.ProcessEnv;
+  /**
+   * For tests only: the program that stands in for pharn-ci. The binary never sets it, and no environment variable
+   * does: a run calls the pharn-ci this package pins.
+   */
+  pharnCi?: readonly [string, ...string[]];
 }
 
 /** Exit codes: 0 done (a run ended green), 1 a run stopped otherwise or could not go on, 2 the command line was not understood. */
@@ -42,14 +58,25 @@ export const AGENT_TIMEOUT_MINUTES = 60;
 /** The longest --agent-timeout, in minutes: a longer delay overflows Node's timer, which then fires at once. */
 export const MAX_AGENT_TIMEOUT_MINUTES = Math.floor(MAX_AGENT_TIMEOUT_MS / 60_000);
 
+/**
+ * The time limit of each gate command at entry, before its duration is measured, when --gate-timeout does not set it,
+ * in minutes: the upper bound of the pharn-oss gate runner (pharn/floor/gate-timeout-core.mjs, over 3 times a measured
+ * 9-minute suite).
+ */
+export const GATE_TIMEOUT_MINUTES = 30;
+
+/** The shortest limit of a gate command after entry when --gate-floor does not set it, in minutes. */
+export const GATE_FLOOR_MINUTES = GATE_TIMEOUT_FLOOR_MS / 60_000;
+
 // Lists only what is built. A command appears here in the pull request that adds its code and its test.
 export const HELP = `pharn-loop: a task in, a green branch out, checked by a gate the agent cannot game.
 
 Usage:
-  pharn-loop run "<task>" (--agent <agent> | --agent-command "<template>") --gate "<command>"
+  pharn-loop run "<task>" (--agent <agent> | --agent-command "<template>") --coverage <report>
                  [--gate "<command>" ...] [--setup "<command>"] [--agent-timeout <minutes>]
-      Run the task in a new worktree on a new branch until the gate commands all pass or the run
-      stops. Prints the run id, the branch and the worktree first.
+                 [--gate-timeout <minutes>] [--gate-floor <minutes>]
+      Run the task in a new worktree on a new branch until the gate passes or the run stops.
+      Prints the run id, the branch, the worktree and the gate's pharn-ci version first.
   pharn-loop status [<id>]
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
@@ -74,8 +101,20 @@ and {cwd} for the worktree, each as one word, quoted or not, and the prompt is a
 input. Nothing limits what such a command reaches. An agent turn past --agent-timeout (default
 ${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is killed with every process it started. Run a real agent only in a container or a CI job.
 
---setup runs once in the new worktree before the gate, to install what the gate needs. --gate and
---setup are interim: each runs with sh -c. A configuration file will replace them.
+The gate is the --gate commands, each run with sh -c, then pharn-ci check (pharn-ci ${PHARN_CI_VERSION},
+pinned) on the run's commits against the commit it started from, once every command passed.
+--coverage names the lcov or Cobertura report the commands write, a file relative to the
+repository root; pharn-ci reads it, and a round that leaves it missing or empty is not green.
+Without --gate, a Node project's commands are taken from package.json at that commit: the first
+of test:coverage and test, then lint, typecheck and format:check, each run as that commit's
+script text, with its pre and post scripts, and node_modules/.bin on the PATH. The gate runs once
+on the starting commit before any agent turn, pharn-ci included: a command that fails there, or
+does not finish within --gate-timeout (default ${GATE_TIMEOUT_MINUTES} minutes), or no coverage report, stops the run.
+Each command's limit after that is 4 times the time it took there, and at least --gate-floor
+(default ${GATE_FLOOR_MINUTES} minutes), which only lengthens it. A command killed at its limit is unmeasured, never
+passed. pharn-ci exit 2 ends the run terminal.
+
+--setup runs once in the new worktree before the gate, to install what the gate needs.
 
 The run's state is kept under the git directory, never in the work tree.
 Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error.
@@ -115,11 +154,21 @@ export async function main(
   }
   if (command === undefined) return usageError(io, "no command given");
   const values = parsed.values;
-  const runOptions = [values.agent, values["agent-command"], values["agent-timeout"], values.gate, values.setup];
+  const runOptions = [
+    values.agent,
+    values["agent-command"],
+    values["agent-timeout"],
+    values.coverage,
+    values.gate,
+    values["gate-timeout"],
+    values["gate-floor"],
+    values.setup,
+  ];
   if (command !== "run" && runOptions.some((value) => value !== undefined)) {
     return usageError(
       io,
-      `--agent, --agent-command, --agent-timeout, --gate and --setup are options of run, not of ${command}`,
+      `--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are ` +
+        `options of run, not of ${command}`,
     );
   }
   try {
@@ -153,7 +202,10 @@ function parse(argv: readonly string[]) {
       agent: { type: "string" },
       "agent-command": { type: "string" },
       "agent-timeout": { type: "string" },
+      coverage: { type: "string", multiple: true },
       gate: { type: "string", multiple: true },
+      "gate-timeout": { type: "string" },
+      "gate-floor": { type: "string" },
       setup: { type: "string", multiple: true },
     },
     allowPositionals: true,
@@ -167,7 +219,10 @@ async function run(
     agent?: string | undefined;
     "agent-command"?: string | undefined;
     "agent-timeout"?: string | undefined;
+    coverage?: string[] | undefined;
     gate?: string[] | undefined;
+    "gate-timeout"?: string | undefined;
+    "gate-floor"?: string | undefined;
     setup?: string[] | undefined;
   },
   io: Io,
@@ -179,17 +234,38 @@ async function run(
   const agent = agentOf(options);
   if (typeof agent === "string") return usageError(io, agent);
   const minutes = options["agent-timeout"] ?? String(AGENT_TIMEOUT_MINUTES);
-  if (!/^[1-9][0-9]{0,5}$/.test(minutes) || Number(minutes) > MAX_AGENT_TIMEOUT_MINUTES) {
+  if (!isMinutes(minutes)) {
     return usageError(
       io,
       `--agent-timeout takes a whole number of minutes, 1 to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(minutes)}`,
     );
   }
-  const gates = options.gate ?? [];
-  if (gates.length === 0 || gates.some((gate) => gate.trim() === "")) {
-    return usageError(io, "run needs at least one --gate, and no empty one");
+  const gateMinutes = options["gate-timeout"] ?? String(GATE_TIMEOUT_MINUTES);
+  if (!isMinutes(gateMinutes)) {
+    return usageError(
+      io,
+      `--gate-timeout takes a whole number of minutes, 1 to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(gateMinutes)}`,
+    );
   }
-  if (gates.length > MAX_GATES) return usageError(io, `run takes at most ${MAX_GATES} --gate`);
+  const floorMinutes = options["gate-floor"] ?? String(GATE_FLOOR_MINUTES);
+  // Below the built-in floor the value would be stored and then ignored: the limit is at least that floor.
+  if (!isMinutes(floorMinutes) || Number(floorMinutes) < GATE_FLOOR_MINUTES) {
+    return usageError(
+      io,
+      `--gate-floor takes a whole number of minutes, ${GATE_FLOOR_MINUTES} to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(floorMinutes)}`,
+    );
+  }
+  const coverages = options.coverage ?? [];
+  if (coverages.length > 1) return usageError(io, "run takes one --coverage");
+  const [coverage] = coverages;
+  if (coverage === undefined || coverage.trim() === "") {
+    return usageError(io, "run needs --coverage <report>: the coverage report the gate commands write");
+  }
+  const coverageError = coverageProblem(coverage);
+  if (coverageError !== null) return usageError(io, `--coverage ${shown(coverage)}: ${coverageError}`);
+  const given = options.gate ?? [];
+  if (given.some((gate) => gate.trim() === "")) return usageError(io, "--gate takes a command, not an empty one");
+  if (given.length > MAX_GATES) return usageError(io, `run takes at most ${MAX_GATES} --gate`);
   const setups = options.setup ?? [];
   if (setups.length > 1) return usageError(io, "run takes at most one --setup");
   const [setup = null] = setups;
@@ -206,6 +282,22 @@ async function run(
   if (!git.canCommit(root)) {
     return refuse(io, "git has no name and email to commit the run's work with: set user.name and user.email");
   }
+  // The base and the gate commands are settled before anything is made for the run: a run that cannot start leaves
+  // nothing behind.
+  const base = git.head(root);
+  let gates = given;
+  let discovered: string[] = [];
+  if (gates.length === 0) {
+    const manifest = git.showFile(root, base, "package.json");
+    const found = manifest === null ? { error: "there is none" } : discoverGates(manifest);
+    if ("error" in found) {
+      return usageError(io, `run needs --gate: no gate command found in package.json at ${base}: ${found.error}`);
+    }
+    gates = found.gates.map((gate) => gate.command);
+    discovered = found.gates.map((gate) => gate.script);
+  }
+  const mismatch = pharnCiMismatch(context);
+  if (mismatch !== null) return refuse(io, mismatch);
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
   const id = newRunId();
@@ -213,14 +305,16 @@ async function run(
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
   try {
-    const base = git.head(root);
     const branch = branchName(task, id);
     try {
       git.addWorktree(root, path, branch, base);
     } catch (error) {
       return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
-    io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\n`);
+    io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_CI_PACKAGE} ${PHARN_CI_VERSION}\n`);
+    if (discovered.length > 0) {
+      io.stdout(`gate commands from package.json at ${base}: the scripts ${discovered.join(", ")}\n`);
+    }
     if (!git.isClean(root)) {
       io.stderr(
         `pharn-loop: the run starts from HEAD ${base}: the changes not committed in this checkout are not in it\n`,
@@ -239,6 +333,11 @@ async function run(
           ...agent,
           agentTimeoutMs: Number(minutes) * 60_000,
           gates,
+          gatePath: discovered.length > 0 ? [...DISCOVERED_PATH] : [],
+          coverage,
+          checker: { version: PHARN_CI_VERSION, command: checkCommand(base, coverage) },
+          entryTimeoutMs: Number(gateMinutes) * 60_000,
+          gateFloorMs: Number(floorMinutes) * 60_000,
           cap: ITERATION_CAP,
         },
         ports(store, io, context, commonDir),
@@ -251,6 +350,35 @@ async function run(
   } finally {
     lock.release();
   }
+}
+
+/**
+ * Why `coverage` cannot name the coverage report, or null when it can: a file inside the repository, given relative to
+ * its root, that pharn-ci cannot read as an option.
+ */
+function coverageProblem(coverage: string): string | null {
+  if (isAbsolute(coverage)) return "takes a path relative to the repository root, not an absolute one";
+  const path = normalize(coverage);
+  if (path === ".." || path.startsWith(`..${sep}`)) return "takes a path inside the repository";
+  if (path === "." || coverage.endsWith("/")) return "takes a file, not a directory";
+  if (coverage.startsWith("-")) return "takes a path that does not start with -";
+  if (/[*?[\]{}]/.test(coverage)) return "takes one file, not a glob";
+  return null;
+}
+
+/**
+ * Why the pharn-ci this run would call is not the pinned one, or null when it is: the program is asked its version.
+ */
+function pharnCiMismatch(context: Context): string | null {
+  const installed = installedVersion(context.pharnCi ?? pharnCiArgv(), worktreeEnv(context.env));
+  if (installed === PHARN_CI_VERSION) return null;
+  const answer = installed === null ? "does not answer --version" : `is version ${shown(installed)}`;
+  return `the gate's ${PHARN_CI_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_CI_VERSION}`;
+}
+
+/** True for a whole number of minutes from 1 to the longest a timer waits. */
+function isMinutes(text: string): boolean {
+  return /^[1-9][0-9]{0,5}$/.test(text) && Number(text) <= MAX_AGENT_TIMEOUT_MINUTES;
 }
 
 /** The run's adapter and agent from --agent or --agent-command, or the usage error when they are wrong. */
@@ -288,6 +416,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
     return refuse(io, `run ${id}: cannot read its state: ${reason}`);
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
+  io.stdout(`gate: ${PHARN_CI_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
   io.stdout(whereLines(state));
   io.stdout(runningLine(state));
   return EXIT_OK;
@@ -322,6 +451,19 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     return refuse(io, `cannot resume run ${id}: it is still running: its driver is process ${lock.holder.pid}`);
   }
   try {
+    const pinned = checkerVersion(store, id);
+    if (pinned !== null && pinned !== PHARN_CI_VERSION) {
+      return refuse(
+        io,
+        `cannot resume run ${id}: it started with ${PHARN_CI_PACKAGE} ${escapeControlCharacters(pinned)}, and this ` +
+          `pharn-loop calls ${PHARN_CI_VERSION}: a run is judged by one version; pharn-loop clean ${id} removes it`,
+      );
+    }
+    // A run that goes on may run the check: the program it would call must answer the pinned version, as at `run`.
+    if (pinned !== null) {
+      const mismatch = pharnCiMismatch(context);
+      if (mismatch !== null) return refuse(io, `cannot resume run ${id}: ${mismatch}`);
+    }
     const result = await resumeRun(id, ports(store, io, context, commonDir));
     if (result.kind === "refused") {
       return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
@@ -330,6 +472,19 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     return report(io, result.state);
   } finally {
     lock.release();
+  }
+}
+
+/**
+ * The pharn-ci version run `id` started with, when the run has not stopped and so may still run a check. Null for a
+ * stopped run, which runs no check on resume, and when its state cannot be read: the resume says why.
+ */
+function checkerVersion(store: Store, id: string): string | null {
+  try {
+    const state = store.read(id);
+    return state.stop === null ? state.checker.version : null;
+  } catch {
+    return null;
   }
 }
 
@@ -390,7 +545,7 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
 /**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
  * on with it. A run that has not stopped and that no resume can ever go on with, because its worktree is not the one
- * its last step left, is removed, and `note` says why. `squashed` is the squash the state recorded before `clean`.
+ * its last step left or it started with another pharn-ci, is removed, and `note` says why. `squashed` is the squash the state recorded before `clean`.
  */
 function whyUnfinished(
   state: RunState,
@@ -405,6 +560,16 @@ function whyUnfinished(
   const step = state.inFlight;
   if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
     return { ...result, keep: `the process of its step is still running: process ${step.pid}` };
+  }
+  // A run that started with another pharn-ci is one this pharn-loop never resumes.
+  if (state.checker.version !== PHARN_CI_VERSION) {
+    const started = escapeControlCharacters(state.checker.version);
+    return {
+      ...result,
+      note:
+        `had not stopped and cannot be resumed by this pharn-loop: it started with ${PHARN_CI_PACKAGE} ${started}, ` +
+        `and this pharn-loop calls ${PHARN_CI_VERSION}`,
+    };
   }
   const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree });
   if (blocked === null) {
@@ -438,11 +603,17 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   return {
     agent: createAgentPort(env),
     gate: createCommandPorts(env).gate,
+    // The pinned pharn-ci is looked up when the check runs, so `clean` works without it.
+    check: {
+      run: (request) => createCheckPort(env, context.pharnCi ?? pharnCiArgv()).run(request),
+      clear: clearCoverage,
+    },
     store,
     commit: (root, message) => git.commitAll(root, message),
     squash: (request) => git.squash(commonDir, request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
+    treeWithout: (root, path) => git.treeWithout(root, path),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
@@ -469,11 +640,17 @@ function report(io: Io, state: RunState): number {
   return state.stop?.stop === "green" && state.squash !== null ? EXIT_OK : EXIT_STOPPED;
 }
 
-/** Where the run's work is: its branch and worktree, and for a green run its squashed commit. */
+/**
+ * Where the run's work is: its branch and worktree, for a green run its squashed commit, and for a run stopped on the
+ * check the report that says why.
+ */
 function whereLines(state: RunState): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
+  } else if (state.stop !== null) {
+    const last = state.steps.at(-1);
+    if (last?.kind === "check" && last.report !== null) lines += `check report: ${last.report}\n`;
   }
   return lines;
 }
