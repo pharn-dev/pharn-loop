@@ -58,7 +58,9 @@ These are design goals. None is built or measured yet.
 - **No model in the driver.** Every step will be decided by an exit code, a field validated against
   a schema or a git fact.
 - **Heavy steps only when needed.** A review session will start on a signal from the diff, not on
-  every change.
+  every change. One exception: where the project can run tests, the tests will be written first and
+  seen to fail before the build. That costs one more agent session, and it will stay the default
+  only if the benchmark shows a difference.
 
 ## What you will need
 
