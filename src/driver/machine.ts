@@ -7,7 +7,8 @@ import { type Cause, stopReason } from "./stops.js";
 //
 //   S1  setup                               0                      entry, command 1
 //   S2  setup                               not 0, cannot-start    blocked-at-entry (setup-failed)
-//   E1  entry or gate, more commands left   any but cannot-start   same phase, next command
+//   E1  entry or gate, more commands left   any but cannot-start   same phase, next command (not after a kill
+//                                                                  at entry: that ends the entry round)
 //   E2  entry, round done                   all 0                  entry check, gate timeouts measured
 //   E3  entry, round done                   any not 0              blocked-at-entry (base-red)
 //   E3u entry, round done                   none red, any killed   blocked-at-entry (base-unmeasured)
@@ -37,7 +38,8 @@ import { type Cause, stopReason } from "./stops.js";
 // so only 1 sends the run to a fix turn: an error of the check is not a red gate an agent could fix. The check also
 // runs once at entry, on the base, at iteration 0: an error of its own that the base already has, or a coverage report
 // the gate commands do not write, stops the run before any agent turn. A round that leaves no coverage report is never
-// green: the port says so without starting the tool, on the base it blocks the run, later it is red.
+// green: the report is removed before each round, the port says so without starting the tool, on the base it blocks
+// the run, later it is red.
 //
 // One stop does not come from an exit code: when the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
@@ -122,11 +124,14 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
   }
   if (exitCode === null || (!timedOut && cannotStart(exitCode))) return stopRun(state, "gate-error", stepName(step)); // E4
   const round = [...state.round, { exitCode, timedOut, durationMs: outcome.durationMs }];
-  if (round.length < state.gates.length) return { ...state, gateIndex: state.gateIndex + 1, round }; // E1
+  // At entry a command killed at its limit ends the round: the run is blocked whatever the others do, and each of them
+  // could take the whole entry limit too.
+  const roundDone = round.length === state.gates.length || (step.kind === "entry" && timedOut);
+  if (!roundDone) return { ...state, gateIndex: state.gateIndex + 1, round }; // E1
   const failed = failedCommands(state, step.kind, round);
   if (step.kind === "entry") {
     if (failed.length === 0) {
-      const gateTimeoutsMs = round.map((entry) => gateTimeoutMs(entry.durationMs));
+      const gateTimeoutsMs = round.map((entry) => gateTimeoutMs(entry.durationMs, state.gateFloorMs));
       return { ...state, phase: "check", gateIndex: 0, round: [], gateTimeoutsMs }; // E2
     }
     const red = round.some((entry) => !entry.timedOut && entry.exitCode !== 0);

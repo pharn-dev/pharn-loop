@@ -1,9 +1,9 @@
-import type { RunState, StepRecord } from "../../src/driver/state.js";
+import { type RunState, STATE_VERSION, type StepRecord } from "../../src/driver/state.js";
 
 /** A valid run state at the start of the entry round, with two gate commands. Fields can be replaced. */
 export function sampleState(overrides: Partial<RunState> = {}): RunState {
   return {
-    version: 4,
+    version: STATE_VERSION,
     id: "20261211T103500123Z-a1b2c3",
     task: "Add a rate limit to the login route",
     base: "0123456789abcdef0123456789abcdef01234567",
@@ -15,6 +15,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     agent: "agent --headless",
     agentTimeoutMs: 3_600_000,
     gates: ["lint", "test"],
+    gatePath: [],
     coverage: "coverage/lcov.info",
     checker: {
       version: "0.13.0",
@@ -22,6 +23,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
         "pharn-ci@0.13.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info",
     },
     entryTimeoutMs: 1_800_000,
+    gateFloorMs: 120_000,
     gateTimeoutsMs: null,
     cap: 3,
     phase: "entry",

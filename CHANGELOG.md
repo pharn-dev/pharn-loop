@@ -51,25 +51,32 @@ All notable changes to pharn-loop are recorded here. The format follows
   `pharn-ci check --base <base commit> --format json --coverage <report>` runs in the run's
   worktree. pharn-ci 0.13.0 is a dependency, pinned to that exact version; `run` and `status` print
   `gate: pharn-ci 0.13.0`, every check in the run's log names it, and `run` and `resume` refuse
-  any other installed version. Exit 0 is green; exit 1 sends the run to a fix turn, or stops it at
-  the cap; exit 2, any other code or a call past 10 minutes stops it `terminal (check-error)`. The
-  report is kept in the run's state directory. Test integrity runs in pharn-ci's `warn` mode
-  (`docs/LIMITS.md`).
+  any other installed version; `clean` removes a run that has not stopped and started with another
+  version, which no resume goes on with. Exit 0 is green; exit 1 sends the run to a fix turn, or
+  stops it at the cap; exit 2, any other code or a call past 10 minutes stops it
+  `terminal (check-error)`. The report is kept in the run's state directory, and `run`, `resume`
+  and `status` print `check report: <path>` for a run that stopped on the check. Test integrity runs
+  in pharn-ci's `warn` mode (`docs/LIMITS.md`).
 - pharn-ci also runs on the base commit, after the entry gate commands and before any agent turn:
   exit 1 there stops the run `blocked-at-entry (base-red)`, exit 2 `terminal (check-error)`.
 - The coverage report must exist and not be empty before each check: pharn-ci is not started
-  without it. On the base the run stops `blocked-at-entry (coverage-missing)`; later the round is
-  red and the fix turn is told the report was not written. `--coverage` must be a relative path to
-  one file inside the repository.
+  without it. The driver removes it before every round, so only a report that round's commands wrote
+  counts, not one an earlier round, the base commit or the agent left. On the base the run stops
+  `blocked-at-entry (coverage-missing)`; later the round is red and the fix turn is told the report
+  was not written. `--coverage` must be a relative path to one file inside the repository. A
+  symbolic link does not count. A report reached through a link out of the worktree counts as
+  missing and is never removed.
 - Gate time limits measured on the base commit: each gate command runs on the base under
-  `--gate-timeout <minutes>` (default 30), and later under 4 times what it took there, at least 2
-  minutes. A command past its limit has its process group killed and is unmeasured, never green: on
-  the base the run stops `blocked-at-entry (base-unmeasured)` before any agent turn, later it is
-  red and the fix turn is told it timed out. What a gate command leaves running is killed when it
+  `--gate-timeout <minutes>` (default 30), and later under 4 times what it took there, at least
+  `--gate-floor <minutes>` (default 2), which only lengthens a limit. A value below 2 minutes is a
+  usage error. A command past its limit has
+  its process group killed and is unmeasured, never green: on the base the round ends there and the
+  run stops `blocked-at-entry (base-unmeasured)` before any agent turn, later it is red and the fix
+  turn is told it timed out. What a gate command leaves running is killed when it
   exits. Every step's record holds the limit it ran under.
 - With no `--gate`, the gate commands come from the `package.json` of the base commit: the scripts
   `test:coverage` (or else `test`), `lint`, `typecheck` and `format:check`, each run as the base
-  commit has it, with `node_modules/.bin` on the `PATH` and its `pre` and `post` scripts, so an
+  commit has it, with `node_modules/.bin` first on the `PATH` and its `pre` and `post` scripts, so an
   agent's edit to `package.json` does not change the gate. `run` prints which it found. A
   repository with none of them needs `--gate`.
 - `--setup "<command>"` runs once in the run's worktree before the entry gate, to install what the
@@ -111,7 +118,7 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. `run`
   needs `--coverage <report>`, the coverage report the gate commands write, and `--gate` is optional
-  where `package.json` names the commands. The run state is version 4: a run started by an earlier
+  where `package.json` names the commands. The run state is version 5: a run started by an earlier
   build can be neither resumed nor cleaned. Remove
   one by hand: `git worktree remove --force <root>`, with `<root>` from its `state.json`, delete its
   refs under `refs/pharn-loop/runs/<id>/` with `git update-ref -d`, and remove

@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
@@ -67,6 +67,11 @@ export interface Git {
    * ignored files are not read.
    */
   tree: (cwd: string) => string;
+  /**
+   * The id `tree` would give for `cwd` if `path`, a path relative to it, were absent. The file stays. An ignored file,
+   * or one that is not there, leaves the id unchanged.
+   */
+  treeWithout: (cwd: string, path: string) => string;
   /** The text of the file at `path` in `commit`, or null when the commit has no file there. */
   showFile: (cwd: string, commit: string, path: string) => string | null;
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
@@ -104,6 +109,30 @@ function realPathOf(path: string): string {
   }
 }
 
+/**
+ * The path inside `cwd` that removing `target` removes (directory symbolic links resolved), relative to `cwd` with
+ * forward slashes, or null when `target` is absolute, escapes `cwd`, is absent or names a directory.
+ */
+function removablePathInWorktree(cwd: string, target: string): string | null {
+  if (isAbsolute(target)) return null;
+  const full = join(cwd, target);
+  let root: string;
+  let dir: string;
+  try {
+    root = realpathSync(cwd);
+    dir = realpathSync(dirname(full));
+  } catch {
+    return null;
+  }
+  const inside = relative(root, dir);
+  // Outside only when the first component is `..`: a directory named `..cache` is inside.
+  if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
+  const resolved = join(dir, basename(full));
+  const stat = lstatSync(resolved, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isDirectory()) return null;
+  return relative(root, resolved).split(sep).join("/");
+}
+
 export function createGit(env: NodeJS.ProcessEnv): Git {
   const git = (cwd: string, ...args: string[]): string =>
     execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -137,9 +166,10 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     });
     run(sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"]);
   };
-  const tree = (cwd: string): string => {
+  const tree = (cwd: string, without: string | null = null): string => {
     // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
-    // index's file stats, so git hashes only the files that changed.
+    // index's file stats, so git hashes only the files that changed. `without` is dropped from that copy before the
+    // id is taken, and the work tree itself is not changed.
     const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
     const dir = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
     try {
@@ -149,6 +179,10 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       stageAll(cwd, scoped);
       const run = (args: string[]): string =>
         execFileSync("git", args, { cwd, env: scoped, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      if (without !== null) {
+        const target = removablePathInWorktree(cwd, without);
+        if (target !== null) run(["--literal-pathspecs", "rm", "--cached", "-q", "-f", "--ignore-unmatch", "--", target]);
+      }
       const id = run(["write-tree"]).trim();
       // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is
       // added, so an edit inside one changes the result too.
@@ -196,9 +230,16 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => git(cwd, "status", "--porcelain", "--untracked-files=all") === "",
     tree: (cwd) => tree(cwd),
+    treeWithout: (cwd, path) => tree(cwd, path),
     showFile: (cwd, commit, path) => {
       const object = `${commit}:${path}`;
-      if (!succeeds(cwd, "cat-file", "-e", object)) return null;
+      const type = spawnSync("git", ["cat-file", "-t", object], {
+        cwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      if (type.status !== 0 || type.stdout.trim() !== "blob") return null;
       return execFileSync("git", ["cat-file", "blob", object], {
         cwd,
         env,

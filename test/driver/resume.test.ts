@@ -29,6 +29,7 @@ import {
   runCli,
   stepTrace,
   TEST_COVERAGE,
+  WRITES_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
@@ -36,7 +37,8 @@ import { shellQuote, stubAgentCommand, writeScenario } from "../support/stub-age
 import { waitFor } from "../support/wait.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
-const NO_BUG = "! grep -q bug code.txt";
+/** Green when code.txt holds no bug, and then it writes the coverage report, as a project's tests do. */
+const NO_BUG = `! grep -q bug code.txt && ${WRITES_COVERAGE}`;
 /** Red after the build turn, green after the fix turn: steps 1 entry, 2 build, 3 gate, 4 fix, 5 gate. */
 const uninterruptedStop: StopReason = { stop: "green", cause: "gate-passed", step: "gate (iteration 2)" };
 const RED_THEN_FIXED = {
@@ -109,6 +111,37 @@ async function startAndKill(seq: number, point: KillPoint): Promise<Started> {
   await expect(startRun(run, { ...ports, store: dyingStore(ports.store, seq, point) })).rejects.toThrow(Killed);
   return { repo, id: run.id, agent };
 }
+
+test("resume goes on when the driver removed a tracked coverage report and died before the command", async () => {
+  const repo = driverRepo({ "lcov.info": "old\n" });
+  onTestFinished(repo.cleanup);
+  const ports = fixturePorts(repo);
+  const run = fixtureRun(repo, { coverage: "lcov.info", gates: ["true"] });
+  // The process id is never recorded: the command never runs, and the report is already gone.
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 1, "at-start") })).rejects.toThrow(Killed);
+  const state = readRunState(repo, run.id);
+  expect(state.inFlight).toMatchObject({ pid: null, seq: 1 });
+  expect(state.inFlight?.workTree).toEqual(expect.any(String));
+  expect(existsSync(join(run.root, "lcov.info"))).toBe(false);
+
+  const resumed = await resumeRun(run.id, fixturePorts(repo));
+  expect(resumed.kind).toBe("stopped");
+  if (resumed.kind === "stopped") {
+    expect(resumed.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "coverage-missing" });
+  }
+});
+
+test("resume refuses a change other than the coverage report the driver removed", async () => {
+  const repo = driverRepo({ "lcov.info": "old\n" });
+  onTestFinished(repo.cleanup);
+  const ports = fixturePorts(repo);
+  const run = fixtureRun(repo, { coverage: "lcov.info", gates: ["true"] });
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 1, "at-start") })).rejects.toThrow(Killed);
+  writeFileSync(join(run.root, "tamper.txt"), "x\n");
+  const result = await resumeRun(run.id, fixturePorts(repo));
+  expect(result.kind).toBe("refused");
+  if (result.kind === "refused") expect(result.reason).toContain("changed since");
+});
 
 test("an interrupted turn that wrote no transcript records none", async () => {
   const { repo, id } = await startAndKill(3, "before-result");
@@ -273,7 +306,10 @@ describe("a squash that fails", () => {
     const gate =
       '[ "$(git rev-list --count HEAD)" -lt 2 ] || { b=$(git symbolic-ref --short HEAD) && ' +
       'git checkout --quiet --detach && git branch --quiet -D "$b"; }';
-    const result = await runCli(["run", "t", "--agent-command", "true", "--gate", gate], repo);
+    const result = await runCli(
+      ["run", "t", "--agent-command", "true", "--gate", gate, "--gate", WRITES_COVERAGE],
+      repo,
+    );
     const id = printedRunId(result.stdout);
     const state = readRunState(repo, id);
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
@@ -497,7 +533,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
 
     const id = await startAndKillBinary(
       repo,
-      ["--agent-command", stubAgentCommand(stub.path), "--gate", "true"],
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE],
       marker,
     );
 
@@ -510,7 +546,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     expect(resumed.stdout).toBe(`stop: terminal (interrupted-agent-turn): build (iteration 1)\n${where}`);
     const log = readRunLog(repo, id);
     expect(stepTrace(log).map((line) => line.replace(stubAgentCommand(stub.path), "AGENT"))).toEqual([
-      "entry 0 true -> 0",
+      `entry 0 ${WRITES_COVERAGE} -> 0`,
       `check 0 ${readRunState(repo, id).checker.command} -> 0`,
       "build 1 AGENT -> null",
     ]);
@@ -530,7 +566,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
 
     const { driver, exited, id, stepPid } = await startBinary(
       repo,
-      ["--agent-command", stubAgentCommand(stub.path), "--gate", "true"],
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE],
       marker,
     );
     driver.kill("SIGKILL");
@@ -562,7 +598,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
 
     const { driver, exited, stepPid } = await startBinary(
       repo,
-      ["--agent-command", stubAgentCommand(stub.path), "--gate", "true"],
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE],
       marker,
     );
     driver.kill("SIGTERM");
@@ -578,7 +614,11 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     // The agent and its child ignore SIGTERM: only a SIGKILL of the group stops them.
     const agent = `trap '' TERM; sleep 600 & echo $! > ${shellQuote(child)}; touch ${shellQuote(marker)}; wait`;
 
-    const { driver, exited, stepPid } = await startBinary(repo, ["--agent-command", agent, "--gate", "true"], marker);
+    const { driver, exited, stepPid } = await startBinary(
+      repo,
+      ["--agent-command", agent, "--gate", WRITES_COVERAGE],
+      marker,
+    );
     const childPid = Number.parseInt(readFileSync(child, "utf8"), 10);
     driver.kill("SIGTERM");
     expect(await exited).toEqual([null, "SIGTERM"]);
@@ -596,7 +636,11 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const stub = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
     onTestFinished(stub.cleanup);
 
-    const id = await startAndKillBinary(repo, ["--agent-command", stubAgentCommand(stub.path), "--gate", gate], marker);
+    const id = await startAndKillBinary(
+      repo,
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", gate, "--gate", WRITES_COVERAGE],
+      marker,
+    );
 
     const resumed = pharnLoop(repo, "resume", id);
     // Standard error holds only what each of the two checks prints there: the report format it found.
@@ -606,7 +650,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     expect(resumed.stdout).toBe(`stop: green (gate-passed): gate (iteration 1)\n${whereLines(state)}`);
     const trace = stepTrace(readRunLog(repo, id)).map((line) => line.split(" ")[0]);
     // The check is the real pinned pharn-ci, run by the built binary.
-    expect(trace).toEqual(["entry", "check", "build", "gate", "check"]);
+    expect(trace).toEqual(["entry", "entry", "check", "build", "gate", "gate", "check"]);
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(repo.git("diff", "--name-status", state.base, state.branch)).toBe("A\tfeature.txt\n");
     expectSquashed(repo, state);
@@ -630,7 +674,7 @@ async function startAndKillBinary(repo: FixtureRepo, args: string[], marker: str
 
 /** Starts `pharn-loop run` as its own process group and waits for `marker` and for the step's process id in the state. */
 async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
-  // The built binary calls the pinned pharn-ci itself: the coverage report is missing, so it warns and passes.
+  // The built binary calls the pinned pharn-ci itself, on the coverage report the gate commands write.
   const driver = spawn(process.execPath, [BIN, "run", "Remove the bug", "--coverage", TEST_COVERAGE, ...args], {
     cwd: repo.dir,
     env: repo.env,

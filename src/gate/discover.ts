@@ -4,8 +4,10 @@ import { shellWord } from "./shell.js";
 // projects only: any other project names its commands with `--gate`. The scripts are chosen by name from a fixed list,
 // and each one's command is its text in the base commit's package.json, with its `pre` and `post` scripts, as npm would
 // run them. The gate runs that text, not `npm run <script>`: npm reads the package.json of the work tree, which the
-// agent can edit, so a script the run rewrote would judge the run. What npm adds is not reproduced: the `npm_*`
-// variables are not set, and a script that runs `npm run <other>` itself gets the work tree's `<other>`.
+// agent can edit, so a script the run rewrote would judge the run. The project's `node_modules/.bin` goes first on the
+// PATH, as npm puts it (DISCOVERED_PATH, which the gate port applies, so the command stays the script's text). What
+// else npm adds is not reproduced: the `npm_*` variables are not set, and a script that runs `npm run <other>` itself
+// gets the work tree's `<other>`.
 
 /**
  * The scripts a run takes as gate commands, in this order, each when package.json has it. In a group the first one
@@ -18,8 +20,8 @@ export const DISCOVERED_SCRIPTS: readonly (readonly string[])[] = [
   ["format:check"],
 ];
 
-/** Puts the project's own `node_modules/.bin` first on the PATH, as npm does for a script. */
-const BIN_PATH = 'PATH="$PWD/node_modules/.bin:$PATH"; export PATH;';
+/** The directories, relative to the worktree, that go first on the PATH of discovered gate commands, as npm does. */
+export const DISCOVERED_PATH: readonly string[] = ["node_modules/.bin"];
 
 /** A script taken as a gate command: its name, and the command line that runs its base-commit text. */
 export interface DiscoveredGate {
@@ -60,6 +62,6 @@ function commandOf(scripts: Record<string, unknown>, name: string): string {
   const parts = [`pre${name}`, name, `post${name}`]
     .map((part) => scriptText(scripts, part))
     .filter((text): text is string => text !== null);
-  if (parts.length === 1) return `${BIN_PATH} ${parts[0]}`;
-  return `${BIN_PATH} ${parts.map((text) => `sh -c ${shellWord(text)}`).join(" && ")}`;
+  if (parts.length === 1) return parts[0] as string;
+  return parts.map((text) => `sh -c ${shellWord(text)}`).join(" && ");
 }

@@ -75,6 +75,8 @@ export function runRefs(id: string): string {
 export interface GateRequest extends ProcessRequest {
   /** The command's time limit. A command past it is killed with every process it started. Null for no limit. */
   timeoutMs: number | null;
+  /** Directories, relative to `cwd`, put first on the command's PATH, in order. */
+  path: readonly string[];
 }
 
 /** How a gate command, the setup command or the check ended. */
@@ -105,14 +107,19 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
 
 /**
  * How the check ended, and its report: the file at `reportPath`, or null when none was written. Never read.
- * `coverageMissing` is true when the coverage report is not there or is empty: the check then did not start, and the
- * result holds no exit code.
+ * `coverageMissing` is true when the round's commands left no coverage report, or an empty one: the check then did not
+ * start, and the result holds no exit code.
  */
 export type CheckResult = CommandResult & { report: string | null; coverageMissing: boolean };
 
 /** Runs the check and returns how it ended. */
 export interface CheckPort {
   run: (request: CheckRequest) => Promise<CheckResult>;
+  /**
+   * Removes the coverage report at `coverage`, relative to `cwd`, before the first command of a round, so the check reads
+   * only a report that round wrote. Throws when it cannot.
+   */
+  clear: (request: { cwd: string; coverage: string }) => void;
 }
 
 export interface Ports {
@@ -132,6 +139,11 @@ export interface Ports {
   head: (root: string) => string;
   /** The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. */
   tree: (root: string) => string;
+  /**
+   * The id `tree` would give if `path`, relative to `root`, were absent. The file is not removed. An ignored file, or
+   * one that is not there, leaves the id unchanged. Throws when it cannot be read.
+   */
+  treeWithout: (root: string, path: string) => string;
   /** The current time as an ISO string. */
   now: () => string;
   /** A monotonic clock in milliseconds, for durations. */

@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort } from "../driver/ports.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
@@ -13,8 +13,12 @@ import { shellWord } from "./shell.js";
 // exit code, 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that alone. Its JSON report
 // is kept in the run's directory, never read by the driver: the red result of PL1.6 is what will hand it to a fix turn.
 // pharn-ci only warns when the coverage report is missing or empty, so the port looks for it first and, without one,
-// does not start pharn-ci and says so: no round is green without the coverage the gate commands must write. The rename
-// to pharn-gate changes this file.
+// does not start pharn-ci and says so: no round is green without the coverage the gate commands must write. So that the
+// report is one this round's commands wrote, not one an earlier round, the base commit or the agent left, the driver
+// has the port remove it before the first command of every round (`clearCoverage`). Only a real file inside the
+// worktree, its directories' symbolic links resolved, is removed or read: a symbolic link, or a path reached through a
+// link out of the worktree, counts as missing.
+// The rename to pharn-gate changes this file.
 
 export const PHARN_CI_PACKAGE = "pharn-ci";
 
@@ -65,8 +69,10 @@ export function installedVersion(argv: readonly [string, ...string[]], env: Node
  */
 export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, ...string[]]): CheckPort {
   return {
+    clear: clearCoverage,
     run: async (request) => {
-      if (!hasReport(join(request.cwd, request.coverage))) {
+      const coverage = reportInside(request.cwd, request.coverage);
+      if (coverage === null || !hasReport(coverage)) {
         return {
           spawnError: `the coverage report ${JSON.stringify(request.coverage)} is missing or empty`,
           timedOut: false,
@@ -89,20 +95,57 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
       if (!("exitCode" in outcome)) {
         return { spawnError: outcome.spawnError, timedOut: false, report: null, coverageMissing: false };
       }
-      return {
-        exitCode: outcome.exitCode,
-        timedOut: outcome.timedOut,
-        report: outcome.transcript,
-        coverageMissing: false,
-      };
+      // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
+      let report = outcome.transcript;
+      if (report !== null && !hasReport(report)) {
+        rmSync(report, { force: true });
+        report = null;
+      }
+      return { exitCode: outcome.exitCode, timedOut: outcome.timedOut, report, coverageMissing: false };
     },
   };
 }
 
-/** True when `path` is a file that is not empty. */
+/**
+ * Removes the coverage report at `coverage`, relative to `cwd`, when it is a file inside `cwd`: before a round, so the
+ * check reads only a report the round's commands wrote. A directory there, or a report outside `cwd`, is left as it is.
+ */
+export function clearCoverage(request: { cwd: string; coverage: string }): void {
+  const path = reportInside(request.cwd, request.coverage);
+  if (path === null) return;
+  // lstat: a symbolic link is removed itself, never what it points to.
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat !== undefined && !stat.isDirectory()) rmSync(path, { force: true });
+}
+
+/**
+ * The path of the coverage report at `coverage`, relative to `cwd`, with its directory's symbolic links resolved, when
+ * that directory is inside `cwd`; null when it is not, or does not exist, so there is no report there.
+ */
+function reportInside(cwd: string, coverage: string): string | null {
+  if (isAbsolute(coverage)) return null;
+  const path = join(cwd, coverage);
+  let root: string;
+  let dir: string;
+  try {
+    root = realpathSync(cwd);
+    dir = realpathSync(dirname(path));
+  } catch {
+    return null;
+  }
+  const inside = relative(root, dir);
+  // Outside only when the first component is `..`: a directory named `..cache` is inside.
+  if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
+  return join(dir, basename(path));
+}
+
+/**
+ * True when `path` is a file that is not empty and not a symbolic link. A link is not the report: `stat` would follow
+ * it to a file outside the worktree, or to one an earlier round left.
+ */
 function hasReport(path: string): boolean {
   try {
-    const stat = statSync(path);
+    const stat = lstatSync(path);
     return stat.isFile() && stat.size > 0;
   } catch {
     return false;

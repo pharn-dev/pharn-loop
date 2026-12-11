@@ -41,6 +41,14 @@ describe("gateTimeoutMs", () => {
     expect(gateTimeoutMs(MAX_AGENT_TIMEOUT_MS)).toBe(MAX_AGENT_TIMEOUT_MS);
   });
 
+  test("a run's floor lengthens a limit and never shortens one, and is capped too", () => {
+    // A cache hit at entry: a command that will take minutes once the change misses the cache.
+    expect(gateTimeoutMs(1_000, 600_000)).toBe(600_000);
+    expect(gateTimeoutMs(540_000, 600_000)).toBe(2_160_000);
+    expect(gateTimeoutMs(1_000, 60_000)).toBe(120_000);
+    expect(gateTimeoutMs(1_000, MAX_AGENT_TIMEOUT_MS * 2)).toBe(MAX_AGENT_TIMEOUT_MS);
+  });
+
   test("the check has a fixed limit of ten minutes", () => {
     expect(CHECK_TIMEOUT_MS).toBe(600_000);
   });

@@ -283,6 +283,22 @@ describe("removeWorktree and deleteRefs", () => {
     expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
   });
 
+  test("treeWithout is the tree with one relative path absent, and the file stays", () => {
+    const repo = createFixtureRepo({ "README.md": "r\n", "lcov.info": "old\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const withFile = git.tree(repo.dir);
+    const without = git.treeWithout(repo.dir, "lcov.info");
+    expect(without).not.toBe(withFile);
+    expect(readFileSync(join(repo.dir, "lcov.info"), "utf8")).toBe("old\n");
+    rmSync(join(repo.dir, "lcov.info"));
+    expect(git.tree(repo.dir)).toBe(without);
+    expect(git.treeWithout(repo.dir, "no-such.info")).toBe(git.tree(repo.dir));
+    writeFileSync(join(repo.dir, ".gitignore"), "skip.info\n");
+    writeFileSync(join(repo.dir, "skip.info"), "x\n");
+    expect(git.treeWithout(repo.dir, "skip.info")).toBe(git.tree(repo.dir));
+  });
+
   test("deleteRefs takes only a prefix that ends with a slash", () => {
     const { repo, git } = withWorktree();
     expect(() => git.deleteRefs(repo.dir, "refs/pharn-loop/runs/2026")).toThrow("not a ref prefix");

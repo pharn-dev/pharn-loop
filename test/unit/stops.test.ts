@@ -59,6 +59,7 @@ describe("validateState", () => {
         pid: 99,
         pidStart: null,
         startedAt: "t",
+        workTree: null,
       },
     });
     expect(validateState(stopped)).toEqual(stopped);
@@ -84,7 +85,7 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 4/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 5/],
     ["a branch that is not a string", { branch: null }, /branch is not a string/],
     ["a setup that is not a string", { setup: 1 }, /setup is not a string/],
     ["the setup phase without a setup", { phase: "setup", setup: null }, /phase is setup/],
@@ -122,6 +123,9 @@ describe("validateState", () => {
     ["a checker with no version", { checker: { command: "c" } }, /checker\.version is not a string/],
     ["a checker with no command", { checker: { version: "0.13.0" } }, /checker\.command is not a string/],
     ["an entry time limit of 0", { entryTimeoutMs: 0 }, /entryTimeoutMs is not an integer >= 1/],
+    ["no gate floor", { gateFloorMs: undefined }, /gateFloorMs is not an integer/],
+    ["a gate PATH that is not a list", { gatePath: "node_modules/.bin" }, /gatePath is not a list/],
+    ["a gate PATH directory that is not a string", { gatePath: [1] }, /gatePath\[0\] is not a string/],
     ["gate time limits that are not a list", { gateTimeoutsMs: 5 }, /gateTimeoutsMs is not null or a list/],
     [
       "one gate time limit for two gate commands",
@@ -192,7 +196,17 @@ describe("validateState", () => {
     ["that is not an object", "x", /inFlight is not an object/],
     [
       "with a pid of 0",
-      { seq: 1, kind: "gate", iteration: 1, command: "c", timeoutMs: 60_000, pid: 0, pidStart: null, startedAt: "t" },
+      {
+        seq: 1,
+        kind: "gate",
+        iteration: 1,
+        command: "c",
+        timeoutMs: 60_000,
+        pid: 0,
+        pidStart: null,
+        startedAt: "t",
+        workTree: null,
+      },
       /inFlight\.pid/,
     ],
   ])("refuses a step in flight %s", (_name, inFlight, message) => {

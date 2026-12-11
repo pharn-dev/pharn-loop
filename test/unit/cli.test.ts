@@ -38,6 +38,7 @@ describe("main", () => {
     expect(HELP).toContain("--setup");
     expect(HELP).toContain("--coverage <report>");
     expect(HELP).toContain("--gate-timeout <minutes>");
+    expect(HELP).toContain("--gate-floor <minutes>");
     // init is planned (PL1.12). It is listed in the pull request that builds it.
     expect(HELP).not.toMatch(/pharn-loop init\b/);
   });
@@ -161,6 +162,27 @@ describe("usage errors of the commands", () => {
       "--gate-timeout takes a whole number",
     ],
     [
+      ["run", "task", "--agent", "codex", "--gate-floor", "0", "--coverage", "c"],
+      '--gate-floor takes a whole number of minutes, 2 to 35791: "0"',
+    ],
+    [
+      ["run", "task", "--agent", "codex", "--gate-floor", "1", "--coverage", "c"],
+      '--gate-floor takes a whole number of minutes, 2 to 35791: "1"',
+    ],
+    [
+      ["run", "task", "--agent", "codex", "--gate-floor", "1.5", "--coverage", "c"],
+      "--gate-floor takes a whole number",
+    ],
+    [["run", "task", "--agent", "codex", "--gate-floor", "x", "--coverage", "c"], "--gate-floor takes a whole number"],
+    [
+      ["run", "task", "--agent", "codex", "--gate-floor", "35792", "--coverage", "c"],
+      '--gate-floor takes a whole number of minutes, 2 to 35791: "35792"',
+    ],
+    [
+      ["run", "task", "--agent", "codex", "--gate-floor", "99999999", "--coverage", "c"],
+      "--gate-floor takes a whole number",
+    ],
+    [
       [
         "run",
         "task",
@@ -174,23 +196,27 @@ describe("usage errors of the commands", () => {
     ],
     [
       ["status", "--agent", "x"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout and --setup are options of run, not of status",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of status",
     ],
     [
       ["status", "--agent-command", "x"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout and --setup are options of run, not of status",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of status",
     ],
     [
       ["status", "--agent-timeout", "1"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout and --setup are options of run, not of status",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of status",
     ],
     [
       ["resume", "--gate", "g"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout and --setup are options of run, not of resume",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of resume",
     ],
     [
       ["clean", "--setup", "s"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout and --setup are options of run, not of clean",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of clean",
+    ],
+    [
+      ["resume", "--gate-floor", "5"],
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of resume",
     ],
     [["clean"], "clean takes one run id"],
     [["clean", "../x"], 'not a run id: "../x"'],

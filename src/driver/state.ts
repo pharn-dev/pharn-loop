@@ -1,10 +1,11 @@
+import { isAbsolute } from "node:path";
 import { isRunId } from "./run-id.js";
 import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 4;
+export const STATE_VERSION = 5;
 
 /**
  * The longest time limit of one agent turn, in milliseconds: the longest delay a timer of the runtime waits. Past it
@@ -41,6 +42,12 @@ export interface InFlight extends Step {
   /** When the process `pid` started, so that a later process with the same id is not taken for it. */
   pidStart: string | null;
   startedAt: string;
+  /**
+   * The tree with the coverage report removed, recorded before the driver removes it, or null when this step does not
+   * remove the report. Until the process starts, a resume accepts this tree or the one the previous step left. Once the
+   * process has started, only this tree: the command runs after the report is gone.
+   */
+  workTree: string | null;
 }
 
 /**
@@ -123,11 +130,18 @@ export interface RunState {
   /** The time limit of one agent turn. */
   agentTimeoutMs: number;
   gates: string[];
+  /**
+   * Directories, relative to the worktree, that go first on the PATH of each gate command, in order: none for `--gate`,
+   * the project's `node_modules/.bin` for commands taken from package.json.
+   */
+  gatePath: string[];
   /** The coverage report the gate commands write, relative to the worktree. The check reads it. */
   coverage: string;
   checker: Checker;
   /** The time limit of each gate command at entry, before any duration is measured. */
   entryTimeoutMs: number;
+  /** The shortest time limit of a gate command after entry: the limit taken from its entry duration is at least this. */
+  gateFloorMs: number;
   /** The time limit of each gate command after entry, taken from its entry duration; null until entry is green. */
   gateTimeoutsMs: number[] | null;
   cap: number;
@@ -185,14 +199,18 @@ export function validateState(value: unknown): RunState {
   ] as const) {
     text(state[field], field);
   }
+  if (isAbsolute(state.coverage as string)) throw new StateError("coverage is not a relative path");
   textOrNull(state.setup, "setup");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
+  if (!Array.isArray(state.gatePath)) throw new StateError("gatePath is not a list");
+  for (const [index, dir] of state.gatePath.entries()) text(dir, `gatePath[${index}]`);
   timeout(state.agentTimeoutMs, "agentTimeoutMs");
   const checker = record(state.checker, "checker");
   text(checker.version, "checker.version");
   text(checker.command, "checker.command");
   timeout(state.entryTimeoutMs, "entryTimeoutMs");
+  timeout(state.gateFloorMs, "gateFloorMs");
   if (state.gateTimeoutsMs !== null) {
     if (!Array.isArray(state.gateTimeoutsMs) || state.gateTimeoutsMs.length !== state.gates.length) {
       throw new StateError("gateTimeoutsMs is not null or a list with one limit per gate command");
@@ -230,6 +248,7 @@ function inFlight(value: unknown): void {
   stepFields(step, "inFlight");
   if (step.pid !== null) count(step.pid, "inFlight.pid", 1);
   textOrNull(step.pidStart, "inFlight.pidStart");
+  textOrNull(step.workTree, "inFlight.workTree");
 }
 
 function stepRecord(value: unknown, name: string): void {

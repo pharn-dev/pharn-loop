@@ -50,15 +50,18 @@
   agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
   or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the base too.
 - **pharn-ci passes what it can only warn about.** Test integrity runs in its default `warn` mode: a
-  deleted, skipped or loosened test is reported, not red; block mode is planned. Diff coverage is
-  red only below a threshold set in `.pharn/ci.yml` on the base. Without one, an uncovered change is
-  a warning.
+  deleted, skipped or loosened test is reported, and the round stays green. A base `.pharn/ci.yml`
+  setting of `test_integrity.mode` to `block` is supported and can make the round fail with exit 1.
+  Diff coverage is red only below a threshold set in `.pharn/ci.yml` on the base. Without one, an
+  uncovered change is a warning.
 - **The coverage report must be there, and not empty, before each check.** pharn-ci only warns about
   a missing report, so pharn-loop checks it first and does not start pharn-ci without one. On the
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
   turn is told the report was not written. `--coverage` is one file, relative to the repository and
-  inside it. A report that a gate command does not write again is still the one an earlier round, or
-  the base commit, left: pharn-loop does not check that it is new. A report git does not ignore is
+  inside it. pharn-loop removes the report before the first command of every round, so only one that
+  round's commands wrote counts. A symbolic link does not count, and one reached through a link out
+  of the worktree counts as missing and is not removed. pharn-loop checks that the report is new, not
+  what it covers: a command that copies an old report passes. A report git does not ignore is
   committed with the next agent turn, and with the squash, so add it to `.gitignore`.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
@@ -70,10 +73,14 @@
   `--gate` comes from the command line, not from the base commit: the configuration file is planned.
 - **Each gate command has a time limit measured on the base commit.** On the base each runs under
   `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
-  and at least 2 minutes. The factor and the floor were chosen, not measured. A command past its
-  limit has its process group killed, SIGTERM then SIGKILL 5 seconds later, and is unmeasured. On the
-  base that stops the run `blocked-at-entry (base-unmeasured)`. Later it is red, and the fix turn is
-  told it timed out. A run is never green on an unmeasured command. What a gate command leaves
+  and at least `--gate-floor` minutes (2 by default). `--gate-floor` only lengthens a limit, and a
+  value below 2 minutes is a usage error. The factor and the default floor were chosen, not measured.
+  A command that was quick on the base only, for example from a cache the change misses, needs a
+  longer `--gate-floor`: nothing else lengthens its limit. A command past its limit
+  has its process group killed, SIGTERM then SIGKILL 5 seconds later, and is unmeasured. On the base
+  that ends the round, and the commands after it do not run: the run stops
+  `blocked-at-entry (base-unmeasured)`, or `base-red` when a command before it was red. Later it is
+  red, and the fix turn is told it timed out. A run is never green on an unmeasured command. What a gate command leaves
   running in its group is killed when it exits. A process it started in a session of its own escapes
   the group and is not killed.
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
@@ -108,7 +115,9 @@
 - **A resumed run needs the work tree its last step left.** The driver records HEAD and the work
   tree's tree id after every step. Before it runs the next step, or runs again a gate command that
   did not finish, `pharn-loop resume` refuses when either has changed since in the run's worktree,
-  for example after an edit or a commit there. The tree id covers
+  for example after an edit or a commit there. The first command of a round may also find the
+  coverage report already removed: the driver records that tree before it removes the report, and a
+  resume accepts it. The tree id covers
   tracked and untracked files, files marked assume-unchanged or skip-worktree, files present outside
   a sparse checkout's definition (this needs git 2.34 or later; an older git stops the run), and the
   files of checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes

@@ -2,7 +2,7 @@
 // in agent-port.test.ts, the check port in pharn-ci.test.ts.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,13 +24,14 @@ function scratch(): string {
   return dir;
 }
 
-function request(command: string, cwd: string, timeoutMs: number | null = 60_000) {
+function request(command: string, cwd: string, timeoutMs: number | null = 60_000, path: string[] = []) {
   let output = "";
   const pids: number[] = [];
   return {
     command,
     cwd,
     timeoutMs,
+    path,
     output: (chunk: string) => {
       output += chunk;
     },
@@ -56,6 +57,26 @@ describe("the gate", () => {
     expect(await ports.gate.run(request("test -f here.txt", dir))).toEqual({ exitCode: 0, timedOut: false });
     // Standard input is empty: read finds no line and fails.
     expect(await ports.gate.run(request("read -r line", dir))).toEqual({ exitCode: 1, timedOut: false });
+  });
+
+  test("puts the request's directories, inside its working directory, first on the PATH, and none when it has none", async () => {
+    const dir = scratch();
+    mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+    const tool = join(dir, "node_modules", ".bin", "pharn-loop-test-tool");
+    writeFileSync(tool, "#!/bin/sh\nexit 7\n");
+    chmodSync(tool, 0o755);
+    // pnpm puts a relative `./node_modules/.bin` on PATH. Drop it, or the command finds the tool without the request's
+    // directory, resolved against the working directory.
+    const env = isolatedGitEnv();
+    env.PATH = (env.PATH ?? "")
+      .split(":")
+      .filter((entry) => entry !== "./node_modules/.bin" && entry !== "node_modules/.bin")
+      .join(":");
+    const gate = createCommandPorts(env).gate;
+    const found = await gate.run(request("pharn-loop-test-tool", dir, 60_000, ["node_modules/.bin"]));
+    expect(found).toEqual({ exitCode: 7, timedOut: false });
+    // Without the directory the shell does not find it: 127.
+    expect(await gate.run(request("pharn-loop-test-tool", dir))).toEqual({ exitCode: 127, timedOut: false });
   });
 
   test("a command killed by a signal is reported as a shell would: 128 plus the signal number", async () => {
@@ -120,6 +141,7 @@ describe("a command held until its process id is recorded", () => {
       command: `echo ran > ${JSON.stringify(marker)}`,
       cwd: scratch,
       timeoutMs: null,
+      path: [],
       output: () => {},
       onStart: (pid) => {
         started = pid;
@@ -139,6 +161,7 @@ describe("a command held until its process id is recorded", () => {
       command: 'echo "$$" "$0"; exit 3',
       cwd: tmpdir(),
       timeoutMs: 60_000,
+      path: [],
       output: (chunk) => {
         out += chunk;
       },
@@ -167,6 +190,7 @@ describe("a command held until its process id is recorded", () => {
         command,
         cwd: process.cwd(),
         timeoutMs: null,
+        path: [],
         output: () => {},
         onStart: (pid) => {
           writeFileSync(pidFile + ".tmp", String(pid));
@@ -217,9 +241,11 @@ describe("a step that cannot be spawned", () => {
         agent: "true",
         agentTimeoutMs: 60_000,
         gates: ["true"],
+        gatePath: [],
         coverage: "coverage.info",
         checker: { version: "0.13.0", command: "pharn-ci@0.13.0 check" },
         entryTimeoutMs: 60_000,
+        gateFloorMs: 120_000,
         cap: 3,
       },
       fixturePorts(repo, { head: () => "b", tree: () => "t" }),

@@ -84,15 +84,38 @@ describe("entry", () => {
     expect(currentStep(state)).toEqual({ kind: "check", iteration: 0, command: CHECK, timeoutMs: CHECK_TIMEOUT_MS });
   });
 
+  test("E2: the run's floor lengthens each measured limit", () => {
+    const state = play(sampleState({ gateFloorMs: 300_000 }), ended(0, 20_000), ended(0, 100_000));
+    expect(state.gateTimeoutsMs).toEqual([300_000, 400_000]);
+  });
+
   test("E3: a red command on the base stops the run blocked at entry and names every command that is not green", () => {
-    const state = play(sampleState({ gates: ["lint", "test", "types"] }), 1, killed(), 2);
+    const state = play(sampleState({ gates: ["lint", "test", "types"] }), 1, 2, 0);
     expect(state.phase).toBe("stopped");
     expect(state.stop).toEqual({
       stop: "blocked-at-entry",
       cause: "base-red",
-      step: 'entry gate: "lint" exited 1, "test" unmeasured: killed at its limit of 30m0s, "types" exited 2',
+      step: 'entry gate: "lint" exited 1, "test" exited 2',
     });
     expect(state.gateTimeoutsMs).toBeNull();
+  });
+
+  test("E3: a command killed at the entry limit ends the round, and a red command before it still makes it red", () => {
+    const state = play(sampleState({ gates: ["lint", "test", "types"] }), 1, killed());
+    expect(state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "base-red",
+      step: 'entry gate: "lint" exited 1, "test" unmeasured: killed at its limit of 30m0s',
+    });
+  });
+
+  test("E3u: the commands after one killed at the entry limit do not run", () => {
+    const state = next(sampleState({ gates: ["lint", "test", "types"] }), killed());
+    expect(state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "base-unmeasured",
+      step: 'entry gate: "lint" unmeasured: killed at its limit of 30m0s',
+    });
   });
 
   test("E3u: a command killed at the entry limit, with none red, stops the run blocked at entry as unmeasured", () => {

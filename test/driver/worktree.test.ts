@@ -22,6 +22,7 @@ import {
   readRunState,
   runCli,
   TEST_COVERAGE,
+  WRITES_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
@@ -42,7 +43,8 @@ async function runIn(repo: FixtureRepo, scenario: Scenario, gates: string[], ext
     TASK,
     "--agent-command",
     stubAgentCommand(stub.path),
-    ...gates.flatMap((gate) => ["--gate", gate]),
+    // The last gate command writes the coverage report, as a project's tests do: the check needs it.
+    ...[...gates, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]),
   ];
   return runCli([...argv, ...extra], repo);
 }
@@ -159,7 +161,7 @@ describe("the acceptance criteria", () => {
       onTestFinished(stub.cleanup);
       const child = spawn(
         process.execPath,
-        // The built binary calls the pinned pharn-ci itself: the coverage report is missing, so it warns and passes.
+        // The built binary calls the pinned pharn-ci itself, on the coverage report the gate command writes.
         [
           BIN,
           "run",
@@ -167,7 +169,7 @@ describe("the acceptance criteria", () => {
           "--agent-command",
           stubAgentCommand(stub.path),
           "--gate",
-          "true",
+          WRITES_COVERAGE,
           "--coverage",
           TEST_COVERAGE,
         ],
@@ -240,7 +242,7 @@ describe("a run's worktree and branch", () => {
     // Claude Code's sandbox lets a command in a linked worktree write the shared git directory, so `git commit` works.
     const repo = newRepo();
     const agent = "printf 'built\\n' > feature.txt && git add feature.txt && git commit -q -m 'agent commit'";
-    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", "true"], repo);
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
     expect(ran.code).toBe(EXIT_OK);
     const state = readRunState(repo, printedRunId(ran.stdout));
     expectSquashed(repo, state);
@@ -254,7 +256,7 @@ describe("a run's worktree and branch", () => {
     const repo = newRepo();
     const agent =
       "git checkout -q -b elsewhere && printf 'built\\n' > feature.txt && git add feature.txt && git commit -q -m x";
-    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", "true"], repo);
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
     const state = readRunState(repo, printedRunId(ran.stdout));
     expect(state.stop?.stop).toBe("green");
     expect(state.squash).toBeNull();
@@ -279,7 +281,7 @@ describe("a run's worktree and branch", () => {
     repo.git("config", "--unset", "user.name");
     repo.git("config", "--unset", "user.email");
     repo.git("config", "user.useConfigOnly", "true");
-    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", "true"], repo);
+    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo);
     expect(ran).toEqual({
       code: EXIT_STOPPED,
       stdout: "",
@@ -298,7 +300,17 @@ describe("a run's worktree and branch", () => {
     const env = { ...repo.env, GIT_DIR: join(repo.dir, ".git"), GIT_WORK_TREE: repo.dir };
     // After the turn, the gate passes only when git, run in the worktree, finds the turn committed there.
     const gate = "test ! -f feature.txt || git cat-file -e HEAD:feature.txt";
-    const ran = await runCli(["run", TASK, "--agent-command", stubAgentCommand(stub.path), "--gate", gate], repo, env);
+    const argv = [
+      "run",
+      TASK,
+      "--agent-command",
+      stubAgentCommand(stub.path),
+      "--gate",
+      gate,
+      "--gate",
+      WRITES_COVERAGE,
+    ];
+    const ran = await runCli(argv, repo, env);
     expect(ran.code).toBe(EXIT_OK);
     const state = readRunState(repo, printedRunId(ran.stdout));
     expect(checkoutSnapshot(repo, ["code.txt"])).toEqual(before);
@@ -333,7 +345,7 @@ describe("a run's worktree and branch", () => {
       mkdirSync(runs, { recursive: true });
       chmodSync(runs, 0o500);
       onTestFinished(() => chmodSync(runs, 0o700));
-      const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", "true"], repo);
+      const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo);
       expect(ran.code).toBe(EXIT_STOPPED);
       const id = printedRunId(ran.stdout);
       expect(ran.stderr).toMatch(/^pharn-loop: .*EACCES/);
@@ -348,7 +360,7 @@ describe("a run's worktree and branch", () => {
       const packedLock = join(repo.dir, ".git", "packed-refs.lock");
       writeFileSync(packedLock, "");
       onTestFinished(() => rmSync(packedLock, { force: true }));
-      const again = await runCli(["run", TASK, "--agent-command", "true", "--gate", "true"], repo);
+      const again = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo);
       const second = printedRunId(again.stdout);
       expect(again.code).toBe(EXIT_STOPPED);
       expect(again.stderr).toContain(`pharn-loop: cannot remove the worktree `);
@@ -361,7 +373,7 @@ describe("a run's worktree and branch", () => {
     const repo = newRepo();
     const notADir = join(repo.stateHome, "file");
     writeFileSync(notADir, "x");
-    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", "true"], repo, {
+    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo, {
       ...repo.env,
       XDG_STATE_HOME: notADir,
     });
@@ -390,8 +402,10 @@ describe("--setup", () => {
     expect(readRunLog(repo, state.id).map((step) => `${step.kind} ${step.iteration}`)).toEqual([
       "setup 0",
       "entry 0",
+      "entry 0",
       "check 0",
       "build 1",
+      "gate 1",
       "gate 1",
       "check 1",
     ]);
@@ -401,7 +415,16 @@ describe("--setup", () => {
     const repo = newRepo();
     const stub = writeScenario({ steps: [BUG] });
     onTestFinished(stub.cleanup);
-    const argv = ["run", TASK, "--agent-command", stubAgentCommand(stub.path), "--gate", "true", "--setup", "exit 3"];
+    const argv = [
+      "run",
+      TASK,
+      "--agent-command",
+      stubAgentCommand(stub.path),
+      "--gate",
+      WRITES_COVERAGE,
+      "--setup",
+      "exit 3",
+    ];
     const ran = await runCli(argv, repo);
     expect(ran.code).toBe(EXIT_STOPPED);
     expect(ran.stdout).toContain('stop: blocked-at-entry (setup-failed): setup "exit 3"\n');
@@ -413,7 +436,7 @@ describe("--setup", () => {
     [["--setup", " "], "--setup takes a command, not an empty one"],
   ])("%j is a usage error", async (extra, message) => {
     const repo = newRepo();
-    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", "true", ...extra], repo);
+    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE, ...extra], repo);
     expect(ran.code).toBe(EXIT_USAGE);
     expect(ran.stderr.startsWith(`pharn-loop: ${message}\n`)).toBe(true);
   });
@@ -424,8 +447,8 @@ describe("--setup", () => {
     expect(ran.code).toBe(EXIT_USAGE);
     expect(
       ran.stderr.startsWith(
-        "pharn-loop: --agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout and --setup are " +
-          "options of run, not of status\n",
+        "pharn-loop: --agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and " +
+          "--setup are options of run, not of status\n",
       ),
     ).toBe(true);
   });
@@ -528,6 +551,7 @@ describe("clean", () => {
       pid,
       pidStart: processStart(pid),
       startedAt: "t",
+      workTree: null,
     };
     plant(repo, id, { ...gone, inFlight });
     expect((await runCli(["clean", id], repo)).stderr).toBe(

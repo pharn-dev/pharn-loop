@@ -1,11 +1,26 @@
 // The check port with the real pinned pharn-ci, in a fixture repository: the version it answers, and the three exit
 // codes the driver decides from. Driver tests use a fake pharn-ci (test/support/fake-pharn-ci.mjs); this file proves the
 // fake answers as the real one does.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { createCheckPort, installedVersion, PHARN_CI_VERSION, pharnCiArgv } from "../../src/gate/pharn-ci.js";
+import {
+  clearCoverage,
+  createCheckPort,
+  installedVersion,
+  PHARN_CI_VERSION,
+  pharnCiArgv,
+} from "../../src/gate/pharn-ci.js";
 import { fakePharnCi } from "../support/fake-pharn-ci.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
@@ -142,15 +157,18 @@ describe("the check port", () => {
     });
     expect(result).toMatchObject({ exitCode: 143, timedOut: true });
     expect(Date.now() - started).toBeLessThan(10_000);
+    // It printed nothing: no report is named, and no empty file is left.
+    expect(result).toMatchObject({ report: null });
+    expect(existsSync(reportPath)).toBe(false);
   });
 
   test("a program that cannot be spawned is a spawn error, with no report", async () => {
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
-    // The working directory is missing; the report, relative to it, is there.
-    const result = await createCheckPort(repo.env, ["/no/such/program"]).run({
+    // No sh on the PATH: the shell that holds the program cannot be spawned.
+    const result = await createCheckPort({ PATH: join(scratchDir(), "empty") }, ["/no/such/program"]).run({
       base,
-      coverage: "../lcov.info",
-      cwd: join(repo.dir, "missing"),
+      coverage: "lcov.info",
+      cwd: repo.dir,
       output: () => {},
       onStart: () => {},
       reportPath: join(scratchDir(), "report.json"),
@@ -162,6 +180,61 @@ describe("the check port", () => {
       report: null,
       coverageMissing: false,
     });
+  });
+
+  test("a coverage report that is a symbolic link is missing, and pharn-ci does not start", async () => {
+    const fake = fakePharnCi();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const target = join(scratchDir(), "outside.lcov");
+    writeFileSync(target, COVERED);
+    rmSync(join(repo.dir, "lcov.info"));
+    symlinkSync(target, join(repo.dir, "lcov.info"));
+    const { result } = await check(repo, base, fake.argv);
+    expect(result).toMatchObject({ coverageMissing: true });
+    expect(fake.calls()).toEqual([]);
+    expect(readFileSync(target, "utf8")).toBe(COVERED);
+  });
+
+  test("a report reached through a link out of the worktree is no report, and is not removed", async () => {
+    const fake = fakePharnCi();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const outside = scratchDir();
+    writeFileSync(join(outside, "lcov.info"), COVERED);
+    symlinkSync(outside, join(repo.dir, "coverage"));
+    const request = { cwd: repo.dir, coverage: "coverage/lcov.info" };
+    clearCoverage(request);
+    expect(readFileSync(join(outside, "lcov.info"), "utf8")).toBe(COVERED);
+    const result = await createCheckPort(repo.env, fake.argv).run({
+      ...request,
+      base,
+      output: () => {},
+      onStart: () => {},
+      reportPath: join(scratchDir(), "report.json"),
+      timeoutMs: 60_000,
+    });
+    expect(result).toMatchObject({ coverageMissing: true });
+    expect(fake.calls()).toEqual([]);
+  });
+
+  test("before a round, removes the report, or a link where it is, and leaves a directory there", () => {
+    const { repo } = changedRepo({ "README.md": "r\n" }, COVERED);
+    clearCoverage({ cwd: repo.dir, coverage: "lcov.info" });
+    expect(existsSync(join(repo.dir, "lcov.info"))).toBe(false);
+    // Nothing there: nothing to do.
+    clearCoverage({ cwd: repo.dir, coverage: "lcov.info" });
+    clearCoverage({ cwd: repo.dir, coverage: "no/such/dir/lcov.info" });
+    // A link is removed, never what it points to.
+    const target = join(scratchDir(), "kept.info");
+    writeFileSync(target, COVERED);
+    symlinkSync(target, join(repo.dir, "lcov.info"));
+    clearCoverage({ cwd: repo.dir, coverage: "lcov.info" });
+    expect(existsSync(join(repo.dir, "lcov.info"))).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe(COVERED);
+    mkdirSync(join(repo.dir, "lcov.info"));
+    clearCoverage({ cwd: repo.dir, coverage: "lcov.info" });
+    expect(statSync(join(repo.dir, "lcov.info")).isDirectory()).toBe(true);
   });
 
   test("a program that does not answer --version has no version", () => {
