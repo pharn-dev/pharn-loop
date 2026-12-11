@@ -12,18 +12,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   stream-json`, and `--agent codex` starts Codex CLI with `codex exec --json`. Each asks no question
   and limits the agent to the run's worktree as far as that agent can (README, "What each agent can
   reach"). `--agent-command "<command>"` runs any other headless agent with `sh -c`, with
-  `{prompt_file}` and `{cwd}` standing for the prompt file and the worktree. The prompt is the
+  `{prompt_file}` and `{cwd}` standing for the prompt file and the worktree, each one word whether
+  written bare, in double quotes or in single quotes. The prompt is the
   agent's standard input, never an argument. Each turn records its usage, `unknown` when the agent
   does not report it and never 0, its final message, and its transcript in the run's state.
-- `--agent-timeout <minutes>` (default 60): an agent turn past it is killed with its whole process
+- `--agent-timeout <minutes>` (default 60, at most 35791): an agent turn past it is killed with its whole process
   group, and the run stops `terminal (agent-timeout)`. The agent runs in a process group of its own;
   what a turn leaves running is killed when it exits, and SIGINT, SIGTERM and SIGHUP to the driver
   are passed on to it.
-
-### Changed
-
-- `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. The run
-  state is version 3: a run started by an earlier build cannot be resumed.
 
 - `pharn-loop run "<task>" --agent "<command>" --gate "<command>"`: the driver runs the task as a
   state machine, entry, build, gate, fix, until one stop from a closed list (`green`, `cap`,
@@ -77,3 +73,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - Docs: the constitution, the architecture, the feature list, the limits, the threat model and the
   release process describe the design. Nothing is built yet, and every page says so.
+
+### Changed
+
+- `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. The run
+  state is version 3: a run started by an earlier build can be neither resumed nor cleaned. Remove
+  one by hand: `git worktree remove --force <root>`, with `<root>` from its `state.json`, delete its
+  refs under `refs/pharn-loop/runs/<id>/` with `git update-ref -d`, and remove
+  `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.

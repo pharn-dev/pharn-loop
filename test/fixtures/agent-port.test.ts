@@ -133,6 +133,33 @@ describe("the process runner", () => {
     expect(isAlive(escaped as number)).toBe(true);
   });
 
+  test("a process that exits in time is not timed out while its output is let go of past the limit", async () => {
+    const dir = scratch();
+    // The process exits at once; a grandchild in a session of its own holds standard output open past the limit.
+    const escaping = `const c = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
+      c.unref();
+      require("node:fs").writeFileSync(process.argv[1] + "/escaped", String(c.pid));`;
+    const result = await runProcess({
+      argv: [process.execPath, "-e", escaping, dir],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: () => {},
+      onStart: () => {},
+      timeoutMs: 500,
+      ownGroup: true,
+    });
+    const [escaped] = await pids(dir, ["escaped"]);
+    onTestFinished(() => {
+      try {
+        process.kill(escaped as number, "SIGKILL");
+      } catch {
+        // Gone.
+      }
+    });
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
+  });
+
   test("copies standard output to a transcript of mode 0600, and standard error only when asked", async () => {
     const dir = scratch();
     const run = (transcript: string, transcriptStderr: boolean) =>
@@ -223,6 +250,24 @@ describe("the agent port", () => {
     const req = request(dir, { promptPath, command: "printf '%s\\n' {prompt_file} {cwd}; cat {prompt_file}" });
     expect(await port.run(req)).toMatchObject({ exitCode: 0 });
     expect(req.out()).toBe(`${promptPath}\n${dir}\nthe task\n`);
+  });
+
+  test("{prompt_file} and {cwd} reach the command as one word each, bare, in double quotes or in single quotes", async () => {
+    const dir = join(scratch(), "a dir with spaces and * '\"");
+    mkdirSync(dir);
+    const promptPath = join(dir, "the prompt.txt");
+    writeFileSync(promptPath, "the task\n");
+    const forms = [
+      "printf '[%s]\\n' {prompt_file} {cwd}",
+      `printf '[%s]\\n' "{prompt_file}" "{cwd}"`,
+      "printf '[%s]\\n' '{prompt_file}' '{cwd}'",
+      `printf '[%s]\\n' "$(printf %s "{prompt_file}")" "$(printf %s {cwd})"`,
+    ];
+    for (const command of forms) {
+      const req = request(dir, { promptPath, command });
+      expect(await port.run(req), command).toMatchObject({ exitCode: 0 });
+      expect(req.out(), command).toBe(`[${promptPath}]\n[${dir}]\n`);
+    }
   });
 
   test("an unknown adapter and a prompt that cannot be read are spawn errors, with the usage unknown", async () => {

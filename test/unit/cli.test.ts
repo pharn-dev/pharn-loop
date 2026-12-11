@@ -107,7 +107,7 @@ describe("usage errors of the commands", () => {
     [["run", "task", "--agent", "toString", "--gate", "g"], '--agent takes one of claude-code, codex, not "toString"'],
     [
       ["run", "task", "--agent", "codex", "--agent-timeout", "0", "--gate", "g"],
-      '--agent-timeout takes a whole number of minutes, 1 or more: "0"',
+      '--agent-timeout takes a whole number of minutes, 1 to 35791: "0"',
     ],
     [
       ["run", "task", "--agent", "codex", "--agent-timeout", "1.5", "--gate", "g"],
@@ -117,6 +117,11 @@ describe("usage errors of the commands", () => {
     [
       ["run", "task", "--agent", "codex", "--agent-timeout", "1000000", "--gate", "g"],
       "--agent-timeout takes a whole number",
+    ],
+    // Past 2^31 - 1 ms, Node's timer fires after 1 ms: the turn would be killed at once.
+    [
+      ["run", "task", "--agent", "codex", "--agent-timeout", "35792", "--gate", "g"],
+      '--agent-timeout takes a whole number of minutes, 1 to 35791: "35792"',
     ],
     [["run", "task", "--agent-command", "x"], "run needs at least one --gate"],
     [["run", "task", "--agent-command", "x", "--gate", "g", "--gate", ""], "run needs at least one --gate"],

@@ -125,16 +125,31 @@ describe("jsonLines", () => {
 describe("the command template", () => {
   test("replaces every placeholder with its positional parameter, and leaves the rest of the text as it is", () => {
     expect(expandTemplate("agent --prompt {prompt_file} --dir {cwd} < {prompt_file}")).toBe(
-      'agent --prompt "$1" --dir "$2" < "$1"',
+      'agent --prompt "${1}" --dir "${2}" < "${1}"',
     );
     expect(expandTemplate("agent {other} {PROMPT_FILE}")).toBe("agent {other} {PROMPT_FILE}");
+  });
+
+  test.each([
+    ["bare", "agent {prompt_file}", 'agent "${1}"'],
+    ["in double quotes", 'agent "{prompt_file}"', 'agent "${1}"'],
+    ["in double quotes, followed by a digit", 'agent "--file={prompt_file}0"', 'agent "--file=${1}0"'],
+    ["in single quotes", "agent '{prompt_file}'", "agent ''\"${1}\"''"],
+    ["in single quotes, with text around it", "agent '--file={cwd}/x'", "agent '--file='\"${2}\"'/x'"],
+    ["after an escaped quote", "agent \\' {prompt_file}", 'agent \\\' "${1}"'],
+    ["a double quote inside single quotes", "agent '\"' {prompt_file}", 'agent \'"\' "${1}"'],
+    ["in a command substitution in double quotes", 'agent "$(cat "{prompt_file}")"', 'agent "$(cat "${1}")"'],
+    ["bare in a command substitution in double quotes", 'agent "$(cat {cwd})"', 'agent "$(cat "${2}")"'],
+    ["in a backquoted command", "agent `cat {prompt_file}`", 'agent `cat "${1}"`'],
+  ])("quotes a placeholder %s as one word", (_where, written, expanded) => {
+    expect(expandTemplate(written)).toBe(expanded);
   });
 
   test("passes the paths as arguments of sh, never inside the command text", () => {
     expect(template.argv({ command: "agent {prompt_file}", promptPath: "/p/x'y", cwd: "/w" })).toEqual([
       "sh",
       "-c",
-      'agent "$1"',
+      'agent "${1}"',
       "sh",
       "/p/x'y",
       "/w",

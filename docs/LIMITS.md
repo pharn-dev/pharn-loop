@@ -92,7 +92,8 @@
   run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the agent as
   its standard input or as a file, never as an argument. Run a real agent only in a container or a
   CI job.
-- **An agent turn has a time limit**, `--agent-timeout` minutes (60 by default). Past it, the turn's
+- **An agent turn has a time limit**, `--agent-timeout` minutes (60 by default, at most 35791, the
+  longest delay Node's timer can wait). Past it, the turn's
   process group gets SIGTERM, then SIGKILL 5 seconds later, and the run stops
   `terminal (agent-timeout)`. A process the turn started in a session of its own escapes the group
   and is not killed. When a turn exits, whatever it left running in its group is killed. The agent
@@ -124,6 +125,10 @@
   stopped and that no resume can go on with, because its worktree changed since its last step or
   is gone, is removed, and `clean` says why. A locked worktree is refused until `git worktree unlock`, and
   the run's state stays. `clean` with no id, for every stopped run, is planned.
+- **`clean` reads only the state version of its build.** A run started by a build with another
+  version cannot be cleaned or resumed. Remove it by hand: `git worktree remove --force <root>`,
+  with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
+  `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.
 
 ## Where a run may execute
 

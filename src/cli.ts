@@ -39,6 +39,9 @@ export const ITERATION_CAP = 3;
 /** The time limit of one agent turn when --agent-timeout does not set it, in minutes. */
 export const AGENT_TIMEOUT_MINUTES = 60;
 
+/** The longest --agent-timeout, in minutes: a longer delay overflows Node's timer, which then fires at once. */
+export const MAX_AGENT_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / 60_000);
+
 // Lists only what is built. A command appears here in the pull request that adds its code and its test.
 export const HELP = `pharn-loop: a task in, a green branch out, checked by a gate the agent cannot game.
 
@@ -67,9 +70,9 @@ one repository can go on side by side.
 --agent starts claude-code (Claude Code) or codex (Codex CLI) headless, in the mode that asks no
 question and limits the agent to the run's worktree as far as that agent can. --agent-command runs
 any other headless agent with sh -c: {prompt_file} in it stands for the file that holds the prompt
-and {cwd} for the worktree, and the prompt is also its standard input. Nothing limits what such a
-command reaches. An agent turn past --agent-timeout (default ${AGENT_TIMEOUT_MINUTES} minutes) is killed
-with every process it started. Run a real agent only in a container or a CI job.
+and {cwd} for the worktree, each as one word, quoted or not, and the prompt is also its standard
+input. Nothing limits what such a command reaches. An agent turn past --agent-timeout (default
+${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is killed with every process it started. Run a real agent only in a container or a CI job.
 
 --setup runs once in the new worktree before the gate, to install what the gate needs. --gate and
 --setup are interim: each runs with sh -c. A configuration file will replace them.
@@ -176,8 +179,11 @@ async function run(
   const agent = agentOf(options);
   if (typeof agent === "string") return usageError(io, agent);
   const minutes = options["agent-timeout"] ?? String(AGENT_TIMEOUT_MINUTES);
-  if (!/^[1-9][0-9]{0,5}$/.test(minutes)) {
-    return usageError(io, `--agent-timeout takes a whole number of minutes, 1 or more: ${shown(minutes)}`);
+  if (!/^[1-9][0-9]{0,5}$/.test(minutes) || Number(minutes) > MAX_AGENT_TIMEOUT_MINUTES) {
+    return usageError(
+      io,
+      `--agent-timeout takes a whole number of minutes, 1 to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(minutes)}`,
+    );
   }
   const gates = options.gate ?? [];
   if (gates.length === 0 || gates.some((gate) => gate.trim() === "")) {

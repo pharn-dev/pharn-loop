@@ -174,6 +174,10 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     });
     child.once("exit", (code, signal) => {
       exit = { code, signal };
+      // The turn has ended: its time limit and the kill after the grace no longer apply. Kept, the limit could pass
+      // while the streams are given their while to close, and report a turn that ended in time as timed out.
+      for (const timer of timers) clearTimeout(timer);
+      timers.length = 0;
       // Whatever the process left running in its group is killed, so it cannot change the work tree after the turn. A
       // process that left the group keeps the output open: the streams are given a while to close, then let go.
       killGroup("SIGKILL");

@@ -72,7 +72,7 @@ These are design goals. None is built or measured yet.
 The driver starts one headless session per agent turn and reads its exit code, its final message,
 its usage and its transcript. The prompt reaches the agent as its standard input, or as a file the
 command names: it is never put on the command line. A turn past its time limit (`--agent-timeout`,
-60 minutes by default) is killed with every process it started, and the run stops
+60 minutes by default, at most 35791) is killed with every process it started, and the run stops
 `terminal (agent-timeout)`. Usage the agent does not report is recorded as `unknown`, never as 0.
 The transcript stays in the run's state under the git directory.
 
@@ -80,7 +80,7 @@ The transcript stays in the run's state under the git directory.
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
 | `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk …`       | `dontAsk` denies anything that would ask      |
 | `codex`                   | `codex -a never exec --json --sandbox workspace-write --cd <worktree> -`            | `-a never` returns a failed command to the model |
-| `--agent-command "<cmd>"` | `sh -c "<cmd>"`, with `{prompt_file}` and `{cwd}` replaced by the paths              | it is up to the command                       |
+| `--agent-command "<cmd>"` | `sh -c "<cmd>"`, with `{prompt_file}` and `{cwd}` as the paths, one word each, quoted or not | it is up to the command                       |
 
 The flags were read from each agent's documentation on 2026-12-11 and checked against Claude Code
 2.1.341 and codex-cli 0.170.0.
