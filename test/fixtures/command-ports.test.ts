@@ -1,8 +1,10 @@
 // The interim agent and gate: a command run with `sh -c`, reported by exit code only.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
@@ -12,6 +14,8 @@ import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { waitFor } from "../support/wait.js";
 
 const ports = createCommandPorts(isolatedGitEnv());
+/** The built ports, for a process the test can kill: `pnpm test` builds first. */
+const BUILT_PORTS = fileURLToPath(new URL("../../dist/command-ports.js", import.meta.url));
 
 function scratch(): string {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-ports-"));
@@ -112,6 +116,53 @@ describe("a command held until its process id is recorded", () => {
     });
     expect(result).toEqual({ exitCode: 3 });
     expect(out).toBe(`${started} sh\n`);
+  });
+
+  test("never runs when the process that started it is killed before recording its id", async () => {
+    if (!existsSync(BUILT_PORTS)) {
+      throw new Error(`${BUILT_PORTS} is missing: run \`pnpm build\` (\`pnpm test\` does it first)`);
+    }
+    const dir = scratch();
+    const marker = join(dir, "ran");
+    const pidFile = join(dir, "pid");
+    // A stand-in driver: it starts the command, writes the shell's process id where the test reads it, and blocks in
+    // `onStart`, so it never sends "go". The test kills it there with SIGKILL.
+    const script = `
+      import { renameSync, writeFileSync } from "node:fs";
+      const [url, pidFile, command] = process.argv.slice(1);
+      const { createCommandPorts } = await import(url);
+      createCommandPorts(process.env).gate.run({
+        command,
+        cwd: process.cwd(),
+        output: () => {},
+        onStart: (pid) => {
+          writeFileSync(pidFile + ".tmp", String(pid));
+          renameSync(pidFile + ".tmp", pidFile);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        },
+      });
+    `;
+    const command = `echo ran > ${JSON.stringify(marker)}`;
+    const driver = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", script, pathToFileURL(BUILT_PORTS).href, pidFile, command],
+      { cwd: dir, env: isolatedGitEnv(), stdio: "ignore" },
+    );
+    const exited = once(driver, "exit");
+    onTestFinished(() => {
+      driver.kill("SIGKILL");
+    });
+    await waitFor(() => existsSync(pidFile), "the shell's process id");
+    const shell = Number.parseInt(readFileSync(pidFile, "utf8"), 10);
+    // The shell waits for "go", and the command has not run.
+    expect(isAlive(shell)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+
+    driver.kill("SIGKILL");
+    expect(await exited).toEqual([null, "SIGKILL"]);
+    // The shell reads end of file instead of "go", and exits without running the command.
+    await waitFor(() => !isAlive(shell), "the shell to exit");
+    expect(existsSync(marker)).toBe(false);
   });
 });
 

@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { resumeRun, startRun } from "./driver/driver.js";
+import { stepName } from "./driver/machine.js";
 import type { Ports } from "./driver/ports.js";
 import { MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
@@ -186,10 +187,23 @@ function status(rest: readonly string[], io: Io, context: Context): number {
     return refuse(io, `run ${id}: cannot read its state: ${reason}`);
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
-  if (state.stop !== null) io.stdout(stopLine(state));
-  else if (isAlive(state.driverPid, state.driverStart)) io.stdout(`running (driver ${state.driverPid})\n`);
-  else io.stdout(`driver not running: pharn-loop resume ${state.id}\n`);
+  io.stdout(runningLine(state));
   return EXIT_OK;
+}
+
+/**
+ * The last line of `status`: how the run stopped, or what still runs. A step's process can outlive its driver, and a
+ * resume waits for it to end, so it is named instead of the resume command.
+ */
+function runningLine(state: RunState): string {
+  if (state.stop !== null) return stopLine(state);
+  if (isAlive(state.driverPid, state.driverStart)) return `running (driver ${state.driverPid})\n`;
+  const step = state.inFlight;
+  if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
+    const name = escapeControlCharacters(stepName(step));
+    return `driver not running; the process of its step ${name} is still running: process ${step.pid}\n`;
+  }
+  return `driver not running: pharn-loop resume ${state.id}\n`;
 }
 
 async function resume(rest: readonly string[], io: Io, context: Context): Promise<number> {

@@ -52,9 +52,9 @@
   tracked and untracked files, files marked assume-unchanged or skip-worktree, files present outside
   a sparse checkout's definition (this needs git 2.34 or later; an older git stops the run), and the
   files of checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes
-  unseen, and the gate command runs again with it. A run killed during an agent turn runs nothing on
-  resume: the turn may have committed, so its record takes HEAD and the tree as resume finds them,
-  and the run stops.
+  unseen, and the gate command runs again with it. If the driver is killed while an agent turn
+  runs, resume runs nothing: the turn may have committed, so its record takes HEAD and the tree as
+  resume finds them, and the run stops.
 - **A step's command waits for its process id to be recorded.** The driver starts the shell, records
   its process id, and only then lets the command run. If that write fails, the driver stops before
   the command runs; if the driver is killed in between, the shell exits without running it. A
@@ -67,9 +67,9 @@
 - **A running driver is known by its process id and start time.** A process counts as alive while
   a process with the recorded id and the recorded start time exists and has not ended. `run` and
   `resume` refuse while the driver of another unfinished run, or the process of its step, is alive;
-  `resume` also waits for the process of its own interrupted step. `status` reports only whether
-  the driver runs: a step's process that outlived its driver is not shown. The start time is read
-  from `/proc` or from `ps`. Where neither can be read, the id alone counts, and an id the system
+  `resume` also waits for the process of its own interrupted step. `status` names that process
+  while it runs, with its step, and tells you to resume only once it has ended. The start time is
+  read from `/proc` or from `ps`. Where neither can be read, the id alone counts, and an id the system
   has reused for another process makes them refuse wrongly: the message names the id, so you can
   check it.
 - **A run takes at most 16 `--gate` commands**, so the prompt of a fix turn stays within its
