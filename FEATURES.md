@@ -8,6 +8,7 @@
 
 | Feature                                                                         | Status  |
 | ------------------------------------------------------------------------------- | ------- |
+| `pharn-loop init`: configuration, a pinned version, a thin command per agent    | planned |
 | `pharn-loop run "<task>"`: one task to a green branch                           | planned |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | planned |
 | Run state under the git directory, nothing in the work tree                     | planned |
@@ -34,6 +35,7 @@
 | The gate's and the loop's configuration read from the base commit         | planned |
 | Test integrity in block mode: a deleted, skipped or loosened test is red  | planned |
 | Swap check: the run's new tests must fail on the base code                | planned |
+| Test-first: a test turn whose tests the driver sees fail before the build | planned |
 | A changed gate command, or a protected path, stops the run for a person   | planned |
 | A cheat fixture set that runs in CI                                       | planned |
 | End-to-end tests and screenshots as a gate for UI changes                 | planned |
@@ -43,6 +45,9 @@
 | Feature                                                                     | Status  |
 | --------------------------------------------------------------------------- | ------- |
 | A reviewer session that starts only on a signal from the diff               | planned |
+| A review switch: on signals, always or never                                | planned |
+| Questions instead of code when the task is unclear, then `pharn-loop answer` | planned |
+| `pharn-loop plan`: a large task split into tasks for the queue              | planned |
 | A draft pull request with the task contract in its description              | planned |
 | `pharn-loop fix`: a fix task to a draft pull request, failing test first    | planned |
 | A queue with limits for concurrency and spend                               | planned |

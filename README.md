@@ -24,16 +24,31 @@ Your repository receives the code change and nothing else.
 
 The gate is [pharn-gate](https://github.com/pharn-dev/pharn-ci), today published as `pharn-ci`.
 
+Planned use. Nothing is published yet.
+
 ```bash
-npx pharn-loop run "Add a rate limit to the login route"   # planned, not published yet
+npx pharn-loop init --agent claude-code   # once per repository
 ```
+
+`init` will write a configuration file, pin the version and add a thin `/pharn-loop` command for
+your agent. Then you start a task from inside the agent, or from a terminal:
+
+```text
+/pharn-loop Add a rate limit to the login route
+```
+
+```bash
+npx pharn-loop run "Add a rate limit to the login route"
+```
+
+The installed command only starts the driver. The process is code, not a prompt.
 
 ## What it is designed to do differently
 
 These are design goals. None is built or measured yet.
 
 - **No process files.** No spec, plan or record will be committed. The run's state will live under
-  the git directory.
+  the git directory. What `init` installs is configuration and a command that starts the tool.
 - **Any agent.** The process will live in the driver, not in one agent's prompt files. Adapters are
   planned for Claude Code and Codex CLI first, with a command template for any other headless agent.
   An agent is listed as supported only after a real run.
@@ -43,7 +58,9 @@ These are design goals. None is built or measured yet.
 - **No model in the driver.** Every step will be decided by an exit code, a field validated against
   a schema or a git fact.
 - **Heavy steps only when needed.** A review session will start on a signal from the diff, not on
-  every change.
+  every change. One exception: where the project can run tests, the tests will be written first and
+  seen to fail before the build. That costs one more agent session, and it will stay the default
+  only if the benchmark shows a difference.
 
 ## What you will need
 

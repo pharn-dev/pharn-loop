@@ -24,6 +24,37 @@ entry ──> build ──> gate ──> green
 5. **Stop.** The run ends in one stop from a closed list, with a cause from a second closed list.
    On `green` the iterations are squashed into one commit.
 
+## Steps that run only when they are needed
+
+The shortest run goes entry, build, gate, green: one agent session. Four more steps exist for the
+cases that run does not cover. Test-first is on by default where the project can run tests. The
+other three do not run by default.
+
+- **Test-first.** Before the build turn, a test turn writes the tests for the task and nothing
+  else. The driver runs them and must see at least one fail, by an assertion or because the code
+  does not exist yet. Then the build turn starts. The configuration sets `testFirst` to `auto`,
+  `always` or `never`, read from the base commit. `auto` is on when the entry run found a test
+  command that ran at least one test and was green on the base. Otherwise it is off, and the summary
+  says why. If every new test passes before the build, the run stops for a person with the cause
+  `tests-do-not-detect-change`. A test turn that changes a file that is not a test stops for a
+  person too. The agent may answer that the task has no behaviour to test, and the run goes on
+  without a test turn. The tests are not pinned: the build turn may edit them, and pharn-gate still
+  fails a deleted, skipped or loosened test. It costs one more agent session per task.
+
+- **Questions on an unclear task.** The build turn may return a short list of questions and build
+  nothing. The run stops for a person with the cause `task-unclear` and continues after
+  `pharn-loop answer`. An unattended run does not ask: the agent states its assumptions, and they go
+  into the pull request description.
+- **A plan for a large task.** `pharn-loop plan "<task>"` splits a task into smaller ones and puts
+  them in the queue. A person runs it. The driver only suggests it, after a run hits its iteration
+  cap or its diff is too large. The plan is never written to the work tree.
+- **Review.** A second agent reviews the diff in a fresh session when a signal from the diff fires.
+  The configuration can set review to `signals`, `always` or `never`, and it is read from the base
+  commit.
+
+Each of the four stays only if the benchmark shows that it changes the result. For test-first that
+also decides whether it stays on by default.
+
 ## Parts
 
 | Part          | What it does                                                                        |
@@ -45,6 +76,16 @@ interface, and a test checks the import boundary.
 - **The task text:** in the run's state. It is never committed.
 - **Configuration:** one file in the repository, read from the base commit. Every value also has a
   command-line form.
+- **What `init` installs:** the configuration, a pinned version, and one thin command or skill per
+  chosen agent, all generated from one template. The command starts `pharn-loop run` and reads
+  `pharn-loop status`. It holds no stage and no rule. These files are protected paths: a run that
+  edits them stops for a person.
+
+## Two ways to start a run
+
+- From a terminal or a CI job: `pharn-loop run "<task>"`.
+- From inside an agent: `/pharn-loop <task>`. The command hands the task to the same driver, which
+  then starts its own headless agent sessions. The session you typed in does not run the loop.
 
 ## The gate cannot be edited by the run
 
@@ -52,7 +93,9 @@ interface, and a test checks the import boundary.
 - The loop reads its own configuration from the base commit too.
 - A gate command whose definition differs between the base and the head stops the run for a person.
 - After a green gate, the tests the run added or changed are run against the base code. If all of
-  them pass there, they do not detect the change, and the run is not green.
+  them pass there, they do not detect the change, and the run is not green. A run with a test turn
+  already has this proof: the driver saw the tests fail before the build, so the check is not run
+  again.
 
 ## What a run leaves in the repository
 
