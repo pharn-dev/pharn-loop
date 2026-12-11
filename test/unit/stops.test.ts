@@ -119,6 +119,7 @@ describe("validateState", () => {
     ["a round entry with no timedOut", { round: [{ exitCode: 0, durationMs: 1 }] }, /round\[0\]\.timedOut/],
     ["a round entry with no duration", { round: [{ exitCode: 0, timedOut: true }] }, /round\[0\]\.durationMs/],
     ["a coverage path that is not a string", { coverage: null }, /coverage is not a string/],
+    ["a coverage path that is absolute", { coverage: "/tmp/lcov.info" }, /coverage is not a relative path/],
     ["no checker", { checker: undefined }, /checker is not an object/],
     ["a checker with no version", { checker: { command: "c" } }, /checker\.version is not a string/],
     ["a checker with no command", { checker: { version: "0.13.0" } }, /checker\.command is not a string/],

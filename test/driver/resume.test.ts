@@ -143,6 +143,51 @@ test("resume refuses a change other than the coverage report the driver removed"
   if (result.kind === "refused") expect(result.reason).toContain("changed since");
 });
 
+test("resume stays resumable if the resumed driver dies after claiming the run and before drive writes inFlight", async () => {
+  const repo = driverRepo({ "lcov.info": "old\n" });
+  onTestFinished(repo.cleanup);
+  const ports = fixturePorts(repo);
+  const run = fixtureRun(repo, { coverage: "lcov.info", gates: ["true"] });
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 1, "at-start") })).rejects.toThrow(Killed);
+  expect(existsSync(join(run.root, "lcov.info"))).toBe(false);
+
+  // First resume succeeds on its claim write (write 1), then dies before `drive` writes its own `inFlight` (write 2).
+  let writes = 0;
+  const crashAfterClaim: Store = {
+    ...ports.store,
+    write: (state) => {
+      if (++writes === 2) throw new Killed("killed after claim");
+      ports.store.write(state);
+    },
+  };
+  await expect(resumeRun(run.id, { ...fixturePorts(repo), store: crashAfterClaim })).rejects.toThrow(Killed);
+  expect(readRunState(repo, run.id).inFlight?.workTree).toEqual(expect.any(String));
+
+  // A second resume still recognises the removed coverage report and goes on.
+  const resumed = await resumeRun(run.id, fixturePorts(repo));
+  expect(resumed.kind).toBe("stopped");
+  if (resumed.kind === "stopped") {
+    expect(resumed.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "coverage-missing" });
+  }
+});
+
+test("resume at a later gate command in a multi-gate round keeps the coverage report written by the first command", async () => {
+  const repo = driverRepo({ "code.txt": "ok\n" });
+  onTestFinished(repo.cleanup);
+  const ports = fixturePorts(repo, {}, { writesCoverage: false });
+  const run = fixtureRun(repo, { gates: [WRITES_COVERAGE, "true"] });
+  // Step 1 (WRITES_COVERAGE) passes; driver dies before step 2 ("true") in the entry round (gateIndex === 1).
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 2, "before-step") })).rejects.toThrow(Killed);
+  expect(readRunState(repo, run.id).gateIndex).toBe(1);
+  expect(existsSync(join(run.root, TEST_COVERAGE))).toBe(true);
+
+  const resumed = await resumeRun(run.id, fixturePorts(repo, {}, { writesCoverage: false }));
+  expect(resumed.kind).toBe("stopped");
+  if (resumed.kind === "stopped") {
+    expect(resumed.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+  }
+});
+
 test("an interrupted turn that wrote no transcript records none", async () => {
   const { repo, id } = await startAndKill(3, "before-result");
   rmSync(fixturePorts(repo).store.transcriptPath(id, 3));

@@ -164,6 +164,7 @@ describe("the check port", () => {
 
   test("a program that cannot be spawned is a spawn error, with no report", async () => {
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const reportPath = join(scratchDir(), "report.json");
     // No sh on the PATH: the shell that holds the program cannot be spawned.
     const result = await createCheckPort({ PATH: join(scratchDir(), "empty") }, ["/no/such/program"]).run({
       base,
@@ -171,7 +172,7 @@ describe("the check port", () => {
       cwd: repo.dir,
       output: () => {},
       onStart: () => {},
-      reportPath: join(scratchDir(), "report.json"),
+      reportPath,
       timeoutMs: 60_000,
     });
     expect(result).toEqual({
@@ -180,6 +181,7 @@ describe("the check port", () => {
       report: null,
       coverageMissing: false,
     });
+    expect(existsSync(reportPath)).toBe(false);
   });
 
   test("a coverage report that is a symbolic link is missing, and pharn-ci does not start", async () => {
@@ -235,6 +237,32 @@ describe("the check port", () => {
     mkdirSync(join(repo.dir, "lcov.info"));
     clearCoverage({ cwd: repo.dir, coverage: "lcov.info" });
     expect(statSync(join(repo.dir, "lcov.info")).isDirectory()).toBe(true);
+  });
+
+  test("an absolute coverage path is no report and is not removed", async () => {
+    const fake = fakePharnCi();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const outside = join(scratchDir(), "abs.lcov");
+    writeFileSync(outside, COVERED);
+    // Even if the same path exists under the worktree (`join(cwd, outside)`), an absolute coverage path is rejected.
+    const mirrored = join(repo.dir, outside);
+    mkdirSync(join(mirrored, ".."), { recursive: true });
+    writeFileSync(mirrored, COVERED);
+    const request = { cwd: repo.dir, coverage: outside };
+    clearCoverage(request);
+    expect(readFileSync(outside, "utf8")).toBe(COVERED);
+    expect(readFileSync(mirrored, "utf8")).toBe(COVERED);
+    const result = await createCheckPort(repo.env, fake.argv).run({
+      ...request,
+      base,
+      output: () => {},
+      onStart: () => {},
+      reportPath: join(scratchDir(), "report.json"),
+      timeoutMs: 60_000,
+    });
+    expect(result).toMatchObject({ coverageMissing: true });
+    expect(fake.calls()).toEqual([]);
   });
 
   test("a program that does not answer --version has no version", () => {
