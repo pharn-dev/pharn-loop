@@ -7,16 +7,22 @@ import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 export interface FixtureRepo {
   /** Absolute, symlink-free path of the work tree. */
   dir: string;
+  /** The state home of the repository's runs (`XDG_STATE_HOME`), next to the work tree: their worktrees go there. */
+  stateHome: string;
+  /** `isolatedGitEnv()` with `XDG_STATE_HOME` set to `stateHome`: the environment to run the command line with. */
+  env: NodeJS.ProcessEnv;
   /** Runs git in the work tree with the isolated environment and returns its standard output. */
   git: (...args: string[]) => string;
-  /** Removes the temporary directory. */
+  /** Removes the temporary directory: the repository, and the state home with the worktrees of its runs. */
   cleanup: () => void;
 }
 
 /**
  * The environment every fixture git call runs with. The developer's global and system git configuration is not read,
  * so their commit signing, hooks or templates cannot change a test, and GIT_* variables inherited from a calling git
- * (a hook, a rebase) cannot point git at another repository.
+ * (a hook, a rebase) cannot point git at another repository. XDG_STATE_HOME names a directory that cannot be created, so
+ * a run started with this environment can never put its worktree in the developer's own state home: a fixture
+ * repository's `env` sets its own.
  */
 export function isolatedGitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -25,17 +31,25 @@ export function isolatedGitEnv(): NodeJS.ProcessEnv {
   }
   env.GIT_CONFIG_GLOBAL = devNull;
   env.GIT_CONFIG_NOSYSTEM = "1";
+  env.XDG_STATE_HOME = join(devNull, "no-state-home");
   return env;
 }
 
-/** Creates a repository on branch `main` with one commit holding `files` (relative path to content). */
+/**
+ * Creates a repository on branch `main` with one commit holding `files` (relative path to content), in `repo/` of a new
+ * temporary directory, with the state home in `state/` next to it.
+ */
 export function createFixtureRepo(
   files: Readonly<Record<string, string>> = { "README.md": "# fixture\n" },
 ): FixtureRepo {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-fixture-")));
-  const env = isolatedGitEnv();
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-fixture-")));
+  const dir = join(top, "repo");
+  const stateHome = join(top, "state");
+  mkdirSync(dir);
+  mkdirSync(stateHome);
+  const env = { ...isolatedGitEnv(), XDG_STATE_HOME: stateHome };
   const git = (...args: string[]): string => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" });
-  const cleanup = (): void => rmSync(dir, { recursive: true, force: true });
+  const cleanup = (): void => rmSync(top, { recursive: true, force: true });
   try {
     git("init", "--quiet", "--initial-branch=main");
     git("config", "user.name", "pharn-loop fixture");
@@ -57,5 +71,5 @@ export function createFixtureRepo(
     cleanup();
     throw error;
   }
-  return { dir, git, cleanup };
+  return { dir, stateHome, env, git, cleanup };
 }

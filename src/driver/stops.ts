@@ -13,6 +13,7 @@ export const CAUSES = {
   "gate-passed": "green",
   "iteration-cap": "cap",
   "base-red": "blocked-at-entry",
+  "setup-failed": "blocked-at-entry",
   "agent-failed": "terminal",
   "gate-error": "terminal",
   "git-error": "terminal",

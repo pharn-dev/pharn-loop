@@ -1,4 +1,4 @@
-// One driver at a time in a repository: the lock under the git common directory.
+// One process at a time for a run: the run's lock under the git common directory.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -9,10 +9,11 @@ const RUN_A = "20261211T103500123Z-aaaaaa";
 const RUN_B = "20261211T103500999Z-bbbbbb";
 const RUN_C = "20261211T103501000Z-cccccc";
 
+/** The lock directory of run A in a new fixture repository. */
 function commonDir(): string {
   const repo = createFixtureRepo();
   onTestFinished(repo.cleanup);
-  return join(repo.dir, ".git");
+  return lockPath(join(repo.dir, ".git"), RUN_A);
 }
 
 const holder = (run: string, pid = 1000): Holder => ({ pid, start: "then", run });
@@ -21,7 +22,7 @@ const dead = () => false;
 
 /** The lock's files, by number, and the holder each names. */
 function files(dir: string): Record<string, unknown> {
-  const lock = lockPath(dir);
+  const lock = dir;
   return Object.fromEntries(
     readdirSync(lock)
       .sort()
@@ -29,7 +30,22 @@ function files(dir: string): Record<string, unknown> {
   );
 }
 
-describe("the repository lock", () => {
+describe("the locks of two runs", () => {
+  test("are apart: each run's lock is taken while the other's is held", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const common = join(repo.dir, ".git");
+    expect(lockPath(common, RUN_A)).toBe(join(common, "pharn-loop", "locks", RUN_A));
+    expect(acquireLock(lockPath(common, RUN_A), holder(RUN_A), alive).kind).toBe("held");
+    expect(acquireLock(lockPath(common, RUN_B), holder(RUN_B, 2000), alive).kind).toBe("held");
+  });
+
+  test("are named by a run id only", () => {
+    expect(() => lockPath("/repo/.git", "../../x")).toThrow("not a run id");
+  });
+});
+
+describe("a run's lock", () => {
   test("is taken, names its holder, is refused to a second taker while its holder lives, and is released", () => {
     const dir = commonDir();
     const first = acquireLock(dir, holder(RUN_A), alive);
@@ -56,7 +72,7 @@ describe("the repository lock", () => {
   test("that cannot be read is stale", () => {
     const dir = commonDir();
     acquireLock(dir, holder(RUN_A), alive);
-    writeFileSync(join(lockPath(dir), "1"), "{");
+    writeFileSync(join(dir, "1"), "{");
     expect(acquireLock(dir, holder(RUN_B), alive).kind).toBe("held");
   });
 
@@ -124,8 +140,8 @@ describe("the repository lock", () => {
   test("ignores files that are not numbers, such as an unfinished temporary file", () => {
     const dir = commonDir();
     acquireLock(dir, holder(RUN_A), alive);
-    writeFileSync(join(lockPath(dir), "7.abcd1234.tmp"), "x");
-    writeFileSync(join(lockPath(dir), "07"), "x");
+    writeFileSync(join(dir, "7.abcd1234.tmp"), "x");
+    writeFileSync(join(dir, "07"), "x");
     expect(acquireLock(dir, holder(RUN_B), alive)).toEqual({ kind: "busy", holder: holder(RUN_A) });
   });
 });

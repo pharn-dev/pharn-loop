@@ -34,8 +34,16 @@ describe("the closed lists", () => {
 });
 
 describe("validateState", () => {
-  test("accepts a running state and a stopped one", () => {
+  test("accepts a running state, one in setup and a stopped one", () => {
     expect(validateState(sampleState())).toEqual(sampleState());
+    const settingUp = sampleState({ phase: "setup", setup: "pnpm install" });
+    expect(validateState(settingUp)).toEqual(settingUp);
+    const squashed = sampleState({
+      phase: "stopped",
+      stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" },
+      squash: "0123456789abcdef0123456789abcdef01234567",
+    });
+    expect(validateState(squashed)).toEqual(squashed);
     const stopped = sampleState({
       phase: "stopped",
       steps: [sampleStep(), sampleStep({ seq: 2, exitCode: null, spawnError: "spawn sh ENOENT" })],
@@ -65,7 +73,17 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 2", { version: 2 }, /version is 2/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 2/],
+    ["a branch that is not a string", { branch: null }, /branch is not a string/],
+    ["a setup that is not a string", { setup: 1 }, /setup is not a string/],
+    ["the setup phase without a setup", { phase: "setup", setup: null }, /phase is setup/],
+    ["a squash that is not a string", { squash: 1 }, /squash is not a string/],
+    ["a squash on a run that has not stopped", { squash: "abc" }, /did not stop green/],
+    [
+      "a squash on a run that stopped otherwise",
+      { phase: "stopped", stop: { stop: "cap", cause: "iteration-cap", step: "s" }, squash: "abc" },
+      /did not stop green/,
+    ],
     ["an id that is not a run id", { id: "../../x" }, /id is not a run id/],
     ["no gate command", { gates: [] }, /gates is not a non-empty list/],
     ["a gate command that is not a string", { gates: [1] }, /gates\[0\]/],

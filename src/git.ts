@@ -1,10 +1,30 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import type { SquashRequest } from "./driver/ports.js";
+import { isRunId } from "./driver/run-id.js";
+import { DIR_MODE } from "./driver/run-store.js";
 
-// The git facts the command line and the driver read. Every call passes git an argument list, never a shell string.
+// The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
+// commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
+// string. Nothing here pushes or talks to a remote.
+
+/**
+ * What every write runs with: no hook of the repository runs, no commit is signed (publishing decides that, PL4.2), and
+ * no background maintenance starts in the user's repository.
+ */
+const WRITE_CONFIG = [
+  "-c",
+  `core.hooksPath=${devNull}`,
+  "-c",
+  "commit.gpgSign=false",
+  "-c",
+  "gc.auto=0",
+  "-c",
+  "maintenance.auto=false",
+];
 
 export interface Git {
   /** The top of the work tree that contains `cwd`. Throws when `cwd` is not inside a work tree. */
@@ -24,6 +44,34 @@ export interface Git {
    * ignored files are not read.
    */
   tree: (cwd: string) => string;
+  /** True when git has an author and a committer identity for a commit made in `cwd`. */
+  canCommit: (cwd: string) => boolean;
+  /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
+  addWorktree: (root: string, path: string, branch: string, base: string) => void;
+  /** Commits every change in the work tree at `cwd`, untracked files included, even when there is none. */
+  commitAll: (cwd: string, message: string) => void;
+  /**
+   * Replaces the branch's iterations, `base..tip`, with one commit that holds the tree of `tip`, and points `ref` at
+   * `tip`. Returns the new commit. Done again after it was done, it changes nothing and returns the same commit; on a
+   * branch that is not at `tip` and not squashed from it, it throws.
+   */
+  squash: (request: SquashRequest) => string;
+  /**
+   * Removes the run's worktree at `path`, whose name must be a run id, and its record in the repository at `root`. A
+   * worktree whose directory is gone has its record removed; a directory git does not know as a worktree is refused.
+   */
+  removeWorktree: (root: string, path: string) => void;
+  /** Deletes every ref under `prefix`, which ends with a slash, and returns their names. */
+  deleteRefs: (root: string, prefix: string) => string[];
+}
+
+/** `path` without symbolic links, or as given when it does not exist. */
+function realPathOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
 }
 
 export function createGit(env: NodeJS.ProcessEnv): Git {
@@ -77,6 +125,18 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       rmSync(dir, { recursive: true, force: true });
     }
   };
+  const write = (cwd: string, ...args: string[]): string => git(cwd, ...WRITE_CONFIG, ...args);
+  const succeeds = (cwd: string, ...args: string[]): boolean =>
+    spawnSync("git", args, { cwd, env, stdio: "ignore" }).status === 0;
+  /** The commit `name` names, or null when it names none. */
+  const commitOf = (cwd: string, name: string): string | null => {
+    const result = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], {
+      cwd,
+      env,
+      encoding: "utf8",
+    });
+    return result.status === 0 ? result.stdout.trim() : null;
+  };
   return {
     toplevel: (cwd) => git(cwd, "rev-parse", "--show-toplevel"),
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
@@ -88,5 +148,63 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => git(cwd, "status", "--porcelain", "--untracked-files=all") === "",
     tree: (cwd) => tree(cwd),
+    canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
+    addWorktree: (root, path, branch, base) => {
+      mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
+      write(root, "worktree", "add", "--quiet", "-b", branch, path, base);
+    },
+    commitAll: (cwd, message) => {
+      write(cwd, "add", "--all");
+      write(cwd, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
+    },
+    squash: ({ root, branch, base, tip, ref, message }) => {
+      const head = `refs/heads/${branch}`;
+      const current = commitOf(root, head);
+      if (current === tip) {
+        // The iterations are kept first: a squash cut short leaves them reachable, and the branch at `tip`.
+        write(root, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
+        const squashed = write(root, "commit-tree", `${tip}^{tree}`, "-p", base, "-m", message);
+        // Moved only from `tip`: a branch that moved meanwhile is left as it is, and the call throws.
+        write(root, "update-ref", "-m", "pharn-loop: squash the iterations", head, squashed, tip);
+        return squashed;
+      }
+      if (current !== null && commitOf(root, ref) === tip) {
+        const parents = git(root, "rev-list", "--parents", "-n", "1", current).split(" ").slice(1);
+        const sameTree = git(root, "rev-parse", `${current}^{tree}`) === git(root, "rev-parse", `${tip}^{tree}`);
+        if (parents.length === 1 && parents[0] === base && sameTree) return current;
+      }
+      throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
+    },
+    removeWorktree: (root, path) => {
+      // Only a worktree of this repository named by a run id is removed: a path from a state file that names anything
+      // else is refused.
+      if (!isRunId(basename(path))) throw new Error(`not a run's worktree: ${path}`);
+      // Compared without symbolic links: git may record the path it was given or the one it resolved.
+      const target = realPathOf(path);
+      const known = git(root, "worktree", "list", "--porcelain", "-z")
+        .split("\0")
+        .some((line) => line.startsWith("worktree ") && realPathOf(line.slice("worktree ".length)) === target);
+      if (known) {
+        // --force: the run has stopped, and what its worktree still holds is not committed by anyone. git refuses to
+        // remove a worktree with submodules: its directory is then removed here, and its record pruned below.
+        const removed = spawnSync("git", [...WRITE_CONFIG, "worktree", "remove", "--force", path], {
+          cwd: root,
+          env,
+          stdio: "ignore",
+        });
+        if (removed.status !== 0) rmSync(path, { recursive: true, force: true });
+      } else if (existsSync(path)) {
+        throw new Error(`${path} is not a worktree of this repository`);
+      }
+      write(root, "worktree", "prune");
+    },
+    deleteRefs: (root, prefix) => {
+      if (!prefix.endsWith("/")) throw new Error(`not a ref prefix: ${prefix}`);
+      const refs = git(root, "for-each-ref", "--format=%(refname)", prefix)
+        .split("\n")
+        .filter((name) => name !== "");
+      for (const name of refs) write(root, "update-ref", "-d", name);
+      return refs;
+    },
   };
 }

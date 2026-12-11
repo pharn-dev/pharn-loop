@@ -4,18 +4,21 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 
-export const PHASES = ["entry", "build", "gate", "fix", "stopped"] as const;
+export const PHASES = ["setup", "entry", "build", "gate", "fix", "stopped"] as const;
 export type Phase = (typeof PHASES)[number];
 
-export const STEP_KINDS = ["entry", "build", "gate", "fix"] as const;
+export const STEP_KINDS = ["setup", "entry", "build", "gate", "fix"] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
 
-/** A step: one process the driver starts, an agent turn or one gate command. */
+/** A step: one process the driver starts, the setup command, an agent turn or one gate command. */
 export interface Step {
   kind: StepKind;
-  /** The agent turn the step belongs to: 0 for the entry gate, then 1 for the build turn and its gate, and so on. */
+  /**
+   * The agent turn the step belongs to: 0 for the setup command and the entry gate, then 1 for the build turn and its
+   * gate, and so on.
+   */
   iteration: number;
   command: string;
 }
@@ -57,8 +60,12 @@ export interface RunState {
   base: string;
   /** The tree the work tree held when the run started. */
   baseTree: string;
-  /** The work tree the agent and the gate run in. */
+  /** The run's own worktree, where the setup command, the agent and the gate run. */
   root: string;
+  /** The run's branch, checked out in `root`, as a short name: `pharn-loop/<slug>`. */
+  branch: string;
+  /** The command run once in the worktree before the entry gate, or null when there is none. */
+  setup: string | null;
   agent: string;
   gates: string[];
   cap: number;
@@ -74,6 +81,8 @@ export interface RunState {
   inFlight: InFlight | null;
   steps: StepRecord[];
   stop: StopReason | null;
+  /** The commit that squashes the run's iterations, once a green run has made it; null until then. */
+  squash: string | null;
   startedAt: string;
 }
 
@@ -94,9 +103,14 @@ export function parseState(text: string): RunState {
 /** Returns `value` as a run state, or throws a StateError naming the first field that is wrong. */
 export function validateState(value: unknown): RunState {
   const state = record(value, "the state");
-  if (state.version !== STATE_VERSION) throw new StateError(`version is ${JSON.stringify(state.version)}, not 1`);
+  if (state.version !== STATE_VERSION) {
+    throw new StateError(`version is ${JSON.stringify(state.version)}, not ${STATE_VERSION}`);
+  }
   if (!isRunId(state.id)) throw new StateError("id is not a run id");
-  for (const field of ["task", "base", "baseTree", "root", "agent", "startedAt"] as const) text(state[field], field);
+  for (const field of ["task", "base", "baseTree", "root", "branch", "agent", "startedAt"] as const) {
+    text(state[field], field);
+  }
+  textOrNull(state.setup, "setup");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
   count(state.cap, "cap", 1);
@@ -113,6 +127,11 @@ export function validateState(value: unknown): RunState {
   if (state.stop !== null) stop(state.stop);
   if ((state.phase === "stopped") !== (state.stop !== null)) {
     throw new StateError("phase and stop disagree: a run is stopped exactly when it has a stop");
+  }
+  if (state.phase === "setup" && state.setup === null) throw new StateError("phase is setup, and the run has no setup");
+  textOrNull(state.squash, "squash");
+  if (state.squash !== null && (state.stop as StopReason | null)?.stop !== "green") {
+    throw new StateError("squash is set, and the run did not stop green");
   }
   return state as unknown as RunState;
 }

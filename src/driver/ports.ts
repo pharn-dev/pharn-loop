@@ -23,7 +23,31 @@ export interface AgentPort {
   run: (request: ProcessRequest & { promptPath: string }) => Promise<ProcessResult>;
 }
 
-/** Runs one gate command. */
+/** What a squash needs: the run's branch, its base, the last commit of its iterations and the ref that keeps them. */
+export interface SquashRequest {
+  /** The run's worktree. */
+  root: string;
+  /** The branch as a short name, `pharn-loop/<slug>`. */
+  branch: string;
+  base: string;
+  /** The last iteration commit: the branch's tip before the squash. */
+  tip: string;
+  /** The ref that keeps the iteration commits reachable after the squash. */
+  ref: string;
+  message: string;
+}
+
+/** The ref that keeps the iteration commits of run `id` reachable once its branch is squashed. */
+export function iterationsRef(id: string): string {
+  return `${runRefs(id)}iterations`;
+}
+
+/** The prefix of every ref of run `id`. `clean` deletes the refs under it. */
+export function runRefs(id: string): string {
+  return `refs/pharn-loop/runs/${id}/`;
+}
+
+/** Runs one gate command, or the setup command. */
 export interface GatePort {
   run: (request: ProcessRequest) => Promise<ProcessResult>;
 }
@@ -32,6 +56,13 @@ export interface Ports {
   agent: AgentPort;
   gate: GatePort;
   store: Store;
+  /** Commits every change in the work tree at `root`, even when there is none. Throws when it cannot. */
+  commit: (root: string, message: string) => void;
+  /**
+   * Replaces the branch's iterations with one commit holding the last iteration's tree, keeps the iterations under
+   * `ref`, and returns the new commit. Done again after it was done, it returns the same commit. Throws when it cannot.
+   */
+  squash: (request: SquashRequest) => string;
   /** HEAD of the work tree at `root`. Throws when it cannot be read. */
   head: (root: string) => string;
   /** The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. */

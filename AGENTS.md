@@ -6,17 +6,19 @@ Instructions for AI coding agents (and humans) working in this repo. They govern
 
 pharn-loop is an agent-agnostic delivery loop: a task in, a green branch out, checked by a gate the
 agent cannot game. The code so far is the CLI and the driver: `pharn-loop run`, `status` and
-`resume` run a task as a state machine and keep its state under the git directory. The agent and
-the gate are interim commands (`--agent`, `--gate`). Agent adapters, the gate with pharn-ci, the
-worktree per run and the configuration file are not built.
+`resume` run a task as a state machine and keep its state under the git directory. Each run works in
+its own worktree and branch, commits every agent turn and squashes a green run; `pharn-loop clean`
+removes a stopped run. The agent and the gate are interim commands (`--agent`, `--gate`). Agent
+adapters, the gate with pharn-ci and the configuration file are not built.
 
 ## Layout
 
 - `CONSTITUTION.md`: the rules the project does not trade away. Read it before a design change.
 - `ARCHITECTURE.md`: how one run works. `FEATURES.md`: what is planned and what is built.
-- `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `git.ts` reads git facts,
-  `command-ports.ts` runs the interim `--agent` and `--gate` commands, `lock.ts` lets one driver at a
-  time run in a repository.
+- `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `git.ts` reads git facts
+  and makes a run's git writes (worktree, commits, squash, clean), `branch.ts` names a run's branch,
+  `worktree-path.ts` places its worktree, `command-ports.ts` runs the interim `--agent`, `--gate` and
+  `--setup` commands, `lock.ts` lets one process at a time act on a run.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, and the loop (`driver.ts`). It imports no
   adapter and no network module; `test/unit/driver-boundary.test.ts` checks that.

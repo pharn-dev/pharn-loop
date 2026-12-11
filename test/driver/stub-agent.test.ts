@@ -184,7 +184,17 @@ test.each([
   [
     "a step that both prints and hangs",
     '{"steps":[{"print":"ok","hang":"marker"}]}',
-    /^stub-agent: a step has more than one of "write", "print" and "hang": \{"print":"ok","hang":"marker"\}\n$/,
+    /^stub-agent: a step has more than one of "write", "print", "hang", "mark", "await": \{"print":"ok","hang":"marker"\}\n$/,
+  ],
+  [
+    "a relative mark marker",
+    '{"steps":[{"mark":"marker"}]}',
+    /^stub-agent: mark marker path is not absolute "marker"\n$/,
+  ],
+  [
+    "a relative await marker",
+    '{"steps":[{"await":"marker"}]}',
+    /^stub-agent: await marker path is not absolute "marker"\n$/,
   ],
   [
     "a relative hang marker",
@@ -224,4 +234,31 @@ test("a hang step writes its marker with the stub's process id and waits until t
   const [code, signal] = await exited;
   expect([code, signal]).toEqual([null, "SIGKILL"]);
   expect(repo.git("status", "--porcelain")).toBe("");
+});
+
+test("two stubs that each mark and then await the other's marker both go on, so both ran at once", async () => {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-marker-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const [a, b] = [join(dir, "a"), join(dir, "b")];
+  const first = writeScenario({ steps: [{ mark: a }, { await: b }, { print: "a done\n" }] });
+  const second = writeScenario({ steps: [{ mark: b }, { await: a }, { print: "b done\n" }] });
+  onTestFinished(first.cleanup);
+  onTestFinished(second.cleanup);
+
+  const start = (path: string) => {
+    const child = spawn(process.execPath, [STUB_AGENT, path], { cwd: repo.dir, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      out += chunk;
+    });
+    return once(child, "exit").then(([code]) => ({ code, out, pid: child.pid }));
+  };
+  const [ranA, ranB] = await Promise.all([start(first.path), start(second.path)]);
+
+  expect(ranA).toMatchObject({ code: 0, out: "a done\n" });
+  expect(ranB).toMatchObject({ code: 0, out: "b done\n" });
+  expect(readFileSync(a, "utf8")).toBe(`${ranA.pid}\n`);
+  expect(readFileSync(b, "utf8")).toBe(`${ranB.pid}\n`);
 });

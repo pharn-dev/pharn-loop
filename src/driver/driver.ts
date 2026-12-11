@@ -1,7 +1,7 @@
 import { currentStep, next, stepName, stopRun } from "./machine.js";
-import type { Ports } from "./ports.js";
+import { iterationsRef, type Ports } from "./ports.js";
 import { promptFor } from "./prompt.js";
-import { type InFlight, type RunState, STATE_VERSION, type StepRecord } from "./state.js";
+import { type InFlight, type RunState, STATE_VERSION, type Step, type StepRecord } from "./state.js";
 import { stopReason } from "./stops.js";
 
 // The driver: it runs the state machine until a stop, one step at a time. Every step goes through the same four
@@ -11,14 +11,20 @@ import { stopReason } from "./stops.js";
 //   2. the step runs;
 //   3. the state with the step recorded and the transition applied. The state is the source of truth;
 //   4. the step appended to the log. A log behind the state is completed from the state on resume.
-// After each step the driver records HEAD and the work tree's tree id, so a resume can tell whether the work tree is
-// still the one the run left.
+// After each agent turn, whatever its exit code, the driver commits the work tree, so the run's branch holds every turn
+// and a gate that reads commits sees it. After each step it records HEAD and the work tree's tree id, so a resume can
+// tell whether the work tree is still the one the run left. A green run is then squashed: one commit on the base with
+// the last iteration's tree, the iterations kept under a ref of the run. The squash is recorded after the green stop,
+// and a resume finishes one that did not happen.
 
 export interface RunOptions {
   id: string;
   task: string;
   base: string;
+  /** The run's worktree, checked out on `branch` at `base`. */
   root: string;
+  branch: string;
+  setup: string | null;
   agent: string;
   gates: string[];
   cap: number;
@@ -31,7 +37,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     ...options,
     baseTree: ports.tree(options.root),
     gates: [...options.gates],
-    phase: "entry",
+    phase: options.setup === null ? "entry" : "setup",
     iteration: 0,
     gateIndex: 0,
     round: [],
@@ -40,6 +46,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     inFlight: null,
     steps: [],
     stop: null,
+    squash: null,
     startedAt: ports.now(),
   };
   ports.store.create(state);
@@ -58,12 +65,13 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   try {
     state = ports.store.read(id);
   } catch (error) {
-    return { kind: "refused", reason: `cannot read its state: ${error instanceof Error ? error.message : error}` };
+    return { kind: "refused", reason: `cannot read its state: ${message(error)}` };
   }
   if (state.stop !== null) {
-    // A driver killed after recording the stop and before its last log line leaves the log one line short.
+    // A driver killed after recording the stop and before its last log line leaves the log one line short, and one
+    // killed after recording a green stop may not have squashed it.
     completeLog(state, ports);
-    return { kind: "stopped", state, ran: false };
+    return { kind: "stopped", state: squashGreen(state, ports), ran: false };
   }
   if (ports.isAlive(state.driverPid, state.driverStart)) {
     return { kind: "refused", reason: `it is still running: its driver is process ${state.driverPid}` };
@@ -145,6 +153,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
 
     const exitCode = "exitCode" in result ? result.exitCode : null;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
+    const committed = promptPath === null || commitTurn(ports, state, step);
     const workTree = readWorkTree(ports, state.root);
     const record: StepRecord = {
       ...step,
@@ -157,13 +166,58 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       tree: workTree?.tree ?? null,
       startedAt,
     };
-    // A work tree that cannot be read cannot be judged by any later step.
-    const after = workTree === null ? stopRun(state, "git-error", stepName(step)) : next(state, exitCode);
+    // A turn that cannot be committed, or a work tree that cannot be read, cannot be judged by any later step.
+    const after = workTree === null || !committed ? stopRun(state, "git-error", stepName(step)) : next(state, exitCode);
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
   }
-  return state;
+  return squashGreen(state, ports);
+}
+
+/** Commits the work tree after an agent turn. False when the commit failed; why is written to the output. */
+function commitTurn(ports: Ports, state: RunState, step: Step): boolean {
+  try {
+    ports.commit(state.root, `pharn-loop: iteration ${step.iteration} (${step.kind})\n\nPharn-Loop-Run: ${state.id}\n`);
+    return true;
+  } catch (error) {
+    ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${message(error)}\n`);
+    return false;
+  }
+}
+
+/**
+ * Squashes a green run that is not squashed yet and records the squash. A run that stopped otherwise, or is squashed,
+ * is returned as it is. A squash that fails leaves the run green and not squashed, and says why on the output: a resume
+ * tries it again.
+ */
+function squashGreen(state: RunState, ports: Ports): RunState {
+  if (state.stop?.stop !== "green" || state.squash !== null) return state;
+  const tip = state.steps.at(-1)?.commit ?? null;
+  let squash: string;
+  try {
+    if (tip === null) throw new Error("the run recorded no commit");
+    squash = ports.squash({
+      root: state.root,
+      branch: state.branch,
+      base: state.base,
+      tip,
+      ref: iterationsRef(state.id),
+      message: `pharn-loop: the change of run ${state.id}\n\nPharn-Loop-Run: ${state.id}\n`,
+    });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot squash the iterations of run ${state.id}: ${message(error)}\n`);
+    return state;
+  }
+  // Outside the catch: a state that cannot be written stops the driver, as at every other write, and a resume records
+  // the squash it finds.
+  const squashed = { ...state, squash };
+  ports.store.write(squashed);
+  return squashed;
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** HEAD and the tree id of the work tree at `root`, or null when git cannot read them. */
