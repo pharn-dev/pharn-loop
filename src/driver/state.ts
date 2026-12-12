@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 5;
+export const STATE_VERSION = 6;
 
 /**
  * The longest time limit of one agent turn, in milliseconds: the longest delay a timer of the runtime waits. Past it
@@ -18,6 +18,10 @@ export type Phase = (typeof PHASES)[number];
 
 export const STEP_KINDS = ["setup", "entry", "build", "gate", "check", "fix"] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
+
+/** What only a person can do about a red check, when the check asks for it: review the change, or split it. */
+export const PERSON_FIXES = ["review", "split"] as const;
+export type PersonFix = (typeof PERSON_FIXES)[number];
 
 /** A step: one process the driver starts, the setup command, an agent turn, one gate command or the check. */
 export interface Step {
@@ -79,7 +83,7 @@ export interface StepRecord extends Step {
   /** The tree the work tree held after the step (see `Git.tree`), null when it could not be read. */
   tree: string | null;
   startedAt: string;
-  /** True when the step was an agent turn killed at its time limit. */
+  /** True when the step was killed at its time limit. */
   timedOut: boolean;
   /** What an agent turn used. Null for a step that is not an agent turn, and for a turn that was interrupted. */
   usage: Usage | null;
@@ -93,6 +97,18 @@ export interface StepRecord extends Step {
   coverageMissing: boolean;
   /** True when the step was the check and it exited 1 only because there was no change to measure. */
   noChange: boolean;
+  /**
+   * Where the end of the command's output is, null when the step is not a gate command after entry that was red, or it
+   * printed nothing. Green output is never stored. Copied into the next fix prompt, never read otherwise.
+   */
+  output: string | null;
+  /**
+   * Where the fix objects of the check's report are, one JSON object per line, null when the step is not a check after
+   * entry that was red, or its report held none. Copied into the next fix prompt, never read otherwise.
+   */
+  fixes: string | null;
+  /** What the check asked of a person, null when it asked nothing only a person can do. */
+  needsPerson: PersonFix | null;
 }
 
 /** One finished command of the current entry or gate round. */
@@ -271,6 +287,11 @@ function stepRecord(value: unknown, name: string): void {
   textOrNull(step.report, `${name}.report`);
   if (typeof step.coverageMissing !== "boolean") throw new StateError(`${name}.coverageMissing is not a boolean`);
   if (typeof step.noChange !== "boolean") throw new StateError(`${name}.noChange is not a boolean`);
+  textOrNull(step.output, `${name}.output`);
+  textOrNull(step.fixes, `${name}.fixes`);
+  if (step.needsPerson !== null && !oneOf(PERSON_FIXES, step.needsPerson)) {
+    throw new StateError(`${name}.needsPerson is not a known request`);
+  }
 }
 
 function roundEntry(value: unknown, name: string): void {

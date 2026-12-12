@@ -4,16 +4,23 @@ import { describe, expect, test } from "vitest";
 import { CHECK_TIMEOUT_MS } from "../../src/driver/gate-timeout.js";
 import { cannotStart, currentStep, duration, next, type StepOutcome, stepName } from "../../src/driver/machine.js";
 import type { RunState } from "../../src/driver/state.js";
-import { sampleState } from "../support/sample-state.js";
+import { sampleState, sampleStep } from "../support/sample-state.js";
 
 /** A step that ended on its own, with `exitCode`, after `durationMs`. */
 function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
-  return { exitCode, timedOut: false, durationMs, coverageMissing: false, noChange: false };
+  return { exitCode, timedOut: false, durationMs, coverageMissing: false, noChange: false, needsPerson: null };
 }
 
 /** A step killed at its time limit: a signal's exit code, unless given. */
 function killed(exitCode = 143): StepOutcome {
-  return { exitCode, timedOut: true, durationMs: 1_800_000, coverageMissing: false, noChange: false };
+  return {
+    exitCode,
+    timedOut: true,
+    durationMs: 1_800_000,
+    coverageMissing: false,
+    noChange: false,
+    needsPerson: null,
+  };
 }
 
 /** A check that exited 1 only because there was no change to measure. */
@@ -23,6 +30,7 @@ const NO_CHANGE: StepOutcome = {
   durationMs: 1_000,
   coverageMissing: false,
   noChange: true,
+  needsPerson: null,
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -32,6 +40,7 @@ const NO_REPORT: StepOutcome = {
   durationMs: 0,
   coverageMissing: true,
   noChange: false,
+  needsPerson: null,
 };
 
 /** Applies the outcomes in order, from `state`; a number or null is a step that ended with that exit code. */
@@ -239,22 +248,54 @@ describe("agent turns", () => {
     });
   });
 
+  /** A turn of an earlier iteration that was killed at its time limit, as the state records it. */
+  const timedOutBuild = sampleStep({ seq: 4, kind: "build", iteration: 1, exitCode: 143, timedOut: true });
+  // Killed before its process reported an exit code.
+  const noCode: StepOutcome = { ...killed(), exitCode: null };
+
   test.each([
-    ["build", building, "build (iteration 1)"],
-    ["fix", fixing, "fix (iteration 2)"],
-  ])("E11: a %s turn killed at its time limit stops the run terminal, whatever its exit code", (_kind, state, step) => {
-    for (const code of [0, 143, 137]) {
-      expect(next(state, killed(code)).stop).toEqual({ stop: "terminal", cause: "agent-timeout", step });
+    ["build", building],
+    ["fix", fixing],
+  ])(
+    "E11: the first turn killed at its time limit, a %s turn, goes to the gate, whatever its exit code",
+    (_kind, state) => {
+      for (const outcome of [killed(0), killed(143), killed(137), noCode]) {
+        expect(next(state, outcome)).toMatchObject({
+          phase: "gate",
+          iteration: state.iteration,
+          gateIndex: 0,
+          round: [],
+          stop: null,
+        });
+      }
+    },
+  );
+
+  test.each([
+    ["right after the first", { ...fixing, steps: [timedOutBuild] }, "fix (iteration 2)"],
+    [
+      "with a turn that ended in between",
+      { ...fixing, iteration: 3, steps: [timedOutBuild, sampleStep({ seq: 7, kind: "fix", iteration: 2 })] },
+      "fix (iteration 3)",
+    ],
+    [
+      "when the first was a fix turn",
+      { ...fixing, iteration: 3, steps: [{ ...timedOutBuild, kind: "fix" as const, iteration: 2 }] },
+      "fix (iteration 3)",
+    ],
+  ])("E11: the second turn killed at its time limit stops the run terminal, %s", (_name, state, step) => {
+    for (const outcome of [killed(0), killed(143), killed(137), noCode]) {
+      expect(next(state, outcome).stop).toEqual({ stop: "terminal", cause: "agent-timeout", step });
     }
-    // Killed before its process reported an exit code.
-    const noCode: StepOutcome = {
-      exitCode: null,
-      timedOut: true,
-      durationMs: 1,
-      coverageMissing: false,
-      noChange: false,
-    };
-    expect(next(state, noCode).stop).toEqual({ stop: "terminal", cause: "agent-timeout", step });
+  });
+
+  test("E11: a gate command killed at its limit does not count as a timed-out turn", () => {
+    const gate = sampleStep({ seq: 5, kind: "gate", iteration: 1, exitCode: 143, timedOut: true });
+    expect(next({ ...fixing, steps: [gate] }, killed())).toMatchObject({ phase: "gate", stop: null });
+  });
+
+  test("E7: a turn that fails after one that timed out stops the run as failed, not as timed out", () => {
+    expect(next({ ...fixing, steps: [timedOutBuild] }, ended(1)).stop?.cause).toBe("agent-failed");
   });
 
   test("a gate step is never taken for a timed-out turn", () => {
@@ -392,6 +433,30 @@ describe("the check", () => {
   test("C2: after a round, a check red for no change to measure is red: an empty change is never green", () => {
     expect(next(checking(1), NO_CHANGE)).toMatchObject({ phase: "fix", iteration: 2, stop: null });
     expect(next(checking(3), NO_CHANGE).stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+  });
+
+  test.each([
+    ["review", "review-requested"],
+    ["split", "split-requested"],
+  ] as const)(
+    "C2p: a red check that asks for a %s stops the run needs-person, under the cap and at it",
+    (ask, cause) => {
+      for (const iteration of [1, 3]) {
+        expect(next(checking(iteration), { ...ended(1), needsPerson: ask }).stop).toEqual({
+          stop: "needs-person",
+          cause,
+          step: `check (iteration ${iteration}): ${JSON.stringify(CHECK)} exited 1`,
+        });
+      }
+    },
+  );
+
+  test("C2p: what a check asks of a person changes nothing when it is green, in error, killed or run on the base", () => {
+    const asks = { needsPerson: "review" } as const;
+    expect(next(checking(1), { ...ended(0), ...asks }).stop?.cause).toBe("gate-passed");
+    expect(next(checking(1), { ...ended(2), ...asks }).stop?.cause).toBe("check-error");
+    expect(next(checking(1), { ...killed(1), ...asks }).stop?.cause).toBe("check-error");
+    expect(next(checking(0), { ...ended(1), ...asks }).stop?.cause).toBe("base-red");
   });
 
   test("C2m: a round that left no coverage report is red: a fix turn, never green", () => {

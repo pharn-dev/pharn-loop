@@ -7,7 +7,6 @@ export type Stop = (typeof STOPS)[number];
 
 /**
  * Every cause a stop can carry, each with the one stop it belongs to. Only causes the driver can produce are listed.
- * `needs-person` has no cause yet, so no code reaches it.
  */
 export const CAUSES = {
   "gate-passed": "green",
@@ -22,6 +21,8 @@ export const CAUSES = {
   "check-error": "terminal",
   "git-error": "terminal",
   "interrupted-agent-turn": "terminal",
+  "review-requested": "needs-person",
+  "split-requested": "needs-person",
 } as const satisfies Record<string, Stop>;
 export type Cause = keyof typeof CAUSES;
 

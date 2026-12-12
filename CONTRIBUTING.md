@@ -128,7 +128,8 @@ They run no model. Pass the returned `env` to `runCli`, or build the agent port 
 
 `fakePharnCi(scenario)` in `test/support/fake-pharn-ci.ts` plays pharn-ci for driver tests. Its
 `--version` prints the pinned version, or the scenario's `version`. Each check exits with the next of
-the scenario's `exits` (the last one repeats), or hangs with `hang`, and appends its arguments and
+the scenario's `exits` (the last one repeats), prints a report with the fields of the next of its
+`reports` (the last one repeats, and none when left out), or hangs with `hang`, and appends its arguments and
 working directory to a file that `calls()` reads. Every run whose entry commands pass checks the base
 first, so its first call, and its first exit, is the one at entry. The check port starts it only
 when the coverage report is there and not empty, and the driver removes the report before each round:

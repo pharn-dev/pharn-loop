@@ -196,6 +196,28 @@ test("an interrupted turn that wrote no transcript records none", async () => {
   expect(readRunState(repo, id).steps.at(-1)).toMatchObject({ seq: 3, interrupted: true, transcript: null });
 });
 
+test.each([
+  ["the red gate command, before its result is recorded", 4, "before-result"],
+  ["the red gate command, after its result is recorded", 4, "before-log"],
+  ["the fix turn, before it starts", 5, "at-start"],
+] as const)("a driver killed at %s: the resumed fix turn gets what was red", async (_name, seq, point) => {
+  const gate = `! grep -q bug code.txt || { echo RED-MARKER; exit 1; }`;
+  const repo = driverRepo({ "code.txt": "ok\n" });
+  onTestFinished(repo.cleanup);
+  const stub = writeScenario(RED_THEN_FIXED);
+  onTestFinished(stub.cleanup);
+  const ports = fixturePorts(repo);
+  const run = options(repo, stubAgentCommand(stub.path), [gate]);
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, seq, point) })).rejects.toThrow(Killed);
+
+  const resumed = await resumeRun(run.id, fixturePorts(repo));
+  expect(resumed).toMatchObject({ kind: "stopped", state: { stop: uninterruptedStop } });
+  expect(readFileSync(join(fixtureRunsDir(repo), run.id, "prompt-5.txt"), "utf8")).toBe(
+    `${run.task}\n\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
+      `- ${JSON.stringify(gate)} exited 1\nRED-MARKER\n`,
+  );
+});
+
 describe("resume after a kill at a step boundary, in process", () => {
   let uninterrupted: { trace: string[]; stop: StopReason | null };
 

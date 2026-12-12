@@ -1,5 +1,5 @@
 import { CHECK_TIMEOUT_MS, gateTimeoutMs } from "./gate-timeout.js";
-import type { RoundEntry, RunState, Step, StepKind } from "./state.js";
+import type { PersonFix, RoundEntry, RunState, Step, StepKind } from "./state.js";
 import { type Cause, stopReason } from "./stops.js";
 
 // The state machine. `next` is pure: it reads the state and how the step that just finished ended, and returns the
@@ -13,7 +13,10 @@ import { type Cause, stopReason } from "./stops.js";
 //   E3  entry, round done                   any not 0              blocked-at-entry (base-red)
 //   E3u entry, round done                   none red, any killed   blocked-at-entry (base-unmeasured)
 //   E4  entry or gate                       cannot-start           terminal (gate-error)
-//   E11 build or fix                        killed at time limit   terminal (agent-timeout)
+//   E11 build or fix                        killed at time limit,  terminal (agent-timeout)
+//                                           the run's second
+//   E11 build or fix                        killed at time limit,  gate, command 1
+//                                           the run's first
 //   E5  build or fix                        0                      gate, command 1
 //   E6  build                               not 0, cannot-start    terminal (agent-failed)
 //   E7  fix                                 not 0, cannot-start    terminal (agent-failed)
@@ -24,22 +27,25 @@ import { type Cause, stopReason } from "./stops.js";
 //   C0r entry check                         1, other errors        blocked-at-entry (base-red)
 //   C0m entry check                         no coverage report     blocked-at-entry (coverage-missing)
 //   C1  check                               0                      green (gate-passed)
+//   C2p check                               1, asks for a person   needs-person (review-requested, split-requested)
 //   C2  check                               1, iteration < cap     fix, iteration + 1
 //   C2  check                               1, iteration = cap     cap (iteration-cap)
 //   C2m check                               no coverage report     as C2: red
 //   C3  check, entry check                  any other, killed      terminal (check-error)
 //
-// E11 is checked first: a turn killed at its time limit stops the run whatever its exit code, because the port says
-// it killed the turn, not because of what the turn printed. A gate command killed at its time limit is unmeasured: it
-// counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
-// command runs under the run's entry limit; E2 sets the limit of each one for the rest of the run from its duration
-// there (gate-timeout.ts). The check runs only after a green round: it reads the coverage report the gate commands
-// wrote, which a red round may not have written. Its tool answers 0 for pass, 1 for fail and 2 for an error of its own,
-// so only 1 sends the run to a fix turn: an error of the check is not a red gate an agent could fix. The check also
-// runs once at entry, on the base, at iteration 0: an error of its own that the base already has, or a coverage report
-// the gate commands do not write, stops the run before any agent turn. A round that leaves no coverage report is never
-// green: the report is removed before each round, the port says so without starting the tool, on the base it blocks
-// the run, later it is red.
+// E11 is checked first, whatever the turn's exit code: the port says it killed the turn. The first turn of a run killed
+// at its time limit goes to the gate, which judges what it left as it judges any other turn. The second, in a row or
+// not, stops the run. A gate command killed at its time limit is unmeasured: it counts as red in its round, so a run
+// never ends green on it, and on the base it blocks the run. At entry each gate command runs under the run's entry
+// limit; E2 sets the limit of each one for the rest of the run from its duration there (gate-timeout.ts). The check
+// runs only after a green round: it reads the coverage report the gate commands wrote, which a red round may not have
+// written. Its tool answers 0 for pass, 1 for fail and 2 for an error of its own, so only 1 sends the run to a fix
+// turn: an error of the check is not a red gate an agent could fix. Nor is a red check whose report asks for a review
+// or a split of the change: C2p comes before the cap and before any fix turn, and decides from the one field the port
+// sets, never from the report. The check also runs once at entry, on the base, at iteration 0: an error of its own that
+// the base already has, or a coverage report the gate commands do not write, stops the run before any agent turn. A
+// round that leaves no coverage report is never green: the report is removed before each round, the port says so
+// without starting the tool, on the base it blocks the run, later it is red.
 //
 // One stop does not come from an exit code: when the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
@@ -55,10 +61,18 @@ export interface StepOutcome {
   coverageMissing: boolean;
   /** True when the step was the check and it exited 1 only because there was no change to measure. */
   noChange: boolean;
+  /** What the step asked of a person, when it was the check and exited 1; else null. */
+  needsPerson: PersonFix | null;
 }
 
 /** The exit code of a check that ran and found the change red. */
 const CHECK_RED = 1;
+
+/** Why a run stops when its check asks for a person. */
+const PERSON_CAUSES = {
+  review: "review-requested",
+  split: "split-requested",
+} as const satisfies Record<PersonFix, Cause>;
 
 /**
  * Exit codes that mean a command could not start. Every command runs through `sh -c`, and sh reports a command that is
@@ -103,9 +117,9 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
     return { ...state, phase: "entry", gateIndex: 0, round: [] }; // S1
   }
   if (step.kind === "build" || step.kind === "fix") {
-    if (timedOut) return stopRun(state, "agent-timeout", stepName(step)); // E11
-    if (exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
-    return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5
+    if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
+    if (!timedOut && exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
+    return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5, E11
   }
   if (step.kind === "check") {
     const entry = state.iteration === 0;
@@ -123,7 +137,9 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
     }
     if (!timedOut && exitCode === CHECK_RED) {
       const red = `${where}: ${JSON.stringify(step.command)} exited ${exitCode}`;
-      return entry ? stopRun(state, "base-red", red) : redGate(state, red); // C0r, C2
+      if (entry) return stopRun(state, "base-red", red); // C0r
+      if (outcome.needsPerson !== null) return stopRun(state, PERSON_CAUSES[outcome.needsPerson], red); // C2p
+      return redGate(state, red); // C2
     }
     return stopRun(state, "check-error", stepName(step)); // C3
   }
@@ -144,6 +160,11 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
   }
   if (failed.length === 0) return { ...state, phase: "check", gateIndex: 0, round: [] }; // E8
   return redGate(state, `gate (iteration ${state.iteration}): ${failed.join(", ")}`); // E9, E10
+}
+
+/** True when an agent turn of the run was already killed at its time limit. */
+function hasTimedOutTurn(state: RunState): boolean {
+  return state.steps.some((step) => step.timedOut && (step.kind === "build" || step.kind === "fix"));
 }
 
 /** The state after a red gate: a fix turn while the cap allows one, else the cap. `step` names what was red. */

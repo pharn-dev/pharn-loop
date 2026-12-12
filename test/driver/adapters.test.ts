@@ -238,24 +238,28 @@ describe("a hung agent", () => {
     ["the command template", "command"],
     ["claude-code, whose session runs the stub as its child", "claude-code"],
   ])(
-    "%s: is killed at the time limit with every process it started, and the run stops agent-timeout",
+    "%s: is killed at the time limit with every process it started, and the second such turn stops the run",
     async (_name, adapter) => {
       const repo = newRepo();
       const marker = join(tmpdir(), `pharn-loop-hang-${process.pid}-${Date.now()}-${adapter}`);
       onTestFinished(() => rmSync(marker, { force: true }));
-      const hang = scenario({ steps: [{ hang: marker }] });
+      // Red, so the gate that judges the first hung turn sends the run to a fix turn, which hangs too.
+      const hang = scenario({ steps: [{ write: "code.txt", content: "bug\n" }, { hang: marker }] });
       const fake = agents(repo, hang);
       const run = fixtureRun(repo, {
         adapter,
         agent: adapter === "command" ? stubAgentCommand(hang) : adapter,
-        agentTimeoutMs: 500,
+        agentTimeoutMs: 1_500,
+        gates: [GATE],
       });
       const ports = fixturePorts(repo, { agent: createAgentPort(fake.env) });
       const started = Date.now();
       const state = await startRun(run, ports);
 
-      expect(state.stop).toEqual({ stop: "terminal", cause: "agent-timeout", step: "build (iteration 1)" });
-      expect(buildStep(state)).toMatchObject({ timedOut: true, exitCode: 143 });
+      expect(state.stop).toEqual({ stop: "terminal", cause: "agent-timeout", step: "fix (iteration 2)" });
+      const turns = state.steps.filter((step) => step.kind === "build" || step.kind === "fix");
+      expect(turns).toHaveLength(2);
+      for (const turn of turns) expect(turn).toMatchObject({ timedOut: true, exitCode: 143 });
       expect(Date.now() - started).toBeLessThan(10_000);
       // The stub that hung wrote its process id into the marker; it is gone, as is every process of the turn.
       expect(existsSync(marker)).toBe(true);

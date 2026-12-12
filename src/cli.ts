@@ -49,8 +49,11 @@ export const EXIT_OK = 0;
 export const EXIT_STOPPED = 1;
 export const EXIT_USAGE = 2;
 
-/** The iteration cap: at most this many agent turns per run. PL1.6 makes it configurable. */
-export const ITERATION_CAP = 3;
+/** The iteration cap, at most this many agent turns per run, when --max-iter does not set it. */
+export const DEFAULT_MAX_ITER = 3;
+
+/** The highest --max-iter: a run that needs more turns than this is not converging. */
+export const MAX_MAX_ITER = 100;
 
 /** The time limit of one agent turn when --agent-timeout does not set it, in minutes. */
 export const AGENT_TIMEOUT_MINUTES = 60;
@@ -74,7 +77,7 @@ export const HELP = `pharn-loop: a task in, a green branch out, checked by a gat
 Usage:
   pharn-loop run "<task>" (--agent <agent> | --agent-command "<template>") --coverage <report>
                  [--gate "<command>" ...] [--setup "<command>"] [--agent-timeout <minutes>]
-                 [--gate-timeout <minutes>] [--gate-floor <minutes>]
+                 [--gate-timeout <minutes>] [--gate-floor <minutes>] [--max-iter <n>]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
       Prints the run id, the branch, the worktree and the gate's pharn-ci version first.
   pharn-loop status [<id>]
@@ -99,7 +102,9 @@ question and limits the agent to the run's worktree as far as that agent can. --
 any other headless agent with sh -c: {prompt_file} in it stands for the file that holds the prompt
 and {cwd} for the worktree, each as one word, quoted or not, and the prompt is also its standard
 input. Nothing limits what such a command reaches. An agent turn past --agent-timeout (default
-${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is killed with every process it started. Run a real agent only in a container or a CI job.
+${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is killed with every process it started; the
+gate judges what the first such turn left, and the second ends the run terminal. Run a real agent
+only in a container or a CI job.
 
 The gate is the --gate commands, each run with sh -c, then pharn-ci check (pharn-ci ${PHARN_CI_VERSION},
 pinned) on the run's commits against the commit it started from, once every command passed.
@@ -113,6 +118,11 @@ does not finish within --gate-timeout (default ${GATE_TIMEOUT_MINUTES} minutes),
 Each command's limit after that is 4 times the time it took there, and at least --gate-floor
 (default ${GATE_FLOOR_MINUTES} minutes), which only lengthens it. A command killed at its limit is unmeasured, never
 passed. pharn-ci exit 2 ends the run terminal.
+
+After a red gate the next agent turn gets the task and what was red: the commands that failed with
+the end of their output, or pharn-ci's fix objects. A run makes at most --max-iter agent turns
+(default ${DEFAULT_MAX_ITER}, at most ${MAX_MAX_ITER}), then stops cap with its branch as the last turn left it. A fix that only
+a person can make, a review or a split of the change, stops the run needs-person.
 
 --setup runs once in the new worktree before the gate, to install what the gate needs.
 
@@ -162,13 +172,14 @@ export async function main(
     values.gate,
     values["gate-timeout"],
     values["gate-floor"],
+    values["max-iter"],
     values.setup,
   ];
   if (command !== "run" && runOptions.some((value) => value !== undefined)) {
     return usageError(
       io,
-      `--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are ` +
-        `options of run, not of ${command}`,
+      `--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter ` +
+        `and --setup are options of run, not of ${command}`,
     );
   }
   try {
@@ -206,6 +217,7 @@ function parse(argv: readonly string[]) {
       gate: { type: "string", multiple: true },
       "gate-timeout": { type: "string" },
       "gate-floor": { type: "string" },
+      "max-iter": { type: "string" },
       setup: { type: "string", multiple: true },
     },
     allowPositionals: true,
@@ -223,6 +235,7 @@ async function run(
     gate?: string[] | undefined;
     "gate-timeout"?: string | undefined;
     "gate-floor"?: string | undefined;
+    "max-iter"?: string | undefined;
     setup?: string[] | undefined;
   },
   io: Io,
@@ -254,6 +267,10 @@ async function run(
       io,
       `--gate-floor takes a whole number of minutes, ${GATE_FLOOR_MINUTES} to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(floorMinutes)}`,
     );
+  }
+  const maxIter = options["max-iter"] ?? String(DEFAULT_MAX_ITER);
+  if (!/^[1-9][0-9]{0,2}$/.test(maxIter) || Number(maxIter) > MAX_MAX_ITER) {
+    return usageError(io, `--max-iter takes a whole number of agent turns, 1 to ${MAX_MAX_ITER}: ${shown(maxIter)}`);
   }
   const coverages = options.coverage ?? [];
   if (coverages.length > 1) return usageError(io, "run takes one --coverage");
@@ -338,7 +355,7 @@ async function run(
           checker: { version: PHARN_CI_VERSION, command: checkCommand(base, coverage) },
           entryTimeoutMs: Number(gateMinutes) * 60_000,
           gateFloorMs: Number(floorMinutes) * 60_000,
-          cap: ITERATION_CAP,
+          cap: Number(maxIter),
         },
         ports(store, io, context, commonDir),
       );

@@ -447,8 +447,8 @@ describe("--setup", () => {
     expect(ran.code).toBe(EXIT_USAGE);
     expect(
       ran.stderr.startsWith(
-        "pharn-loop: --agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and " +
-          "--setup are options of run, not of status\n",
+        "pharn-loop: --agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, " +
+          "--max-iter and --setup are options of run, not of status\n",
       ),
     ).toBe(true);
   });

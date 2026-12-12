@@ -51,7 +51,8 @@
   turn the same result stays red: a run never ends green on an empty change. pharn-ci reads
   `.pharn/ci.yml` from the base commit, so a threshold the run's commits add or loosen does not
   count. Its report is kept in the run's state directory; the driver does not read it, and the check
-  port reads only its verdict and the codes of its errors. After an
+  port reads only its verdict, the codes of its errors, and the fix objects of its errors and of its
+  findings of severity `block`. After an
   agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
   or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the base too.
 - **pharn-ci passes what it can only warn about.** Test integrity runs in its default `warn` mode: a
@@ -88,6 +89,30 @@
   red, and the fix turn is told it timed out. A run is never green on an unmeasured command. What a gate command leaves
   running in its group is killed when it exits. A process it started in a session of its own escapes
   the group and is not killed.
+- **A fix turn gets only what was red in the round before it.** After a red round of gate commands
+  that is each red command, how it ended, and the end of what it printed on standard output and
+  standard error: at most 8,192 bytes in all, shared equally by the red commands that printed
+  something, cut to whole lines where there is one. After a red check it is the check's command and
+  the fix objects of its report, one JSON object per line, at most 4,096 bytes, and the prompt says
+  when the list is cut. Both limits were chosen, not measured. Only a fix object that belongs to an
+  error, or to a finding of severity `block`, counts: a report also holds fixes of notes and
+  warnings, which did not make the check fail. One that does not have the shape pharn-ci documents is
+  left out, so a fix turn may get the red check alone. A hint can point to "the report", which the
+  prompt does not hold: the agent has to run the check itself. Nothing a green command printed is
+  stored or sent. The output is passed on as printed, its escape sequences included.
+- **What a red gate command prints leaves the machine with the prompt.** Its end is kept in the run's
+  state directory, in a file only your user can read, until `clean`, is copied into the next fix
+  prompt, and so reaches the agent and its provider. Gate commands run with your environment, so a
+  test that prints a token or a whole environment when it fails sends it there. Nothing looks for
+  secrets in it.
+- **A run makes at most `--max-iter` agent turns**, 3 by default, 1 to 100. A gate still red after
+  the last one stops the run `cap (iteration-cap)`, with its branch as that turn left it.
+- **A fix that only a person can make stops the run.** When a fix object that counts is of the kind
+  `request-review` or `split-pr`, the run stops `needs-person (review-requested)` or
+  `needs-person (split-requested)`, the first when the report has both, before the cap is looked at
+  and with no other agent turn; a resume does not go on with it. How often pharn-ci asks for a review
+  of an honest change is not measured. A `request-review` that is only a warning leaves the check at
+  exit 0, so the run ends green and the report is the only place that says it.
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
   changes in your checkout that are not committed are not part of it, and your checkout is not
   touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or
@@ -153,9 +178,11 @@
   again: pass the path as an argument of the nested shell instead.
 - **An agent turn has a time limit**, `--agent-timeout` minutes (60 by default, at most 35791, the
   longest delay Node's timer can wait). Past it, the turn's
-  process group gets SIGTERM, then SIGKILL 5 seconds later, and the run stops
-  `terminal (agent-timeout)`. A process the turn started in a session of its own escapes the group
-  and is not killed. When a turn exits, whatever it left running in its group is killed. The agent
+  process group gets SIGTERM, then SIGKILL 5 seconds later. What the first such turn of a run left is
+  committed and judged by the gate like any other turn, so a run can end green on a turn that was
+  killed, and the fix turn after a red one is not told that the turn before it was. The second, in a
+  row or not, stops the run `terminal (agent-timeout)`. A process the turn started in a session of its
+  own escapes the group and is not killed. When a turn exits, whatever it left running in its group is killed. The agent
   runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it, and
   a driver killed with SIGKILL leaves it running, so `resume` waits for it to end.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your
@@ -179,8 +206,8 @@
   check it.
 - **A run takes at most 16 `--gate` commands**, so the prompt of a fix turn stays within its
   budget.
-- **A run's state stays until `pharn-loop clean <id>`.** It holds the task text, the prompts and the
-  agents' transcripts, in
+- **A run's state stays until `pharn-loop clean <id>`.** It holds the task text, the prompts, the
+  agents' transcripts and the end of what red gate commands printed, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`
   (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). `clean <id>`
   removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state and its

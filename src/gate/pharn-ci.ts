@@ -2,20 +2,23 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import type { CheckPort } from "../driver/ports.js";
+import type { CheckPort, CheckResult } from "../driver/ports.js";
+import type { PersonFix } from "../driver/state.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
 
-// The check after a green round of gate commands: pharn-ci, called as its published command at the version this
-// package pins as a dependency, never imported (its packages other than the command are private). It is started with
-// node from the dependency's own `bin`, so no other `pharn-ci` on the PATH can stand in for it. Its command is built
-// from the run's base commit and coverage path only: no task text and no agent output reaches it. It answers with its
-// exit code, 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that and the fields the port
-// sets. Its JSON report is kept in the run's directory, never read by the driver: the red result of PL1.6 is what will
-// hand it to a fix turn. The port reads one thing in it. At entry the work tree is the base, so there is no change to
-// measure, and pharn-ci says so with DIFF_UNAVAILABLE: an error, and exit 1, when the base sets a coverage threshold or
-// test integrity in block mode. A failed check whose only errors are that one is `noChange`, which the driver accepts
-// at entry only.
+// The check after a green round of gate commands: pharn-ci, called as its published command at the version this package
+// pins as a dependency, never imported (its packages other than the command are private). It is started with node from
+// the dependency's own `bin`, so no other `pharn-ci` on the PATH can stand in for it. Its command is built from the
+// run's base commit and coverage path only: no task text and no agent output reaches it. It answers with its exit code,
+// 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that and the fields the port sets.
+// Its JSON report is kept in the run's directory, never read by the driver. The port reads two things in it. The first
+// is the fix objects of what made the check fail (`redFixes`): each is checked against the shape pharn-ci documents,
+// then handed on as a line of JSON for the next fix turn, and one that only a person can do is reported as
+// `needsPerson`, which ends the run. The second is whether there was a change at all. At entry the work tree is the
+// base, so there is no change to measure, and pharn-ci says so with DIFF_UNAVAILABLE: an error, and exit 1, when the
+// base sets a coverage threshold or test integrity in block mode. A failed check whose only errors are that one is
+// `noChange`, which the driver accepts at entry only.
 // pharn-ci only warns when the coverage report is missing or empty, so the port looks for it first and, without one,
 // does not start pharn-ci and says so: no round is green without the coverage the gate commands must write. So that the
 // report is one this round's commands wrote, not one an earlier round, the base commit or the agent left, the driver
@@ -83,6 +86,7 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
           report: null,
           coverageMissing: true,
           noChange: false,
+          ...NO_FIXES,
         };
       }
       const outcome = await runProcess({
@@ -104,6 +108,7 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
           report: null,
           coverageMissing: false,
           noChange: false,
+          ...NO_FIXES,
         };
       }
       // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
@@ -112,10 +117,99 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
         rmSync(report, { force: true });
         report = null;
       }
-      const noChange = !outcome.timedOut && outcome.exitCode === 1 && report !== null && failsForNoChangeOnly(report);
-      return { exitCode: outcome.exitCode, timedOut: outcome.timedOut, report, coverageMissing: false, noChange };
+      // Only exit 1 says that the change is red: a report next to any other exit, or cut short by a kill, is not read.
+      const red = !outcome.timedOut && outcome.exitCode === 1 ? report : null;
+      return {
+        exitCode: outcome.exitCode,
+        timedOut: outcome.timedOut,
+        report,
+        coverageMissing: false,
+        noChange: red !== null && failsForNoChangeOnly(red),
+        ...(red === null ? NO_FIXES : redFixes(red)),
+      };
     },
   };
+}
+
+type RedFixes = Pick<CheckResult, "fixes" | "needsPerson">;
+
+const NO_FIXES: RedFixes = { fixes: [], needsPerson: null };
+
+/** The kinds of a fix object: `$defs.fix` of pharn-ci's schema/report.v2.json at 0.13.0. */
+const FIX_KINDS: ReadonlySet<unknown> = new Set([
+  "add-test",
+  "restore-test",
+  "restore-assertion",
+  "revert-config",
+  "remove-dependency",
+  "request-review",
+  "split-pr",
+  "none",
+]);
+
+/** The longest hint of a fix object, in characters: the same schema's limit. */
+const MAX_HINT_CHARS = 200;
+
+/** The parts of the report that hold findings with a severity and a fix, and the list of findings in each. */
+const FINDINGS = [
+  ["testIntegrity", "signals"],
+  ["policy", "violations"],
+  ["injection", "signals"],
+  ["dependencies", "signals"],
+] as const;
+
+/**
+ * The fix objects of the JSON report at `path` that belong to what made the check fail: those of its messages of level
+ * error, then those of its findings of severity block. A report also holds fixes for warnings and notes, which left the
+ * check as it was: those are not red. Each fix is kept only in the shape pharn-ci documents, written as one line of JSON,
+ * and once. `needsPerson` is what only a person can do: a review before a split. A report that cannot be read, or that
+ * holds no such fix, gives none: the exit code alone makes the round red.
+ */
+export function redFixes(path: string): RedFixes {
+  let report: Record<string, unknown> | null;
+  try {
+    report = objectOf(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return NO_FIXES;
+  }
+  if (report === null) return NO_FIXES;
+  const red = entriesOf(report.messages).filter((message) => message.level === "error");
+  for (const [part, list] of FINDINGS) {
+    red.push(...entriesOf(objectOf(report[part])?.[list]).filter((finding) => finding.severity === "block"));
+  }
+  const lines = new Set<string>();
+  const kinds = new Set<string>();
+  for (const { fix } of red) {
+    const known = fixOf(fix);
+    if (known === null) continue;
+    lines.add(JSON.stringify(known));
+    kinds.add(known.kind);
+  }
+  const needsPerson: PersonFix | null = kinds.has("request-review") ? "review" : kinds.has("split-pr") ? "split" : null;
+  return { fixes: [...lines], needsPerson };
+}
+
+/** `value` as a fix object in the documented shape, or null: a known kind, a hint, maybe a target, and nothing else. */
+function fixOf(value: unknown): { kind: string; target?: string; hint: string } | null {
+  const fix = objectOf(value);
+  if (fix === null) return null;
+  const { kind, target, hint, ...rest } = fix;
+  if (Object.keys(rest).length > 0 || typeof kind !== "string" || !FIX_KINDS.has(kind)) return null;
+  if (typeof hint !== "string" || hint === "" || [...hint].length > MAX_HINT_CHARS) return null;
+  if (target === undefined) return { kind, hint };
+  return typeof target === "string" ? { kind, target, hint } : null;
+}
+
+function objectOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** The objects in `value` when it is a list; none when it is not. */
+function entriesOf(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(objectOf).filter((entry) => entry !== null);
 }
 
 /** pharn-ci's message for a diff it could not compute, such as one from the base to itself. */

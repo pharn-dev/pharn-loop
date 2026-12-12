@@ -21,6 +21,7 @@ import {
   installedVersion,
   PHARN_CI_VERSION,
   pharnCiArgv,
+  redFixes,
 } from "../../src/gate/pharn-ci.js";
 import { fakePharnCi } from "../support/fake-pharn-ci.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -78,6 +79,8 @@ describe("the pinned pharn-ci", () => {
       report: reportPath,
       coverageMissing: false,
       noChange: false,
+      fixes: [],
+      needsPerson: null,
     });
     const report = JSON.parse(readFileSync(reportPath, "utf8")) as { tool: { name: string; version: string } };
     expect(report.tool).toEqual({ name: "pharn-ci", version: PHARN_CI_VERSION });
@@ -88,6 +91,29 @@ describe("the pinned pharn-ci", () => {
   test("exits 1 on a change below the threshold the base commit's .pharn/ci.yml sets", async () => {
     const { repo, base } = changedRepo({ ".pharn/ci.yml": "coverage:\n  threshold: 80\n" }, UNCOVERED);
     expect((await check(repo, base)).result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false });
+  });
+
+  // Its report also holds fixes of notes and warnings: only those of what made it fail are red.
+  test("exits 1 on an uncovered change that deletes a test, and its red fixes are handed on in order, once each", async () => {
+    const { repo, base } = changedRepo(
+      {
+        ".pharn/ci.yml": "coverage:\n  threshold: 80\ntest_integrity:\n  mode: block\n",
+        "test/a.test.js": 'import { test } from "node:test";\ntest("a", () => {});\n',
+      },
+      UNCOVERED,
+    );
+    repo.git("rm", "--quiet", "test/a.test.js");
+    repo.git("commit", "--quiet", "--message", "delete the test");
+    const { result, reportPath } = await check(repo, base);
+    expect(result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false, needsPerson: null });
+    const restore = { kind: "restore-test", hint: expect.stringContaining("Restore the deleted test file") };
+    expect(result.fixes.map((line) => JSON.parse(line))).toEqual([
+      { kind: "add-test", hint: expect.any(String) },
+      restore,
+      { ...restore, target: "test/a.test.js" },
+    ]);
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as { messages: { level: string; fix?: unknown }[] };
+    expect(report.messages.some((message) => message.level !== "error" && message.fix !== undefined)).toBe(true);
   });
 
   test("exits 2 when it cannot diff against the base", async () => {
@@ -124,6 +150,9 @@ describe("the pinned pharn-ci", () => {
         report: reportPath,
         coverageMissing: false,
         noChange: true,
+        // The check's own words for an empty change: no work an agent could be given.
+        fixes: [expect.stringMatching(/^\{"kind":"none","hint":".+"\}$/)],
+        needsPerson: null,
       });
     },
   );
@@ -157,6 +186,8 @@ describe("the check port", () => {
       report: null,
       coverageMissing: true,
       noChange: false,
+      fixes: [],
+      needsPerson: null,
     });
     expect(fake.calls()).toEqual([]);
   });
@@ -168,6 +199,20 @@ describe("the check port", () => {
     rmSync(join(repo.dir, "lcov.info"));
     mkdirSync(join(repo.dir, "lcov.info"));
     expect((await check(repo, base, fake.argv)).result).toMatchObject({ coverageMissing: true });
+  });
+
+  test.each([
+    [0, 0],
+    [1, 1],
+    [2, 0],
+  ])("reads the fixes of a report only when the check exits 1: exit %i gives %i", async (code, count) => {
+    const messages = [{ level: "error", code: "X", text: "x", fix: { kind: "request-review", hint: "Ask." } }];
+    const fake = fakePharnCi({ exits: [code], reports: [{ verdict: "fail", messages }] });
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const { result } = await check(repo, base, fake.argv);
+    expect(result.fixes).toHaveLength(count);
+    expect(result.needsPerson).toBe(count === 1 ? "review" : null);
   });
 
   test("kills a check past its time limit and says so", async () => {
@@ -211,6 +256,8 @@ describe("the check port", () => {
       report: null,
       coverageMissing: false,
       noChange: false,
+      fixes: [],
+      needsPerson: null,
     });
     expect(existsSync(reportPath)).toBe(false);
   });
@@ -331,5 +378,95 @@ describe("failsForNoChangeOnly", () => {
 
   test("is false when the report cannot be read", () => {
     expect(failsForNoChangeOnly(join(scratchDir(), "absent.json"))).toBe(false);
+  });
+});
+
+describe("redFixes", () => {
+  const fix = (kind: string, hint = "Do it.") => ({ kind, hint });
+  const error = (value: unknown) => ({ level: "error", code: "X", text: "x", fix: value });
+
+  function reads(report: unknown) {
+    const path = join(scratchDir(), "report.json");
+    writeFileSync(path, typeof report === "string" ? report : JSON.stringify(report));
+    return redFixes(path);
+  }
+
+  test("takes the fixes of errors, then of blocking findings in each part of the report", () => {
+    const finding = (severity: string, target: string) => ({ severity, fix: { ...fix("revert-config"), target } });
+    const { fixes, needsPerson } = reads({
+      messages: [
+        error(fix("add-test")),
+        { level: "warn", fix: fix("request-review") },
+        { level: "info", fix: fix("none") },
+      ],
+      dependencies: { signals: [finding("block", "d")] },
+      injection: { signals: [finding("block", "c"), finding("info", "no")] },
+      policy: { violations: [finding("pending", "no"), finding("block", "b")] },
+      testIntegrity: { signals: [finding("warn", "no"), finding("block", "a")] },
+    });
+    expect(fixes).toEqual([
+      '{"kind":"add-test","hint":"Do it."}',
+      ...["a", "b", "c", "d"].map((target) => `{"kind":"revert-config","target":"${target}","hint":"Do it."}`),
+    ]);
+    expect(needsPerson).toBeNull();
+  });
+
+  test.each([
+    ["a review", ["add-test", "request-review"], "review"],
+    ["a split", ["split-pr", "add-test"], "split"],
+    ["a review before a split", ["split-pr", "request-review"], "review"],
+    [
+      "nothing for the rest",
+      ["add-test", "restore-test", "restore-assertion", "revert-config", "remove-dependency", "none"],
+      null,
+    ],
+  ])("asks a person for %s", (_name, kinds, expected) => {
+    const { fixes, needsPerson } = reads({ messages: kinds.map((kind) => error(fix(kind))) });
+    expect(needsPerson).toBe(expected);
+    expect(fixes).toHaveLength(kinds.length);
+  });
+
+  test("hands the same fix on once", () => {
+    expect(reads({ messages: [error(fix("add-test")), error(fix("add-test"))] }).fixes).toHaveLength(1);
+  });
+
+  test("a hint is as long as the schema allows, counted in characters, and stays on one line", () => {
+    expect(reads({ messages: [error(fix("none", "😀".repeat(200)))] }).fixes).toHaveLength(1);
+    expect(reads({ messages: [error(fix("none", "a\nb"))] }).fixes).toEqual(['{"kind":"none","hint":"a\\nb"}']);
+  });
+
+  test.each([
+    ["an unknown kind", { kind: "merge", hint: "h" }],
+    ["no kind", { hint: "h" }],
+    ["no hint", { kind: "request-review" }],
+    ["an empty hint", fix("request-review", "")],
+    ["a hint past the limit", fix("request-review", "h".repeat(201))],
+    ["a hint that is not text", { kind: "request-review", hint: 1 }],
+    ["a target that is not text", { ...fix("request-review"), target: 1 }],
+    ["a field the schema does not have", { ...fix("request-review"), command: "rm" }],
+    ["a list for a fix", [fix("request-review")]],
+    ["no fix", undefined],
+  ])("leaves out a fix with %s, and keeps the next one", (_name, value) => {
+    expect(reads({ messages: [error(value), error(fix("add-test"))] })).toEqual({
+      fixes: ['{"kind":"add-test","hint":"Do it."}'],
+      needsPerson: null,
+    });
+  });
+
+  test.each([
+    ["is not JSON", "{ not json"],
+    ["is not an object", [error(fix("request-review"))]],
+    ["holds no messages", {}],
+    ["holds messages that are not a list", { messages: { level: "error", fix: fix("request-review") } }],
+    [
+      "holds messages and findings that are not objects",
+      { messages: ["x", null], policy: "x", injection: { signals: [1] } },
+    ],
+  ])("a report that %s gives no fix", (_name, report) => {
+    expect(reads(report)).toEqual({ fixes: [], needsPerson: null });
+  });
+
+  test("a report that is not there gives no fix", () => {
+    expect(redFixes(join(scratchDir(), "absent.json"))).toEqual({ fixes: [], needsPerson: null });
   });
 });

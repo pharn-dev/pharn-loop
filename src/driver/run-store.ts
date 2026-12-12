@@ -16,9 +16,11 @@ import {
 import { join } from "node:path";
 import { isRunId } from "./run-id.js";
 import { parseState, type RunState, type StepRecord } from "./state.js";
+import { tailText } from "./tail.js";
 
 // Where a run's state lives: `<git common dir>/pharn-loop/runs/<id>/`, inside the git directory, so no file of the run
-// appears in a work tree. The directory is private to the user: it holds the task text and the prompts.
+// appears in a work tree. The directory is private to the user: it holds the task text, the prompts and the end of what
+// red gate commands printed.
 
 /** What the driver needs from the run's directory. The driver receives it as a port. */
 export interface Store {
@@ -37,6 +39,17 @@ export interface Store {
   repairLog: (id: string) => number;
   /** Writes the prompt of step `seq` and returns its path. */
   writePrompt: (id: string, seq: number, prompt: string) => string;
+  /** Writes the end of the output of step `seq`, a red gate command, and returns its path. */
+  writeOutput: (id: string, seq: number, text: string) => string;
+  /** The last `maxBytes` bytes of what `writeOutput` wrote for step `seq`, as `tailText` cuts them, or null for none. */
+  outputTail: (id: string, seq: number, maxBytes: number) => string | null;
+  /** Writes the fix objects of step `seq`, a red check, one JSON object per line, and returns the path. */
+  writeFixes: (id: string, seq: number, lines: readonly string[]) => string;
+  /**
+   * The first lines of what `writeFixes` wrote for step `seq`, as many whole ones as fit in `maxBytes` bytes, and whether
+   * some were left out; null when nothing was written.
+   */
+  fixes: (id: string, seq: number, maxBytes: number) => { text: string; cut: boolean } | null;
   /** Where the transcript of step `seq`, an agent turn, goes. Nothing is written. */
   transcriptPath: (id: string, seq: number) => string;
   /** Where the report of step `seq`, the check, goes. Nothing is written. */
@@ -45,7 +58,7 @@ export interface Store {
   writtenTranscript: (id: string, seq: number) => string | null;
   /** The ids of the runs in this repository, oldest first. */
   list: () => string[];
-  /** Removes the run's directory: its state, its log, its prompts, its transcripts and its reports. */
+  /** Removes the run's directory: its state, its log, its prompts, its transcripts, its reports and the output it kept. */
   remove: (id: string) => void;
 }
 
@@ -65,6 +78,9 @@ export function createStore(commonDir: string): Store {
   };
   const statePath = (id: string): string => join(runDir(id), "state.json");
   const logPath = (id: string): string => join(runDir(id), "log.jsonl");
+
+  const outputPath = (id: string, seq: number): string => join(runDir(id), `output-${seq}.txt`);
+  const fixesPath = (id: string, seq: number): string => join(runDir(id), `fixes-${seq}.jsonl`);
 
   const write = (state: RunState): void => {
     const target = statePath(state.id);
@@ -98,13 +114,8 @@ export function createStore(commonDir: string): Store {
     appendLog: (id, step) => appendFileSync(logPath(id), `${JSON.stringify(step)}\n`, { mode: FILE_MODE }),
     repairLog: (id) => {
       const path = logPath(id);
-      let bytes: Buffer;
-      try {
-        bytes = readFileSync(path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
-        throw error;
-      }
+      const bytes = readIfThere(path);
+      if (bytes === null) return 0;
       // Counted in bytes: a line ends at a newline byte, whatever the text before it.
       const complete = bytes.lastIndexOf(0x0a) + 1;
       if (complete < bytes.length) truncateSync(path, complete);
@@ -116,6 +127,28 @@ export function createStore(commonDir: string): Store {
       const path = join(runDir(id), `prompt-${seq}.txt`);
       writeFileSync(path, prompt, { mode: FILE_MODE });
       return path;
+    },
+    writeOutput: (id, seq, text) => {
+      const path = outputPath(id, seq);
+      writeFileSync(path, text, { mode: FILE_MODE });
+      return path;
+    },
+    outputTail: (id, seq, maxBytes) => {
+      const bytes = readIfThere(outputPath(id, seq));
+      return bytes === null ? null : tailText(bytes, maxBytes);
+    },
+    writeFixes: (id, seq, lines) => {
+      const path = fixesPath(id, seq);
+      writeFileSync(path, lines.map((line) => `${line}\n`).join(""), { mode: FILE_MODE });
+      return path;
+    },
+    fixes: (id, seq, maxBytes) => {
+      const bytes = readIfThere(fixesPath(id, seq));
+      if (bytes === null) return null;
+      if (bytes.length <= maxBytes) return { text: bytes.toString("utf8"), cut: false };
+      // Every line ends at a newline byte, so the last one within the limit ends the last whole line that fits.
+      const end = bytes.subarray(0, maxBytes).lastIndexOf(0x0a) + 1;
+      return { text: bytes.subarray(0, end).toString("utf8"), cut: true };
     },
     transcriptPath: (id, seq) => join(runDir(id), `transcript-${seq}.jsonl`),
     reportPath: (id, seq) => join(runDir(id), `report-${seq}.json`),
@@ -134,4 +167,14 @@ export function createStore(commonDir: string): Store {
     },
     remove: (id) => rmSync(runDir(id), { recursive: true, force: true }),
   };
+}
+
+/** The bytes of the file at `path`, or null when there is none. Any other failure to read it throws. */
+function readIfThere(path: string): Buffer | null {
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
 }

@@ -58,6 +58,7 @@ describe("running discovered gate commands", () => {
         cwd: dir,
         timeoutMs: 60_000,
         path,
+        tailBytes: 0,
         output: (chunk) => {
           out += chunk;
         },
@@ -65,7 +66,10 @@ describe("running discovered gate commands", () => {
       });
       return { result, out };
     };
-    expect(await runWith(DISCOVERED_PATH)).toEqual({ result: { exitCode: 0, timedOut: false }, out: "local tool\n" });
-    expect(await runWith([])).toEqual({ result: { exitCode: 0, timedOut: false }, out: "global tool\n" });
+    expect(await runWith(DISCOVERED_PATH)).toEqual({
+      result: { exitCode: 0, timedOut: false, tail: "" },
+      out: "local tool\n",
+    });
+    expect(await runWith([])).toEqual({ result: { exitCode: 0, timedOut: false, tail: "" }, out: "global tool\n" });
   });
 });

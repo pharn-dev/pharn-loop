@@ -11,7 +11,8 @@ its own worktree and branch, commits every agent turn and squashes a green run; 
 removes a stopped run. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
 command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
-base, then pharn-ci at a pinned version. The configuration file is not built.
+base, then pharn-ci at a pinned version. After a red gate the next agent turn gets only what was red,
+until the gate is green or the iteration cap is reached. The configuration file is not built.
 
 ## Layout
 
