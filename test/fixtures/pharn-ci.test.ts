@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
 import {
   clearCoverage,
   createCheckPort,
@@ -107,10 +108,11 @@ describe("the pinned pharn-ci", () => {
     const { result, reportPath } = await check(repo, base);
     expect(result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false, needsPerson: null });
     const restore = { kind: "restore-test", hint: expect.stringContaining("Restore the deleted test file") };
+    // pharn-ci's add-test fix names no file: the port gives it the uncovered lines of the report.
     expect(result.fixes.map((line) => JSON.parse(line))).toEqual([
-      { kind: "add-test", hint: expect.any(String) },
       restore,
       { ...restore, target: "test/a.test.js" },
+      { kind: "add-test", target: "src.js:1", hint: expect.stringContaining("changed lines") },
     ]);
     const report = JSON.parse(readFileSync(reportPath, "utf8")) as { messages: { level: string; fix?: unknown }[] };
     expect(report.messages.some((message) => message.level !== "error" && message.fix !== undefined)).toBe(true);
@@ -435,15 +437,88 @@ describe("redFixes", () => {
     expect(reads({ messages: [error(fix("none", "a\nb"))] }).fixes).toEqual(['{"kind":"none","hint":"a\\nb"}']);
   });
 
+  describe("of a change below the coverage threshold", () => {
+    const below = { ...error(fix("add-test")), code: "DIFF_COVERAGE_BELOW_THRESHOLD" };
+    const targets = (fixes: readonly string[]) => fixes.map((line) => (JSON.parse(line) as { target?: string }).target);
+
+    test("names the uncovered lines of each file, after the other fixes", () => {
+      const files = [
+        { path: "a.js", uncoveredLines: [3, 7, 8, 9] },
+        { path: "covered.js", uncoveredLines: [] },
+        { path: "b.js", uncoveredLines: [1, 2] },
+      ];
+      expect(reads({ messages: [below, error(fix("restore-test"))], diffCoverage: { files } }).fixes).toEqual([
+        '{"kind":"restore-test","hint":"Do it."}',
+        '{"kind":"add-test","target":"a.js:3,7-9","hint":"Do it."}',
+        '{"kind":"add-test","target":"b.js:1-2","hint":"Do it."}',
+      ]);
+    });
+
+    test("names at most 20 ranges of a file, and says that there are more", () => {
+      const odd = (count: number) => Array.from({ length: count }, (_, index) => 2 * index + 1);
+      const read = (count: number) =>
+        targets(
+          reads({ messages: [below], diffCoverage: { files: [{ path: "a.js", uncoveredLines: odd(count) }] } }).fixes,
+        );
+      expect(read(20)).toEqual([`a.js:${odd(20).join(",")}`]);
+      expect(read(21)).toEqual([`a.js:${odd(20).join(",")},…`]);
+    });
+
+    test.each([
+      ["no diff coverage", null],
+      ["no files", { files: [] }],
+      ["files that are not a list", { files: "a.js" }],
+      ["a file with no path", { files: [{ uncoveredLines: [1] }] }],
+      ["lines that are not a list", { files: [{ path: "a.js", uncoveredLines: "1" }] }],
+      ["lines that are not numbers", { files: [{ path: "a.js", uncoveredLines: ["1", 1.5] }] }],
+    ])("stays as it is in a report with %s", (_name, diffCoverage) => {
+      expect(reads({ messages: [below], diffCoverage }).fixes).toEqual(['{"kind":"add-test","hint":"Do it."}']);
+    });
+
+    test("leaves the fix of another message as it is", () => {
+      const diffCoverage = { files: [{ path: "a.js", uncoveredLines: [1] }] };
+      expect(targets(reads({ messages: [error(fix("add-test"))], diffCoverage }).fixes)).toEqual([undefined]);
+    });
+  });
+
+  test("a target too long for a prompt is left out, and its fix stays", () => {
+    const at = (length: number) => ({ ...fix("revert-config"), target: "p".repeat(length) });
+    const around = Buffer.byteLength(JSON.stringify(at(0)));
+    const { fixes } = reads({ messages: [error(at(2048 - around)), error(at(2049 - around))] });
+    expect(fixes).toEqual([
+      `{"kind":"revert-config","target":"${"p".repeat(2048 - around)}","hint":"Do it."}`,
+      '{"kind":"revert-config","hint":"Do it."}',
+    ]);
+  });
+
+  test("the longest fix still leaves room for another in a prompt", () => {
+    // A control character takes six bytes of JSON: the longest a hint can be.
+    const { fixes } = reads({
+      messages: [error({ ...fix("add-test", "\u0001".repeat(200)), target: "t".repeat(9000) })],
+    });
+    expect(fixes).toHaveLength(1);
+    expect(Buffer.byteLength(`${fixes[0]}\n`)).toBeLessThanOrEqual(RED_FIXES_BYTES / 2);
+  });
+
+  // The kind alone says that a person is asked: a shape this version does not know must not turn it into a fix turn.
+  test.each([
+    ["request-review", "review"],
+    ["split-pr", "split"],
+  ])("a %s fix that is left out for its shape still asks a person", (kind, expected) => {
+    for (const value of [{ kind }, fix(kind, "h".repeat(201)), { ...fix(kind), command: "rm" }]) {
+      expect(reads({ messages: [error(value)] })).toEqual({ fixes: [], needsPerson: expected });
+    }
+  });
+
   test.each([
     ["an unknown kind", { kind: "merge", hint: "h" }],
     ["no kind", { hint: "h" }],
-    ["no hint", { kind: "request-review" }],
-    ["an empty hint", fix("request-review", "")],
-    ["a hint past the limit", fix("request-review", "h".repeat(201))],
-    ["a hint that is not text", { kind: "request-review", hint: 1 }],
-    ["a target that is not text", { ...fix("request-review"), target: 1 }],
-    ["a field the schema does not have", { ...fix("request-review"), command: "rm" }],
+    ["no hint", { kind: "restore-test" }],
+    ["an empty hint", fix("restore-test", "")],
+    ["a hint past the limit", fix("restore-test", "h".repeat(201))],
+    ["a hint that is not text", { kind: "restore-test", hint: 1 }],
+    ["a target that is not text", { ...fix("restore-test"), target: 1 }],
+    ["a field the schema does not have", { ...fix("restore-test"), command: "rm" }],
     ["a list for a fix", [fix("request-review")]],
     ["no fix", undefined],
   ])("leaves out a fix with %s, and keeps the next one", (_name, value) => {

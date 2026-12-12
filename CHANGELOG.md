@@ -11,6 +11,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 - The fix loop: after a red gate the next agent turn gets the task and only what was red. That is
   each red gate command with the end of its output, at most 8,192 bytes in all, or, after a red
   `pharn-ci check`, the fix objects of its errors and blocking findings as JSON, at most 4,096 bytes.
+  Below the coverage threshold they name the uncovered lines of each file. What the limits hold is
+  measured in `measurements/fix-prompt-limits.md`.
   What a green command printed is never stored or sent. The end of red output is kept in the run's
   state directory, readable by your user only, and reaches the agent with the prompt
   (`docs/LIMITS.md`).
@@ -34,7 +36,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   `sandbox.network.allowedDomains`). A Claude agent can commit and move branches; the driver
   squashes its commits on the run's branch with its own.
 - `--agent-timeout <minutes>` (default 60, at most 35791): an agent turn past it is killed with its whole process
-  group. The gate judges what the first such turn of a run left; the second stops the run
+  group and the processes it started outside it, except one whose parent had already ended. A gate
+  command past its limit is killed the same way. The gate judges what the first such turn of a run left; the second stops the run
   `terminal (agent-timeout)`. The agent runs in a process group of its own;
   what a turn leaves running is killed when it exits. SIGINT, SIGTERM and SIGHUP to the driver
   are passed on to it, and the driver stops only once the agent has exited, killing its group with
@@ -133,7 +136,7 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. `run`
   needs `--coverage <report>`, the coverage report the gate commands write, and `--gate` is optional
-  where `package.json` names the commands. The run state is version 5: a run started by an earlier
+  where `package.json` names the commands. The run state is version 6: a run started by an earlier
   build can be neither resumed nor cleaned. Remove
   one by hand: `git worktree remove --force <root>`, with `<root>` from its `state.json`, delete its
   refs under `refs/pharn-loop/runs/<id>/` with `git update-ref -d`, and remove

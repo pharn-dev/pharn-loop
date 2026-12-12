@@ -87,6 +87,36 @@ describe("the process runner", () => {
     await waitFor(() => !isAlive(child as number), "the child that ignored SIGTERM to be gone");
   });
 
+  // An agent may start its commands in a session of their own: the run goes on after a killed turn, so they must not.
+  test.each([
+    ["that ends at SIGTERM", ""],
+    ["that ignores SIGTERM", "trap '' TERM; "],
+  ])("kills at the time limit a process outside the group %s, and its child", async (_name, trap) => {
+    const dir = scratch();
+    const script = `${trap}echo $$ > "$1/escaped"; sh -c '${trap === "" ? "" : 'trap "" TERM; '}echo $$ > "$1/inner"; while :; do sleep 1; done' sh "$1" & while :; do sleep 1; done`;
+    const starts = `require("node:child_process").spawn("sh", ["-c", process.argv[2], "sh", process.argv[1]], { detached: true, stdio: "ignore" });
+      setInterval(() => {}, 1000);`;
+    let leader = 0;
+    const outcome = runProcess({
+      argv: [process.execPath, "-e", starts, dir, script],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: () => {},
+      onStart: (pid) => {
+        leader = pid;
+      },
+      timeoutMs: 1_000,
+      ownGroup: true,
+    });
+    const found = (await pids(dir, ["escaped", "inner"])) as number[];
+    onTestFinished(() => {
+      for (const pid of found) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    expect(await outcome).toMatchObject({ exitCode: 143, timedOut: true });
+    for (const pid of [leader, ...found]) await waitFor(() => !isAlive(pid), `process ${pid} to be gone`);
+  });
+
   test("kills what a process left running in its group once it exits, and ends without waiting for it", async () => {
     const dir = scratch();
     const started = performance.now();

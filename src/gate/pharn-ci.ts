@@ -14,8 +14,8 @@ import { shellWord } from "./shell.js";
 // 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that and the fields the port sets.
 // Its JSON report is kept in the run's directory, never read by the driver. The port reads two things in it. The first
 // is the fix objects of what made the check fail (`redFixes`): each is checked against the shape pharn-ci documents,
-// then handed on as a line of JSON for the next fix turn, and one that only a person can do is reported as
-// `needsPerson`, which ends the run. The second is whether there was a change at all. At entry the work tree is the
+// then handed on as a line of JSON for the next fix turn, the lines no test ran named in it, and one that only a person
+// can do is reported as `needsPerson`, which ends the run. The second is whether there was a change at all. At entry the work tree is the
 // base, so there is no change to measure, and pharn-ci says so with DIFF_UNAVAILABLE: an error, and exit 1, when the
 // base sets a coverage threshold or test integrity in block mode. A failed check whose only errors are that one is
 // `noChange`, which the driver accepts at entry only.
@@ -150,6 +150,18 @@ const FIX_KINDS: ReadonlySet<unknown> = new Set([
 /** The longest hint of a fix object, in characters: the same schema's limit. */
 const MAX_HINT_CHARS = 200;
 
+/**
+ * The longest line a fix object is handed on as, in bytes: half of what a fix prompt holds, so the first one always fits.
+ * Only a target can make a line longer, since the hint has its own limit.
+ */
+const MAX_FIX_BYTES = 2048;
+
+/** pharn-ci's message for a change whose covered share is below the threshold. Its fix object names no file. */
+const BELOW_THRESHOLD = "DIFF_COVERAGE_BELOW_THRESHOLD";
+
+/** The most ranges of uncovered lines named for one file. */
+const MAX_RANGES = 20;
+
 /** The parts of the report that hold findings with a severity and a fix, and the list of findings in each. */
 const FINDINGS = [
   ["testIntegrity", "signals"],
@@ -162,8 +174,11 @@ const FINDINGS = [
  * The fix objects of the JSON report at `path` that belong to what made the check fail: those of its messages of level
  * error, then those of its findings of severity block. A report also holds fixes for warnings and notes, which left the
  * check as it was: those are not red. Each fix is kept only in the shape pharn-ci documents, written as one line of JSON,
- * and once. `needsPerson` is what only a person can do: a review before a split. A report that cannot be read, or that
- * holds no such fix, gives none: the exit code alone makes the round red.
+ * and once. The fix of a change below the coverage threshold points to "the report", which no agent gets: it is handed on
+ * once for each file with uncovered lines, with those lines as its target, after the other fixes. `needsPerson` is what
+ * only a person can do: a review before a split. It is decided from the kind alone, so a fix left out for its shape still
+ * stops the run. A report that cannot be read, or that holds no such fix, gives none: the exit code alone makes the round
+ * red.
  */
 export function redFixes(path: string): RedFixes {
   let report: Record<string, unknown> | null;
@@ -178,19 +193,57 @@ export function redFixes(path: string): RedFixes {
     red.push(...entriesOf(objectOf(report[part])?.[list]).filter((finding) => finding.severity === "block"));
   }
   const lines = new Set<string>();
-  const kinds = new Set<string>();
-  for (const { fix } of red) {
+  const uncovered: string[] = [];
+  const kinds = new Set<unknown>();
+  for (const { code, fix } of red) {
+    kinds.add(objectOf(fix)?.kind);
     const known = fixOf(fix);
     if (known === null) continue;
-    lines.add(JSON.stringify(known));
-    kinds.add(known.kind);
+    const targets = code === BELOW_THRESHOLD && known.target === undefined ? uncoveredLines(report) : [];
+    if (targets.length === 0) lines.add(fixLine(known));
+    else uncovered.push(...targets.map((target) => fixLine({ ...known, target })));
   }
+  for (const line of uncovered) lines.add(line);
   const needsPerson: PersonFix | null = kinds.has("request-review") ? "review" : kinds.has("split-pr") ? "split" : null;
   return { fixes: [...lines], needsPerson };
 }
 
+interface Fix {
+  kind: string;
+  target?: string;
+  hint: string;
+}
+
+/** `fix` as one line of JSON, without its target when that makes the line longer than `MAX_FIX_BYTES`. */
+function fixLine({ kind, target, hint }: Fix): string {
+  const line = JSON.stringify({ kind, target, hint });
+  return Buffer.byteLength(line) > MAX_FIX_BYTES ? JSON.stringify({ kind, hint }) : line;
+}
+
+/**
+ * The added lines that no test ran, as the report lists them: `<path>:<ranges>` for each file that has some, such as
+ * `src/a.js:3,7-9`. Past `MAX_RANGES` ranges the rest is `…`.
+ */
+function uncoveredLines(report: Record<string, unknown>): string[] {
+  const targets: string[] = [];
+  for (const { path, uncoveredLines: listed } of entriesOf(objectOf(report.diffCoverage)?.files)) {
+    if (typeof path !== "string" || path === "" || !Array.isArray(listed)) continue;
+    const ranges: { from: number; to: number }[] = [];
+    for (const line of listed.filter((value) => Number.isSafeInteger(value)) as number[]) {
+      const last = ranges.at(-1);
+      if (last !== undefined && line === last.to + 1) last.to = line;
+      else ranges.push({ from: line, to: line });
+    }
+    if (ranges.length === 0) continue;
+    const named = ranges.slice(0, MAX_RANGES).map(({ from, to }) => (from === to ? `${from}` : `${from}-${to}`));
+    if (ranges.length > MAX_RANGES) named.push("…");
+    targets.push(`${path}:${named.join(",")}`);
+  }
+  return targets;
+}
+
 /** `value` as a fix object in the documented shape, or null: a known kind, a hint, maybe a target, and nothing else. */
-function fixOf(value: unknown): { kind: string; target?: string; hint: string } | null {
+function fixOf(value: unknown): Fix | null {
   const fix = objectOf(value);
   if (fix === null) return null;
   const { kind, target, hint, ...rest } = fix;

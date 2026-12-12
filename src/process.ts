@@ -3,6 +3,7 @@ import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import { constants } from "node:os";
 import type { Writable } from "node:stream";
 import type { ProcessResult } from "./driver/ports.js";
+import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js";
 
 // Starts the processes of a run: the gate and setup commands and the agent. Every process is held until the driver has
 // recorded its process id: a shell first waits for "go" on descriptor 3, and exits without running anything when the
@@ -11,7 +12,10 @@ import type { ProcessResult } from "./driver/ports.js";
 // command line.
 //
 // An agent runs in a process group of its own, so that the whole tree it started can be killed: at its time limit, and
-// after it exits, so that nothing it left behind changes the work tree once the turn is committed. A signal that would
+// after it exits, so that nothing it left behind changes the work tree once the turn is committed. At the time limit the
+// processes it started outside the group, in a session of their own, are killed with it: the run goes on after such a
+// turn, and one of them would change the work tree under the gate. They are found by their parents, so one whose parent
+// had already ended by then is not. A signal that would
 // stop the driver (SIGINT, SIGTERM, SIGHUP) is passed on to that group first, because a terminal sends it to the
 // driver's group only. The driver then waits for the agent to exit, kills the group with SIGKILL if it has not exited
 // after the grace, or at once on a second signal, and only then stops as the signal asks: an agent that ignores the
@@ -52,7 +56,10 @@ export interface ProcessSpec {
   onStdoutLine?: ((line: string) => void) | null;
   /** The longest line `onStdoutLine` receives, in characters. */
   maxLineChars?: number;
-  /** Kills the process group past this time; null for no limit. Only for a process in its own group. */
+  /**
+   * Kills the process group past this time, and the processes it started outside the group; null for no limit. Only for a
+   * process in its own group.
+   */
   timeoutMs?: number | null;
   /** Runs the process in a process group of its own, killed after the process exits. */
   ownGroup?: boolean;
@@ -120,6 +127,20 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
         process.kill(-child.pid, signal);
       } catch {
         // No process is left in the group.
+      }
+    };
+    /** What the process started outside its group, as last seen past the time limit. */
+    let escaped: ProcessEntry[] = [];
+    const killAll = (signal: NodeJS.Signals): void => {
+      // Read before anything is killed: a process whose parent has ended can no longer be told from any other.
+      if (child.pid !== undefined) escaped = escapedFrom(child.pid, processTable(), escaped);
+      killGroup(signal);
+      for (const { pid } of escaped) {
+        try {
+          process.kill(pid, signal);
+        } catch {
+          // It has ended.
+        }
       }
     };
     const forward = (signal: NodeJS.Signals): void => {
@@ -192,8 +213,8 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
         timers.push(
           setTimeout(() => {
             timedOut = true;
-            killGroup("SIGTERM");
-            timers.push(setTimeout(() => killGroup("SIGKILL"), graceMs));
+            killAll("SIGTERM");
+            timers.push(setTimeout(() => killAll("SIGKILL"), graceMs));
           }, limit),
         );
       }
@@ -215,7 +236,8 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       timers.length = 0;
       // Whatever the process left running in its group is killed, so it cannot change the work tree after the turn. A
       // process that left the group keeps the output open: the streams are given a while to close, then let go.
-      killGroup("SIGKILL");
+      if (timedOut) killAll("SIGKILL");
+      else killGroup("SIGKILL");
       if (stopping !== null) {
         // The driver stops as the signal asks, now that its agent and the group are gone.
         removeForwarding();

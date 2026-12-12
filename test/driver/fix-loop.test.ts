@@ -200,6 +200,18 @@ describe("the input of a fix turn", () => {
     );
   });
 
+  test("after a change below the coverage threshold names the lines no test ran", async () => {
+    const add = { kind: "add-test", hint: "Add tests that run the changed lines listed in the report." };
+    const below = {
+      messages: [{ level: "error", code: "DIFF_COVERAGE_BELOW_THRESHOLD", text: "e", fix: add }],
+      diffCoverage: { files: [{ path: "src/a.js", uncoveredLines: [3, 7, 8, 9] }] },
+    };
+    const ran = await runTask({ steps: [FIXED] }, { check: { exits: [0, 1, 0], reports: [{}, below, {}] } });
+    expect(ran.prompts[1]).toContain(
+      `per line:\n{"kind":"add-test","target":"src/a.js:3,7-9","hint":${JSON.stringify(add.hint)}}\n`,
+    );
+  });
+
   test("says when the fixes of a red check do not all fit", async () => {
     const messages = Array.from({ length: 100 }, (_, index) => ({
       level: "error",

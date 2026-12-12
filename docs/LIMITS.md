@@ -87,18 +87,22 @@
   that ends the round, and the commands after it do not run: the run stops
   `blocked-at-entry (base-unmeasured)`, or `base-red` when a command before it was red. Later it is
   red, and the fix turn is told it timed out. A run is never green on an unmeasured command. What a gate command leaves
-  running in its group is killed when it exits. A process it started in a session of its own escapes
-  the group and is not killed.
+  running in its group is killed when it exits. A process it started in a session of its own is
+  outside the group: it is killed at the time limit while it still has its parent, and
+  not when the command exits by itself.
 - **A fix turn gets only what was red in the round before it.** After a red round of gate commands
   that is each red command, how it ended, and the end of what it printed on standard output and
   standard error: at most 8,192 bytes in all, shared equally by the red commands that printed
   something, cut to whole lines where there is one. After a red check it is the check's command and
   the fix objects of its report, one JSON object per line, at most 4,096 bytes, and the prompt says
-  when the list is cut. Both limits were chosen, not measured. Only a fix object that belongs to an
+  when the list is cut. How many failures both limits hold is
+  [measured](../measurements/fix-prompt-limits.md); whether an agent does better with more is not. Only a fix object that belongs to an
   error, or to a finding of severity `block`, counts: a report also holds fixes of notes and
   warnings, which did not make the check fail. One that does not have the shape pharn-ci documents is
-  left out, so a fix turn may get the red check alone. A hint can point to "the report", which the
-  prompt does not hold: the agent has to run the check itself. Nothing a green command printed is
+  left out, so a fix turn may get the red check alone. A target that makes its line longer than 2,048
+  bytes is left out too. The prompt does not hold the report. For a change below the coverage
+  threshold, pharn-ci's fix only points to it, so pharn-loop names the uncovered lines in the fix's
+  `target`, one fix per file and at most 20 ranges of lines in each. Nothing a green command printed is
   stored or sent. The output is passed on as printed, its escape sequences included.
 - **What a red gate command prints leaves the machine with the prompt.** Its end is kept in the run's
   state directory, in a file only your user can read, until `clean`, is copied into the next fix
@@ -108,7 +112,7 @@
 - **A run makes at most `--max-iter` agent turns**, 3 by default, 1 to 100. A gate still red after
   the last one stops the run `cap (iteration-cap)`, with its branch as that turn left it.
 - **A fix that only a person can make stops the run.** When a fix object that counts is of the kind
-  `request-review` or `split-pr`, the run stops `needs-person (review-requested)` or
+  `request-review` or `split-pr`, whatever its other fields hold, the run stops `needs-person (review-requested)` or
   `needs-person (split-requested)`, the first when the report has both, before the cap is looked at
   and with no other agent turn; a resume does not go on with it. How often pharn-ci asks for a review
   of an honest change is not measured. A `request-review` that is only a warning leaves the check at
@@ -178,11 +182,13 @@
   again: pass the path as an argument of the nested shell instead.
 - **An agent turn has a time limit**, `--agent-timeout` minutes (60 by default, at most 35791, the
   longest delay Node's timer can wait). Past it, the turn's
-  process group gets SIGTERM, then SIGKILL 5 seconds later. What the first such turn of a run left is
+  process group gets SIGTERM, then SIGKILL 5 seconds later, and so does every process it started outside
+  the group that still has its parent. What the first such turn of a run left is
   committed and judged by the gate like any other turn, so a run can end green on a turn that was
   killed, and the fix turn after a red one is not told that the turn before it was. The second, in a
-  row or not, stops the run `terminal (agent-timeout)`. A process the turn started in a session of its
-  own escapes the group and is not killed. When a turn exits, whatever it left running in its group is killed. The agent
+  row or not, stops the run `terminal (agent-timeout)`. When a turn exits, whatever it left running in its group is killed. Two kinds of process in a
+  session of their own are not killed, and can change the work tree while the gate runs: one left by a
+  turn that exits by itself, and one whose parent had ended before the time limit, as a daemon's has. The agent
   runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it, and
   a driver killed with SIGKILL leaves it running, so `resume` waits for it to end.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your

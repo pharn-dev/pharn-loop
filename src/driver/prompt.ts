@@ -12,10 +12,16 @@ import type { RunState, StepRecord } from "./state.js";
  */
 export const MAX_GATES = 16;
 
-/** The most output a fix prompt holds, in bytes, shared equally by the red commands that printed something. Chosen, not measured. */
+/**
+ * The most output a fix prompt holds, in bytes, shared equally by the red commands that printed something. What it holds
+ * is measured in measurements/fix-prompt-limits.md: five failures of each tool there, with two red commands.
+ */
 export const RED_OUTPUT_BYTES = 8192;
 
-/** The most fix objects a fix prompt holds, in bytes: whole lines, from the first. Chosen, not measured. */
+/**
+ * The most fix objects a fix prompt holds, in bytes: whole lines, from the first. The same measurement: those of twenty
+ * uncovered or deleted files.
+ */
 export const RED_FIXES_BYTES = 4096;
 
 /** Reads what the red steps of the run left, by step number. Null when there is nothing stored for the step. */
