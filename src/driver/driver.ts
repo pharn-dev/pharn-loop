@@ -1,9 +1,17 @@
 import { CHECK_TIMEOUT_MS } from "./gate-timeout.js";
 import { currentStep, next, stepName, stopRun } from "./machine.js";
-import { type AgentResult, type CheckResult, type CommandResult, iterationsRef, type Ports } from "./ports.js";
-import { promptFor } from "./prompt.js";
+import {
+  type AgentResult,
+  type CheckResult,
+  type CommandResult,
+  type GateResult,
+  iterationsRef,
+  type Ports,
+} from "./ports.js";
+import { promptFor, RED_OUTPUT_BYTES, type RedFiles } from "./prompt.js";
 import { type Checker, type InFlight, type RunState, STATE_VERSION, type Step, type StepRecord } from "./state.js";
 import { stopReason } from "./stops.js";
+import { tailText } from "./tail.js";
 
 // The driver: it runs the state machine until a stop, one step at a time. Every step goes through the same four
 // writes, so a driver killed at any point leaves a state that `resumeRun` can read:
@@ -16,13 +24,15 @@ import { stopReason } from "./stops.js";
 // After each agent turn, whatever its exit code, the driver commits the work tree, so the run's branch holds every turn
 // and a gate that reads commits sees it. After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left. An agent turn has a time limit; the port kills a turn past
-// it and says so, and the run stops terminal (agent-timeout). A gate command has one too, measured at entry, and the
-// check a fixed one; each step records the limit it ran under and its duration. The check runs once at entry, after the
-// gate commands passed on the base, and then after every green round; before each round the coverage report is
-// removed, so the check reads only the one that round wrote. The turn's usage, final message and transcript,
-// and the check's report, are recorded as the ports return them, and never read. A green run is then squashed: one
-// commit on the base with the last iteration's tree, the iterations kept under a ref of the run. The squash is recorded
-// after the green stop, and a resume finishes one that did not happen.
+// it and says so: the first such turn of a run goes to the gate, the second stops it terminal (agent-timeout). A gate
+// command has one too, measured at entry, and the check a fixed one; each step records the limit it ran under and its
+// duration. The check runs once at entry, after the gate commands passed on the base, and then after every green round;
+// before each round the coverage report is removed, so the check reads only the one that round wrote. The turn's usage,
+// final message and transcript, and the check's report, are recorded as the ports return them, and never read. What a
+// red step left for the next fix turn is stored before the step is recorded: the end of a red gate command's output,
+// and the fix objects the check port took from a red report. The output of a green command is dropped, so it can reach
+// no prompt. A green run is then squashed: one commit on the base with the last iteration's tree, the iterations kept
+// under a ref of the run. The squash is recorded after the green stop, and a resume finishes one that did not happen.
 
 export interface RunOptions {
   id: string;
@@ -192,6 +202,10 @@ function isInterruptedTurn(step: InFlight): boolean {
 
 async function drive(initial: RunState, ports: Ports): Promise<RunState> {
   let state = initial;
+  const redFiles: RedFiles = {
+    outputTail: (seq, maxBytes) => ports.store.outputTail(initial.id, seq, maxBytes),
+    fixes: (seq, maxBytes) => ports.store.fixes(initial.id, seq, maxBytes),
+  };
   while (state.stop === null) {
     const step = currentStep(state);
     const seq = state.steps.length + 1;
@@ -199,7 +213,9 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     // The prompt is written before the turn is recorded in flight: a prompt that cannot be written stops the driver
     // with no turn in flight, and a resume runs the turn, which never started.
     const promptPath =
-      step.kind === "build" || step.kind === "fix" ? ports.store.writePrompt(state.id, seq, promptFor(state)) : null;
+      step.kind === "build" || step.kind === "fix"
+        ? ports.store.writePrompt(state.id, seq, promptFor(state, redFiles))
+        : null;
     // The first command of a round removes the coverage report, so the check reads only one that round wrote. The tree
     // that removal leaves is recorded first: a resume can tell it from any other change. The report is removed before
     // the process starts, and a resume that runs this command again removes it again.
@@ -231,7 +247,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     };
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
     const started = ports.monotonicMs();
-    let result: CommandResult & Partial<AgentResult> & Partial<CheckResult>;
+    let result: CommandResult & Partial<AgentResult> & Partial<GateResult> & Partial<CheckResult>;
     if (promptPath !== null) {
       result = await ports.agent.run({
         ...request,
@@ -253,16 +269,22 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     } else {
       // The setup command runs with the PATH as it is; the gate commands with the run's directories first on it.
       const path = step.kind === "setup" ? [] : state.gatePath;
-      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path });
+      // Only a command after entry can send the run to a fix turn, so only its output is worth its end.
+      const tailBytes = step.kind === "gate" ? RED_OUTPUT_BYTES : 0;
+      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path, tailBytes });
     }
 
     const exitCode = "exitCode" in result ? result.exitCode : null;
     const timedOut = result.timedOut;
     const coverageMissing = result.coverageMissing === true;
     const noChange = result.noChange === true;
+    const needsPerson = result.needsPerson ?? null;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
     const committed = promptPath === null || commitTurn(ports, state, step);
     const workTree = readWorkTree(ports, state.root);
+    const red = timedOut || (exitCode !== null && exitCode !== 0);
+    const tail = red && step.kind === "gate" ? tailText(Buffer.from(result.tail ?? ""), RED_OUTPUT_BYTES) : "";
+    const fixes = red && step.kind === "check" && step.iteration > 0 ? (result.fixes ?? []) : [];
     const record: StepRecord = {
       ...step,
       seq,
@@ -280,12 +302,15 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       report: result.report ?? null,
       coverageMissing,
       noChange,
+      output: tail === "" ? null : ports.store.writeOutput(state.id, seq, tail),
+      fixes: fixes.length === 0 ? null : ports.store.writeFixes(state.id, seq, fixes),
+      needsPerson,
     };
     // A turn that cannot be committed, or a work tree that cannot be read, cannot be judged by any later step.
     const after =
       workTree === null || !committed
         ? stopRun(state, "git-error", stepName(step))
-        : next(state, { exitCode, timedOut, durationMs, coverageMissing, noChange });
+        : next(state, { exitCode, timedOut, durationMs, coverageMissing, noChange, needsPerson });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
@@ -375,6 +400,9 @@ function interruptedRecord(
     report: null,
     coverageMissing: false,
     noChange: false,
+    output: null,
+    fixes: null,
+    needsPerson: null,
   };
 }
 

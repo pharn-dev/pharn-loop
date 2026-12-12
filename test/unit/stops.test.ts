@@ -26,6 +26,12 @@ describe("the closed lists", () => {
     expect(isCause(value)).toBe(false);
   });
 
+  test("needs-person has a cause for each thing only a person can do", () => {
+    const causes = Object.entries(CAUSES).filter(([, stop]) => stop === "needs-person");
+    expect(causes.map(([cause]) => cause)).toEqual(["review-requested", "split-requested"]);
+    expect(stopReason("review-requested", "s").stop).toBe("needs-person");
+  });
+
   test("a stop reason takes its stop from the cause", () => {
     expect(stopReason("base-red", "entry gate")).toEqual({
       stop: "blocked-at-entry",
@@ -85,7 +91,8 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 5/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 6/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 6/],
     ["a branch that is not a string", { branch: null }, /branch is not a string/],
     ["a setup that is not a string", { setup: 1 }, /setup is not a string/],
     ["the setup phase without a setup", { phase: "setup", setup: null }, /phase is setup/],
@@ -180,6 +187,12 @@ describe("validateState", () => {
     ["a coverageMissing that is text", { coverageMissing: "no" }, /steps\[0\]\.coverageMissing/],
     ["no noChange", { noChange: undefined }, /steps\[0\]\.noChange is not a boolean/],
     ["a noChange that is a number", { noChange: 1 }, /steps\[0\]\.noChange/],
+    ["no output", { output: undefined }, /steps\[0\]\.output is not a string/],
+    ["an output that is a number", { output: 1 }, /steps\[0\]\.output is not a string/],
+    ["no fixes", { fixes: undefined }, /steps\[0\]\.fixes is not a string/],
+    ["fixes that are a list", { fixes: [] }, /steps\[0\]\.fixes is not a string/],
+    ["no needsPerson", { needsPerson: undefined }, /steps\[0\]\.needsPerson is not a known request/],
+    ["a needsPerson not in the list", { needsPerson: "merge" }, /steps\[0\]\.needsPerson is not a known request/],
     ["a time limit of 0", { timeoutMs: 0 }, /steps\[0\]\.timeoutMs/],
     ["a time limit that is text", { timeoutMs: "60000" }, /steps\[0\]\.timeoutMs/],
   ])("refuses a step with %s", (_name, overrides, message) => {
@@ -192,6 +205,16 @@ describe("validateState", () => {
     ["counts without cache or cost", { ...USAGE, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null }],
   ])("accepts a step whose usage is %s", (_name, usage) => {
     const state = sampleState({ steps: [sampleStep({ kind: "build", iteration: 1, usage: usage as never })] });
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test("accepts a red gate step with its output and a red check with its fixes and what it asks of a person", () => {
+    const state = sampleState({
+      steps: [
+        sampleStep({ kind: "gate", iteration: 1, exitCode: 1, output: "/runs/output-1.txt" }),
+        sampleStep({ seq: 2, kind: "check", iteration: 1, exitCode: 1, fixes: "/runs/f.jsonl", needsPerson: "split" }),
+      ],
+    });
     expect(validateState(state)).toEqual(state);
   });
 

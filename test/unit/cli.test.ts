@@ -196,28 +196,36 @@ describe("usage errors of the commands", () => {
     ],
     [
       ["status", "--agent", "x"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of status",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of status",
     ],
     [
       ["status", "--agent-command", "x"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of status",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of status",
     ],
     [
       ["status", "--agent-timeout", "1"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of status",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of status",
     ],
     [
       ["resume", "--gate", "g"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of resume",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of resume",
     ],
     [
       ["clean", "--setup", "s"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of clean",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of clean",
     ],
     [
       ["resume", "--gate-floor", "5"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor and --setup are options of run, not of resume",
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of resume",
     ],
+    [
+      ["resume", "--max-iter", "5"],
+      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of resume",
+    ],
+    ...["0", "-1", "1.5", "x", "", "03", "101", "1000", " 3"].map((value): [string[], string] => [
+      ["run", "task", "--agent", "codex", `--max-iter=${value}`, "--coverage", "c"],
+      `--max-iter takes a whole number of agent turns, 1 to 100: ${JSON.stringify(value)}`,
+    ]),
     [["clean"], "clean takes one run id"],
     [["clean", "../x"], 'not a run id: "../x"'],
     [["status", "a", "b"], "status takes at most one run id"],

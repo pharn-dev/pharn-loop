@@ -75,9 +75,15 @@ These are design goals. None is built or measured yet.
 The driver starts one headless session per agent turn and reads its exit code, its final message,
 its usage and its transcript. The prompt reaches the agent as its standard input, or as a file the
 command names: it is never put on the command line. A turn past its time limit (`--agent-timeout`,
-60 minutes by default, at most 35791) is killed with every process it started, and the run stops
+60 minutes by default, at most 35791) is killed with every process it started. The gate
+judges what the first such turn of a run left, and the second stops the run
 `terminal (agent-timeout)`. Usage the agent does not report is recorded as `unknown`, never as 0.
 The transcript stays in the run's state under the git directory.
+
+After a red gate the next turn gets the task and what was red: each failed command with the end of
+its output, or the fix objects of pharn-ci's report. What a gate command prints can so reach the
+agent, and its provider: do not let one print a secret. A run makes at most `--max-iter` agent turns,
+3 by default.
 
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |

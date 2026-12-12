@@ -1,5 +1,5 @@
 import type { Store } from "./run-store.js";
-import type { Usage } from "./state.js";
+import type { PersonFix, Usage } from "./state.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
 // environment: the command line builds these ports and hands them in, and tests can wrap them.
@@ -77,6 +77,8 @@ export interface GateRequest extends ProcessRequest {
   timeoutMs: number | null;
   /** Directories, relative to `cwd`, put first on the command's PATH, in order. */
   path: readonly string[];
+  /** The most bytes of the command's output the result holds. 0 for none. */
+  tailBytes: number;
 }
 
 /** How a gate command, the setup command or the check ended. */
@@ -85,9 +87,15 @@ export type CommandResult = ProcessResult & {
   timedOut: boolean;
 };
 
+/**
+ * How a gate command or the setup command ended, with `tail`: the end of its standard output and standard error, at most
+ * `tailBytes` bytes. The port returns it whatever the exit code, and the driver keeps only that of a red command.
+ */
+export type GateResult = CommandResult & { tail: string };
+
 /** Runs one gate command, or the setup command. */
 export interface GatePort {
-  run: (request: GateRequest) => Promise<CommandResult>;
+  run: (request: GateRequest) => Promise<GateResult>;
 }
 
 /**
@@ -112,8 +120,17 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
  * as at entry, where the work tree is the base.
  * `coverageMissing` is true when the round's commands left no coverage report, or an empty one: the check then did not
  * start, and the result holds no exit code.
+ * `fixes` holds the fix objects of what made the check exit 1, each validated by the port and written as one line of
+ * JSON: the driver hands them to a fix turn and never parses them. `needsPerson` says which of them only a person can do,
+ * or null: the driver decides from this field alone.
  */
-export type CheckResult = CommandResult & { report: string | null; coverageMissing: boolean; noChange: boolean };
+export type CheckResult = CommandResult & {
+  report: string | null;
+  coverageMissing: boolean;
+  noChange: boolean;
+  fixes: readonly string[];
+  needsPerson: PersonFix | null;
+};
 
 /** Runs the check and returns how it ended. */
 export interface CheckPort {

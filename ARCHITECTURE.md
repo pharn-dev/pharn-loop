@@ -8,7 +8,8 @@
 > base commit, then `pharn-ci check` with the base commit, which also runs on the base before any
 > agent turn and needs the coverage report to be there. The commands come from `--gate`, or from a
 > Node project's `package.json` at the base, run as the base has them, not yet from the
-> configuration file. Every other part is not built yet. A part is described as
+> configuration file. The fix loop is built: a red gate sends the agent only what was red, up
+> to the iteration cap. Every other part is not built yet. A part is described as
 > built only after its code and tests are on `main`.
 
 ## One run

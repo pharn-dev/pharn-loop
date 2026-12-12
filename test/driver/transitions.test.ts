@@ -243,7 +243,8 @@ describe("transitions", () => {
     // The fix wrote code.txt back as it was on the base.
     expectChange(ran, "");
 
-    // The build turn got the task. The fix turn got the task and the red command with its exit code, not its output.
+    // The build turn got the task. The fix turn got the task and the red command with its exit code; the
+    // command printed nothing. What a command that prints leaves is in test/driver/fix-loop.test.ts.
     const dir = join(fixtureRunsDir(ran.repo), ran.id);
     expect(readFileSync(join(dir, "prompt-4.txt"), "utf8")).toBe(TASK);
     expect(readFileSync(join(dir, "prompt-7.txt"), "utf8")).toBe(

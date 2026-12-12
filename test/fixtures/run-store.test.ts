@@ -222,6 +222,43 @@ describe("the store", () => {
     expect(statSync(join(dir, "state.json")).mode & 0o777).toBe(0o600);
   });
 
+  test("keeps the end of a step's output, readable by the user alone, and gives back as much of it as asked", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    const path = runs.writeOutput(id, 5, "first\nsecond\nthird\n");
+    expect(path).toBe(join(dir, "output-5.txt"));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(runs.outputTail(id, 5, 100)).toBe("first\nsecond\nthird\n");
+    expect(runs.outputTail(id, 5, 8)).toBe("third\n");
+    expect(runs.outputTail(id, 6, 100)).toBeNull();
+    // A step run again after a resume replaces what it left.
+    runs.writeOutput(id, 5, "again\n");
+    expect(runs.outputTail(id, 5, 100)).toBe("again\n");
+  });
+
+  test("keeps a step's fix objects one per line, and gives back whole lines only, saying when some are left out", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    const path = runs.writeFixes(id, 6, ["{1}", "{22}", "{333}"]);
+    expect(path).toBe(join(dir, "fixes-6.jsonl"));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(runs.fixes(id, 6, 15)).toEqual({ text: "{1}\n{22}\n{333}\n", cut: false });
+    expect(runs.fixes(id, 6, 14)).toEqual({ text: "{1}\n{22}\n", cut: true });
+    expect(runs.fixes(id, 6, 9)).toEqual({ text: "{1}\n{22}\n", cut: true });
+    expect(runs.fixes(id, 6, 8)).toEqual({ text: "{1}\n", cut: true });
+    expect(runs.fixes(id, 6, 3)).toEqual({ text: "", cut: true });
+    expect(runs.fixes(id, 7, 100)).toBeNull();
+  });
+
+  test("what a step left that cannot be read is an error, not nothing", () => {
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    mkdirSync(join(dir, "output-5.txt"));
+    expect(() => runs.outputTail(sampleState().id, 5, 100)).toThrow(/EISDIR/);
+  });
+
   test("appends one log line per step and counts them", () => {
     const { store: runs, dir } = store();
     runs.create(sampleState());

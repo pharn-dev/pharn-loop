@@ -1,9 +1,10 @@
 // Plays pharn-ci for driver tests, so a run's check needs no coverage report. Started as
 // `node fake-pharn-ci.mjs [<scenario.json>] <pharn-ci arguments>`. Without a scenario it is a green pharn-ci at the
 // pinned version that records nothing. A scenario is
-//   { "version": "0.13.0", "exits": [1, 0], "calls": "/abs/calls.jsonl", "hang": false }
+//   { "version": "0.13.0", "exits": [1, 0], "reports": [{...}], "calls": "/abs/calls.jsonl", "hang": false }
 // `--version` prints `version` (default the pin). Every other call appends {args, cwd} as one JSON line to `calls`,
-// prints a JSON report, and exits with the next of `exits` (the last one repeats); `hang` sleeps instead of exiting.
+// prints a JSON report, the next of `reports` (the last one repeats) or one that says nothing, and exits with the next of
+// `exits` (the last one repeats); `hang` sleeps instead of exiting.
 // It sets process.exitCode rather than calling process.exit, so its output is flushed before it ends: on macOS a write
 // to a pipe is asynchronous.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -29,7 +30,10 @@ function play() {
     return undefined;
   }
   const exits = scenario.exits ?? [0];
-  process.stdout.write(`${JSON.stringify({ tool: { name: "pharn-ci", version: PIN }, fake: true, call: call + 1 })}\n`);
+  const reports = scenario.reports ?? [{}];
+  const report = reports[Math.min(call, reports.length - 1)];
+  const tool = { name: "pharn-ci", version: PIN };
+  process.stdout.write(`${JSON.stringify({ ...report, tool, fake: true, call: call + 1 })}\n`);
   return exits[Math.min(call, exits.length - 1)];
 }
 

@@ -26,6 +26,9 @@
 | Fix task file                  | Instructions in a path or a name               | Validated against a schema. Passed on as quoted data.                   |
 | pharn-gate report              | A hostile message field                        | Only validated fields are read.                                         |
 | Gate output                    | Text that claims the run passed                | The exit code decides, never the text.                                  |
+| Gate output                    | Instructions to the agent: a fix turn's prompt holds the end of what a red command printed | Bounded, and only from red commands. The driver treats it as data. It cannot stop the agent from reading it. |
+| Gate output                    | A secret a red command printed reaches the agent and its provider | Only the end of red output is kept, in a file the user alone can read. Nothing looks for secrets in it. |
+| pharn-gate fix object          | Instructions to the agent in a hint or a path  | Only the fields of the schema, as one line of JSON, and only of what made the check fail. |
 | Agent message, reviewer answer | Text that asks the driver to act               | Only validated fields are read. The text is shown, never executed.      |
 | Configuration                  | The run edits its own limits or its gate       | Read from the base commit. A changed gate command stops the run.        |
 | The diff                       | Edits to agent instructions, CI or hooks       | Protected paths stop the run for a person.                              |

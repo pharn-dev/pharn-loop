@@ -14,6 +14,8 @@ export interface FakePharnCiScenario {
   version?: string;
   /** The exit code of each check, in order; the last one repeats. */
   exits?: number[];
+  /** What each check's JSON report holds besides the tool's name, in order; the last one repeats. Nothing when absent. */
+  reports?: Record<string, unknown>[];
   /** Sleeps instead of exiting. */
   hang?: boolean;
 }
