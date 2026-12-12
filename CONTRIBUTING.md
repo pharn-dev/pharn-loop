@@ -113,6 +113,13 @@ an unknown step, a `write` path outside the working directory, a `hang` marker p
 absolute, a `mark` or `await` path that is not absolute, or a bad exit code.
 Add a step kind only when a driver test needs it.
 
+### The expected prompt
+
+`expectedHead(state, iteration, limit)` in `test/support/expected-prompt.ts` gives the text a build
+prompt is and a fix prompt starts with, so a driver test can compare a whole prompt. Its words are
+written out there: do not build them from `src/driver/prompt.ts`, or the test would compare the
+templates with themselves.
+
 ### The fake Claude Code and Codex CLI
 
 `fakeAgents(env, scenario)` in `test/support/fake-agents.ts` makes a directory with `claude` and

@@ -8,7 +8,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
-- The fix loop: after a red gate the next agent turn gets the task and only what was red. That is
+- The prompt of every agent turn states the task, the gate commands and the check the driver will
+  run, the iteration with how many are left, and the turn's time limit. There is one template for
+  the build turn and one for a fix turn, the same for every agent. A test holds each template's own
+  words to 4,000 bytes.
+- The fix loop: after a red gate the next agent turn's prompt ends with only what was red. That is
   each red gate command with the end of its output, at most 8,192 bytes in all, or, after a red
   `pharn-ci check`, the fix objects of its errors and blocking findings as JSON, at most 4,096 bytes.
   Below the coverage threshold they name the uncovered lines of each file. What the limits hold is

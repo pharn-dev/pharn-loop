@@ -17,11 +17,13 @@ import {
   driverRepo,
   fixturePorts,
   fixtureRun,
+  fixtureRunsDir,
   printedRunId,
   readRunState,
   runCli,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
+import { expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
@@ -161,7 +163,7 @@ describe("how each agent is started", () => {
       },
     });
     // The prompt is the standard input, never an argument, and the agent runs in the run's worktree.
-    expect(call?.stdin).toBe(TASK);
+    expect(call?.stdin).toBe(expectedHead(state, 1));
     expect(call?.argv.join(" ")).not.toContain(TASK);
     expect(call?.cwd).toBe(realpathSync(state.root));
   });
@@ -187,7 +189,7 @@ describe("how each agent is started", () => {
       state.root,
       "-",
     ]);
-    expect(call?.stdin).toBe(TASK);
+    expect(call?.stdin).toBe(expectedHead(state, 1));
     expect(call?.cwd).toBe(realpathSync(state.root));
   });
 
@@ -208,10 +210,42 @@ describe("how each agent is started", () => {
     expect(ran.code).toBe(EXIT_OK);
     expect(fake.calls()).toHaveLength(2);
     const [build, fix] = fake.calls();
-    expect(build?.stdin).toBe(TASK);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(build?.stdin).toBe(expectedHead(state, 1));
     expect(fix?.stdin).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n- "${GATE}" exited 1\n`,
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- "${GATE}" exited 1\n`,
     );
+  });
+
+  test("every adapter gets the same build prompt and the same fix prompt", async () => {
+    const repo = newRepo();
+    const bugThenFix: Scenario = {
+      turns: [
+        { steps: [{ write: "code.txt", content: "bug\n" }] },
+        { steps: [{ write: "code.txt", content: "fixed\n" }] },
+      ],
+    };
+    const prompts: string[][] = [];
+    for (const name of ["claude-code", "codex", "command"]) {
+      // A scenario file of its own for each run: the stub counts its turns next to it.
+      const path = scenario(bugThenFix);
+      const fake = agents(repo, path);
+      const agent = name === "command" ? ["--agent-command", stubAgentCommand(path)] : ["--agent", name];
+      const ran = await runCli(["run", TASK, ...agent, "--gate", GATE, "--gate", WRITES_COVERAGE], repo, fake.env);
+      expect(ran.code).toBe(EXIT_OK);
+      const state = readRunState(repo, printedRunId(ran.stdout));
+      expect(state.adapter).toBe(name);
+      const written = state.steps
+        .filter((step) => step.kind === "build" || step.kind === "fix")
+        .map((step) => readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${step.seq}.txt`), "utf8"));
+      expect(written).toHaveLength(2);
+      // What the driver wrote is what the agent read. The stub command does not record its standard input: that a
+      // command template reads the prompt there is in transitions.test.ts.
+      if (name !== "command") expect(fake.calls().map((call) => call.stdin)).toEqual(written);
+      prompts.push(written);
+    }
+    const [first, ...others] = prompts;
+    for (const other of others) expect(other).toEqual(first);
   });
 
   test("an agent that is not installed stops the run terminal as an agent failure", async () => {

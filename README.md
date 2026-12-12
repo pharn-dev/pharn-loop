@@ -80,9 +80,11 @@ judges what the first such turn of a run left, and the second stops the run
 `terminal (agent-timeout)`. Usage the agent does not report is recorded as `unknown`, never as 0.
 The transcript stays in the run's state under the git directory.
 
-After a red gate the next turn gets the task and what was red: each failed command with the end of
-its output, or the fix objects of pharn-ci's report. What a gate command prints can so reach the
-agent, and its provider: do not let one print a secret. A run makes at most `--max-iter` agent turns,
+The prompt is the same for every agent: the task, the gate commands and the pharn-ci check the
+driver will run, the iteration with how many are left, and the turn's time limit. After a red gate it
+also holds what was red: each failed command with the end of its output, or the fix objects of
+pharn-ci's report. So the gate commands, and what a red one prints, reach the agent and its provider:
+do not write a secret in one, or let one print it. A run makes at most `--max-iter` agent turns,
 3 by default.
 
 | `--agent`                 | Started as                                                                          | Asks no question because                      |

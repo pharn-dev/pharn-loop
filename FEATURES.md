@@ -18,6 +18,7 @@
 | Run state under the git directory, nothing in the work tree                     | built ([test](./test/driver/transitions.test.ts)) |
 | Gate timeouts measured on the base commit, not fixed                            | built ([test](./test/driver/gate.test.ts)) |
 | Gate commands found in a Node project's `package.json` at the base commit       | built ([test](./test/driver/gate.test.ts)) |
+| One prompt template per kind of turn, for every agent, within a byte budget     | built ([test](./test/unit/prompt.test.ts)) |
 | A fix loop that gives the agent only what is red, with an iteration cap         | built ([test](./test/driver/fix-loop.test.ts)) |
 | A closed list of stops and causes, shown by `pharn-loop status`                 | built ([test](./test/unit/stops.test.ts)) |
 | One configuration file with a schema, and a command-line form for every key     | planned |

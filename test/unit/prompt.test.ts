@@ -1,14 +1,31 @@
-// The agent prompt fits on one screen (CONSTITUTION.md, rule 5). This test holds its byte budget: the text the driver
-// adds around the task and the red commands. Raising the budget needs a measurement (AGENTS.md, rule 5).
+// The agent prompt fits on one screen (CONSTITUTION.md, rule 5): it states the goal, its criteria and the real limits. The
+// acceptance criteria of PL1.7 (CORE-681), with the byte budget of the templates. Raising the budget needs a measurement
+// (AGENTS.md, rule 5).
 import { describe, expect, test } from "vitest";
-import { MAX_GATES, promptFor, RED_FIXES_BYTES, RED_OUTPUT_BYTES, type RedFiles } from "../../src/driver/prompt.js";
+import {
+  buildPrompt,
+  fixPrompt,
+  MAX_GATES,
+  type PromptFacts,
+  promptFor,
+  RED_FIXES_BYTES,
+  RED_OUTPUT_BYTES,
+  type RedFiles,
+} from "../../src/driver/prompt.js";
+import { MAX_AGENT_TIMEOUT_MS } from "../../src/driver/state.js";
 import { tailText } from "../../src/driver/tail.js";
+import { expectedHead } from "../support/expected-prompt.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
-/** Bytes the driver may add to a prompt, besides the task and the red commands' own text. */
-const BUDGET_BYTES = 512;
+/**
+ * The most bytes of its own a template may hold: everything in a prompt but the text given from outside (the task, its
+ * criteria, the commands, the coverage report's path, the red output and the fix objects). 4,000 is a starting figure,
+ * not a measured one: the real runs of PL1.8 set it from the templates that produced them.
+ */
+const BUDGET_BYTES = 4000;
 
 const TASK = "T";
+const CHECK = sampleState().checker.command;
 
 /** A run whose red steps left nothing. */
 const NOTHING: RedFiles = { outputTail: () => null, fixes: () => null };
@@ -24,81 +41,233 @@ function left(outputs: Record<number, string>, fixes: Record<number, { text: str
   };
 }
 
-/** The bytes of `prompt` that are not the task or one of `commands`. */
-function addedBytes(prompt: string, commands: readonly string[]): number {
-  const given = [TASK, ...commands.map((command) => JSON.stringify(command))];
-  return Buffer.byteLength(prompt) - given.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+/**
+ * The bytes of `prompt` that are the driver's own: all but the task, each of `commands` at every place the prompt names
+ * it, and each of `texts` once. A text that is not in the prompt fails the test, so nothing is subtracted for nothing.
+ */
+function ownBytes(prompt: string, commands: readonly string[], texts: readonly string[] = []): number {
+  let given = Buffer.byteLength(TASK);
+  for (const command of new Set([...commands, CHECK])) {
+    const quoted = JSON.stringify(command);
+    const places = prompt.split(quoted).length - 1;
+    expect(places, quoted).toBeGreaterThan(0);
+    given += places * Buffer.byteLength(quoted);
+  }
+  for (const text of texts) {
+    expect(prompt).toContain(text);
+    given += Buffer.byteLength(text);
+  }
+  return Buffer.byteLength(prompt) - given;
 }
 
-describe("the agent prompt", () => {
-  test("of a build turn is the task, with nothing added", () => {
-    const prompt = promptFor(sampleState({ task: TASK, phase: "build", iteration: 1 }), NOTHING);
-    expect(prompt).toBe(TASK);
+/** As many gate commands as a run takes. */
+const MOST_GATES = Array.from({ length: MAX_GATES }, (_, index) => `gate ${index}`);
+
+/** The state of a fix turn with the longest of everything the limits line prints. */
+function longest(overrides: Parameters<typeof sampleState>[0]) {
+  return sampleState({
+    task: TASK,
+    phase: "fix",
+    iteration: 100,
+    cap: 100,
+    agentTimeoutMs: MAX_AGENT_TIMEOUT_MS,
+    ...overrides,
+  });
+}
+
+const FACTS: PromptFacts = {
+  task: "add a rate limit to the login route",
+  criteria: [],
+  gates: ["pnpm lint", "pnpm test:coverage"],
+  check: "pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info",
+  iteration: 1,
+  cap: 3,
+  timeoutMs: 3_600_000,
+};
+
+const RED = `The gate is red after iteration 1. These commands failed:\n- "pnpm lint" exited 1\n`;
+
+describe("the templates", () => {
+  test("the build template, whole", () => {
+    expect(
+      buildPrompt({ ...FACTS, criteria: ["429 after five failed logins in a minute", "a log line for each"] }),
+    ).toBe(`add a rate limit to the login route
+
+Acceptance criteria:
+- 429 after five failed logins in a minute
+- a log line for each
+
+The change is done when the gate passes. After this turn the driver commits the work tree and runs these commands in it, in this order; each must exit 0:
+- "pnpm lint"
+- "pnpm test:coverage"
+When they pass it runs its check on the run's commits: "pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info"
+
+This is iteration 1 of 3: 2 left after it. The turn is killed after 1h0m0s.
+`);
   });
 
-  test("of a fix turn adds at most the budget, with every gate command red at the cap", () => {
+  test("the fix template, whole", () => {
+    expect(
+      fixPrompt({ ...FACTS, criteria: ["429 after five failed logins in a minute"], iteration: 2 }, RED),
+    ).toBe(`add a rate limit to the login route
+
+Acceptance criteria:
+- 429 after five failed logins in a minute
+
+The change is done when the gate passes. After this turn the driver commits the work tree and runs these commands in it, in this order; each must exit 0:
+- "pnpm lint"
+- "pnpm test:coverage"
+When they pass it runs its check on the run's commits: "pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info"
+
+This is iteration 2 of 3: 1 left after it. The turn is killed after 1h0m0s.
+
+The gate is red after iteration 1. These commands failed:
+- "pnpm lint" exited 1
+`);
+  });
+
+  test("a task without criteria has no criteria block, in either template", () => {
+    for (const prompt of [buildPrompt(FACTS), fixPrompt(FACTS, RED)]) {
+      expect(prompt).not.toContain("Acceptance criteria");
+      expect(prompt.startsWith(`${FACTS.task}\n\nThe change is done when the gate passes.`)).toBe(true);
+    }
+  });
+
+  // Only what a test can see: a numbered line, a word in capitals. That a template states a goal and not a hidden list of
+  // steps is for its reader to judge.
+  test("number no line and put no word in capitals", () => {
+    const check = fixesState();
+    const prompts = [
+      buildPrompt({ ...FACTS, criteria: ["a log line for each"] }),
+      fixPrompt(FACTS, RED),
+      promptFor({ ...check, task: FACTS.task }, left({}, { 4: { text: `{"kind":"add-test"}\n`, cut: true } })),
+    ];
+    for (const prompt of prompts) {
+      expect(prompt.match(/\b[A-Z]{2,}\b/g)?.filter((word) => word !== "JSON") ?? []).toEqual([]);
+      expect(prompt).not.toMatch(/^\s*\d+[.)]/m);
+    }
+  });
+});
+
+/** The state of a fix turn after a red check that left fix objects. */
+function fixesState() {
+  const steps = [
+    sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 0 }),
+    sampleStep({ seq: 4, kind: "check", iteration: 1, command: CHECK, exitCode: 1, fixes: "/f-4" }),
+  ];
+  return sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+}
+
+describe("the byte budget of a template", () => {
+  const criteria = Array.from({ length: 10 }, (_, index) => `criterion ${index} holds`);
+  const facts: PromptFacts = {
+    task: TASK,
+    criteria,
+    gates: MOST_GATES,
+    check: CHECK,
+    iteration: 100,
+    cap: 100,
+    timeoutMs: MAX_AGENT_TIMEOUT_MS,
+  };
+
+  test("holds for the build template with as many gate commands as a run takes, and criteria", () => {
+    const prompt = buildPrompt(facts);
+    expect(prompt.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(MAX_GATES + criteria.length);
+    expect(ownBytes(prompt, MOST_GATES, criteria)).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("holds for the fix template with the same, and no red result", () => {
+    expect(ownBytes(fixPrompt(facts, ""), MOST_GATES, criteria)).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+});
+
+describe("the agent prompt", () => {
+  test("of a build turn names the gate commands the driver will run, in its order, and its check", () => {
+    const state = sampleState({
+      task: TASK,
+      phase: "build",
+      iteration: 1,
+      gates: ["lint", `test "a b"`, "e2e\nsmoke"],
+    });
+    const prompt = promptFor(state, NOTHING);
+    expect(prompt).toBe(expectedHead(state, 1));
+    expect(prompt).toContain(`\n- "lint"\n- "test \\"a b\\""\n- "e2e\\nsmoke"\n`);
+    expect(prompt).toContain(`: ${JSON.stringify(CHECK)}\n`);
+  });
+
+  test.each([
+    [2, 3, "This is iteration 2 of 3: 1 left after it."],
+    [3, 3, "This is iteration 3 of 3: 0 left after it."],
+    [2, 10, "This is iteration 2 of 10: 8 left after it."],
+  ])("of a fix turn shows the iteration and how many are left: %i of %i", (iteration, cap, line) => {
+    const steps = [sampleStep({ seq: 3, kind: "gate", iteration: iteration - 1, exitCode: 1 })];
+    expect(promptFor(sampleState({ phase: "fix", iteration, cap, steps }), NOTHING)).toContain(`\n${line} `);
+  });
+
+  test("states the time limit of the run's turns", () => {
+    const state = sampleState({ phase: "build", iteration: 1, agentTimeoutMs: 90_000 });
+    expect(promptFor(state, NOTHING)).toContain("The turn is killed after 1m30s.\n");
+  });
+
+  test("of a fix turn stays within the budget, with every gate command red at the cap", () => {
     const commands = ["lint", "typecheck", "test", "build", "e2e"];
     const steps = commands.map((command, index) =>
       sampleStep({ seq: index + 3, kind: "gate", iteration: 2, command, exitCode: 255 }),
     );
     const prompt = promptFor(sampleState({ task: TASK, phase: "fix", iteration: 3, gates: commands, steps }), NOTHING);
-    for (const command of commands) expect(prompt).toContain(JSON.stringify(command));
-    expect(addedBytes(prompt, commands)).toBeLessThanOrEqual(BUDGET_BYTES);
+    for (const command of commands) expect(prompt).toContain(`- ${JSON.stringify(command)} exited 255\n`);
+    expect(ownBytes(prompt, commands)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("of a fix turn stays within the budget with as many gate commands as a run takes, all red", () => {
-    const commands = Array.from({ length: MAX_GATES }, (_, index) => `gate ${index}`);
     // A command killed by a signal exits 128 and more; a command that could not start has no exit code.
-    const steps = commands.map((command, index) =>
+    const steps = MOST_GATES.map((command, index) =>
       sampleStep({ seq: index + 3, kind: "gate", iteration: 99, command, exitCode: index === 0 ? null : 255 }),
     );
-    const prompt = promptFor(
-      sampleState({ task: TASK, phase: "fix", iteration: 100, gates: commands, steps }),
-      NOTHING,
+    const prompt = promptFor(longest({ gates: MOST_GATES, steps }), NOTHING);
+    expect(prompt.split("\n").filter((line) => line.startsWith("- ") && line.includes(" exited "))).toHaveLength(
+      MAX_GATES,
     );
-    expect(prompt.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(MAX_GATES);
-    expect(addedBytes(prompt, commands)).toBeLessThanOrEqual(BUDGET_BYTES);
+    expect(ownBytes(prompt, MOST_GATES)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("of a fix turn stays within the budget with every gate command killed at its time limit", () => {
-    const commands = Array.from({ length: MAX_GATES }, (_, index) => `gate ${index}`);
-    const steps = commands.map((command, index) =>
+    const steps = MOST_GATES.map((command, index) =>
       sampleStep({ seq: index + 3, kind: "gate", iteration: 99, command, exitCode: 143, timedOut: true }),
     );
-    const prompt = promptFor(
-      sampleState({ task: TASK, phase: "fix", iteration: 100, gates: commands, steps }),
-      NOTHING,
-    );
+    const prompt = promptFor(longest({ gates: MOST_GATES, steps }), NOTHING);
     expect(prompt).toContain(`- ${JSON.stringify("gate 0")} timed out\n`);
-    expect(prompt.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(MAX_GATES);
-    expect(addedBytes(prompt, commands)).toBeLessThanOrEqual(BUDGET_BYTES);
+    expect(prompt.split("\n").filter((line) => line.startsWith("- ") && line.endsWith(" timed out"))).toHaveLength(
+      MAX_GATES,
+    );
+    expect(ownBytes(prompt, MOST_GATES)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("of a fix turn after a round that left no coverage report names the report, within the budget", () => {
-    const check = sampleState().checker.command;
     const steps = [
       sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 0 }),
-      sampleStep({ seq: 4, kind: "check", iteration: 1, command: check, exitCode: null, coverageMissing: true }),
+      sampleStep({ seq: 4, kind: "check", iteration: 1, command: CHECK, exitCode: null, coverageMissing: true }),
     ];
-    const prompt = promptFor(sampleState({ task: TASK, phase: "fix", iteration: 2, steps }), NOTHING);
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    const prompt = promptFor(state, NOTHING);
     expect(prompt).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n` +
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n` +
         `- the coverage report "coverage/lcov.info" was not written\n`,
     );
-    expect(addedBytes(prompt, ["coverage/lcov.info"])).toBeLessThanOrEqual(BUDGET_BYTES);
+    expect(ownBytes(prompt, state.gates, [`"coverage/lcov.info"`])).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("of a fix turn after a red check names the check, and no green gate command", () => {
-    const check = sampleState().checker.command;
     const steps = [
       sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 0 }),
-      sampleStep({ seq: 4, kind: "check", iteration: 1, command: check, exitCode: 1 }),
+      sampleStep({ seq: 4, kind: "check", iteration: 1, command: CHECK, exitCode: 1 }),
     ];
-    const prompt = promptFor(sampleState({ task: TASK, phase: "fix", iteration: 2, steps }), NOTHING);
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    const prompt = promptFor(state, NOTHING);
     expect(prompt).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(check)} exited 1\n`,
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(CHECK)} exited 1\n`,
     );
-    expect(addedBytes(prompt, [check])).toBeLessThanOrEqual(BUDGET_BYTES);
+    expect(ownBytes(prompt, state.gates)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("of a fix turn puts the end of each red command's output under it, and nothing under one that printed nothing", () => {
@@ -109,7 +278,7 @@ describe("the agent prompt", () => {
     ];
     const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
     expect(promptFor(state, left({ 3: "1 failed\n2 failed\n\n", 5: "waiting" }))).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
         `- "test" exited 1\n1 failed\n2 failed\n- "lint" exited 2\n- "e2e" timed out\nwaiting\n`,
     );
   });
@@ -124,9 +293,10 @@ describe("the agent prompt", () => {
       sampleStep({ seq: 6, kind: "gate", iteration: 2, command: "round-2", exitCode: 1, output: "/o-6" }),
     ];
     const files = left({ 1: "ENTRY", 3: "FIRST", 5: "GREEN", 6: "SECOND" });
-    const prompt = promptFor(sampleState({ task: TASK, phase: "fix", iteration: 3, steps }), files);
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 3, steps });
+    const prompt = promptFor(state, files);
     expect(prompt).toBe(
-      `${TASK}\n\nThe gate is red after iteration 2. These commands failed; under each is the end of its output:\n` +
+      `${expectedHead(state, 3)}\nThe gate is red after iteration 2. These commands failed; under each is the end of its output:\n` +
         `- "round-2" exited 1\nSECOND\n`,
     );
   });
@@ -140,7 +310,8 @@ describe("the agent prompt", () => {
     const outputs = Object.fromEntries(
       commands.map((_, index) => [index + 3, `${"x".repeat(60)}\n`.repeat(400) + `last line of ${index}\n`]),
     );
-    const prompt = promptFor(sampleState({ task: TASK, phase: "fix", iteration: 2, steps }), left(outputs));
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, gates: commands, steps });
+    const prompt = promptFor(state, left(outputs));
     const printed = prompt.split("\n").filter((line) => line.startsWith("x") || line.startsWith("last line of "));
     const bytes = Buffer.byteLength(printed.join("\n"));
     expect(bytes).toBeLessThanOrEqual(RED_OUTPUT_BYTES);
@@ -148,7 +319,7 @@ describe("the agent prompt", () => {
     expect(bytes).toBeGreaterThan(RED_OUTPUT_BYTES - count * 70);
     for (const index of commands.keys()) expect(prompt).toContain(`last line of ${index}\n`);
     // The driver's own words stay within the budget next to them.
-    expect(addedBytes(prompt, commands) - bytes).toBeLessThanOrEqual(BUDGET_BYTES);
+    expect(ownBytes(prompt, commands) - bytes).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("a command that printed nothing takes no share of the output limit", () => {
@@ -169,20 +340,15 @@ describe("the agent prompt", () => {
   });
 
   test("of a fix turn after a red check lists its fix objects, and says when the list is cut, within the budget", () => {
-    const check = sampleState().checker.command;
-    const steps = [
-      sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 0 }),
-      sampleStep({ seq: 4, kind: "check", iteration: 1, command: check, exitCode: 1, fixes: "/f-4" }),
-    ];
-    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    const state = fixesState();
     const fixes = `{"kind":"add-test","hint":"Add tests."}\n{"kind":"restore-test","target":"a.js","hint":"Restore it."}\n`;
     const whole =
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(check)} exited 1\n` +
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(CHECK)} exited 1\n` +
       `Its fixes, one JSON object per line:\n${fixes}`;
     expect(promptFor(state, left({}, { 4: { text: fixes, cut: false } }))).toBe(whole);
     const cut = promptFor(state, left({}, { 4: { text: fixes, cut: true } }));
     expect(cut).toBe(`${whole}The list is cut.\n`);
-    expect(addedBytes(cut, [check]) - Buffer.byteLength(fixes)).toBeLessThanOrEqual(BUDGET_BYTES);
+    expect(ownBytes(cut, state.gates, [fixes])).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("of a fix turn asks for at most the limit of fix objects", () => {

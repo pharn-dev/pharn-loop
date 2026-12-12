@@ -9,7 +9,8 @@
 > agent turn and needs the coverage report to be there. The commands come from `--gate`, or from a
 > Node project's `package.json` at the base, run as the base has them, not yet from the
 > configuration file. The fix loop is built: a red gate sends the agent only what was red, up
-> to the iteration cap. Every other part is not built yet. A part is described as
+> to the iteration cap. The prompts of the build and the fix turn are built, without the task's
+> acceptance criteria: no run finds any in a task yet. Every other part is not built yet. A part is described as
 > built only after its code and tests are on `main`.
 
 ## One run
@@ -29,8 +30,9 @@ entry ──> build ──> gate ──> green
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
 3. **Gate.** The project's commands run with timeouts taken from the entry measurement. Then
    pharn-gate checks the run's commits against the base.
-4. **Fix.** After a red gate the agent gets only what is red: the failing command, the end of its
-   output and the gate's fix objects. Every turn is committed.
+4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
+   the gate's result only what is red: the failing command, the end of its output and the gate's fix
+   objects. Every turn is committed.
 5. **Stop.** The run ends in one stop from a closed list, with a cause from a second closed list.
    On `green` the iterations are squashed into one commit.
 
