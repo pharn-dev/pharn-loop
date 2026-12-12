@@ -19,6 +19,7 @@ import {
   runCli,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
+import { expectedHead } from "../support/expected-prompt.js";
 import { type FakePharnCiScenario, fakePharnCi } from "../support/fake-pharn-ci.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
@@ -122,9 +123,10 @@ describe("the loop", () => {
 describe("the input of a fix turn", () => {
   test("holds the red command and the end of its output, and nothing of a green one", async () => {
     const ran = await runTask({ turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, { gates: [GREEN_GATE, RED_GATE] });
-    expect(ran.prompts[0]).toBe(TASK);
+    expect(ran.state).toMatchObject({ task: TASK, gates: [GREEN_GATE, RED_GATE, WRITES_COVERAGE], cap: 3 });
+    expect(ran.prompts[0]).toBe(expectedHead(ran.state, 1));
     expect(ran.prompts[1]).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
+      `${expectedHead(ran.state, 2)}\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
         `- ${JSON.stringify(RED_GATE)} exited 1\nRED-MARKER\nRED-ERR\n`,
     );
   });
@@ -194,7 +196,7 @@ describe("the input of a fix turn", () => {
     expect(ran.state.stop?.stop).toBe("green");
     expect(ran.sessions).toBe(2);
     expect(ran.prompts[1]).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n` +
+      `${expectedHead(ran.state, 2)}\nThe gate is red after iteration 1. These commands failed:\n` +
         `- ${JSON.stringify(ran.state.checker.command)} exited 1\n` +
         `Its fixes, one JSON object per line:\n${JSON.stringify(add)}\n`,
     );

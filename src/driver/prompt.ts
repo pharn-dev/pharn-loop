@@ -1,14 +1,67 @@
+import { duration } from "./machine.js";
 import type { RunState, StepRecord } from "./state.js";
 
-// The prompt of an agent turn. The build turn gets the task as it is. A fix turn gets the task and the red result of the
-// round before it, nothing else: the gate commands that were red with the end of their output, or the check with the fix
+// The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
+// states the goal and the real limits: the task as it is, its acceptance criteria, the gate commands and the check the
+// driver will run, the iteration with how many are left, and the turn's time limit. A fix prompt ends with the red
+// result of the round before it: the gate commands that were red with the end of their output, or the check with the fix
 // objects of its report, each with its exit code, that it timed out or that the coverage report was not written. Nothing
-// a green command printed is in it, and nothing of an earlier round. The words around them are interim: the prompt
-// templates of PL1.7 replace them.
+// a green command printed is in it, and nothing of an earlier round. The templates name no step and no stage
+// (CONSTITUTION.md, rules 4 and 5), and test/unit/prompt.test.ts holds their size.
+
+/** What both templates state, read from the run's state. */
+export interface PromptFacts {
+  task: string;
+  /** The task's acceptance criteria. Empty until a task carries them (PL1.10). */
+  criteria: readonly string[];
+  /** The gate commands, in the order the driver runs them. */
+  gates: readonly string[];
+  /** The check the driver runs after the gate commands pass, as its steps name it. */
+  check: string;
+  iteration: number;
+  cap: number;
+  timeoutMs: number;
+}
+
+/** The prompt of a build turn. */
+export function buildPrompt(facts: PromptFacts): string {
+  return `${facts.task}
+
+${criteriaText(facts)}${gateText(facts)}
+
+${limitsText(facts)}
+`;
+}
+
+/** The prompt of a fix turn. `red` is the red result of the round before it (`redResult`). */
+export function fixPrompt(facts: PromptFacts, red: string): string {
+  return `${facts.task}
+
+${criteriaText(facts)}${gateText(facts)}
+
+${limitsText(facts)}
+
+${red}`;
+}
+
+function criteriaText({ criteria }: PromptFacts): string {
+  if (criteria.length === 0) return "";
+  return `Acceptance criteria:\n${criteria.map((criterion) => `- ${criterion}\n`).join("")}\n`;
+}
+
+function gateText({ gates, check }: PromptFacts): string {
+  return `The change is done when the gate passes. After this turn the driver commits the work tree and runs these commands in it, in this order; each must exit 0:
+${gates.map((gate) => `- ${JSON.stringify(gate)}`).join("\n")}
+When they pass it runs its check on the run's commits: ${JSON.stringify(check)}`;
+}
+
+function limitsText({ iteration, cap, timeoutMs }: PromptFacts): string {
+  return `This is iteration ${iteration} of ${cap}: ${cap - iteration} left after it. The turn is killed after ${duration(timeoutMs)}.`;
+}
 
 /**
- * The most gate commands a run takes. A fix prompt adds one line for each red one, and its budget of 512 bytes
- * (test/unit/prompt.test.ts) holds this many.
+ * The most gate commands a run takes. A prompt has one line for each, and a fix prompt one more for each red one: the
+ * byte budget of the templates (test/unit/prompt.test.ts) is checked with this many, all red.
  */
 export const MAX_GATES = 16;
 
@@ -34,7 +87,20 @@ export interface RedFiles {
 
 /** The prompt for the agent turn that `state` is about to run. */
 export function promptFor(state: RunState, files: RedFiles): string {
-  if (state.phase !== "fix") return state.task;
+  const facts: PromptFacts = {
+    task: state.task,
+    criteria: [],
+    gates: state.gates,
+    check: state.checker.command,
+    iteration: state.iteration,
+    cap: state.cap,
+    timeoutMs: state.agentTimeoutMs,
+  };
+  return state.phase === "fix" ? fixPrompt(facts, redResult(state, files)) : buildPrompt(facts);
+}
+
+/** What was red in the round before the fix turn that `state` is about to run, one line or more for each red step. */
+function redResult(state: RunState, files: RedFiles): string {
   const judged = state.iteration - 1;
   const red = state.steps.filter((step) => step.iteration === judged && isRed(step));
   const share = Math.floor(RED_OUTPUT_BYTES / Math.max(1, red.filter((step) => step.output !== null).length));
@@ -56,7 +122,7 @@ export function promptFor(state: RunState, files: RedFiles): string {
   }
   const under = anyOutput ? "; under each is the end of its output" : "";
   const intro = `The gate is red after iteration ${judged}. These commands failed${under}:`;
-  return `${[state.task, "", intro, ...lines].join("\n")}\n`;
+  return `${[intro, ...lines].join("\n")}\n`;
 }
 
 /** True for a gate command or a check that was not green. */
