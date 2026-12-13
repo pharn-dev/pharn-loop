@@ -37,11 +37,11 @@ function ownBytes(prompt, commands, texts = []) {
 /** The directory the driver puts first on the PATH of the gate commands it found in package.json. */
 const PATH = ["node_modules/.bin"];
 
-function facts(gates, path, criteria, iteration, cap, timeoutMs, gateFloorMs) {
-  return { task: TASK, criteria, gates, path, check: CHECK, gateFloorMs, iteration, cap, timeoutMs };
+function facts(gates, path, criteria, iteration, cap, timeoutMs) {
+  return { task: TASK, criteria, gates, path, check: CHECK, iteration, cap, timeoutMs };
 }
 
-/** The state of the fix turn of iteration 100 of 100, with the longest time limits, after `steps`. */
+/** The state of the fix turn of iteration 100 of 100, with the longest time limit, after `steps`. */
 function lastFix(steps) {
   return {
     task: TASK,
@@ -53,7 +53,6 @@ function lastFix(steps) {
     iteration: 100,
     cap: 100,
     agentTimeoutMs: MAX_AGENT_TIMEOUT_MS,
-    gateFloorMs: MAX_AGENT_TIMEOUT_MS,
     steps,
   };
 }
@@ -74,16 +73,13 @@ function step(seq, kind, command, ending) {
 }
 
 const NOTHING = { outputTail: () => null, fixes: () => null };
-const typical = facts(FEW, [], [], 1, 3, 3_600_000, 120_000);
-const longest = facts(MOST, PATH, CRITERIA, 100, 100, MAX_AGENT_TIMEOUT_MS, MAX_AGENT_TIMEOUT_MS);
+const typical = facts(FEW, [], [], 1, 3, 3_600_000);
+const longest = facts(MOST, PATH, CRITERIA, 100, 100, MAX_AGENT_TIMEOUT_MS);
 const red = `The gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(FEW[0])} exited 1\n`;
 const allRed = MOST.map((command, index) => step(index + 3, "gate", command, {}));
 const allKilled = MOST.map((command, index) => step(index + 3, "gate", command, { exitCode: 143, timedOut: true }));
-const noneStarted = MOST.map((command, index) => step(index + 3, "gate", command, { exitCode: null }));
 /** Each red command printed one line, "x": the most a red result adds is its intro saying output is under each. */
 const printed = (steps) => steps.map((each) => ({ ...each, output: `/o-${each.seq}` }));
-/** 15 commands that could not start, and the last one red with output: the longest red lines, and the intro for output. */
-const oneOfThem = [...noneStarted.slice(0, -1), { ...allRed[MAX_GATES - 1], output: `/o-${MAX_GATES + 2}` }];
 const ONE_LINE = { outputTail: () => "x\n", fixes: () => null };
 const LINES = Array.from({ length: MAX_GATES }, () => "x");
 /** A fix prompt with the 10 criteria and the red result of `steps`, which `files` left. */
@@ -113,11 +109,6 @@ const rows = [
   [
     "Fix, 10 criteria, 16 gate commands all timed out, each printed",
     ownBytes(withCriteria(printed(allKilled), ONE_LINE), MOST, [...CRITERIA, ...LINES]),
-  ],
-  ["Fix, 10 criteria, 16 gate commands none could start", ownBytes(withCriteria(noneStarted, NOTHING), MOST, CRITERIA)],
-  [
-    "Fix, 10 criteria, 15 gate commands could not start, 1 exited 255 and printed",
-    ownBytes(withCriteria(oneOfThem, ONE_LINE), MOST, [...CRITERIA, "x"]),
   ],
 ];
 console.log("| Prompt | Own bytes |");

@@ -10,11 +10,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - The prompt of every agent turn states the task, the gate commands and the check the driver will
   run, as the agent can run them too (with the `PATH` directory of commands found in `package.json`,
-  and the check as `npx` runs it), the rule that sets their time limits, the iteration with how many
-  are left, and the turn's time limit. Acceptance criteria are quoted, one line each. A gate command
-  that could not start is named so in a fix prompt, not as `exited null`. There is one template for
-  the build turn and one for a fix turn, the same for every agent. A test holds each template's own
-  words to 1,024 bytes, [measured](./measurements/prompt-size.md) at 997 at most.
+  and the check as `npx` runs it), the iteration with how many are left, and the turn's time limit.
+  There is one template for the build turn and one for a fix turn, the same for every agent. A test
+  holds each template's own words to 1,024 bytes, [measured](./measurements/prompt-size.md) at 793
+  at most.
 - The fix loop: after a red gate the next agent turn's prompt ends with only what was red. That is
   each red gate command with the end of its output, at most 8,192 bytes in all, or, after a red
   `pharn-ci check`, the fix objects of its errors and blocking findings as JSON, at most 4,096 bytes.

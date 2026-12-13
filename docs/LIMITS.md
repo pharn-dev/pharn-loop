@@ -92,7 +92,7 @@
   not when the command exits by itself.
 - **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
   words, without the task, the commands and what was red, stay within 1,024 bytes; the largest
-  [measured](../measurements/prompt-size.md) 997, which leaves 27 bytes. No agent run has shown yet whether more or fewer
+  [measured](../measurements/prompt-size.md) 793. No agent run has shown yet whether more or fewer
   words do better. The text of the task and of the commands has no limit of its own.
 - **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
   found in `package.json`, is in the prompt as it is written, with the pharn-ci command and so the
@@ -105,10 +105,6 @@
   agent's `npx` takes it from the project, or else downloads that version from the npm registry, and
   needs the network for it. For gate commands found in `package.json` the prompt says the driver puts
   `node_modules/.bin` first on their `PATH`: the agent's shell may not, so it has to as well.
-- **The prompt states the rule of the gate commands' time limits, not each limit.** It says each
-  command is killed after 4 times as long as it took on the base commit, at least the run's floor, and
-  the check after 10 minutes. It does not print the limit each command got at entry: that is 16 more
-  numbers, which the byte budget does not hold.
 - **Of the gate's result, a fix turn gets only what was red in the round before it.** The rest of its
   prompt is what a build turn gets: the task, the gate commands and the limits. After a red round of gate commands
   that is each red command, how it ended, and the end of what it printed on standard output and
