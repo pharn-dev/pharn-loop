@@ -1,0 +1,309 @@
+name: Real run
+
+# Runs one real task through the loop on a GitHub-hosted VM, with a real agent, and records what happened
+# (measurements/real-run.mjs). Started by hand from `main` only; the `real-run` environment needs a person's approval,
+# and holds the secrets. It is not a required check: its jobs are not in the ruleset.
+#
+# The target repository may be private, and this repository's logs and artifacts are public. So nothing from the
+# target reaches the log, the job summary or a plain artifact:
+# - The task text is the environment secret REAL_RUN_TASK_B64 (base64), never an input: a step's `env:` values are
+#   printed in the log, a secret's are masked. Only its sha256 is printed.
+# - The driver's stdout (the branch, whose slug comes from the task) and stderr (the agent's and the gate's output) go
+#   to files, never to the log.
+# - The plain artifact is the record JSON alone, written field by field from an allowlist by real-run.mjs, which
+#   refuses to write one that holds a line of the task.
+# - Everything else (the run's directory, the driver's output, a git bundle of the run's commits) is one archive
+#   encrypted with age to the public key in the repository variable REAL_RUN_AGE_RECIPIENT. Without it, nothing is
+#   uploaded.
+#
+# `agents: rehearsal` runs the whole job with `--agent-command true`: no agent, no model, no subscription. It shows
+# whether the base is green on the runner, how long each gate takes, and that the log shows nothing of the target.
+#
+# Third-party actions are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: The target repository, owner/name
+        required: true
+      base:
+        description: The commit to start from, a full 40-hex SHA (the same for every run of one record)
+        required: true
+      agents:
+        description: rehearsal (no agent), both, claude-code or codex
+        required: true
+        type: choice
+        default: rehearsal
+        options: [rehearsal, both, claude-code, codex]
+      setup:
+        description: The --setup command, run once in the run's worktree
+        required: true
+        default: npm ci
+      coverage:
+        description: The --coverage report the gate commands write
+        required: true
+        default: coverage/lcov.info
+
+permissions:
+  contents: read
+
+# One real run at a time: two would share the subscription limits and the runner budget.
+concurrency:
+  group: real-run
+  cancel-in-progress: false
+
+jobs:
+  run:
+    name: Real run (${{ matrix.agent }})
+    if: github.ref == 'refs/heads/main'
+    # The environment has a required reviewer and allows deployments from `main` only. Its secrets: TARGET_READ_TOKEN
+    # (Contents: read on the target only), CLAUDE_CODE_OAUTH_TOKEN, CODEX_AUTH_JSON and REAL_RUN_TASK_B64.
+    environment: real-run
+    # Pinned, not ubuntu-latest, so the record names one image.
+    runs-on: ubuntu-24.04
+    # GitHub's limit is 360. Setup, the entry round, then up to 3 agent turns of at most 60 minutes, each followed by a
+    # gate round. The run step stops at 320, so the record and the uploads still run.
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: ${{ fromJSON(inputs.agents == 'both' && '["claude-code","codex"]' || format('["{0}"]', inputs.agents)) }}
+    env:
+      AGENT: ${{ matrix.agent }}
+      BASE: ${{ inputs.base }}
+      TARGET_REPOSITORY: ${{ inputs.repository }}
+      SETUP: ${{ inputs.setup }}
+      COVERAGE: ${{ inputs.coverage }}
+    steps:
+      # Inputs reach the scripts through `env:` only, never through an expression inside a script.
+      - name: Check the inputs
+        run: |
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "base is not a full 40-hex commit SHA"; exit 1; }
+          [[ "$TARGET_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "repository is not owner/name"; exit 1; }
+          [[ -n "${SETUP// }" ]] || { echo "setup is empty"; exit 1; }
+          [[ "$COVERAGE" =~ ^[A-Za-z0-9_./-]+$ && "$COVERAGE" != /* ]] || { echo "coverage is not a relative path"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: loop
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: loop/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: loop/.nvmrc
+          cache: pnpm
+          cache-dependency-path: loop/pnpm-lock.yaml
+
+      - name: Build pharn-loop
+        working-directory: loop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.base }}
+          token: ${{ secrets.TARGET_READ_TOKEN }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The driver commits each agent turn and refuses to run without an identity. Its commits never leave the runner
+      # but inside the encrypted archive.
+      - name: Check the target's commit and set a git identity
+        run: |
+          head="$(git -C target rev-parse HEAD)"
+          [[ "$head" == "$BASE" ]] || { echo "the target is at $head, not at $BASE"; exit 1; }
+          git -C target config user.name "pharn-loop real run"
+          git -C target config user.email "real-run@localhost"
+
+      # Both agents sandbox their commands with bubblewrap on Linux; Claude Code also needs socat
+      # (https://code.claude.com/docs/en/sandboxing, https://learn.chatgpt.com/docs/sandboxing). Ubuntu 24.04 restricts
+      # unprivileged user namespaces through AppArmor, where bubblewrap fails with "setting up uid map: Permission
+      # denied", unless the sysctl below is 0. The second sysctl is set the way openai/codex-action sets it; it is
+      # missing on some kernels. A sandbox that cannot start fails the job here, before any agent call.
+      - name: Set up the agents' sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap socat strace age
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true
+          echo "bubblewrap creates a sandbox"
+
+      # Pinned to the versions the adapters were checked against (README). The auto-updater and the non-essential
+      # traffic are off, so the version stays and no telemetry is sent (https://code.claude.com/docs/en/env-vars).
+      - name: Install the agent
+        id: agent
+        env:
+          CODEX_AUTH_JSON: ${{ matrix.agent == 'codex' && secrets.CODEX_AUTH_JSON || '' }}
+          CODEX_HOME: ${{ runner.temp }}/codex-home
+        run: |
+          case "$AGENT" in
+            claude-code)
+              npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.341
+              version="$(claude --version)"
+              ;;
+            codex)
+              npm install -g --no-fund --no-audit @openai/codex@0.170.0
+              version="$(codex --version)"
+              # A ChatGPT login made for CI only, in an empty CODEX_HOME, so Codex refreshing it here cannot sign the
+              # owner out elsewhere (https://learn.chatgpt.com/docs/auth, CI/CD). Codex reads $CODEX_HOME/auth.json.
+              [[ -n "$CODEX_AUTH_JSON" ]] || { echo "the secret CODEX_AUTH_JSON is empty"; exit 1; }
+              mkdir -p "$CODEX_HOME"
+              chmod 700 "$CODEX_HOME"
+              (umask 077 && printf '%s' "$CODEX_AUTH_JSON" > "$CODEX_HOME/auth.json")
+              ;;
+            rehearsal)
+              version="none (rehearsal: --agent-command true)"
+              ;;
+            *)
+              echo "unknown agent"; exit 1
+              ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "agent: $version"
+
+      # The task is written to a file and to no log. Each of its lines is masked too, so a tool that prints it by
+      # mistake prints ***. Only its sha256 is shown, so the owner can compare it with the text they chose.
+      - name: Decode the task
+        id: task
+        env:
+          REAL_RUN_TASK_B64: ${{ secrets.REAL_RUN_TASK_B64 }}
+        run: |
+          [[ -n "$REAL_RUN_TASK_B64" ]] || { echo "the secret REAL_RUN_TASK_B64 is empty"; exit 1; }
+          task="$(printf '%s' "$REAL_RUN_TASK_B64" | base64 -d)"
+          while IFS= read -r line; do
+            if [[ ${#line} -ge 8 ]]; then echo "::add-mask::$line"; fi
+          done <<< "$task"
+          (umask 077 && printf '%s' "$task" > "$RUNNER_TEMP/task.txt")
+          sha="$(sha256sum "$RUNNER_TEMP/task.txt" | cut -d' ' -f1)"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "task sha256: $sha"
+
+      # strace without -f follows the driver's own thread only, not the agents or the gate commands it starts: what it
+      # shows is that the driver itself connects to no internet address.
+      - name: Run the task
+        id: run
+        timeout-minutes: 320
+        working-directory: target
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.agent == 'claude-code' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          CODEX_HOME: ${{ runner.temp }}/codex-home
+          # The run's worktree goes under it (pharn-loop/worktrees/).
+          XDG_STATE_HOME: ${{ runner.temp }}/state
+          DISABLE_AUTOUPDATER: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          # Under -p an API key or auth token would win over the subscription token.
+          unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY CODEX_API_KEY
+          task="$(cat "$RUNNER_TEMP/task.txt")"
+          if [[ "$AGENT" == rehearsal ]]; then
+            agent_args=(--agent-command true --max-iter 1)
+          else
+            agent_args=(--agent "$AGENT")
+          fi
+          set +e
+          strace -qq -o "$RUNNER_TEMP/driver-connect.txt" -e trace=connect \
+            node "$GITHUB_WORKSPACE/loop/dist/bin.js" run "$task" "${agent_args[@]}" \
+            --coverage "$COVERAGE" --setup "$SETUP" \
+            > "$RUNNER_TEMP/driver.stdout" 2> "$RUNNER_TEMP/driver.stderr"
+          code=$?
+          set -e
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          echo "the driver exited $code; its output is in the encrypted diagnostics"
+
+      - name: Record the run
+        id: record
+        if: always() && steps.task.outcome == 'success'
+        env:
+          TASK_SHA256: ${{ steps.task.outputs.sha256 }}
+          AGENT_VERSION: ${{ steps.agent.outputs.version }}
+          DRIVER_EXIT: ${{ steps.run.outputs.exit || 'none' }}
+        run: |
+          {
+            echo "## Real run: $AGENT"
+            echo
+            echo "- Base: \`$TARGET_REPOSITORY@$BASE\`"
+            echo "- Task sha256: \`$TASK_SHA256\`"
+            echo "- Driver exit code: $DRIVER_EXIT"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          node loop/measurements/real-run.mjs collect \
+            --repo target \
+            --repository "$TARGET_REPOSITORY" \
+            --task-sha256 "$TASK_SHA256" \
+            --connect-log "$RUNNER_TEMP/driver-connect.txt" \
+            --agent-version "$AGENT_VERSION" \
+            --runner "$ImageOS $ImageVersion" \
+            --workflow-run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --loop-commit "$(git -C loop rev-parse HEAD)" \
+            --out "$RUNNER_TEMP/record.json" \
+            > "$RUNNER_TEMP/record.md"
+          cat "$RUNNER_TEMP/record.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Encrypt the diagnostics
+        if: always() && steps.task.outcome == 'success'
+        env:
+          REAL_RUN_AGE_RECIPIENT: ${{ vars.REAL_RUN_AGE_RECIPIENT }}
+        run: |
+          if [[ -z "$REAL_RUN_AGE_RECIPIENT" ]]; then
+            echo "the variable REAL_RUN_AGE_RECIPIENT is not set: no diagnostics are uploaded"
+            exit 0
+          fi
+          out="$RUNNER_TEMP/diagnostics"
+          mkdir -p "$out"
+          runs="$(git -C target rev-parse --path-format=absolute --git-common-dir)/pharn-loop/runs"
+          if [[ -d "$runs" ]]; then
+            cp -R "$runs" "$out/runs"
+            for state in "$runs"/*/state.json; do
+              id="$(basename "$(dirname "$state")")"
+              branch="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).branch' "$state")"
+              refs=()
+              git -C target rev-parse --verify --quiet "refs/heads/$branch" > /dev/null && refs+=("refs/heads/$branch")
+              git -C target rev-parse --verify --quiet "refs/pharn-loop/runs/$id/iterations" > /dev/null \
+                && refs+=("refs/pharn-loop/runs/$id/iterations")
+              if [[ ${#refs[@]} -gt 0 ]]; then
+                git -C target bundle create "$out/run-$id.bundle" "${refs[@]}" "^$BASE" > /dev/null 2>&1 || true
+              fi
+            done
+          fi
+          for file in driver.stdout driver.stderr driver-connect.txt; do
+            [[ -f "$RUNNER_TEMP/$file" ]] && cp "$RUNNER_TEMP/$file" "$out/"
+          done
+          tar -C "$out" -czf - . | age -r "$REAL_RUN_AGE_RECIPIENT" -o "$RUNNER_TEMP/diagnostics.tar.gz.age"
+          rm -rf "$out"
+          echo "diagnostics encrypted: $(stat -c %s "$RUNNER_TEMP/diagnostics.tar.gz.age") bytes"
+
+      - name: Upload the record
+        if: always() && steps.record.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: real-run-${{ matrix.agent }}-record
+          path: ${{ runner.temp }}/record.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload the encrypted diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: real-run-${{ matrix.agent }}-diagnostics
+          path: ${{ runner.temp }}/diagnostics.tar.gz.age
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # A run that did not stop green shows red.
+      - name: The driver's exit code
+        if: always()
+        env:
+          CODE: ${{ steps.run.outputs.exit }}
+        run: |
+          [[ -n "$CODE" ]] || { echo "the driver did not run"; exit 1; }
+          exit "$CODE"
