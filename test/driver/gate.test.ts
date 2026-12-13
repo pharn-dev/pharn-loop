@@ -35,6 +35,7 @@ import {
   TEST_LCOV,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
+import { expectedHead } from "../support/expected-prompt.js";
 import { type FakePharnCi, fakePharnCi } from "../support/fake-pharn-ci.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
@@ -328,7 +329,7 @@ describe("a gate command past its measured limit", () => {
 
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
     expect(readFileSync(join(fixtureRunsDir(repo), run.id, "prompt-5.txt"), "utf8")).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(gate)} timed out\n`,
+      `${expectedHead(run, 2, "1m0s")}\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(gate)} timed out\n`,
     );
   });
 });

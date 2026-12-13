@@ -25,6 +25,7 @@ import {
   WRITES_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
+import { expectedHead } from "../support/expected-prompt.js";
 import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
@@ -243,12 +244,13 @@ describe("transitions", () => {
     // The fix wrote code.txt back as it was on the base.
     expectChange(ran, "");
 
-    // The build turn got the task. The fix turn got the task and the red command with its exit code; the
+    // Each turn got the task, the gate and its limits. The fix turn also got the red command with its exit code; the
     // command printed nothing. What a command that prints leaves is in test/driver/fix-loop.test.ts.
     const dir = join(fixtureRunsDir(ran.repo), ran.id);
-    expect(readFileSync(join(dir, "prompt-4.txt"), "utf8")).toBe(TASK);
+    const state = readRunState(ran.repo, ran.id);
+    expect(readFileSync(join(dir, "prompt-4.txt"), "utf8")).toBe(expectedHead(state, 1));
     expect(readFileSync(join(dir, "prompt-7.txt"), "utf8")).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(NO_BUG)} exited 1\n`,
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(NO_BUG)} exited 1\n`,
     );
   });
 
@@ -292,7 +294,9 @@ describe("transitions", () => {
     onTestFinished(() => rmSync(join(out, ".."), { recursive: true, force: true }));
     const result = await runCli(argv, repo, { ...repo.env, PROMPT_OUT: out });
     expect(result.code).toBe(EXIT_OK);
-    expect(readFileSync(out, "utf8")).toBe("the task 'with' $quotes");
+    const prompt = readFileSync(out, "utf8");
+    expect(prompt.startsWith("the task 'with' $quotes\n\n")).toBe(true);
+    expect(prompt).toBe(expectedHead(readRunState(repo, printedRunId(result.stdout)), 1));
   });
 });
 

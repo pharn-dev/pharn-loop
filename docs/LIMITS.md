@@ -90,7 +90,23 @@
   running in its group is killed when it exits. A process it started in a session of its own is
   outside the group: it is killed at the time limit while it still has its parent, and
   not when the command exits by itself.
-- **A fix turn gets only what was red in the round before it.** After a red round of gate commands
+- **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
+  words, without the task, the commands and what was red, stay within 1,024 bytes; the largest
+  [measured](../measurements/prompt-size.md) 793. No agent run has shown yet whether more or fewer
+  words do better. The text of the task and of the commands has no limit of its own.
+- **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
+  found in `package.json`, is in the prompt as it is written, with the pharn-ci command and so the
+  base commit and the path of the coverage report. They reach the agent and its provider on every
+  turn, green or red. A secret written in a gate command is sent there: name an environment variable
+  instead, in single quotes so that your shell does not put its value in the command.
+- **The agent runs the check through npx, the driver does not.** The prompt names the check as
+  `npx pharn-ci@<version> check ...`, with the run's base and coverage report, so the agent can run
+  the same check. The driver starts the pharn-ci that pharn-loop pins, from its own dependency; the
+  agent's `npx` takes it from the project, or else downloads that version from the npm registry, and
+  needs the network for it. For gate commands found in `package.json` the prompt says the driver puts
+  `node_modules/.bin` first on their `PATH`: the agent's shell may not, so it has to as well.
+- **Of the gate's result, a fix turn gets only what was red in the round before it.** The rest of its
+  prompt is what a build turn gets: the task, the gate commands and the limits. After a red round of gate commands
   that is each red command, how it ended, and the end of what it printed on standard output and
   standard error: at most 8,192 bytes in all, shared equally by the red commands that printed
   something, cut to whole lines where there is one. After a red check it is the check's command and
@@ -210,8 +226,8 @@
   read from `/proc` or from `ps`. Where neither can be read, the id alone counts, and an id the system
   has reused for another process makes them refuse wrongly: the message names the id, so you can
   check it.
-- **A run takes at most 16 `--gate` commands**, so the prompt of a fix turn stays within its
-  budget.
+- **A run takes at most 16 `--gate` commands**, so the prompt of a build or a
+  fix turn stays within its budget.
 - **A run's state stays until `pharn-loop clean <id>`.** It holds the task text, the prompts, the
   agents' transcripts and the end of what red gate commands printed, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`

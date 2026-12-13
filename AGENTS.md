@@ -11,8 +11,9 @@ its own worktree and branch, commits every agent turn and squashes a green run; 
 removes a stopped run. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
 command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
-base, then pharn-ci at a pinned version. After a red gate the next agent turn gets only what was red,
-until the gate is green or the iteration cap is reached. The configuration file is not built.
+base, then pharn-ci at a pinned version. Each agent turn gets one prompt: the task, the gate commands and the
+limits. After a red gate the next one also gets what was red, and only that, until the gate is green
+or the iteration cap is reached. The configuration file is not built.
 
 ## Layout
 
@@ -33,7 +34,8 @@ until the gate is green or the iteration cap is reached. The configuration file 
   pinned to one exact version, through its package's bin, never imported; `discover.ts` finds the
   gate commands in a Node project's `package.json`.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
-  causes (`stops.ts`), the run state and its store, and the loop (`driver.ts`). It imports no
+  causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
+  budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no
   adapter and no network module, and names no agent; `test/unit/driver-boundary.test.ts` checks
   that.
 - `test/`: one directory per test layer (`unit/`, `driver/`, `fixtures/`, `cli/`) and the shared

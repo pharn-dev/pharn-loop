@@ -119,8 +119,9 @@ Each command's limit after that is 4 times the time it took there, and at least 
 (default ${GATE_FLOOR_MINUTES} minutes), which only lengthens it. A command killed at its limit is unmeasured, never
 passed. pharn-ci exit 2 ends the run terminal.
 
-After a red gate the next agent turn gets the task and what was red: the commands that failed with
-the end of their output, or pharn-ci's fix objects. A run makes at most --max-iter agent turns
+Each agent turn's prompt holds the task, the gate commands, the iteration and the time limit. After a
+red gate it also holds what was red: the commands that failed with the end of their output, or
+pharn-ci's fix objects. A run makes at most --max-iter agent turns
 (default ${DEFAULT_MAX_ITER}, at most ${MAX_MAX_ITER}), then stops cap with its branch as the last turn left it. A fix that only
 a person can make, a review or a split of the change, stops the run needs-person.
 

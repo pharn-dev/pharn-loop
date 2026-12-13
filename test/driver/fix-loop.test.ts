@@ -19,6 +19,7 @@ import {
   runCli,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
+import { expectedHead } from "../support/expected-prompt.js";
 import { type FakePharnCiScenario, fakePharnCi } from "../support/fake-pharn-ci.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
@@ -122,9 +123,10 @@ describe("the loop", () => {
 describe("the input of a fix turn", () => {
   test("holds the red command and the end of its output, and nothing of a green one", async () => {
     const ran = await runTask({ turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, { gates: [GREEN_GATE, RED_GATE] });
-    expect(ran.prompts[0]).toBe(TASK);
+    expect(ran.state).toMatchObject({ task: TASK, gates: [GREEN_GATE, RED_GATE, WRITES_COVERAGE], cap: 3 });
+    expect(ran.prompts[0]).toBe(expectedHead(ran.state, 1));
     expect(ran.prompts[1]).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
+      `${expectedHead(ran.state, 2)}\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
         `- ${JSON.stringify(RED_GATE)} exited 1\nRED-MARKER\nRED-ERR\n`,
     );
   });
@@ -138,7 +140,8 @@ describe("the input of a fix turn", () => {
     expect(readFileSync(red?.output as string, "utf8")).toBe("RED-MARKER\nRED-ERR\n");
     expect(statSync(red?.output as string).mode & 0o777).toBe(0o600);
     expect(readdirSync(dir).filter((name) => name.startsWith("output-"))).toHaveLength(1);
-    // The state and the log name the green command, so its marker is looked for as printed: a line of its own.
+    // The state, the log and every prompt name the green command, so its marker is looked for as printed: a line of its
+    // own.
     for (const name of readdirSync(dir)) expect(readFileSync(join(dir, name), "utf8")).not.toMatch(/^GREEN-MARKER$/m);
   });
 
@@ -194,7 +197,7 @@ describe("the input of a fix turn", () => {
     expect(ran.state.stop?.stop).toBe("green");
     expect(ran.sessions).toBe(2);
     expect(ran.prompts[1]).toBe(
-      `${TASK}\n\nThe gate is red after iteration 1. These commands failed:\n` +
+      `${expectedHead(ran.state, 2)}\nThe gate is red after iteration 1. These commands failed:\n` +
         `- ${JSON.stringify(ran.state.checker.command)} exited 1\n` +
         `Its fixes, one JSON object per line:\n${JSON.stringify(add)}\n`,
     );
@@ -287,7 +290,8 @@ describe("an agent turn killed at its time limit", () => {
     expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
     expect(ran.state.steps.filter((step) => step.timedOut)).toMatchObject([{ kind: "build", iteration: 1 }]);
     // The turn is committed as it was left, and the fix turn is told what is red, not that the turn was killed.
-    expect(ran.prompts[1]).toContain("RED-MARKER");
+    // RED_GATE's text holds the marker too, and every prompt lists it: the red line and the output under it say red.
+    expect(ran.prompts[1]).toContain(`- ${JSON.stringify(RED_GATE)} exited 1\nRED-MARKER\n`);
     expect(ran.prompts[1]).not.toContain("timed out");
   });
 

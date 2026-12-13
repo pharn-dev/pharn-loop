@@ -32,6 +32,7 @@ import {
   WRITES_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
+import { expectedHead } from "../support/expected-prompt.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { shellQuote, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
@@ -213,7 +214,7 @@ test.each([
   const resumed = await resumeRun(run.id, fixturePorts(repo));
   expect(resumed).toMatchObject({ kind: "stopped", state: { stop: uninterruptedStop } });
   expect(readFileSync(join(fixtureRunsDir(repo), run.id, "prompt-5.txt"), "utf8")).toBe(
-    `${run.task}\n\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
+    `${expectedHead(run, 2, "1m0s")}\nThe gate is red after iteration 1. These commands failed; under each is the end of its output:\n` +
       `- ${JSON.stringify(gate)} exited 1\nRED-MARKER\n`,
   );
 });
