@@ -64,8 +64,17 @@ less than 80% covered, so a test that starts `dist/bin.js` as a process covers n
 built binary only for what needs a real process, such as killing the driver and resuming the run
 (`test/driver/resume.test.ts`).
 
-Runs with a real agent are not part of pull request CI: they cost money and need keys. They are
-added with the first end-to-end task (PL1.8) and the weekly smoke job (PL12.5).
+Runs with a real agent are not part of pull request CI: they use a subscription and need its login.
+They run in the `Real run` workflow (`.github/workflows/real-run.yml`), on a GitHub-hosted VM and
+never on a developer's machine. A maintainer starts it by hand from `main`, with the target
+repository, the base commit and the agents, and the `real-run` environment holds it until a person
+approves. It reads the environment secrets `TARGET_READ_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
+`CODEX_AUTH_JSON` and `REAL_RUN_TASK_B64` (the task text, base64) and the repository variable
+`REAL_RUN_AGE_RECIPIENT`. The target can be private and this repository's logs are public, so
+nothing from the target reaches the log or a plain artifact: the task is a secret, the driver's
+output goes to files, the plain artifact is the record that `measurements/real-run.mjs` writes from
+an allowlist, and the rest is one archive encrypted to `REAL_RUN_AGE_RECIPIENT`. `agents: rehearsal`
+runs the whole job with `--agent-command true`, with no agent and no model.
 
 ### Fixture repositories
 
