@@ -1,11 +1,14 @@
+import { CHECK_TIMEOUT_MS, GATE_TIMEOUT_FACTOR, gateTimeoutMs } from "./gate-timeout.js";
 import { duration } from "./machine.js";
 import type { RunState, StepRecord } from "./state.js";
 
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
 // states the goal and the real limits: the task as it is, its acceptance criteria, the gate commands and the check the
-// driver will run, the iteration with how many are left, and the turn's time limit. A fix prompt ends with the red
+// driver will run, as the agent can run them too, with the rule that sets their time limits, the iteration with how many are
+// left, and the turn's time limit. A fix prompt ends with the red
 // result of the round before it: the gate commands that were red with the end of their output, or the check with the fix
-// objects of its report, each with its exit code, that it timed out or that the coverage report was not written. Nothing
+// objects of its report, each with its exit code, that it timed out, that it could not start or that the coverage report
+// was not written. Nothing
 // a green command printed is in it, and nothing of an earlier round. The templates name no step and no stage
 // (CONSTITUTION.md, rules 4 and 5), and test/unit/prompt.test.ts holds their size.
 
@@ -16,8 +19,12 @@ export interface PromptFacts {
   criteria: readonly string[];
   /** The gate commands, in the order the driver runs them. */
   gates: readonly string[];
-  /** The check the driver runs after the gate commands pass, as its steps name it. */
+  /** Directories, relative to the work tree, that the driver puts first on the gate commands' PATH. */
+  path: readonly string[];
+  /** The check the driver runs after the gate commands pass, as its steps name it: a command line npx runs as it is. */
   check: string;
+  /** The run's `--gate-floor`: the shortest time limit of a gate command after entry. */
+  gateFloorMs: number;
   iteration: number;
   cap: number;
   timeoutMs: number;
@@ -46,13 +53,16 @@ ${red}`;
 
 function criteriaText({ criteria }: PromptFacts): string {
   if (criteria.length === 0) return "";
-  return `Acceptance criteria:\n${criteria.map((criterion) => `- ${criterion}\n`).join("")}\n`;
+  return `Acceptance criteria:\n${criteria.map((criterion) => `- ${JSON.stringify(criterion)}\n`).join("")}\n`;
 }
 
-function gateText({ gates, check }: PromptFacts): string {
+function gateText({ gates, path, check, gateFloorMs }: PromptFacts): string {
+  const first =
+    path.length === 0 ? "" : `\nThey run with ${path.map((dir) => JSON.stringify(dir)).join(", ")} first on the PATH.`;
   return `The change is done when the gate passes. After this turn the driver commits the work tree and runs these commands in it, in this order; each must exit 0:
-${gates.map((gate) => `- ${JSON.stringify(gate)}`).join("\n")}
-When they pass it runs its check on the run's commits: ${JSON.stringify(check)}`;
+${gates.map((gate) => `- ${JSON.stringify(gate)}`).join("\n")}${first}
+When they pass it runs its check on the run's commits: ${JSON.stringify(`npx ${check}`)}
+Each command is killed after ${GATE_TIMEOUT_FACTOR} times as long as it took on the base commit, and at least ${duration(gateTimeoutMs(0, gateFloorMs))}; the check after ${duration(CHECK_TIMEOUT_MS)}.`;
 }
 
 function limitsText({ iteration, cap, timeoutMs }: PromptFacts): string {
@@ -91,7 +101,9 @@ export function promptFor(state: RunState, files: RedFiles): string {
     task: state.task,
     criteria: [],
     gates: state.gates,
+    path: state.gatePath,
     check: state.checker.command,
+    gateFloorMs: state.gateFloorMs,
     iteration: state.iteration,
     cap: state.cap,
     timeoutMs: state.agentTimeoutMs,
@@ -100,7 +112,7 @@ export function promptFor(state: RunState, files: RedFiles): string {
 }
 
 /** What was red in the round before the fix turn that `state` is about to run, one line or more for each red step. */
-function redResult(state: RunState, files: RedFiles): string {
+export function redResult(state: RunState, files: RedFiles): string {
   const judged = state.iteration - 1;
   const red = state.steps.filter((step) => step.iteration === judged && isRed(step));
   const share = Math.floor(RED_OUTPUT_BYTES / Math.max(1, red.filter((step) => step.output !== null).length));
@@ -134,7 +146,10 @@ function isRed(step: StepRecord): boolean {
 function redLine(state: RunState, step: StepRecord): string {
   if (step.coverageMissing) return `- the coverage report ${JSON.stringify(state.coverage)} was not written`;
   const command = JSON.stringify(step.command);
-  return step.timedOut ? `- ${command} timed out` : `- ${command} exited ${step.exitCode}`;
+  if (step.timedOut) return `- ${command} timed out`;
+  // A gate command or a check has no exit code only when its process could not be spawned: interrupted records are agent
+  // turns.
+  return step.exitCode === null ? `- ${command} could not start` : `- ${command} exited ${step.exitCode}`;
 }
 
 function withoutLastNewlines(text: string): string {

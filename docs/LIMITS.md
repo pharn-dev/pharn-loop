@@ -92,19 +92,23 @@
   not when the command exits by itself.
 - **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
   words, without the task, the commands and what was red, stay within 1,024 bytes; the largest
-  [measured](../measurements/prompt-size.md) 629. No agent run has shown yet whether more or fewer
+  [measured](../measurements/prompt-size.md) 997, which leaves 27 bytes. No agent run has shown yet whether more or fewer
   words do better. The text of the task and of the commands has no limit of its own.
 - **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
   found in `package.json`, is in the prompt as it is written, with the pharn-ci command and so the
   base commit and the path of the coverage report. They reach the agent and its provider on every
   turn, green or red. A secret written in a gate command is sent there: name an environment variable
   instead, in single quotes so that your shell does not put its value in the command.
-- **The prompt names the commands as the driver runs them, not as the agent can.** A script found in
-  `package.json` is its text, which the driver runs with the worktree's `node_modules/.bin` first on
-  the `PATH`; the agent's shell may not have it there, so `vitest run` can be "command not found" for
-  the agent and pass in the gate. The check is named as the run's steps name it,
-  `pharn-ci@<version> check ...`, which is not a command line. The prompt says neither. No run has
-  shown yet whether an agent loses time on it; adding words to the prompt for it needs that first.
+- **The agent runs the check through npx, the driver does not.** The prompt names the check as
+  `npx pharn-ci@<version> check ...`, with the run's base and coverage report, so the agent can run
+  the same check. The driver starts the pharn-ci that pharn-loop pins, from its own dependency; the
+  agent's `npx` takes it from the project, or else downloads that version from the npm registry, and
+  needs the network for it. For gate commands found in `package.json` the prompt says the driver puts
+  `node_modules/.bin` first on their `PATH`: the agent's shell may not, so it has to as well.
+- **The prompt states the rule of the gate commands' time limits, not each limit.** It says each
+  command is killed after 4 times as long as it took on the base commit, at least the run's floor, and
+  the check after 10 minutes. It does not print the limit each command got at entry: that is 16 more
+  numbers, which the byte budget does not hold.
 - **Of the gate's result, a fix turn gets only what was red in the round before it.** The rest of its
   prompt is what a build turn gets: the task, the gate commands and the limits. After a red round of gate commands
   that is each red command, how it ended, and the end of what it printed on standard output and

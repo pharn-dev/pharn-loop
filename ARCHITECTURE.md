@@ -27,7 +27,8 @@ entry ──> build ──> gate ──> green
    the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
-   gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
+   gate commands, and the limits (iteration k of N, the time limit, the rule of the gate commands'
+   limits). The agent's work is committed.
 3. **Gate.** The project's commands run with timeouts taken from the entry measurement. Then
    pharn-gate checks the run's commits against the base.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
