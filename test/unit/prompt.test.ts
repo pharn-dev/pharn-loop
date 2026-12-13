@@ -19,10 +19,10 @@ import { sampleState, sampleStep } from "../support/sample-state.js";
 
 /**
  * The most bytes of its own a template may hold: everything in a prompt but the text given from outside (the task, its
- * criteria, the commands, the coverage report's path, the red output and the fix objects). 4,000 is a starting figure,
- * not a measured one: the real runs of PL1.8 set it from the templates that produced them.
+ * criteria, the commands, the coverage report's path, the red output and the fix objects). The largest template measured
+ * 629 bytes (measurements/prompt-size.md), and 1,024 holds it.
  */
-const BUDGET_BYTES = 4000;
+const BUDGET_BYTES = 1024;
 
 const TASK = "T";
 const CHECK = sampleState().checker.command;

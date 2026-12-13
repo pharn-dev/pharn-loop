@@ -140,7 +140,8 @@ describe("the input of a fix turn", () => {
     expect(readFileSync(red?.output as string, "utf8")).toBe("RED-MARKER\nRED-ERR\n");
     expect(statSync(red?.output as string).mode & 0o777).toBe(0o600);
     expect(readdirSync(dir).filter((name) => name.startsWith("output-"))).toHaveLength(1);
-    // The state and the log name the green command, so its marker is looked for as printed: a line of its own.
+    // The state, the log and every prompt name the green command, so its marker is looked for as printed: a line of its
+    // own.
     for (const name of readdirSync(dir)) expect(readFileSync(join(dir, name), "utf8")).not.toMatch(/^GREEN-MARKER$/m);
   });
 
@@ -289,7 +290,8 @@ describe("an agent turn killed at its time limit", () => {
     expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
     expect(ran.state.steps.filter((step) => step.timedOut)).toMatchObject([{ kind: "build", iteration: 1 }]);
     // The turn is committed as it was left, and the fix turn is told what is red, not that the turn was killed.
-    expect(ran.prompts[1]).toContain("RED-MARKER");
+    // RED_GATE's text holds the marker too, and every prompt lists it: the red line and the output under it say red.
+    expect(ran.prompts[1]).toContain(`- ${JSON.stringify(RED_GATE)} exited 1\nRED-MARKER\n`);
     expect(ran.prompts[1]).not.toContain("timed out");
   });
 

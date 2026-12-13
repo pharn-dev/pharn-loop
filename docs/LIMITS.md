@@ -90,14 +90,21 @@
   running in its group is killed when it exits. A process it started in a session of its own is
   outside the group: it is killed at the time limit while it still has its parent, and
   not when the command exits by itself.
-- **The prompt's byte budget is chosen, not measured.** A template's own words, without the task, the
-  commands and what was red, stay within 4,000 bytes. No run has shown yet that this is the right
-  size. The text of the task and of the commands has no limit of its own.
+- **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
+  words, without the task, the commands and what was red, stay within 1,024 bytes; the largest
+  [measured](../measurements/prompt-size.md) 629. No agent run has shown yet whether more or fewer
+  words do better. The text of the task and of the commands has no limit of its own.
 - **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
   found in `package.json`, is in the prompt as it is written, with the pharn-ci command and so the
   base commit and the path of the coverage report. They reach the agent and its provider on every
   turn, green or red. A secret written in a gate command is sent there: name an environment variable
   instead, in single quotes so that your shell does not put its value in the command.
+- **The prompt names the commands as the driver runs them, not as the agent can.** A script found in
+  `package.json` is its text, which the driver runs with the worktree's `node_modules/.bin` first on
+  the `PATH`; the agent's shell may not have it there, so `vitest run` can be "command not found" for
+  the agent and pass in the gate. The check is named as the run's steps name it,
+  `pharn-ci@<version> check ...`, which is not a command line. The prompt says neither. No run has
+  shown yet whether an agent loses time on it; adding words to the prompt for it needs that first.
 - **Of the gate's result, a fix turn gets only what was red in the round before it.** The rest of its
   prompt is what a build turn gets: the task, the gate commands and the limits. After a red round of gate commands
   that is each red command, how it ended, and the end of what it printed on standard output and
