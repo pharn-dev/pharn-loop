@@ -14,6 +14,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     setup: null,
     adapter: "command",
     agent: "agent --headless",
+    replies: true,
     agentTimeoutMs: 3_600_000,
     gates: ["lint", "test"],
     gatePath: [],
@@ -38,6 +39,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     steps: [],
     stop: null,
     squash: null,
+    answers: null,
     startedAt: "2026-12-11T10:35:00.123Z",
     ...overrides,
   };
@@ -68,6 +70,7 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     output: null,
     fixes: null,
     needsPerson: null,
+    questions: null,
     ...overrides,
   };
 }

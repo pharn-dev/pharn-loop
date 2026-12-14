@@ -1,5 +1,5 @@
 import { CHECK_TIMEOUT_MS } from "./gate-timeout.js";
-import { currentStep, holdsBaseTree, next, stepName, stopRun } from "./machine.js";
+import { currentStep, holdsBaseTree, next, stepName, stopRun, withAnswers } from "./machine.js";
 import {
   type AgentResult,
   type CheckResult,
@@ -33,7 +33,10 @@ import { tailText } from "./tail.js";
 // the next fix turn is stored before the step is recorded: the end of a red gate command's output, and the fix objects
 // the check port took from a red report. The output of a green command is dropped, so it can reach no prompt. A green
 // run is then squashed: one commit on the base with the last iteration's tree, the iterations kept under a ref of the
-// run. The squash is recorded after the green stop, and a resume finishes one that did not happen.
+// run. The squash is recorded after the green stop, and a resume finishes one that did not happen. A build turn that
+// exited 0 with questions the agent port validated, and left HEAD and the work tree as the last step did, is not
+// committed: the run stops needs-person (task-unclear), with the questions in the step's record. `answerRun` takes a
+// person's answers to them into the run's state, once, and drives the build turn again.
 
 export interface RunOptions {
   id: string;
@@ -49,6 +52,8 @@ export interface RunOptions {
   adapter: string;
   /** The agent as the steps name it. */
   agent: string;
+  /** True when the agent port reads the agent's final message: only then does the build prompt say how to ask. */
+  replies: boolean;
   agentTimeoutMs: number;
   gates: string[];
   /** Directories, relative to the worktree, that go first on the PATH of each gate command. */
@@ -87,6 +92,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     steps: [],
     stop: null,
     squash: null,
+    answers: null,
     startedAt: ports.now(),
   };
   ports.store.create(state);
@@ -146,6 +152,49 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   // stays accounted for if this resumed driver dies before `drive` writes its own `inFlight`.
   const keptInFlight = inFlight?.workTree != null ? { ...inFlight, pid: null, pidStart: null } : null;
   state = { ...state, ...self, inFlight: keptInFlight };
+  ports.store.write(state);
+  return { kind: "stopped", state: await drive(state, ports), ran: true };
+}
+
+/**
+ * Why run `state` takes no answers, or null when it does: it stopped needs-person (task-unclear) on the questions of its
+ * last build turn, and has no answers yet. Read from the state alone, so the command line can refuse before it reads
+ * the answers or checks anything else; `answerRun` asks again under the run's lock.
+ */
+export function answerBlocker(state: RunState): string | null {
+  if (state.stop?.cause !== "task-unclear") {
+    const how = state.stop === null ? "it has not stopped" : `it stopped ${state.stop.stop} (${state.stop.cause})`;
+    return `${how}: only a run stopped needs-person (task-unclear) takes answers`;
+  }
+  if (state.answers !== null) {
+    return "it asked again after its answers: one round of questions per run; start a new run with a clearer task";
+  }
+  if ((state.steps.at(-1)?.questions ?? null) === null) return "its last step asked no question";
+  return null;
+}
+
+/**
+ * Takes a person's answers to the questions of a run stopped on them, and drives the run on from its build turn. Refused,
+ * with nothing changed, when the run did not stop on questions, already has its answers, or cannot go on as `resumeRun`
+ * could not: its driver still runs, or its work tree is not the one its last step left.
+ */
+export async function answerRun(id: string, text: string, ports: Ports): Promise<ResumeResult> {
+  let state: RunState;
+  try {
+    state = ports.store.read(id);
+  } catch (error) {
+    return { kind: "refused", reason: `cannot read its state: ${message(error)}` };
+  }
+  const refused = answerBlocker(state);
+  if (refused !== null) return { kind: "refused", reason: refused };
+  const blocked = resumeBlocker(state, ports);
+  if (blocked !== null) return { kind: "refused", reason: blocked.reason };
+  completeLog(state, ports);
+  state = {
+    ...withAnswers(state, text),
+    driverPid: ports.selfPid,
+    driverStart: ports.processStart(ports.selfPid),
+  };
   ports.store.write(state);
   return { kind: "stopped", state: await drive(state, ports), ran: true };
 }
@@ -288,7 +337,11 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const noChange = result.noChange === true;
     const needsPerson = result.needsPerson ?? null;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
-    const committed = promptPath === null || commitTurn(ports, state, step);
+    // A build turn that replied with questions and left HEAD and the work tree as the last step did asked instead of
+    // building: it is not committed. Any other turn is, and its questions are dropped.
+    const questions = result.questions ?? null;
+    const asked = step.kind === "build" && exitCode === 0 && !timedOut && questions !== null && leftAsWas(ports, state);
+    const committed = promptPath === null || asked || commitTurn(ports, state, step);
     const workTree = readWorkTree(ports, state.root);
     const red = timedOut || (exitCode !== null && exitCode !== 0);
     const tail = red && step.kind === "gate" ? tailText(Buffer.from(result.tail ?? ""), RED_OUTPUT_BYTES) : "";
@@ -313,6 +366,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       output: tail === "" ? null : ports.store.writeOutput(state.id, seq, tail),
       fixes: fixes.length === 0 ? null : ports.store.writeFixes(state.id, seq, fixes),
       needsPerson,
+      questions: asked && questions !== null ? [...questions] : null,
     };
     // A turn that cannot be committed, or a work tree that cannot be read, cannot be judged by any later step.
     const after =
@@ -326,6 +380,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
             noChange,
             needsPerson,
             holdsBaseTree: holdsBaseTree(state, record),
+            asked,
           });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
@@ -378,6 +433,17 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * True when the work tree holds the HEAD and the tree the last recorded step left, or the base's before any step: the
+ * agent turn that just ran changed nothing. False when they cannot be read.
+ */
+function leftAsWas(ports: Pick<Ports, "head" | "tree">, state: RunState): boolean {
+  const now = readWorkTree(ports, state.root);
+  const last = state.steps.at(-1);
+  const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
+  return now !== null && now.commit === recorded.commit && now.tree === recorded.tree;
+}
+
 /** HEAD and the tree id of the work tree at `root`, or null when git cannot read them. */
 function readWorkTree(ports: Pick<Ports, "head" | "tree">, root: string): { commit: string; tree: string } | null {
   try {
@@ -419,6 +485,7 @@ function interruptedRecord(
     output: null,
     fixes: null,
     needsPerson: null,
+    questions: null,
   };
 }
 

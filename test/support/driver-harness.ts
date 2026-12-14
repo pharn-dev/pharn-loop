@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { createAgentPort } from "../../src/agents/index.js";
+import { createAgentPort, readsReplies } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
 import { type Context, type Io, main } from "../../src/cli.js";
 import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
@@ -188,6 +188,8 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     setup: null,
     adapter: "command",
     agent: WRITES_FEATURE,
+    // As the command line sets it: the port reads replies from a named agent, never from a command template.
+    replies: readsReplies(overrides.adapter ?? "command"),
     agentTimeoutMs: 60_000,
     gates: ["true"],
     gatePath: [],

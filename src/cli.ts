@@ -1,18 +1,18 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS } from "./agents/index.js";
+import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { CONFIG_KEYS, CONFIG_PATH, type RunFlag, type RunValues, readConfig } from "./config.js";
-import { resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
+import { answerBlocker, answerRun, resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
 import { type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
-import { MAX_AGENT_TIMEOUT_MS, type RunState } from "./driver/state.js";
+import { MAX_AGENT_TIMEOUT_MS, MAX_QUESTIONS, type RunState } from "./driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
 import {
   checkCommand,
@@ -39,7 +39,7 @@ import {
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
 import { acquireLock, lockPath } from "./lock.js";
-import { criteriaOf, MAX_TASK_BYTES, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
+import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { escapeControlCharacters, shown } from "./text.js";
 import { version } from "./version.js";
 import { worktreePath } from "./worktree-path.js";
@@ -59,7 +59,7 @@ export interface Context {
    * does: a run calls the pharn-gate this package pins.
    */
   pharnGate?: readonly [string, ...string[]];
-  /** What `run -` reads the task from: by default the process's standard input. */
+  /** What `run -` reads the task from, and `answer -` the answers: by default the process's standard input. */
   stdin?: AsyncIterable<Uint8Array>;
 }
 
@@ -120,6 +120,8 @@ Usage:
       the latest run.
   pharn-loop resume <id>
       Continue a run whose driver was killed.
+  pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)
+      Answer the questions of a run stopped on them, and go on with it.
   pharn-loop clean <id>
       Remove a stopped run's worktree, its refs and its state, squashing a green run first. Its
       branch is kept.
@@ -169,6 +171,13 @@ end of their output, or pharn-gate's fix objects. A run makes at most --max-iter
 (default ${DEFAULT_MAX_ITER}, at most ${MAX_MAX_ITER}), then stops cap with its branch as the last turn left it. A fix that only
 a person can make, a review or a split of the change, stops the run needs-person.
 
+When the task is too unclear to build, the build turn may change no file and make its whole final
+message a JSON object of 1 to ${MAX_QUESTIONS} questions (schema/pharn-loop-reply.v1.json). The run then stops
+needs-person (task-unclear), with no commit, and status shows the questions. answer reads the
+answers as run reads a task, keeps them in the run's state, never in the work tree or a commit, and
+runs the build turn again with the questions and the answers under the task. A run takes one round
+of questions. The output of --agent-command is not read, so such an agent cannot ask.
+
 --setup runs once in the new worktree before the gate, to install what the gate needs. --junit
 names a JUnit XML file the commands write, relative to the repository root; pharn-gate reports it
 in its flaky section, and only warns when it is missing. --model, --allowed-path and
@@ -211,6 +220,7 @@ const COMMAND_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   init: new Set(["agent", "force", "check"]),
   status: new Set(),
   resume: new Set(),
+  answer: new Set(["answer-file"]),
   clean: new Set(),
 };
 
@@ -259,6 +269,7 @@ export async function main(
     }
     if (command === "status") return status(rest, io, context);
     if (command === "clean") return clean(rest, io, context);
+    if (command === "answer") return await answer(rest, listOf(given["answer-file"]), io, context);
     return await resume(rest, io, context);
   } catch (error) {
     io.stderr(`pharn-loop: ${escapeControlCharacters(error instanceof Error ? error.message : String(error))}\n`);
@@ -270,7 +281,7 @@ export { escapeControlCharacters } from "./text.js";
 
 /**
  * The parser's options: --help, --version, --task-file, one option of `run` for each key of the configuration file,
- * and init's --force and --check. --task-file has no key: a task in the configuration would be a file of the repository
+ * init's --force and --check, and answer's --answer-file, a list for the same reason as --task-file. --task-file has no key: a task in the configuration would be a file of the repository
  * holding it. It is a list, so that giving it twice is an error rather than the last one winning. --agent is a list
  * too: init takes it once per agent, and run refuses a second one.
  */
@@ -282,6 +293,7 @@ export const OPTIONS = {
   agent: { type: "string", multiple: true },
   force: { type: "boolean" },
   check: { type: "boolean" },
+  "answer-file": { type: "string", multiple: true },
 } as const satisfies NonNullable<Parameters<typeof parseArgs>[0]>["options"];
 
 function parse(argv: readonly string[]) {
@@ -653,10 +665,17 @@ function labelOf(flag: RunFlag): string {
   return CONFIG_KEYS.find((key) => key.flag === flag)?.key ?? flag;
 }
 
-/** The run's adapter and agent from the values of --agent or --agent-command, checked already; null when neither is given. */
-function agentOf(values: RunValues): { adapter: string; agent: string } | null {
-  if (values["agent-command"] !== undefined) return { adapter: COMMAND_ADAPTER, agent: values["agent-command"] };
-  if (values.agent !== undefined) return { adapter: values.agent, agent: values.agent };
+/**
+ * The run's adapter and agent from the values of --agent or --agent-command, checked already, and whether the port reads
+ * the agent's replies; null when neither is given.
+ */
+function agentOf(values: RunValues): { adapter: string; agent: string; replies: boolean } | null {
+  if (values["agent-command"] !== undefined) {
+    return { adapter: COMMAND_ADAPTER, agent: values["agent-command"], replies: readsReplies(COMMAND_ADAPTER) };
+  }
+  if (values.agent !== undefined) {
+    return { adapter: values.agent, agent: values.agent, replies: readsReplies(values.agent) };
+  }
   return null;
 }
 
@@ -771,11 +790,12 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   io.stdout(`gate: ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
   io.stdout(whereLines(state));
   io.stdout(runningLine(state));
+  io.stdout(questionLines(state));
   return EXIT_OK;
 }
 
 /**
- * The last line of `status`: how the run stopped, or what still runs. A step's process can outlive its driver, and a
+ * The line of `status` that says how the run stopped, or what still runs. A step's process can outlive its driver, and a
  * resume waits for it to end, so it is named instead of the resume command.
  */
 function runningLine(state: RunState): string {
@@ -824,6 +844,91 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     return report(io, result.state);
   } finally {
     lock.release();
+  }
+}
+
+/**
+ * `answer`: takes a person's answers to the questions of a run stopped on them, and goes on with the run from its build
+ * turn, as `resume` goes on with a run whose driver was killed.
+ */
+async function answer(rest: readonly string[], files: readonly string[], io: Io, context: Context): Promise<number> {
+  const [id, ...sources] = rest;
+  if (id === undefined) return usageError(io, "answer takes a run id, then the answers");
+  if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
+  const source = answerSource(sources, files);
+  if ("error" in source) return usageError(io, source.error);
+  const git = createGit(context.env);
+  const root = git.toplevel(context.cwd);
+  const commonDir = git.commonDir(root);
+  const store = createStore(commonDir);
+  if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
+  // A run that takes no answers is refused first, before the answers are read (standard input may wait for its end)
+  // and before the version checks, which only matter to a run that goes on. answerRun asks again under the lock.
+  let stopped: RunState;
+  try {
+    stopped = store.read(id);
+  } catch (error) {
+    return refuse(io, `cannot answer run ${id}: cannot read its state: ${escapeControlCharacters(messageOf(error))}`);
+  }
+  const takesNone = answerBlocker(stopped);
+  if (takesNone !== null) return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(takesNone)}`);
+  const read = await readTask(source.source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin }, "answers");
+  if ("error" in read) return usageError(io, read.error);
+  const lock = takeLock(commonDir, id);
+  if (lock.kind === "busy") {
+    return refuse(io, `cannot answer run ${id}: it is still running: its driver is process ${lock.holder.pid}`);
+  }
+  try {
+    // The run goes on to its gate and its check: they must be the pharn-gate it started with, and the one this calls.
+    const pinned = startedVersion(store, id);
+    if (pinned !== null && pinned !== PHARN_GATE_VERSION) {
+      return refuse(
+        io,
+        `cannot answer run ${id}: it started with ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(pinned)}, and this ` +
+          `pharn-loop calls ${PHARN_GATE_VERSION}: a run is judged by one version; pharn-loop clean ${id} removes it`,
+      );
+    }
+    const mismatch = pharnGateMismatch(context);
+    if (mismatch !== null) return refuse(io, `cannot answer run ${id}: ${mismatch}`);
+    const result = await answerRun(id, read.text, ports(store, io, context, commonDir));
+    if (result.kind === "refused") {
+      return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(result.reason)}`);
+    }
+    return report(io, result.state);
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * Where the answers come from: the argument after the run id, `-` for standard input, or --answer-file. An error when the
+ * command line gives none, or more than one.
+ */
+function answerSource(rest: readonly string[], files: readonly string[]): { source: TaskSource } | { error: string } {
+  if (rest.length > 1)
+    return { error: 'answer takes the answers as one argument: put them in quotes, as in answer <id> "<answers>"' };
+  if (files.length > 1) return { error: "answer takes one --answer-file" };
+  const [argument] = rest;
+  const [file] = files;
+  if (argument !== undefined && file !== undefined) {
+    return { error: "answer takes the answers once: an argument, --answer-file <file> or - for standard input" };
+  }
+  if (file !== undefined) {
+    return file.trim() === ""
+      ? { error: "--answer-file takes a file, not an empty one" }
+      : { source: { kind: "file", path: file } };
+  }
+  if (argument === "-") return { source: { kind: "stdin" } };
+  if (argument !== undefined && argument.trim() !== "") return { source: { kind: "argument", text: argument } };
+  return { error: NEEDS_ANSWERS };
+}
+
+/** The pharn-gate version run `id` started with, or null when its state cannot be read: the driver then says why. */
+function startedVersion(store: Store, id: string): string | null {
+  try {
+    return store.read(id).checker.version;
+  } catch {
+    return null;
   }
 }
 
@@ -988,6 +1093,7 @@ function takeLock(commonDir: string, id: string) {
 function report(io: Io, state: RunState): number {
   io.stdout(stopLine(state));
   io.stdout(whereLines(state));
+  io.stdout(questionLines(state));
   // A green run whose iterations are not squashed is not done: its branch is not the one change yet.
   return state.stop?.stop === "green" && state.squash !== null ? EXIT_OK : EXIT_STOPPED;
 }
@@ -1038,6 +1144,26 @@ function undoStart(
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The questions of a run stopped on them, one line each, and what a person can do about them: answer them, or, when the
+ * run asked again after its answers, start a new run. Nothing for any other run.
+ */
+function questionLines(state: RunState): string {
+  if (state.stop?.cause !== "task-unclear") return "";
+  const asked = state.steps.at(-1)?.questions ?? [];
+  let lines = `questions:\n${asked.map((question) => `- ${escapeControlCharacters(question)}\n`).join("")}`;
+  if (state.answers === null) {
+    // answer runs the rest of the run, as run does: it is started the same way, in the background.
+    lines +=
+      `answer, in the background as run: pharn-loop answer ${state.id} "<answers>" ` +
+      "(or --answer-file <file>, or - for standard input)\n";
+  } else {
+    lines +=
+      "it asked again after its answers: a run takes one round of questions; start a new run with a clearer task\n";
+  }
+  return lines;
 }
 
 function stopLine(state: RunState): string {

@@ -23,7 +23,7 @@ import {
   runCli,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
-import { expectedHead } from "../support/expected-prompt.js";
+import { ASK_LINE, expectedBuild, expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
@@ -170,7 +170,7 @@ describe("how each agent is started", () => {
       },
     });
     // The prompt is the standard input, never an argument, and the agent runs in the run's worktree.
-    expect(call?.stdin).toBe(expectedHead(state, 1));
+    expect(call?.stdin).toBe(expectedBuild(state));
     expect(call?.argv.join(" ")).not.toContain(TASK);
     expect(call?.cwd).toBe(realpathSync(state.root));
   });
@@ -196,7 +196,7 @@ describe("how each agent is started", () => {
       state.root,
       "-",
     ]);
-    expect(call?.stdin).toBe(expectedHead(state, 1));
+    expect(call?.stdin).toBe(expectedBuild(state));
     expect(call?.cwd).toBe(realpathSync(state.root));
   });
 
@@ -218,13 +218,13 @@ describe("how each agent is started", () => {
     expect(fake.calls()).toHaveLength(2);
     const [build, fix] = fake.calls();
     const state = readRunState(repo, printedRunId(ran.stdout));
-    expect(build?.stdin).toBe(expectedHead(state, 1));
+    expect(build?.stdin).toBe(expectedBuild(state));
     expect(fix?.stdin).toBe(
       `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- "${GATE}" exited 1\n`,
     );
   });
 
-  test("every adapter gets the same build prompt and the same fix prompt", async () => {
+  test("every adapter gets the same build prompt and the same fix prompt, but a command template is not told to ask", async () => {
     const repo = newRepo();
     const bugThenFix: Scenario = {
       turns: [
@@ -251,8 +251,12 @@ describe("how each agent is started", () => {
       if (name !== "command") expect(fake.calls().map((call) => call.stdin)).toEqual(written);
       prompts.push(written);
     }
-    const [first, ...others] = prompts;
-    for (const other of others) expect(other).toEqual(first);
+    const [claude, codex, command] = prompts;
+    expect(codex).toEqual(claude);
+    // The port reads no reply from a command template, so its build prompt has no line that says how to ask.
+    expect(command?.[0]).toBe((claude?.[0] ?? "").replace(`${ASK_LINE}\n`, ""));
+    expect(command?.[0]).not.toBe(claude?.[0]);
+    expect(command?.[1]).toBe(claude?.[1]);
   });
 
   test("an agent that is not installed stops the run terminal as an agent failure", async () => {

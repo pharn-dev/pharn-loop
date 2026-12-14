@@ -4,10 +4,12 @@ import { runProcess } from "../process.js";
 import { type Adapter, type AgentOutput, jsonObject } from "./adapter.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
+import { loadReplySchema, questionsOf } from "./reply.js";
 import { template } from "./template.js";
 
 // The agent port: it starts the adapter the run names, in a process group of its own, with the prompt file as standard
-// input, the time limit of the turn and its output kept as the transcript.
+// input, the time limit of the turn and its output kept as the transcript. It reads the agent's final message as a reply
+// with questions (`reply.ts`) and returns them validated: the driver never parses the message.
 
 /** The adapters `--agent` names. */
 export const NAMED_ADAPTERS = { "claude-code": claudeCode, codex } as const satisfies Record<string, Adapter>;
@@ -24,7 +26,18 @@ function adapterFor(name: string): Adapter | null {
   return isAdapterName(name) ? NAMED_ADAPTERS[name] : null;
 }
 
+/**
+ * True when the port reads the final message of the agent `adapter` starts, and so can take a reply with questions from
+ * it. A command template's output is not read: its build turn is not told it may ask.
+ */
+export function readsReplies(adapter: string): boolean {
+  const known = adapterFor(adapter);
+  return known !== null && known.reader !== null;
+}
+
 export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
+  // Read when the port is made, before any turn runs: a package without the file fails there, not after an agent's turn.
+  const replySchema = loadReplySchema();
   return {
     run: async (request) => {
       const adapter = adapterFor(request.adapter);
@@ -69,6 +82,7 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
         exitCode: outcome.exitCode,
         timedOut: outcome.timedOut,
         finalMessage,
+        questions: questionsOf(finalMessage, replySchema),
         usage,
         transcriptPath: outcome.transcript,
       };
@@ -80,5 +94,5 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
 const NOTHING_READ: AgentOutput = { finalMessage: null, usage: "unknown" };
 
 function failed(spawnError: string): AgentResult {
-  return { spawnError, timedOut: false, ...NOTHING_READ, transcriptPath: null };
+  return { spawnError, timedOut: false, ...NOTHING_READ, questions: null, transcriptPath: null };
 }

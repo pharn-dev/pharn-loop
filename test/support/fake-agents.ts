@@ -17,12 +17,13 @@ export interface FakeAgentCall {
 
 /**
  * A directory with `claude` and `codex` executables that play the stub agent scenario at `scenario`, and the
- * environment `env` with that directory first on PATH. `calls()` reads what each start was given.
+ * environment `env` with that directory first on PATH. `calls()` reads what each start was given. With `rawMessage`,
+ * the final message is what the stub printed, as it is: a test makes the agent reply with questions that way.
  */
 export function fakeAgents(
   env: NodeJS.ProcessEnv,
   scenario: string,
-  options: { noUsage?: boolean } = {},
+  options: { noUsage?: boolean; rawMessage?: boolean } = {},
 ): { env: NodeJS.ProcessEnv; calls: () => FakeAgentCall[]; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-agents-"));
   for (const name of ["claude", "codex"]) {
@@ -39,6 +40,7 @@ export function fakeAgents(
       FAKE_AGENT_SCENARIO: scenario,
       FAKE_AGENT_RECORD: record,
       ...(options.noUsage === true && { FAKE_AGENT_NO_USAGE: "1" }),
+      ...(options.rawMessage === true && { FAKE_AGENT_RAW_MESSAGE: "1" }),
     },
     calls: () =>
       existsSync(record)

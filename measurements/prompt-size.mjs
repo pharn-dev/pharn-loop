@@ -2,7 +2,7 @@
 // from outside, counted as test/unit/prompt.test.ts counts it. Run `pnpm build`, then `node measurements/prompt-size.mjs`.
 // It prints the table of prompt-size.md.
 import { buildPrompt, fixPrompt, MAX_CRITERIA, MAX_GATES, promptFor, redResult } from "../dist/driver/prompt.js";
-import { MAX_AGENT_TIMEOUT_MS } from "../dist/driver/state.js";
+import { MAX_AGENT_TIMEOUT_MS, MAX_QUESTION_CHARS, MAX_QUESTIONS } from "../dist/driver/state.js";
 
 const TASK = "T";
 const CHECK =
@@ -38,13 +38,14 @@ function ownBytes(prompt, commands, texts = []) {
 const PATH = ["node_modules/.bin"];
 
 function facts(gates, path, criteria, iteration, cap, timeoutMs) {
-  return { task: TASK, criteria, gates, path, check: CHECK, iteration, cap, timeoutMs };
+  return { task: TASK, replies: true, criteria, gates, path, check: CHECK, iteration, cap, timeoutMs, answers: null };
 }
 
 /** The state of the fix turn of iteration 100 of 100, with the longest time limit, after `steps`. */
 function lastFix(steps) {
   return {
     task: TASK,
+    replies: true,
     criteria: [],
     gates: MOST,
     gatePath: PATH,
@@ -55,6 +56,7 @@ function lastFix(steps) {
     cap: 100,
     agentTimeoutMs: MAX_AGENT_TIMEOUT_MS,
     steps,
+    answers: null,
   };
 }
 
@@ -90,6 +92,10 @@ const greenThenCheck = [
   step(MAX_GATES + 3, "check", CHECK, { exitCode: 1, fixes: "/f" }),
 ];
 const withFixes = { ...NOTHING, fixes: () => ({ text: FIXES, cut: true }) };
+/** As many questions as a reply holds, each as long as it may be, and a person's answers to them. */
+const QUESTIONS = Array.from({ length: MAX_QUESTIONS }, (_, index) => `${index}`.padEnd(MAX_QUESTION_CHARS, "q"));
+const ANSWERS = { questions: QUESTIONS, text: "the answers" };
+const ASKED = [...QUESTIONS, ANSWERS.text];
 
 const rows = [
   ["Build, 2 gate commands", ownBytes(buildPrompt(typical), FEW)],
@@ -110,6 +116,22 @@ const rows = [
   [
     `Fix, ${MAX_CRITERIA} criteria, 16 gate commands all timed out, each printed`,
     ownBytes(withCriteria(printed(allKilled), ONE_LINE), MOST, [...CRITERIA, ...LINES]),
+  ],
+  [
+    `Build, 2 gate commands, ${MAX_QUESTIONS} questions answered`,
+    ownBytes(buildPrompt({ ...typical, answers: ANSWERS }), FEW, ASKED),
+  ],
+  [
+    `Build, 16 gate commands from package.json, ${MAX_CRITERIA} criteria, longest limits, ${MAX_QUESTIONS} questions answered`,
+    ownBytes(buildPrompt({ ...longest, answers: ANSWERS }), MOST, [...CRITERIA, ...ASKED]),
+  ],
+  [
+    `Fix, ${MAX_CRITERIA} criteria, 16 gate commands all exited 255, each printed, ${MAX_QUESTIONS} questions answered`,
+    ownBytes(fixPrompt({ ...longest, answers: ANSWERS }, redResult(lastFix(printed(allRed)), ONE_LINE)), MOST, [
+      ...CRITERIA,
+      ...LINES,
+      ...ASKED,
+    ]),
   ],
 ];
 console.log("| Prompt | Own bytes |");

@@ -5,7 +5,14 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 8;
+export const STATE_VERSION = 9;
+
+/**
+ * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
+ * `schema/pharn-loop-reply.v1.json`, which a test holds equal to these.
+ */
+export const MAX_QUESTIONS = 5;
+export const MAX_QUESTION_CHARS = 500;
 
 /**
  * The longest time limit of one agent turn, in milliseconds: the longest delay a timer of the runtime waits. Past it
@@ -109,6 +116,19 @@ export interface StepRecord extends Step {
   fixes: string | null;
   /** What the check asked of a person, null when it asked nothing only a person can do. */
   needsPerson: PersonFix | null;
+  /**
+   * The questions of a build turn that replied with them and changed no file, null for any other step. Data: shown by
+   * `status` and copied into the run's answers, never read to decide.
+   */
+  questions: string[] | null;
+}
+
+/** A person's answers to the questions a build turn asked, and those questions. */
+export interface Answers {
+  /** The questions, as the build turn that asked them recorded them. */
+  questions: string[];
+  /** The answers, as the person gave them. Data: written into every later prompt, never read. */
+  text: string;
 }
 
 /** One finished command of the current entry or gate round. */
@@ -153,6 +173,11 @@ export interface RunState {
   adapter: string;
   /** The agent as the steps name it: the adapter's name, or the command of a command template. */
   agent: string;
+  /**
+   * True when the agent port reads the agent's final message, so a build turn may reply with questions and its prompt
+   * says how. False for a command template, whose output is not read.
+   */
+  replies: boolean;
   /** The time limit of one agent turn. */
   agentTimeoutMs: number;
   gates: string[];
@@ -190,6 +215,11 @@ export interface RunState {
   stop: StopReason | null;
   /** The commit that squashes the run's iterations, once a green run has made it; null until then. */
   squash: string | null;
+  /**
+   * The answers a person gave to the run's questions, null until then. Kept here only, never in the work tree or a
+   * commit: every later prompt shows them under the task. A run takes one round of questions.
+   */
+  answers: Answers | null;
   startedAt: string;
 }
 
@@ -230,6 +260,7 @@ export function validateState(value: unknown): RunState {
   ] as const) {
     text(state[field], field);
   }
+  if (typeof state.replies !== "boolean") throw new StateError("replies is not a boolean");
   if (isAbsolute(state.coverage as string)) throw new StateError("coverage is not a relative path");
   if (!Array.isArray(state.junit)) throw new StateError("junit is not a list");
   for (const [index, path] of state.junit.entries()) {
@@ -278,6 +309,20 @@ export function validateState(value: unknown): RunState {
   if (state.squash !== null && (state.stop as StopReason | null)?.stop !== "green") {
     throw new StateError("squash is set, and the run did not stop green");
   }
+  if ((state.stop as StopReason | null)?.cause === "task-unclear") {
+    const last = (state.steps as Record<string, unknown>[]).at(-1);
+    if (last?.kind !== "build" || last.questions === null) {
+      throw new StateError("the run stopped task-unclear, and its last step is not a build turn that asked questions");
+    }
+  }
+  if (state.answers !== null) {
+    const answers = record(state.answers, "answers");
+    questions(answers.questions, "answers.questions");
+    text(answers.text, "answers.text");
+    if (!(state.steps as Record<string, unknown>[]).some((step) => step.questions !== null)) {
+      throw new StateError("answers is set, and no step of the run asked a question");
+    }
+  }
   return state as unknown as RunState;
 }
 
@@ -311,6 +356,24 @@ function stepRecord(value: unknown, name: string): void {
   textOrNull(step.fixes, `${name}.fixes`);
   if (step.needsPerson !== null && !oneOf(PERSON_FIXES, step.needsPerson)) {
     throw new StateError(`${name}.needsPerson is not a known request`);
+  }
+  if (step.questions !== null) {
+    questions(step.questions, `${name}.questions`);
+    if (step.kind !== "build") throw new StateError(`${name}.questions is set, and the step is not a build turn`);
+  }
+}
+
+/** A list of 1 to MAX_QUESTIONS strings. */
+function questions(value: unknown, name: string): void {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_QUESTIONS) {
+    throw new StateError(`${name} is not a list of 1 to ${MAX_QUESTIONS} questions`);
+  }
+  for (const [index, question] of value.entries()) {
+    text(question, `${name}[${index}]`);
+    // A question is one line of the next prompt: a line break in it could pass for the prompt's own lines.
+    if ([...(question as string)].some((char) => char === "\n" || char === "\r")) {
+      throw new StateError(`${name}[${index}] is not one line`);
+    }
   }
 }
 

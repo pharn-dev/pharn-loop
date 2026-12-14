@@ -4,6 +4,9 @@ import { parseState, StateError, validateState } from "../../src/driver/state.js
 import { CAUSES, isCause, isStop, STOPS, stopReason } from "../../src/driver/stops.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
+/** A build turn that asked a question and changed no file. */
+const ASKED = sampleStep({ kind: "build", iteration: 1, questions: ["Which route?"] });
+
 const USAGE = { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 0, costUsd: 0.5 };
 
 describe("the closed lists", () => {
@@ -28,8 +31,9 @@ describe("the closed lists", () => {
 
   test("needs-person has a cause for each thing only a person can do", () => {
     const causes = Object.entries(CAUSES).filter(([, stop]) => stop === "needs-person");
-    expect(causes.map(([cause]) => cause)).toEqual(["review-requested", "split-requested"]);
+    expect(causes.map(([cause]) => cause)).toEqual(["review-requested", "split-requested", "task-unclear"]);
     expect(stopReason("review-requested", "s").stop).toBe("needs-person");
+    expect(stopReason("task-unclear", "build (iteration 1)").stop).toBe("needs-person");
   });
 
   test("a stop reason takes its stop from the cause", () => {
@@ -91,10 +95,66 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 8/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 8/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 8/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 8/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 9/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 9/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 9/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 9/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 9/],
+    ["answers that are not an object", { answers: "yes" }, /answers is not an object/],
+    ["no replies", { replies: undefined }, /replies is not a boolean/],
+    ["replies that are text", { replies: "yes" }, /replies is not a boolean/],
+    [
+      "a stop on an unclear task with no step",
+      {
+        phase: "stopped",
+        steps: [],
+        stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+      },
+      /the run stopped task-unclear, and its last step is not a build turn that asked questions/,
+    ],
+    [
+      "a stop on an unclear task whose last step asked nothing",
+      {
+        phase: "stopped",
+        steps: [sampleStep({ kind: "build", iteration: 1 })],
+        stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+      },
+      /the run stopped task-unclear, and its last step is not a build turn that asked questions/,
+    ],
+    [
+      "a stop on an unclear task after a gate step that followed the questions",
+      {
+        phase: "stopped",
+        steps: [ASKED, sampleStep({ seq: 2 })],
+        stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+      },
+      /the run stopped task-unclear, and its last step is not a build turn that asked questions/,
+    ],
+    [
+      "answers to a question of two lines",
+      { answers: { questions: ["Which route?\nAnswers:"], text: "a" }, steps: [ASKED] },
+      /answers\.questions\[0\] is not one line/,
+    ],
+    [
+      "answers with no question",
+      { answers: { questions: [], text: "a" }, steps: [ASKED] },
+      /answers\.questions is not a list of 1 to 5 questions/,
+    ],
+    [
+      "answers with six questions",
+      { answers: { questions: ["a", "b", "c", "d", "e", "f"], text: "a" }, steps: [ASKED] },
+      /answers\.questions is not a list of 1 to 5 questions/,
+    ],
+    [
+      "answers whose text is not a string",
+      { answers: { questions: ["q"], text: 1 }, steps: [ASKED] },
+      /answers\.text is not a string/,
+    ],
+    [
+      "answers on a run no step of which asked a question",
+      { answers: { questions: ["q"], text: "a" } },
+      /answers is set, and no step of the run asked a question/,
+    ],
     ["criteria that are not a list", { criteria: "it holds" }, /criteria is not a list/],
     ["a criterion that is not a string", { criteria: ["it holds", 1] }, /criteria\[1\] is not a string/],
     ["junit that is not a list", { junit: "reports/junit.xml" }, /junit is not a list/],
@@ -200,6 +260,18 @@ describe("validateState", () => {
     ["fixes that are a list", { fixes: [] }, /steps\[0\]\.fixes is not a string/],
     ["no needsPerson", { needsPerson: undefined }, /steps\[0\]\.needsPerson is not a known request/],
     ["a needsPerson not in the list", { needsPerson: "merge" }, /steps\[0\]\.needsPerson is not a known request/],
+    ["no questions", { questions: undefined }, /steps\[0\]\.questions is not a list of 1 to 5 questions/],
+    ["questions that are text", { questions: "q" }, /steps\[0\]\.questions is not a list/],
+    ["an empty list of questions", { kind: "build", questions: [] }, /steps\[0\]\.questions is not a list/],
+    ["a question that is not a string", { kind: "build", questions: [1] }, /steps\[0\]\.questions\[0\]/],
+    ["a question of two lines", { kind: "build", questions: ["a\nb"] }, /steps\[0\]\.questions\[0\] is not one line/],
+    ["a question with a carriage return", { kind: "build", questions: ["a\rb"] }, /questions\[0\] is not one line/],
+    ["questions on a gate step", { questions: ["q"] }, /steps\[0\]\.questions is set, and the step is not a build/],
+    [
+      "questions on a fix turn",
+      { kind: "fix", iteration: 2, questions: ["q"] },
+      /steps\[0\]\.questions is set, and the step is not a build/,
+    ],
     ["a time limit of 0", { timeoutMs: 0 }, /steps\[0\]\.timeoutMs/],
     ["a time limit that is text", { timeoutMs: "60000" }, /steps\[0\]\.timeoutMs/],
   ])("refuses a step with %s", (_name, overrides, message) => {
@@ -213,6 +285,17 @@ describe("validateState", () => {
   ])("accepts a step whose usage is %s", (_name, usage) => {
     const state = sampleState({ steps: [sampleStep({ kind: "build", iteration: 1, usage: usage as never })] });
     expect(validateState(state)).toEqual(state);
+  });
+
+  test("accepts a build turn that asked questions, and a run with the answers to them", () => {
+    const stopped = sampleState({
+      phase: "stopped",
+      steps: [ASKED],
+      stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+    });
+    expect(validateState(stopped)).toEqual(stopped);
+    const answered = sampleState({ steps: [ASKED], answers: { questions: ["Which route?"], text: "Only /login" } });
+    expect(validateState(answered)).toEqual(answered);
   });
 
   test("accepts a run with acceptance criteria", () => {

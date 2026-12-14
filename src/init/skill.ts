@@ -20,9 +20,10 @@ import { createHash } from "node:crypto";
 //   `node_modules/.bin`; `--no` answers no to npm's prompt to install a package the project does not have.
 //   Elsewhere `npx --yes pharn-loop@<version>`, which installs that exact version without the prompt.
 //
-// Each agent gets the same body (SKILL_BODY); only the frontmatter differs. The body says three things: when to use
-// it, how to start a run without waiting for it, and how to read its status. It is no process to follow
-// (CONSTITUTION.md, rule 5), and `test/unit/init-skill.test.ts` holds its byte budget.
+// Each agent gets the same body (SKILL_BODY); only the frontmatter differs. The body says four things: when to use
+// it, how to start a run without waiting for it, how to read its status, and how to answer the questions a run stopped
+// on, which goes on with the run as `run` does. It is no process to follow (CONSTITUTION.md, rule 5), and
+// `test/unit/init-skill.test.ts` holds its byte budget.
 
 /** The skill's name: its directory, and what the user types. */
 export const SKILL_NAME = "pharn-loop";
@@ -40,7 +41,7 @@ export const TASK_MARKER = "PHARN_LOOP_TASK";
 export const TASK_PLACEHOLDER = "the task";
 
 /** The body of every agent's skill, with LAUNCHER where the command that starts pharn-loop goes. */
-export const SKILL_BODY = `Use this when the user asks for pharn-loop by name to make a change: the task is the text they gave with it. pharn-loop builds it on a branch and worktree of its own, with its own agent sessions, until its gate passes or the run stops. You start it; you do not build the task yourself.
+export const SKILL_BODY = `Use this when the user asks for pharn-loop by name to make a change: the task is the text they gave with it. pharn-loop builds it with agents of its own, on its own branch and worktree, until its gate passes or the run stops. You start it; you do not build the task yourself.
 
 Start it in the background, with the task as standard input, word for word, between the two marker lines; if a line of the task is the marker, change both to a word that no line of it is:
 
@@ -52,9 +53,9 @@ ${TASK_MARKER}
 echo "$log"
 \`\`\`
 
-Read the log it prints: once the run has started, it holds the line \`run <id>\`; otherwise it says why the run did not start. Starting can take a few seconds. The run writes under the repository's git directory and in pharn-loop's state directory, outside the work tree: a sandbox that refuses those writes keeps it from starting.
+The log it prints holds the line \`run <id>\` once the run has started, or why it did not start. The run writes in the repository's git directory and pharn-loop's state directory, outside the work tree: a sandbox that refuses this keeps it from starting.
 
-\`${LAUNCHER} status <id>\` shows the run: its phase, its iteration, its branch and worktree, and once it has stopped, a line that starts with \`stop:\`. Tell the user what it says.
+\`${LAUNCHER} status <id>\` shows the run's phase, iteration, branch and worktree, and once it stops, a \`stop:\` line. Tell the user what it says. If it shows questions, start the \`answer\` line it prints with the user's answers, as you started \`run\` with the task.
 `;
 
 /** A file init installs: its path relative to the repository root, and its text. */

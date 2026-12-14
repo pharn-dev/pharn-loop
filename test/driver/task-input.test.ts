@@ -20,7 +20,7 @@ import {
   WRITES_COVERAGE,
   WRITES_FEATURE,
 } from "../support/driver-harness.js";
-import { expectedHead } from "../support/expected-prompt.js";
+import { expectedBuild } from "../support/expected-prompt.js";
 import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 
 /** A sentence of the task, searched for after a run. */
@@ -137,7 +137,7 @@ describe("a task", () => {
     const { state } = await runTask(repo, "file", TASK);
 
     const prompt = buildPrompt(repo, state);
-    expect(prompt).toBe(expectedHead(state, 1));
+    expect(prompt).toBe(expectedBuild(state));
     expect(prompt.startsWith(`${TASK}\n\nAcceptance criteria:\n${CRITERIA.map((c) => `- ${c}\n`).join("")}\n`)).toBe(
       true,
     );

@@ -1,6 +1,6 @@
 // Packs the package as npm would publish it and runs the tarball from an empty directory, the way a user's
-// `npx pharn-loop` would. Fails unless the tarball holds the configuration schema, `--version` prints the version in
-// package.json and `--help` exits 0.
+// `npx pharn-loop` would. Fails unless the tarball holds the configuration schema and the reply schema, `--version`
+// prints the version in package.json and `--help` exits 0.
 // `--offline` keeps npx on the tarball: the version being packed may also be on npm (the placeholder that reserves the
 // name is 0.0.0), so a registry fallback could otherwise pass. The runtime dependencies, each pinned to an exact version,
 // are put in the empty npm cache first, so the offline install finds them. scripts/check-release.mjs checks a version
@@ -59,6 +59,10 @@ try {
   // A run that reads a configuration file validates it against the schema the package ships next to dist/.
   if (!files.some((file) => file.path === "schema/pharn-loop.v1.json")) {
     throw new Error("the tarball has no schema/pharn-loop.v1.json: add schema to files in package.json");
+  }
+  // The agent port validates a build turn's reply against the reply schema, which it reads when it is made.
+  if (!files.some((file) => file.path === "schema/pharn-loop-reply.v1.json")) {
+    throw new Error("the tarball has no schema/pharn-loop-reply.v1.json: add schema to files in package.json");
   }
 
   const npx = (arg) => run("npx", ["--yes", "--offline", "--package", tarball, "pharn-loop", arg], emptyDir);

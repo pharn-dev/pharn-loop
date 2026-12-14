@@ -1,6 +1,7 @@
 // The agent prompt fits on one screen (CONSTITUTION.md, rule 5): it states the goal, its criteria and the real limits. The
 // acceptance criteria of PL1.7 (CORE-681), with the byte budget of the templates. Raising the budget needs a measurement
 // (AGENTS.md, rule 5).
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
   buildPrompt,
@@ -14,9 +15,9 @@ import {
   type RedFiles,
   redResult,
 } from "../../src/driver/prompt.js";
-import { MAX_AGENT_TIMEOUT_MS } from "../../src/driver/state.js";
+import { MAX_AGENT_TIMEOUT_MS, MAX_QUESTION_CHARS, MAX_QUESTIONS } from "../../src/driver/state.js";
 import { tailText } from "../../src/driver/tail.js";
-import { expectedHead, SANDBOX_LINE } from "../support/expected-prompt.js";
+import { ASK_LINE, expectedBuild, expectedHead, SANDBOX_LINE } from "../support/expected-prompt.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
 /**
@@ -85,6 +86,7 @@ function longest(overrides: Parameters<typeof sampleState>[0]) {
 
 const FACTS: PromptFacts = {
   task: "add a rate limit to the login route",
+  replies: true,
   criteria: [],
   gates: ["pnpm lint", "pnpm test:coverage"],
   path: [],
@@ -92,6 +94,7 @@ const FACTS: PromptFacts = {
   iteration: 1,
   cap: 3,
   timeoutMs: 3_600_000,
+  answers: null,
 };
 
 const RED = `The gate is red after iteration 1. These commands failed:\n- "pnpm lint" exited 1\n`;
@@ -118,7 +121,66 @@ Where you run them, a sandbox may refuse what they need, such as a local port or
 When they pass it runs its check on the run's commits: "npx pharn-gate@0.14.0 check --base 0123 --format json --coverage coverage/lcov.info"
 
 This is iteration 1 of 3: 2 left after it. The turn is killed after 1h0m0s.
+If the task is too unclear to build, change no file and make your final message only {"questions":["..."]}, with 1 to 5 questions.
 `);
+  });
+
+  test("the build template with a person's answers to the questions it asked, whole", () => {
+    expect(
+      buildPrompt({
+        ...FACTS,
+        criteria: ["a log line for each"],
+        answers: { questions: ["Which route?", "Per user or per IP?"], text: "Only /login, per IP" },
+      }),
+    ).toBe(`add a rate limit to the login route
+
+Questions:
+- Which route?
+- Per user or per IP?
+Answers:
+Only /login, per IP
+
+Acceptance criteria:
+- a log line for each
+
+The change is done when the gate passes. After this turn the driver commits the work tree and runs these commands in it, in this order; each must exit 0:
+- "pnpm lint"
+- "pnpm test:coverage"
+Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.
+When they pass it runs its check on the run's commits: "npx pharn-gate@0.14.0 check --base 0123 --format json --coverage coverage/lcov.info"
+
+This is iteration 1 of 3: 2 left after it. The turn is killed after 1h0m0s.
+`);
+  });
+
+  test("the build template of an agent whose replies the port does not read never says how to ask", () => {
+    expect(buildPrompt({ ...FACTS, replies: false })).toBe(buildPrompt(FACTS).replace(`${ASK_LINE}\n`, ""));
+    expect(buildPrompt({ ...FACTS, replies: false })).not.toContain("questions");
+  });
+
+  test("the fix template with the answers, whole: it never says how to ask", () => {
+    expect(
+      fixPrompt({ ...FACTS, iteration: 2, answers: { questions: ["Which route?"], text: "Only /login\nper IP" } }, RED),
+    ).toBe(`add a rate limit to the login route
+
+Questions:
+- Which route?
+Answers:
+Only /login
+per IP
+
+The change is done when the gate passes. After this turn the driver commits the work tree and runs these commands in it, in this order; each must exit 0:
+- "pnpm lint"
+- "pnpm test:coverage"
+Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.
+When they pass it runs its check on the run's commits: "npx pharn-gate@0.14.0 check --base 0123 --format json --coverage coverage/lcov.info"
+
+This is iteration 2 of 3: 1 left after it. The turn is killed after 1h0m0s.
+
+The gate is red after iteration 1. These commands failed:
+- "pnpm lint" exited 1
+`);
+    expect(fixPrompt(FACTS, RED)).not.toContain("questions");
   });
 
   test("the fix template, whole", () => {
@@ -180,6 +242,7 @@ describe("the byte budget of a template", () => {
   const criteria = Array.from({ length: MAX_CRITERIA }, (_, index) => `criterion ${index} holds`);
   const facts: PromptFacts = {
     task: TASK,
+    replies: true,
     criteria,
     gates: MOST_GATES,
     path: ["node_modules/.bin"],
@@ -187,12 +250,22 @@ describe("the byte budget of a template", () => {
     iteration: 100,
     cap: 100,
     timeoutMs: MAX_AGENT_TIMEOUT_MS,
+    answers: null,
   };
 
   test("holds for the build template with as many gate commands as a run takes, and criteria", () => {
     const prompt = buildPrompt(facts);
     expect(prompt.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(MAX_GATES + criteria.length);
     expect(ownBytes(prompt, MOST_GATES, criteria)).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  /** As many questions as a reply holds, each as long as it may be, and a person's answers to them. */
+  const questions = Array.from({ length: MAX_QUESTIONS }, (_, index) => `${index}`.padEnd(MAX_QUESTION_CHARS, "q"));
+  const answers = { questions, text: "the answers" };
+
+  test("holds for the build template with the most questions and their answers next to the rest", () => {
+    const prompt = buildPrompt({ ...facts, answers });
+    expect(ownBytes(prompt, MOST_GATES, [...criteria, ...questions, answers.text])).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("holds for the fix template with the same, and no red result", () => {
@@ -211,6 +284,9 @@ describe("the byte budget of a template", () => {
     expect(red.split("\n").filter((line) => line === "x")).toHaveLength(MAX_GATES);
     const lines = MOST_GATES.map(() => "x");
     expect(ownBytes(fixPrompt(facts, red), MOST_GATES, [...criteria, ...lines])).toBeLessThanOrEqual(BUDGET_BYTES);
+    // The same with the most questions a run takes, and their answers: the largest prompt of all.
+    const given = [...criteria, ...lines, ...questions, answers.text];
+    expect(ownBytes(fixPrompt({ ...facts, answers }, red), MOST_GATES, given)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 });
 
@@ -223,7 +299,7 @@ describe("the agent prompt", () => {
       gates: ["lint", `test "a b"`, "e2e\nsmoke"],
     });
     const prompt = promptFor(state, NOTHING);
-    expect(prompt).toBe(expectedHead(state, 1));
+    expect(prompt).toBe(expectedBuild(state));
     expect(prompt).toContain(`\n- "lint"\n- "test \\"a b\\""\n- "e2e\\nsmoke"\n`);
     expect(prompt).toContain(`: ${JSON.stringify(`npx ${CHECK}`)}\n`);
     expect(prompt).not.toContain("PATH");
@@ -235,7 +311,7 @@ describe("the agent prompt", () => {
     const criteria = ["429 after five failures", "a log line"];
     const state = sampleState({ task, criteria, phase: "build", iteration: 1 });
     const prompt = promptFor(state, NOTHING);
-    expect(prompt).toBe(expectedHead(state, 1));
+    expect(prompt).toBe(expectedBuild(state));
     expect(prompt.startsWith(`${task}\n\nAcceptance criteria:\n- 429 after five failures\n- a log line\n\n`)).toBe(
       true,
     );
@@ -265,7 +341,7 @@ describe("the agent prompt", () => {
   test("of a turn whose gate commands came from package.json names the directory the driver puts first on their PATH", () => {
     const state = sampleState({ phase: "build", iteration: 1, gatePath: ["node_modules/.bin"] });
     const prompt = promptFor(state, NOTHING);
-    expect(prompt).toBe(expectedHead(state, 1));
+    expect(prompt).toBe(expectedBuild(state));
     expect(prompt).toContain(`\n- "test"\nThey run with "node_modules/.bin" first on the PATH.\n${SANDBOX_LINE}\n`);
   });
 
@@ -498,5 +574,37 @@ describe("the agent prompt", () => {
     };
     promptFor(sampleState({ task: TASK, phase: "fix", iteration: 2, steps }), files);
     expect(asked).toEqual([4, RED_FIXES_BYTES]);
+  });
+});
+
+describe("the questions of an unclear task (PL1.13)", () => {
+  const answers = { questions: ["Which route?", "Per user or per IP?"], text: "Only /login, per IP" };
+
+  test("a build turn after the answers states them under the task, and no longer says how to ask: one round per run", () => {
+    const state = sampleState({ task: TASK, phase: "build", iteration: 1, answers, criteria: ["a log line"] });
+    expect(promptFor(state, NOTHING)).toBe(expectedBuild(state));
+    expect(promptFor(state, NOTHING)).not.toContain(ASK_LINE);
+  });
+
+  test("a build turn of a run whose agent the port reads no reply from is not told how to ask", () => {
+    const state = sampleState({ task: TASK, phase: "build", iteration: 1, replies: false });
+    expect(promptFor(state, NOTHING)).toBe(expectedBuild(state));
+    expect(promptFor(state, NOTHING)).not.toContain(ASK_LINE);
+  });
+
+  test("every fix turn after them states them too", () => {
+    const steps = [sampleStep({ seq: 5, kind: "gate", iteration: 1, command: "lint", exitCode: 1 })];
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, answers, steps });
+    expect(promptFor(state, NOTHING)).toBe(
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- "lint" exited 1\n`,
+    );
+  });
+
+  test("the limits of a reply are the schema's: the prompt's 1 to 5 is the one the agent port takes", () => {
+    const schema = JSON.parse(readFileSync(new URL("../../schema/pharn-loop-reply.v1.json", import.meta.url), "utf8"));
+    expect(schema.properties.questions.minItems).toBe(1);
+    expect(schema.properties.questions.maxItems).toBe(MAX_QUESTIONS);
+    expect(schema.properties.questions.items.maxLength).toBe(MAX_QUESTION_CHARS);
+    expect(buildPrompt(FACTS)).toContain(`with 1 to ${MAX_QUESTIONS} questions.\n`);
   });
 });

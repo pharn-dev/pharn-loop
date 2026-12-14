@@ -26,7 +26,7 @@ import {
   WRITES_FEATURE,
   whereLines,
 } from "../support/driver-harness.js";
-import { expectedHead } from "../support/expected-prompt.js";
+import { expectedBuild, expectedHead } from "../support/expected-prompt.js";
 import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
@@ -252,7 +252,7 @@ describe("transitions", () => {
     // command printed nothing. What a command that prints leaves is in test/driver/fix-loop.test.ts.
     const dir = join(fixtureRunsDir(ran.repo), ran.id);
     const state = readRunState(ran.repo, ran.id);
-    expect(readFileSync(join(dir, "prompt-4.txt"), "utf8")).toBe(expectedHead(state, 1));
+    expect(readFileSync(join(dir, "prompt-4.txt"), "utf8")).toBe(expectedBuild(state));
     expect(readFileSync(join(dir, "prompt-7.txt"), "utf8")).toBe(
       `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- ${JSON.stringify(NO_BUG)} exited 1\n`,
     );
@@ -355,7 +355,7 @@ describe("transitions", () => {
     expect(result.code).toBe(EXIT_OK);
     const prompt = readFileSync(out, "utf8");
     expect(prompt.startsWith("the task 'with' $quotes\n\n")).toBe(true);
-    expect(prompt).toBe(expectedHead(readRunState(repo, printedRunId(result.stdout)), 1));
+    expect(prompt).toBe(expectedBuild(readRunState(repo, printedRunId(result.stdout))));
   });
 });
 

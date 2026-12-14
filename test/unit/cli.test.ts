@@ -3,6 +3,9 @@ import { describe, expect, test } from "vitest";
 import { EXIT_OK, EXIT_USAGE, escapeControlCharacters, HELP, type Io, main, OPTIONS } from "../../src/cli.js";
 import { readVersion, version } from "../../src/version.js";
 
+/** A run id: the command line checks its form before it looks for the run. */
+const RUN_ID = "20261211T103500123Z-a1b2c3";
+
 const packageVersion: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
 
 async function run(...argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -32,7 +35,7 @@ describe("main", () => {
   test("the help lists only the options that exist", () => {
     expect(HELP).toContain("--help");
     expect(HELP).toContain("--version");
-    for (const command of ["run", "init", "status", "resume", "clean"]) {
+    for (const command of ["run", "init", "status", "resume", "answer", "clean"]) {
       expect(HELP).toMatch(new RegExp(`pharn-loop ${command}\\b`));
     }
     expect(HELP).toContain("--setup");
@@ -43,6 +46,8 @@ describe("main", () => {
     for (const option of Object.keys(OPTIONS)) expect(HELP).toContain(`--${option}`);
     expect(HELP).toContain(".pharn/loop.json");
     expect(HELP).toContain("pharn-loop init [--agent <agent> ...] [--force | --check]");
+    expect(HELP).toContain('pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)');
+    expect(HELP).toContain("needs-person (task-unclear)");
     // The CI workflow templates are planned (PL5.3, PL10.4): no --ci until they are built.
     expect(HELP).not.toContain("--ci");
   });
@@ -306,6 +311,26 @@ describe("usage errors of the commands", () => {
     [["resume"], "resume takes one run id"],
     [["resume", "a", "b"], "resume takes one run id"],
     [["resume", "x\u001b[2J"], 'not a run id: "x\\u001b[2J"'],
+    [["answer"], "answer takes a run id, then the answers"],
+    [["answer", "../x", "Only /login"], 'not a run id: "../x"'],
+    [
+      ["answer", RUN_ID],
+      "answer needs the answers: give them as an argument, with --answer-file <file>, or as - to read standard input",
+    ],
+    [["answer", RUN_ID, "  "], "answer needs the answers"],
+    [["answer", RUN_ID, "a", "b"], "answer takes the answers as one argument: put them in quotes"],
+    [
+      ["answer", RUN_ID, "a", "--answer-file", "a.md"],
+      "answer takes the answers once: an argument, --answer-file <file> or - for standard input",
+    ],
+    [
+      ["answer", RUN_ID, "-", "--answer-file", "a.md"],
+      "answer takes the answers once: an argument, --answer-file <file> or - for standard input",
+    ],
+    [["answer", RUN_ID, "--answer-file", "a.md", "--answer-file", "b.md"], "answer takes one --answer-file"],
+    [["answer", RUN_ID, "--answer-file="], "--answer-file takes a file, not an empty one"],
+    [["run", "task", "--answer-file", "a.md"], "--answer-file is an option of answer, not of run"],
+    [["answer", RUN_ID, "a", "--task-file", "t.md"], "--task-file is an option of run, not of answer"],
   ])("%j: %s", async (argv, message) => {
     const result = await run(...argv);
     expect(result.code).toBe(EXIT_USAGE);
@@ -314,7 +339,7 @@ describe("usage errors of the commands", () => {
     expect(result.stderr).not.toContain("\u001b");
   });
 
-  test.each([["run"], ["init"], ["status"], ["resume"]])("%s --help prints the help", async (command) => {
+  test.each([["run"], ["init"], ["status"], ["resume"], ["answer"]])("%s --help prints the help", async (command) => {
     expect(await run(command, "--help")).toEqual({ code: EXIT_OK, stdout: HELP, stderr: "" });
   });
 });

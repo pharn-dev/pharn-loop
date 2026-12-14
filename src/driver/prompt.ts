@@ -1,5 +1,5 @@
 import { duration, EMPTY_CHANGE, holdsBaseTree } from "./machine.js";
-import type { RunState, StepRecord } from "./state.js";
+import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
 // states the goal and the real limits: the task as it is, its acceptance criteria, the gate commands and the check the
@@ -10,12 +10,18 @@ import type { RunState, StepRecord } from "./state.js";
 // fix prompt ends with the red result of the round before it: the gate commands that were red with the end of their
 // output, or the check with the fix objects of its report, each with its exit code, that it timed out or that the
 // coverage report was not written; after a turn that left no change, which the gate does not run on, that the run's
-// commits hold none. Nothing a green command printed is in it, and nothing of an earlier round. The templates name no
-// step and no stage (CONSTITUTION.md, rules 4 and 5), and test/unit/prompt.test.ts holds their size.
+// commits hold none. Nothing a green command printed is in it, and nothing of an earlier round. The build prompt ends with
+// the one other outcome a build turn has: when the task is too unclear to build, it changes no file and makes its final
+// message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left out when the agent port
+// reads no reply from the agent (a command template) and once a person answered the questions: then both templates
+// hold the questions and the answers right under the task, and a run takes no second round. The templates name no step and no stage (CONSTITUTION.md,
+// rules 4 and 5), and test/unit/prompt.test.ts holds their size.
 
 /** What both templates state, read from the run's state. */
 export interface PromptFacts {
   task: string;
+  /** True when the agent port reads the agent's replies: only then does a build prompt say how to ask. */
+  replies: boolean;
   /** The task's acceptance criteria, its checklist items; empty when it has none. */
   criteria: readonly string[];
   /** The gate commands, in the order the driver runs them. */
@@ -27,27 +33,44 @@ export interface PromptFacts {
   iteration: number;
   cap: number;
   timeoutMs: number;
+  /** The questions a build turn asked and a person's answers to them, or null when there are none. */
+  answers: { questions: readonly string[]; text: string } | null;
 }
+
+/**
+ * The last line of the build prompt: what a build turn does instead of a change when the task is too unclear. It is
+ * left out when the port reads no reply from the agent, and once the run has its answers: a run takes one round.
+ */
+export const ASK_LINE = `If the task is too unclear to build, change no file and make your final message only {"questions":["..."]}, with 1 to ${MAX_QUESTIONS} questions.`;
 
 /** The prompt of a build turn. */
 export function buildPrompt(facts: PromptFacts): string {
   return `${facts.task}
 
-${criteriaText(facts)}${gateText(facts)}
+${answersText(facts)}${criteriaText(facts)}${gateText(facts)}
 
 ${limitsText(facts)}
-`;
+${askText(facts)}`;
 }
 
 /** The prompt of a fix turn. `red` is the red result of the round before it (`redResult`). */
 export function fixPrompt(facts: PromptFacts, red: string): string {
   return `${facts.task}
 
-${criteriaText(facts)}${gateText(facts)}
+${answersText(facts)}${criteriaText(facts)}${gateText(facts)}
 
 ${limitsText(facts)}
 
 ${red}`;
+}
+
+function askText({ replies, answers }: PromptFacts): string {
+  return replies && answers === null ? `${ASK_LINE}\n` : "";
+}
+
+function answersText({ answers }: PromptFacts): string {
+  if (answers === null) return "";
+  return `Questions:\n${answers.questions.map((question) => `- ${question}\n`).join("")}Answers:\n${answers.text}\n\n`;
 }
 
 function criteriaText({ criteria }: PromptFacts): string {
@@ -104,6 +127,7 @@ export interface RedFiles {
 export function promptFor(state: RunState, files: RedFiles): string {
   const facts: PromptFacts = {
     task: state.task,
+    replies: state.replies,
     criteria: state.criteria,
     gates: state.gates,
     path: state.gatePath,
@@ -111,6 +135,7 @@ export function promptFor(state: RunState, files: RedFiles): string {
     iteration: state.iteration,
     cap: state.cap,
     timeoutMs: state.agentTimeoutMs,
+    answers: state.answers,
   };
   return state.phase === "fix" ? fixPrompt(facts, redResult(state, files)) : buildPrompt(facts);
 }

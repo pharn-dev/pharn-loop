@@ -6,6 +6,8 @@
 //   FAKE_AGENT_SCENARIO  the stub agent scenario to play
 //   FAKE_AGENT_RECORD    a file to which it appends one JSON line: { name, argv, stdin, cwd }
 //   FAKE_AGENT_NO_USAGE  when set, the output reports no usage
+//   FAKE_AGENT_RAW_MESSAGE  when set, the final message is the stub's standard output as it is, with no "done: " before
+//                        it: a reply with questions is the stub printing one
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -21,7 +23,7 @@ const stub = spawnSync(process.execPath, [STUB_AGENT, process.env.FAKE_AGENT_SCE
   encoding: "utf8",
 });
 const exitCode = stub.status ?? 1;
-const message = `done: ${stub.stdout}`;
+const message = process.env.FAKE_AGENT_RAW_MESSAGE ? stub.stdout : `done: ${stub.stdout}`;
 const withUsage = !process.env.FAKE_AGENT_NO_USAGE;
 const print = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 

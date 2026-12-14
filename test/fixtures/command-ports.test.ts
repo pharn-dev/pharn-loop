@@ -318,6 +318,7 @@ describe("a step that cannot be spawned", () => {
         criteria: [],
         base: "b",
         root: missing,
+        replies: false,
         branch: "pharn-loop/t",
         setup: null,
         adapter: "command",

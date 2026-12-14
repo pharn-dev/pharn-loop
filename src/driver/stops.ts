@@ -23,6 +23,7 @@ export const CAUSES = {
   "interrupted-agent-turn": "terminal",
   "review-requested": "needs-person",
   "split-requested": "needs-person",
+  "task-unclear": "needs-person",
 } as const satisfies Record<string, Stop>;
 export type Cause = keyof typeof CAUSES;
 
