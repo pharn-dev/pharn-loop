@@ -107,6 +107,8 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
   base: string;
   /** The coverage report the gate commands wrote, relative to `cwd`. */
   coverage: string;
+  /** The JUnit XML files the gate commands write, relative to `cwd`: the check reports each one it finds. */
+  junit: readonly string[];
   /** Where the check's report goes. */
   reportPath: string;
   /** The check's time limit. A check past it is killed with every process it started. */

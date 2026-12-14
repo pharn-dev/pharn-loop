@@ -8,6 +8,22 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- One configuration file, `.pharn/loop.json`, with a published JSON Schema,
+  `schema/pharn-loop.v1.json`, which the package ships. A run reads the file from the commit it
+  starts from, never from the work tree, and checks it against the schema before anything is made
+  for the run: a key the schema does not have, or a value it does not allow, exits 2 with one line
+  per reason, naming the key. Every key has the `run` option of the same name (`maxIter` is
+  `--max-iter`), and an option on the command line wins over the file; a list on the command line
+  replaces the file's. `run` prints `config: .pharn/loop.json at <base>` when it read one. A run
+  with no file works as before. The file holds no secret. A value with a NUL character, which no
+  process takes as an argument, is an error too.
+- `--junit <report>` (or `junit` in the file), once per JUnit XML file the gate commands write, at
+  most 16: each is passed to `pharn-ci check` as `--junit`, normalized (`reports//junit.xml` is
+  `reports/junit.xml`), and pharn-ci reports it in its flaky section. A path pharn-ci would refuse
+  (with `\`, starting with `!`, over 1,024 characters) is a usage error before the run starts.
+- `--model`, `--allowed-path` and `--protected-path` (`model`, `allowedPaths`, `protectedPaths`) are
+  accepted and not used yet: they are planned, and `run` prints a line for each one it is given.
+
 - Claude Code 2.1.341 and Codex CLI 0.170.0 are listed as supported. Each ran one real task through
   the loop to a green branch ([record](./measurements/real-run-2026-12-14.md)).
 
@@ -144,6 +160,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
+- An option of `run` given to another command names that option alone: `--gate is an option of run,
+  not of resume`.
+- The run state is version 7: it holds the run's JUnit files. A run started by an earlier build
+  cannot be resumed or cleaned by this one.
 - `--agent "<command>"` is now `--agent-command "<command>"`, and `--agent` names an adapter. `run`
   needs `--coverage <report>`, the coverage report the gate commands write, and `--gate` is optional
   where `package.json` names the commands. The run state is version 6: a run started by an earlier

@@ -10,8 +10,9 @@ import { shellWord } from "./shell.js";
 // The check after a green round of gate commands: pharn-ci, called as its published command at the version this package
 // pins as a dependency, never imported (its packages other than the command are private). It is started with node from
 // the dependency's own `bin`, so no other `pharn-ci` on the PATH can stand in for it. Its command is built from the
-// run's base commit and coverage path only: no task text and no agent output reaches it. It answers with its exit code,
-// 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that and the fields the port sets.
+// run's base commit, coverage path and JUnit paths only: no task text and no agent output reaches it. It answers with
+// its exit code, 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that and the fields the
+// port sets.
 // Its JSON report is kept in the run's directory, never read by the driver. The port reads two things in it. The first
 // is the fix objects of what made the check fail (`redFixes`): each is checked against the shape pharn-ci documents,
 // then handed on as a line of JSON for the next fix turn, the lines no test ran named in it, and one that only a person
@@ -47,14 +48,26 @@ export function pharnCiArgv(): [string, ...string[]] {
   return [process.execPath, join(dirname(manifestPath), bin)];
 }
 
-/** The arguments of the check: the run's base, a JSON report, and the coverage report the gate commands wrote. */
-export function checkArgs(base: string, coverage: string): string[] {
-  return ["check", "--base", base, "--format", "json", "--coverage", coverage];
+/**
+ * The arguments of the check: the run's base, a JSON report, the coverage report the gate commands wrote, and each
+ * JUnit file they write. pharn-ci reports a JUnit file in its flaky section, and only warns when none is found.
+ */
+export function checkArgs(base: string, coverage: string, junit: readonly string[]): string[] {
+  return [
+    "check",
+    "--base",
+    base,
+    "--format",
+    "json",
+    "--coverage",
+    coverage,
+    ...junit.flatMap((path) => ["--junit", path]),
+  ];
 }
 
 /** The check as the run's steps name it, with its pinned version: a command line that `npx` runs as it stands. */
-export function checkCommand(base: string, coverage: string): string {
-  return [`${PHARN_CI_PACKAGE}@${PHARN_CI_VERSION}`, ...checkArgs(base, coverage)].map(shellWord).join(" ");
+export function checkCommand(base: string, coverage: string, junit: readonly string[]): string {
+  return [`${PHARN_CI_PACKAGE}@${PHARN_CI_VERSION}`, ...checkArgs(base, coverage, junit)].map(shellWord).join(" ");
 }
 
 /** The version the pharn-ci that `argv` starts prints, or null when it does not answer. */
@@ -90,7 +103,7 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
         };
       }
       const outcome = await runProcess({
-        argv: [...argv, ...checkArgs(request.base, request.coverage)],
+        argv: [...argv, ...checkArgs(request.base, request.coverage, request.junit)],
         cwd: request.cwd,
         env,
         stdin: "ignore",

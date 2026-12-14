@@ -18,8 +18,8 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > git directory. It starts Claude Code, Codex CLI or any other headless agent through an adapter,
 > with a time limit per turn. The gate runs your project's commands, each with a time limit measured
 > on the base commit, then `pharn-ci check` at a pinned version, on the base too before any agent
-> turn. The commands come from `--gate`, or from the base commit's `package.json` scripts of a Node
-> project, until the configuration file exists. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
+> turn. The commands come from `--gate`, from the [configuration file](#configuration), or from the
+> base commit's `package.json` scripts of a Node project. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
 > one real task through the loop to a green branch, so they are listed as supported
 > ([record](./measurements/real-run-2026-12-14.md)). Nothing is released. This page describes the
 > design. Two runs show what happened. They give no rate, so this page claims none.
@@ -143,6 +143,51 @@ commit. Claude Code's sandbox lets a command write the shared git directory of a
 a Claude agent can commit, and can move any branch, yours included. The driver squashes the commits
 an agent made on the run's branch with its own; a run whose branch the agent moved is not squashed,
 and says so.
+
+## Configuration
+
+One file configures the loop: `.pharn/loop.json` at the root of your repository. A run reads it from
+the commit it starts from, never from the work tree, so a run cannot change its own configuration,
+and a file you have not committed is not read. It is checked against the schema
+[`schema/pharn-loop.v1.json`](./schema/pharn-loop.v1.json): a key the schema does not have is an
+error that names it, and the run does not start.
+
+The file is optional. Every key is also an option of `pharn-loop run`, named after it (`maxIter` is
+`--max-iter`, `allowedPaths` is `--allowed-path`), and an option on the command line wins over the
+file. A list given on the command line replaces the file's list. `pharn-loop run --help` lists the
+options.
+
+The file holds no secret. Tokens and API keys come from the environment only.
+
+A Node project, whose gate commands come from the scripts in `package.json`:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json",
+  "agent": "claude-code",
+  "coverage": "coverage/lcov.info"
+}
+```
+
+A Python project, which names its gate commands:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json",
+  "agent": "codex",
+  "setup": "pip install -e '.[test]'",
+  "gate": [
+    "pytest --cov --cov-report=xml:coverage.xml --junitxml=reports/junit.xml",
+    "ruff check ."
+  ],
+  "coverage": "coverage.xml",
+  "junit": ["reports/junit.xml"],
+  "maxIter": 5
+}
+```
+
+`model`, `allowedPaths` and `protectedPaths` are accepted and not used yet: they are planned, and a
+run that is given one says so. The schema's descriptions say what each key does.
 
 ## What you will need
 

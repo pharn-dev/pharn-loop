@@ -1,0 +1,248 @@
+// The configuration file's schema and its validator (PL1.9, CORE-698). The schema file is the one definition of the
+// keys: these tests hold the parser, the code's limits and the README to it.
+import { readFileSync } from "node:fs";
+import { describe, expect, test } from "vitest";
+import { NAMED_ADAPTERS } from "../../src/agents/index.js";
+import {
+  GATE_FLOOR_MINUTES,
+  MAX_AGENT_TIMEOUT_MINUTES,
+  MAX_JUNIT,
+  MAX_MAX_ITER,
+  MAX_PATHS,
+  OPTIONS,
+} from "../../src/cli.js";
+import {
+  CONFIG_KEYS,
+  loadSchema,
+  readConfig,
+  SCHEMA_KEY,
+  SCHEMA_KEYWORDS,
+  SCHEMA_URL,
+  type Schema,
+  validate,
+} from "../../src/config.js";
+import { MAX_GATES } from "../../src/driver/prompt.js";
+
+const schema = loadSchema();
+const properties = schema.properties as Record<string, Schema>;
+
+/** Every keyword used anywhere in `node`, the names under `properties` left out: they are keys, not keywords. */
+function keywords(node: Schema): string[] {
+  const found: string[] = [];
+  for (const [keyword, value] of Object.entries(node)) {
+    found.push(keyword);
+    if (keyword === "properties") {
+      for (const property of Object.values(value as Record<string, Schema>)) found.push(...keywords(property));
+    } else if (keyword === "items") {
+      found.push(...keywords(value as Schema));
+    }
+  }
+  return found;
+}
+
+describe("the schema file", () => {
+  test("uses only the keywords the validator reads, so no rule in it is silently skipped", () => {
+    expect(keywords(schema).filter((keyword) => !SCHEMA_KEYWORDS.has(keyword))).toEqual([]);
+  });
+
+  test("is versioned: its name and its $id carry the version, and the package ships it", () => {
+    expect(SCHEMA_URL.pathname).toMatch(/\/schema\/pharn-loop\.v1\.json$/);
+    expect(schema.$id).toBe("https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json");
+    const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+      files: string[];
+    };
+    expect(manifest.files).toContain("schema");
+  });
+
+  test("refuses every key it does not list", () => {
+    expect(schema.type).toBe("object");
+    expect(schema.additionalProperties).toBe(false);
+  });
+
+  test("has no key that holds a secret: tokens and API keys come from the environment only", () => {
+    expect(Object.keys(properties).filter((key) => /token|secret|password|api.?key|credential/i.test(key))).toEqual([]);
+  });
+
+  test("holds the same limits as the code", () => {
+    expect(properties.agent?.enum).toEqual(Object.keys(NAMED_ADAPTERS));
+    for (const key of ["agentTimeout", "gateTimeout"]) {
+      expect(properties[key]).toMatchObject({ type: "integer", minimum: 1, maximum: MAX_AGENT_TIMEOUT_MINUTES });
+    }
+    expect(properties.gateFloor).toMatchObject({ minimum: GATE_FLOOR_MINUTES, maximum: MAX_AGENT_TIMEOUT_MINUTES });
+    expect(properties.maxIter).toMatchObject({ minimum: 1, maximum: MAX_MAX_ITER });
+    expect(properties.gate?.maxItems).toBe(MAX_GATES);
+    expect(properties.junit?.maxItems).toBe(MAX_JUNIT);
+    expect(properties.allowedPaths?.maxItems).toBe(MAX_PATHS);
+    expect(properties.protectedPaths?.maxItems).toBe(MAX_PATHS);
+  });
+
+  test("says which keys are planned, as the table does", () => {
+    for (const { key, planned } of CONFIG_KEYS) {
+      expect(String(properties[key]?.description).startsWith("Planned:"), key).toBe(planned);
+    }
+  });
+});
+
+// A key added to the schema without an entry in CONFIG_KEYS, or an entry without a key in the schema, fails here. The
+// parser's options of `run` are built from CONFIG_KEYS, so every key has its option, and the help lists each option.
+describe("every key has a command-line form", () => {
+  test("the schema's keys are the table's keys, $schema aside", () => {
+    const keys = Object.keys(properties).filter((key) => key !== SCHEMA_KEY);
+    expect(new Set(CONFIG_KEYS.map(({ key }) => key))).toEqual(new Set(keys));
+    expect(CONFIG_KEYS.length).toBe(keys.length);
+  });
+
+  test("each key's option is one the parser takes, as a list when the key is one", () => {
+    const flags = CONFIG_KEYS.map(({ flag }) => flag);
+    expect(new Set(flags).size).toBe(flags.length);
+    const options = OPTIONS as Record<string, { type: string; multiple?: boolean }>;
+    for (const { key, flag, multiple } of CONFIG_KEYS) {
+      expect(options[flag], flag).toEqual({ type: "string", multiple });
+      if (properties[key]?.type === "array") expect(multiple, key).toBe(true);
+    }
+    // And the parser takes nothing else but --help and --version.
+    expect(Object.keys(OPTIONS).sort()).toEqual(["help", "version", ...flags].sort());
+  });
+
+  test("the option is the key in kebab case", () => {
+    for (const { key, flag } of CONFIG_KEYS) {
+      const kebab = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+      // A list key is plural, and its option is given once per item.
+      expect([kebab, kebab.replace(/s$/, "")], key).toContain(flag);
+    }
+  });
+});
+
+describe("validate", () => {
+  test.each([
+    ["an empty file", {}, []],
+    ["every key", everyKey(), []],
+    ["agent", { agent: "claude-code" }, []],
+    ["an unknown key", { maxIterations: 3 }, ['unknown key "maxIterations"']],
+    ["a key named like a member of Object.prototype", { constructor: 1 }, ['unknown key "constructor"']],
+    ["a key with a control character, escaped", { "a\u001b[2J": 1 }, ['unknown key "a\\u001b[2J"']],
+    ["a whole number that is not one", { maxIter: 1.5 }, ["maxIter: is 1.5, not a whole number"]],
+    ["a number as text", { maxIter: "3" }, ['maxIter: is "3", not a whole number']],
+    ["a number past the limit", { maxIter: 101 }, ["maxIter: takes 1 to 100, not 101"]],
+    ["a floor below the built-in one", { gateFloor: 1 }, ["gateFloor: takes 2 to 35791, not 1"]],
+    ["an agent not in the list", { agent: "aider" }, ['agent: takes one of claude-code, codex, not "aider"']],
+    ["a blank command", { agentCommand: "  " }, ["agentCommand: is empty or blank"]],
+    ["a list that is a string", { gate: "npm test" }, ['gate: is "npm test", not a list']],
+    ["an empty list", { gate: [] }, ["gate: has 0 items: it takes 1 to 16"]],
+    ["an item of the wrong type", { gate: ["ok", { run: "x" }] }, ["gate[1]: is an object, not a string"]],
+    ["a list as a string", { coverage: ["a"] }, ["coverage: is a list, not a string"]],
+    [
+      "every error at once",
+      { junit: [""], model: null, extra: 1 },
+      ["junit[0]: is empty or blank", "model: is null, not a string", 'unknown key "extra"'],
+    ],
+  ])("%s", (_name, value, errors) => {
+    expect(validate(schema, value, "")).toEqual(errors);
+  });
+
+  test("a long string is shown cut", () => {
+    const [error] = validate(schema, { agent: "x".repeat(200) }, "");
+    expect(error).toBe(`agent: takes one of claude-code, codex, not "${"x".repeat(80)}…"`);
+  });
+
+  test("the keywords it reads outside this schema", () => {
+    const small: Schema = {
+      type: "object",
+      properties: {
+        name: { type: "string", minLength: 2, pattern: "^[a-z]+$" },
+        count: { type: "number", minimum: 0 },
+        top: { type: "integer", maximum: 9 },
+        flag: { type: "boolean" },
+        list: { type: "array", minItems: 2 },
+        cap: { type: "array", maxItems: 1 },
+        other: { type: "mystery" },
+      },
+    };
+    expect(
+      validate(small, { name: "A", count: -1, top: 10, flag: 1, list: [1], cap: [1, 2], other: 1, free: 1 }, ""),
+    ).toEqual([
+      "name: is shorter than 2 characters",
+      'name: does not match "^[a-z]+$"',
+      "count: takes at least 0, not -1",
+      "top: takes at most 9, not 10",
+      "flag: is 1, not true or false",
+      "list: has 1 item: it takes at least 2",
+      "cap: has 2 items: it takes at most 1",
+      "other: is 1, not mystery",
+    ]);
+    expect(validate({ type: "object", properties: { inner: small } }, { inner: { count: -1 } }, "")).toEqual([
+      "inner.count: takes at least 0, not -1",
+    ]);
+  });
+});
+
+describe("readConfig", () => {
+  test("gives each value as the option's value: numbers as text, a single value as a list where the option is one", () => {
+    expect(readConfig(JSON.stringify(everyKey()))).toEqual({
+      values: {
+        "agent-command": "node agent.mjs {prompt_file}",
+        "agent-timeout": "30",
+        gate: ["npm test"],
+        coverage: ["coverage/lcov.info"],
+        junit: ["reports/junit.xml"],
+        "gate-timeout": "20",
+        "gate-floor": "5",
+        "max-iter": "4",
+        setup: ["npm ci"],
+        model: "m",
+        "allowed-path": ["src/"],
+        "protected-path": [".github/"],
+      },
+    });
+    expect(readConfig('{"agent": "codex"}')).toEqual({ values: { agent: "codex" } });
+  });
+
+  test.each([
+    ["text that is not JSON", "{ maxIter: 3 }", /^not JSON: /],
+    ["a list", "[]", /^is not a JSON object$/],
+    ["null", "null", /^is not a JSON object$/],
+    ["agent and agentCommand", '{"agent": "codex", "agentCommand": "x"}', /^sets agent and agentCommand: set one$/],
+  ])("refuses %s", (_name, text, error) => {
+    const read = readConfig(text);
+    expect("errors" in read && read.errors).toEqual([expect.stringMatching(error)]);
+  });
+});
+
+describe("the README", () => {
+  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  const section = /\n## Configuration\n([\s\S]*?)\n## /.exec(readme)?.[1] ?? "";
+  const examples = [...section.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => match[1] as string);
+
+  test("shows a file for a Node project, whose gate comes from package.json, and one for another language", () => {
+    expect(examples.length).toBeGreaterThanOrEqual(2);
+    const parsed = examples.map((text) => JSON.parse(text) as Record<string, unknown>);
+    expect(parsed.some((example) => example.gate === undefined)).toBe(true);
+    expect(parsed.some((example) => Array.isArray(example.gate))).toBe(true);
+  });
+
+  test("each example is valid against the schema and names it", () => {
+    for (const example of examples) {
+      expect(readConfig(example)).toHaveProperty("values");
+      expect((JSON.parse(example) as Record<string, unknown>).$schema).toBe(schema.$id);
+    }
+  });
+});
+
+/** A file that sets every key once, agent aside: a file sets it or agentCommand. */
+function everyKey(): Record<string, unknown> {
+  return {
+    $schema: schema.$id,
+    agentCommand: "node agent.mjs {prompt_file}",
+    agentTimeout: 30,
+    gate: ["npm test"],
+    coverage: "coverage/lcov.info",
+    junit: ["reports/junit.xml"],
+    gateTimeout: 20,
+    gateFloor: 5,
+    maxIter: 4,
+    setup: "npm ci",
+    model: "m",
+    allowedPaths: ["src/"],
+    protectedPaths: [".github/"],
+  };
+}

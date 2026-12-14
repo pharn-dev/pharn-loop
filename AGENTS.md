@@ -14,13 +14,19 @@ Node project's `package.json` scripts at the base commit), each with a time limi
 base, then pharn-ci at a pinned version. Each agent turn gets one prompt: the task, the gate commands and the
 limits. After a red gate the next one also gets what was red, and only that, until the gate is green
 or the iteration cap is reached. A turn after which the run's commits hold the base's tree is red
-without the gate. The configuration file is not built.
+without the gate. One configuration file, `.pharn/loop.json`, read from the base commit and checked
+against `schema/pharn-loop.v1.json`, sets the same values as the command line; the command line
+wins.
 
 ## Layout
 
 - `CONSTITUTION.md`: the rules the project does not trade away. Read it before a design change.
 - `ARCHITECTURE.md`: how one run works. `FEATURES.md`: what is planned and what is built.
-- `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `git.ts` reads git facts
+- `schema/`: the configuration file's JSON Schema, versioned by its file name and shipped in the
+  package. A breaking change gets a new file.
+- `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `config.ts` reads and
+  validates the configuration file against the schema and holds the table of its keys and their
+  options, `text.ts` shows text from outside as text, `git.ts` reads git facts
   and makes a run's git writes (worktree, commits, squash, clean), `branch.ts` names a run's branch,
   `worktree-path.ts` places its worktree, `process.ts` starts every process a run runs (held until
   its process id is recorded; an agent in a process group of its own, killed at its time limit),

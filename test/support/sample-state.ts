@@ -17,6 +17,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     gates: ["lint", "test"],
     gatePath: [],
     coverage: "coverage/lcov.info",
+    junit: [],
     checker: {
       version: "0.13.0",
       command:

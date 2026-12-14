@@ -49,12 +49,18 @@ function changedRepo(files: Record<string, string>, lcov: string): { repo: Fixtu
   return { repo, base };
 }
 
-async function check(repo: FixtureRepo, base: string, argv: readonly [string, ...string[]] = pharnCiArgv()) {
+async function check(
+  repo: FixtureRepo,
+  base: string,
+  argv: readonly [string, ...string[]] = pharnCiArgv(),
+  junit: readonly string[] = [],
+) {
   const reportPath = join(scratchDir(), "report.json");
   let output = "";
   const result = await createCheckPort(repo.env, argv).run({
     base,
     coverage: "lcov.info",
+    junit,
     cwd: repo.dir,
     output: (chunk) => {
       output += chunk;
@@ -67,6 +73,24 @@ async function check(repo: FixtureRepo, base: string, argv: readonly [string, ..
 }
 
 describe("the pinned pharn-ci", () => {
+  test("reports the JUnit files it is given in its flaky section, and only warns about one that is missing", async () => {
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    mkdirSync(join(repo.dir, "reports"));
+    writeFileSync(
+      join(repo.dir, "reports", "junit.xml"),
+      '<testsuite name="s" tests="2"><testcase classname="c" name="a"/><testcase classname="c" name="b"/></testsuite>',
+    );
+    const found = await check(repo, base, pharnCiArgv(), ["reports/junit.xml"]);
+    expect(found.result).toMatchObject({ exitCode: 0 });
+    const report = JSON.parse(readFileSync(found.reportPath, "utf8")) as { flaky: { testCount: number } };
+    expect(report.flaky.testCount).toBe(2);
+
+    const missing = await check(repo, base, pharnCiArgv(), ["reports/missing.xml"]);
+    expect(missing.result).toMatchObject({ exitCode: 0 });
+    const warned = JSON.parse(readFileSync(missing.reportPath, "utf8")) as { messages: { code: string }[] };
+    expect(warned.messages.map((message) => message.code)).toContain("JUNIT_NOT_FOUND");
+  });
+
   test("answers the pinned version", () => {
     expect(installedVersion(pharnCiArgv(), process.env)).toBe(PHARN_CI_VERSION);
   });
@@ -226,6 +250,7 @@ describe("the check port", () => {
     const result = await createCheckPort(repo.env, fake.argv).run({
       base,
       coverage: "lcov.info",
+      junit: [],
       cwd: repo.dir,
       output: () => {},
       onStart: () => {},
@@ -246,6 +271,7 @@ describe("the check port", () => {
     const result = await createCheckPort({ PATH: join(scratchDir(), "empty") }, ["/no/such/program"]).run({
       base,
       coverage: "lcov.info",
+      junit: [],
       cwd: repo.dir,
       output: () => {},
       onStart: () => {},
@@ -291,6 +317,7 @@ describe("the check port", () => {
     const result = await createCheckPort(repo.env, fake.argv).run({
       ...request,
       base,
+      junit: [],
       output: () => {},
       onStart: () => {},
       reportPath: join(scratchDir(), "report.json"),
@@ -336,6 +363,7 @@ describe("the check port", () => {
     const result = await createCheckPort(repo.env, fake.argv).run({
       ...request,
       base,
+      junit: [],
       output: () => {},
       onStart: () => {},
       reportPath: join(scratchDir(), "report.json"),

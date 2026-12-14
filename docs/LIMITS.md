@@ -81,7 +81,21 @@
   around it, not through `npm run`, so an agent that edits `package.json` does not change the gate.
   npm's `npm_*` variables are not set, and a script that calls `npm run <other>` itself runs the
   work tree's `<other>`, which the agent can edit. Other projects name their commands with `--gate`.
-  `--gate` comes from the command line, not from the base commit: the configuration file is planned.
+  `--gate` comes from the command line, and is not read from the base commit; the `gate` key of the
+  configuration file is.
+- **The configuration file is read from the base commit only.** `.pharn/loop.json` is read as the
+  commit the run starts from holds it: a change to it that is not committed is not read, and a run
+  cannot change it for its own later turns. Its values are checked against the schema before the run
+  starts. An option on the command line wins over the file.
+- **`model`, `allowedPaths` and `protectedPaths` are accepted and not used yet.** The file and the
+  command line take them and check their form, and `run` prints a line for each one it was given.
+  Nothing passes the model to the agent, and nothing stops a run that changes a path outside
+  `allowedPaths` or inside `protectedPaths`. Do not rely on them.
+- **JUnit files are passed to pharn-ci, not checked.** Each `--junit` file is given to `pharn-ci
+  check` as `--junit`, which reports it in its flaky section and only warns when it is missing. The
+  driver does not remove the files before a round, as it does the coverage report, so a file an
+  earlier round or the base left can be read again. Today that changes only what the flaky section
+  shows, never whether the run is green.
 - **Each gate command has a time limit measured on the base commit.** On the base each runs under
   `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
   and at least `--gate-floor` minutes (2 by default). `--gate-floor` only lengthens a limit, and a

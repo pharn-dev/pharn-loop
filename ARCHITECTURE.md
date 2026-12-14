@@ -6,9 +6,10 @@
 > **Agent adapter** row: Claude Code, Codex CLI and a command template, with a time limit per turn.
 > The **Gate** row is built in part: the project's commands, each with a time limit measured on the
 > base commit, then `pharn-ci check` with the base commit, which also runs on the base before any
-> agent turn and needs the coverage report to be there. The commands come from `--gate`, or from a
-> Node project's `package.json` at the base, run as the base has them, not yet from the
-> configuration file. The fix loop is built: a red gate sends the agent only what was red, up
+> agent turn and needs the coverage report to be there. The commands come from `--gate`, from the
+> configuration file, or from a Node project's `package.json` at the base, run as the base has them.
+> The configuration file is built: `.pharn/loop.json`, read from the base commit and checked against
+> its schema, with a command-line form for every key. The fix loop is built: a red gate sends the agent only what was red, up
 > to the iteration cap. The prompts of the build and the fix turn are built, without the task's
 > acceptance criteria: no run finds any in a task yet. Every other part is not built yet. A part is described as
 > built only after its code and tests are on `main`.
@@ -90,8 +91,10 @@ interface, and a test checks the import boundary.
   and kept under `refs/pharn-loop/runs/<id>/iterations` until `pharn-loop clean`.
 - **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`.
 - **The task text:** in the run's state. It is never committed.
-- **Configuration:** one file in the repository, read from the base commit. Every value also has a
-  command-line form.
+- **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and
+  checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value also
+  has a command-line form, and the command line wins. Its keys for the allowed and protected paths
+  and for the model are accepted and not used yet.
 - **What `init` installs:** the configuration, a pinned version, and one thin command or skill per
   chosen agent, all generated from one template. The command starts `pharn-loop run` and reads
   `pharn-loop status`. It holds no stage and no rule. These files are protected paths: a run that

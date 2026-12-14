@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 6;
+export const STATE_VERSION = 7;
 
 /**
  * The longest time limit of one agent turn, in milliseconds: the longest delay a timer of the runtime waits. Past it
@@ -123,7 +123,10 @@ export interface RoundEntry {
 export interface Checker {
   /** The version of the check's tool, pinned by the command line. */
   version: string;
-  /** The check as the steps name it. The driver passes the run's base and coverage to the check port, never this. */
+  /**
+   * The check as the steps name it. The driver passes the run's base, coverage and JUnit paths to the check port, never
+   * this.
+   */
   command: string;
 }
 
@@ -155,6 +158,11 @@ export interface RunState {
   gatePath: string[];
   /** The coverage report the gate commands write, relative to the worktree. The check reads it. */
   coverage: string;
+  /**
+   * The JUnit XML files the gate commands write, relative to the worktree: the check reads each one it finds for its
+   * flaky section. None when the run names none.
+   */
+  junit: string[];
   checker: Checker;
   /** The time limit of each gate command at entry, before any duration is measured. */
   entryTimeoutMs: number;
@@ -218,6 +226,11 @@ export function validateState(value: unknown): RunState {
     text(state[field], field);
   }
   if (isAbsolute(state.coverage as string)) throw new StateError("coverage is not a relative path");
+  if (!Array.isArray(state.junit)) throw new StateError("junit is not a list");
+  for (const [index, path] of state.junit.entries()) {
+    text(path, `junit[${index}]`);
+    if (isAbsolute(path)) throw new StateError(`junit[${index}] is not a relative path`);
+  }
   textOrNull(state.setup, "setup");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);

@@ -1,9 +1,10 @@
 import { realpathSync, rmSync } from "node:fs";
-import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
+import { isAbsolute, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS } from "./agents/index.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
+import { CONFIG_KEYS, CONFIG_PATH, type RunFlag, type RunValues, readConfig } from "./config.js";
 import { resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
@@ -24,6 +25,7 @@ import {
 } from "./gate/pharn-ci.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
 import { acquireLock, lockPath } from "./lock.js";
+import { escapeControlCharacters, shown } from "./text.js";
 import { version } from "./version.js";
 import { worktreePath } from "./worktree-path.js";
 
@@ -55,6 +57,15 @@ export const DEFAULT_MAX_ITER = 3;
 /** The highest --max-iter: a run that needs more turns than this is not converging. */
 export const MAX_MAX_ITER = 100;
 
+/** The most --junit files a run takes. */
+export const MAX_JUNIT = 16;
+
+/** The longest --junit path pharn-ci takes, in characters (its limit of a pattern, in pharn-ci 0.13.0). */
+export const MAX_JUNIT_CHARS = 1024;
+
+/** The most --allowed-path, and the most --protected-path, a run takes. */
+export const MAX_PATHS = 64;
+
 /** The time limit of one agent turn when --agent-timeout does not set it, in minutes. */
 export const AGENT_TIMEOUT_MINUTES = 60;
 
@@ -76,10 +87,13 @@ export const HELP = `pharn-loop: a task in, a green branch out, checked by a gat
 
 Usage:
   pharn-loop run "<task>" (--agent <agent> | --agent-command "<template>") --coverage <report>
-                 [--gate "<command>" ...] [--setup "<command>"] [--agent-timeout <minutes>]
-                 [--gate-timeout <minutes>] [--gate-floor <minutes>] [--max-iter <n>]
+                 [--gate "<command>" ...] [--junit <report> ...] [--setup "<command>"]
+                 [--agent-timeout <minutes>] [--gate-timeout <minutes>] [--gate-floor <minutes>]
+                 [--max-iter <n>] [--model <model>] [--allowed-path <path> ...]
+                 [--protected-path <path> ...]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
       Prints the run id, the branch, the worktree and the gate's pharn-ci version first.
+      Every option can be set in .pharn/loop.json instead.
   pharn-loop status [<id>]
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
@@ -125,10 +139,22 @@ pharn-ci's fix objects. A run makes at most --max-iter agent turns
 (default ${DEFAULT_MAX_ITER}, at most ${MAX_MAX_ITER}), then stops cap with its branch as the last turn left it. A fix that only
 a person can make, a review or a split of the change, stops the run needs-person.
 
---setup runs once in the new worktree before the gate, to install what the gate needs.
+--setup runs once in the new worktree before the gate, to install what the gate needs. --junit
+names a JUnit XML file the commands write, relative to the repository root; pharn-ci reports it in
+its flaky section, and only warns when it is missing. --model, --allowed-path and --protected-path
+are accepted and not used yet: they are planned.
+
+The configuration file ${CONFIG_PATH}, when the commit the run starts from has one, sets the same
+values: each key is the option's name in camelCase (maxIter for --max-iter, gate for --gate,
+allowedPaths for --allowed-path, protectedPaths for --protected-path). It is read from that
+commit, never from the work tree, and checked against the schema schema/pharn-loop.v1.json: a key
+the schema does not have is an error. An option on the command line wins over the file; a list
+given on the command line replaces the file's. The file holds no secret: tokens and API keys come
+from the environment.
 
 The run's state is kept under the git directory, never in the work tree.
-Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error.
+Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error or a
+configuration file that is not valid.
 
 https://github.com/pharn-dev/pharn-loop
 `;
@@ -164,27 +190,14 @@ export async function main(
     return EXIT_OK;
   }
   if (command === undefined) return usageError(io, "no command given");
-  const values = parsed.values;
-  const runOptions = [
-    values.agent,
-    values["agent-command"],
-    values["agent-timeout"],
-    values.coverage,
-    values.gate,
-    values["gate-timeout"],
-    values["gate-floor"],
-    values["max-iter"],
-    values.setup,
-  ];
-  if (command !== "run" && runOptions.some((value) => value !== undefined)) {
-    return usageError(
-      io,
-      `--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter ` +
-        `and --setup are options of run, not of ${command}`,
-    );
+  const values = runValues(parsed.values);
+  const runOnly = CONFIG_KEYS.filter(({ flag }) => values[flag] !== undefined).map(({ flag }) => `--${flag}`);
+  if (command !== "run" && runOnly.length > 0) {
+    const named = runOnly.length === 1 ? `${runOnly[0]} is an option` : `${and(runOnly)} are options`;
+    return usageError(io, `${named} of run, not of ${command}`);
   }
   try {
-    if (command === "run") return await run(rest, parsed.values, io, context);
+    if (command === "run") return await run(rest, values, io, context);
     if (command === "status") return status(rest, io, context);
     if (command === "clean") return clean(rest, io, context);
     return await resume(rest, io, context);
@@ -194,100 +207,36 @@ export async function main(
   }
 }
 
-/** Replaces each C0 and C1 control character and DEL with its `\uXXXX` escape, so text from outside is shown as text. */
-export function escapeControlCharacters(text: string): string {
-  let escaped = "";
-  for (const char of text) {
-    const code = char.charCodeAt(0);
-    const isControl = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-    escaped += isControl ? `\\u${code.toString(16).padStart(4, "0")}` : char;
-  }
-  return escaped;
-}
+export { escapeControlCharacters } from "./text.js";
+
+/** The parser's options: --help, --version, and one option of `run` for each key of the configuration file. */
+export const OPTIONS = {
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
+  ...Object.fromEntries(CONFIG_KEYS.map(({ flag, multiple }) => [flag, { type: "string", multiple }])),
+} as const satisfies NonNullable<Parameters<typeof parseArgs>[0]>["options"];
 
 function parse(argv: readonly string[]) {
-  return parseArgs({
-    args: [...argv],
-    options: {
-      help: { type: "boolean", short: "h" },
-      version: { type: "boolean", short: "v" },
-      agent: { type: "string" },
-      "agent-command": { type: "string" },
-      "agent-timeout": { type: "string" },
-      coverage: { type: "string", multiple: true },
-      gate: { type: "string", multiple: true },
-      "gate-timeout": { type: "string" },
-      "gate-floor": { type: "string" },
-      "max-iter": { type: "string" },
-      setup: { type: "string", multiple: true },
-    },
-    allowPositionals: true,
-    strict: true,
-  });
+  return parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
 }
 
-async function run(
-  rest: readonly string[],
-  options: {
-    agent?: string | undefined;
-    "agent-command"?: string | undefined;
-    "agent-timeout"?: string | undefined;
-    coverage?: string[] | undefined;
-    gate?: string[] | undefined;
-    "gate-timeout"?: string | undefined;
-    "gate-floor"?: string | undefined;
-    "max-iter"?: string | undefined;
-    setup?: string[] | undefined;
-  },
-  io: Io,
-  context: Context,
-): Promise<number> {
+/** The values of `run`'s options among those the parser gave: each a string, or a list for a `multiple` option. */
+function runValues(parsed: Record<string, unknown>): RunValues {
+  const values: Record<string, string | string[]> = {};
+  for (const { flag } of CONFIG_KEYS) {
+    const value = parsed[flag];
+    if (typeof value === "string" || Array.isArray(value)) values[flag] = value as string | string[];
+  }
+  return values as RunValues;
+}
+
+async function run(rest: readonly string[], cli: RunValues, io: Io, context: Context): Promise<number> {
   const [task, ...extra] = rest;
   if (task === undefined || task.trim() === "") return usageError(io, "run needs a task");
   if (extra.length > 0) return usageError(io, 'run takes one task: put it in quotes, as in run "<task>"');
-  const agent = agentOf(options);
-  if (typeof agent === "string") return usageError(io, agent);
-  const minutes = options["agent-timeout"] ?? String(AGENT_TIMEOUT_MINUTES);
-  if (!isMinutes(minutes)) {
-    return usageError(
-      io,
-      `--agent-timeout takes a whole number of minutes, 1 to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(minutes)}`,
-    );
-  }
-  const gateMinutes = options["gate-timeout"] ?? String(GATE_TIMEOUT_MINUTES);
-  if (!isMinutes(gateMinutes)) {
-    return usageError(
-      io,
-      `--gate-timeout takes a whole number of minutes, 1 to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(gateMinutes)}`,
-    );
-  }
-  const floorMinutes = options["gate-floor"] ?? String(GATE_FLOOR_MINUTES);
-  // Below the built-in floor the value would be stored and then ignored: the limit is at least that floor.
-  if (!isMinutes(floorMinutes) || Number(floorMinutes) < GATE_FLOOR_MINUTES) {
-    return usageError(
-      io,
-      `--gate-floor takes a whole number of minutes, ${GATE_FLOOR_MINUTES} to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(floorMinutes)}`,
-    );
-  }
-  const maxIter = options["max-iter"] ?? String(DEFAULT_MAX_ITER);
-  if (!/^[1-9][0-9]{0,2}$/.test(maxIter) || Number(maxIter) > MAX_MAX_ITER) {
-    return usageError(io, `--max-iter takes a whole number of agent turns, 1 to ${MAX_MAX_ITER}: ${shown(maxIter)}`);
-  }
-  const coverages = options.coverage ?? [];
-  if (coverages.length > 1) return usageError(io, "run takes one --coverage");
-  const [coverage] = coverages;
-  if (coverage === undefined || coverage.trim() === "") {
-    return usageError(io, "run needs --coverage <report>: the coverage report the gate commands write");
-  }
-  const coverageError = coverageProblem(coverage);
-  if (coverageError !== null) return usageError(io, `--coverage ${shown(coverage)}: ${coverageError}`);
-  const given = options.gate ?? [];
-  if (given.some((gate) => gate.trim() === "")) return usageError(io, "--gate takes a command, not an empty one");
-  if (given.length > MAX_GATES) return usageError(io, `run takes at most ${MAX_GATES} --gate`);
-  const setups = options.setup ?? [];
-  if (setups.length > 1) return usageError(io, "run takes at most one --setup");
-  const [setup = null] = setups;
-  if (setup !== null && setup.trim() === "") return usageError(io, "--setup takes a command, not an empty one");
+  // The values the command line gives are checked before git is asked anything; the file's after it is read.
+  const given = valueProblem(cli, (flag) => `--${flag}`);
+  if (given !== null) return usageError(io, given);
 
   const git = createGit(context.env);
   let root: string;
@@ -300,16 +249,54 @@ async function run(
   if (!git.canCommit(root)) {
     return refuse(io, "git has no name and email to commit the run's work with: set user.name and user.email");
   }
-  // The base and the gate commands are settled before anything is made for the run: a run that cannot start leaves
-  // nothing behind.
+  // The base, the configuration and the gate commands are settled before anything is made for the run: a run that
+  // cannot start leaves nothing behind.
   const base = git.head(root);
-  let gates = given;
+  // The configuration is read from the base commit, as the gate commands from package.json: a run cannot change it.
+  const text = git.showFile(root, base, CONFIG_PATH);
+  let file: RunValues = {};
+  if (text !== null) {
+    const read = readConfig(text);
+    if ("errors" in read) {
+      return configError(
+        io,
+        read.errors.map((error) => `${CONFIG_PATH} at ${base}: ${escapeControlCharacters(error)}`),
+      );
+    }
+    file = read.values;
+  }
+  const { values, fromFile } = merged(cli, file);
+  // The command line's values passed above, so a value that fails here is the file's.
+  const fileProblem = valueProblem(values, (flag) => (fromFile.has(flag) ? labelOf(flag) : `--${flag}`));
+  if (fileProblem !== null) return configError(io, [`${CONFIG_PATH} at ${base}: ${fileProblem}`]);
+  const agent = agentOf(values);
+  if (agent === null) {
+    return usageError(io, `run needs --agent or --agent-command, or agent or agentCommand in ${CONFIG_PATH}`);
+  }
+  const [coverage] = values.coverage ?? [];
+  if (coverage === undefined) {
+    return usageError(
+      io,
+      `run needs --coverage <report>, or coverage in ${CONFIG_PATH}: the coverage report the gate commands write`,
+    );
+  }
+  const minutes = values["agent-timeout"] ?? String(AGENT_TIMEOUT_MINUTES);
+  const gateMinutes = values["gate-timeout"] ?? String(GATE_TIMEOUT_MINUTES);
+  const floorMinutes = values["gate-floor"] ?? String(GATE_FLOOR_MINUTES);
+  const maxIter = values["max-iter"] ?? String(DEFAULT_MAX_ITER);
+  const [setup = null] = values.setup ?? [];
+  // pharn-ci refuses a JUnit pattern with "//" in it, so each path is passed on as normalize writes it.
+  const junit = (values.junit ?? []).map((path) => posix.normalize(path));
+  let gates = values.gate ?? [];
   let discovered: string[] = [];
   if (gates.length === 0) {
     const manifest = git.showFile(root, base, "package.json");
     const found = manifest === null ? { error: "there is none" } : discoverGates(manifest);
     if ("error" in found) {
-      return usageError(io, `run needs --gate: no gate command found in package.json at ${base}: ${found.error}`);
+      return usageError(
+        io,
+        `run needs --gate, or gate in ${CONFIG_PATH}: no gate command found in package.json at ${base}: ${found.error}`,
+      );
     }
     gates = found.gates.map((gate) => gate.command);
     discovered = found.gates.map((gate) => gate.script);
@@ -330,6 +317,11 @@ async function run(
       return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_CI_PACKAGE} ${PHARN_CI_VERSION}\n`);
+    if (text !== null) io.stdout(`config: ${CONFIG_PATH} at ${base}\n`);
+    for (const { flag } of CONFIG_KEYS.filter((key) => key.planned && values[key.flag] !== undefined)) {
+      const name = fromFile.has(flag) ? `${labelOf(flag)} in ${CONFIG_PATH}` : `--${flag}`;
+      io.stderr(`pharn-loop: ${name} is accepted and not used yet: it is planned\n`);
+    }
     if (discovered.length > 0) {
       io.stdout(`gate commands from package.json at ${base}: the scripts ${discovered.join(", ")}\n`);
     }
@@ -353,7 +345,8 @@ async function run(
           gates,
           gatePath: discovered.length > 0 ? [...DISCOVERED_PATH] : [],
           coverage,
-          checker: { version: PHARN_CI_VERSION, command: checkCommand(base, coverage) },
+          junit: [...junit],
+          checker: { version: PHARN_CI_VERSION, command: checkCommand(base, coverage, junit) },
           entryTimeoutMs: Number(gateMinutes) * 60_000,
           gateFloorMs: Number(floorMinutes) * 60_000,
           cap: Number(maxIter),
@@ -371,16 +364,16 @@ async function run(
 }
 
 /**
- * Why `coverage` cannot name the coverage report, or null when it can: a file inside the repository, given relative to
- * its root, that pharn-ci cannot read as an option.
+ * Why `report` cannot name a report the gate commands write, the coverage report or a JUnit file, or null when it can:
+ * a file inside the repository, given relative to its root, that pharn-ci cannot read as an option.
  */
-function coverageProblem(coverage: string): string | null {
-  if (isAbsolute(coverage)) return "takes a path relative to the repository root, not an absolute one";
-  const path = normalize(coverage);
+function reportProblem(report: string): string | null {
+  if (isAbsolute(report)) return "takes a path relative to the repository root, not an absolute one";
+  const path = normalize(report);
   if (path === ".." || path.startsWith(`..${sep}`)) return "takes a path inside the repository";
-  if (path === "." || coverage.endsWith("/")) return "takes a file, not a directory";
-  if (coverage.startsWith("-")) return "takes a path that does not start with -";
-  if (/[*?[\]{}]/.test(coverage)) return "takes one file, not a glob";
+  if (path === "." || report.endsWith("/")) return "takes a file, not a directory";
+  if (report.startsWith("-")) return "takes a path that does not start with -";
+  if (/[*?[\]{}]/.test(report)) return "takes one file, not a glob";
   return null;
 }
 
@@ -394,27 +387,134 @@ function pharnCiMismatch(context: Context): string | null {
   return `the gate's ${PHARN_CI_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_CI_VERSION}`;
 }
 
+/**
+ * Why pharn-ci 0.13.0 would refuse `path`, which passed `reportProblem`, as a JUnit pattern and end the run
+ * terminal, or null when it takes it. It refuses a few more patterns than a coverage path: `normalize` is not enough.
+ */
+function junitProblem(path: string): string | null {
+  if (path.includes("\\")) return "takes / as the separator, not \\";
+  const normalized = posix.normalize(path);
+  if (normalized.startsWith("!")) return "takes a path that does not start with !";
+  if (normalized.length > MAX_JUNIT_CHARS) return `takes a path of at most ${MAX_JUNIT_CHARS} characters`;
+  return null;
+}
+
 /** True for a whole number of minutes from 1 to the longest a timer waits. */
 function isMinutes(text: string): boolean {
   return /^[1-9][0-9]{0,5}$/.test(text) && Number(text) <= MAX_AGENT_TIMEOUT_MINUTES;
 }
 
-/** The run's adapter and agent from --agent or --agent-command, or the usage error when they are wrong. */
-function agentOf(options: {
-  agent?: string | undefined;
-  "agent-command"?: string | undefined;
-}): { adapter: string; agent: string } | string {
-  const { agent, "agent-command": command } = options;
-  if (agent !== undefined && command !== undefined) return "run takes --agent or --agent-command, not both";
-  if (command !== undefined) {
-    if (command.trim() === "") return "--agent-command takes a command, not an empty one";
-    return { adapter: COMMAND_ADAPTER, agent: command };
+/**
+ * Why a value of `run`'s options cannot be used, or null when each one can. A value left out is not checked here: it
+ * may come from the configuration file, or have a default. `label` names the option or the key that gave each value.
+ */
+function valueProblem(values: RunValues, label: (flag: RunFlag) => string): string | null {
+  // A command line cannot hold a NUL character, but a JSON string can, and no process takes one as an argument: the
+  // run would fail only once it had started.
+  for (const { flag } of CONFIG_KEYS) {
+    const value = values[flag];
+    const items = typeof value === "string" ? [value] : (value ?? []);
+    if (items.some((item) => item.includes("\0"))) return `${label(flag)} holds a NUL character`;
   }
-  if (agent === undefined) return "run needs --agent or --agent-command";
-  const names = Object.keys(NAMED_ADAPTERS).join(", ");
-  if (!isAdapterName(agent))
-    return `--agent takes one of ${names}, not ${shown(agent)}: for another agent, use --agent-command`;
-  return { adapter: agent, agent };
+  const { agent, "agent-command": command } = values;
+  if (agent !== undefined && command !== undefined) return "run takes --agent or --agent-command, not both";
+  if (command !== undefined && command.trim() === "") {
+    return `${label("agent-command")} takes a command, not an empty one`;
+  }
+  if (agent !== undefined && !isAdapterName(agent)) {
+    const names = Object.keys(NAMED_ADAPTERS).join(", ");
+    return `${label("agent")} takes one of ${names}, not ${shown(agent)}: for another agent, use --agent-command`;
+  }
+  for (const flag of ["agent-timeout", "gate-timeout"] as const) {
+    const minutes = values[flag];
+    if (minutes !== undefined && !isMinutes(minutes)) {
+      return `${label(flag)} takes a whole number of minutes, 1 to ${MAX_AGENT_TIMEOUT_MINUTES}: ${shown(minutes)}`;
+    }
+  }
+  const floor = values["gate-floor"];
+  // Below the built-in floor the value would be stored and then ignored: the limit is at least that floor.
+  if (floor !== undefined && (!isMinutes(floor) || Number(floor) < GATE_FLOOR_MINUTES)) {
+    return (
+      `${label("gate-floor")} takes a whole number of minutes, ${GATE_FLOOR_MINUTES} to ${MAX_AGENT_TIMEOUT_MINUTES}: ` +
+      shown(floor)
+    );
+  }
+  const maxIter = values["max-iter"];
+  if (maxIter !== undefined && (!/^[1-9][0-9]{0,2}$/.test(maxIter) || Number(maxIter) > MAX_MAX_ITER)) {
+    return `${label("max-iter")} takes a whole number of agent turns, 1 to ${MAX_MAX_ITER}: ${shown(maxIter)}`;
+  }
+  const coverages = values.coverage ?? [];
+  if (coverages.length > 1) return "run takes one --coverage";
+  const [coverage] = coverages;
+  if (coverage !== undefined) {
+    if (coverage.trim() === "") return "run needs --coverage <report>: the coverage report the gate commands write";
+    const problem = reportProblem(coverage);
+    if (problem !== null) return `${label("coverage")} ${shown(coverage)}: ${problem}`;
+  }
+  const gates = values.gate ?? [];
+  if (gates.some((gate) => gate.trim() === "")) return `${label("gate")} takes a command, not an empty one`;
+  if (gates.length > MAX_GATES) return `run takes at most ${MAX_GATES} --gate`;
+  const setups = values.setup ?? [];
+  if (setups.length > 1) return "run takes at most one --setup";
+  if (setups.some((setup) => setup.trim() === "")) return `${label("setup")} takes a command, not an empty one`;
+  const junit = values.junit ?? [];
+  if (junit.length > MAX_JUNIT) return `run takes at most ${MAX_JUNIT} --junit`;
+  for (const path of junit) {
+    if (path.trim() === "") return `${label("junit")} takes a file, not an empty one`;
+    const problem = reportProblem(path) ?? junitProblem(path);
+    if (problem !== null) return `${label("junit")} ${shown(path)}: ${problem}`;
+  }
+  if (values.model !== undefined && values.model.trim() === "") {
+    return `${label("model")} takes a model, not an empty one`;
+  }
+  for (const flag of ["allowed-path", "protected-path"] as const) {
+    const paths = values[flag] ?? [];
+    if (paths.length > MAX_PATHS) return `run takes at most ${MAX_PATHS} --${flag}`;
+    if (paths.some((path) => path.trim() === "")) return `${label(flag)} takes a path, not an empty one`;
+  }
+  return null;
+}
+
+/**
+ * The values of `run`'s options: each from the command line when it gives one, else from the configuration file.
+ * `fromFile` holds the options whose value is the file's. A list on the command line replaces the file's. --agent and
+ * --agent-command set one thing, the agent: when the command line gives either, the file's agent is not read.
+ */
+function merged(cli: RunValues, file: RunValues): { values: RunValues; fromFile: Set<RunFlag> } {
+  const values: Record<string, string | string[]> = {};
+  const fromFile = new Set<RunFlag>();
+  const agentGiven = cli.agent !== undefined || cli["agent-command"] !== undefined;
+  for (const { flag } of CONFIG_KEYS) {
+    const own = cli[flag];
+    if (own !== undefined) {
+      values[flag] = own;
+      continue;
+    }
+    if (agentGiven && (flag === "agent" || flag === "agent-command")) continue;
+    const theirs = file[flag];
+    if (theirs !== undefined) {
+      values[flag] = theirs;
+      fromFile.add(flag);
+    }
+  }
+  return { values: values as RunValues, fromFile };
+}
+
+/** How an error names a value the configuration file gave: its key. */
+function labelOf(flag: RunFlag): string {
+  return CONFIG_KEYS.find((key) => key.flag === flag)?.key ?? flag;
+}
+
+/** The run's adapter and agent from the values of --agent or --agent-command, checked already; null when neither is given. */
+function agentOf(values: RunValues): { adapter: string; agent: string } | null {
+  if (values["agent-command"] !== undefined) return { adapter: COMMAND_ADAPTER, agent: values["agent-command"] };
+  if (values.agent !== undefined) return { adapter: values.agent, agent: values.agent };
+  return null;
+}
+
+/** `items` joined as a sentence lists them: `a, b and c`. */
+function and(items: readonly string[]): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
 function status(rest: readonly string[], io: Io, context: Context): number {
@@ -712,10 +812,6 @@ function stopLine(state: RunState): string {
   return `stop: ${stop.stop} (${stop.cause}): ${escapeControlCharacters(stop.step)}\n`;
 }
 
-function shown(text: string): string {
-  return escapeControlCharacters(JSON.stringify(text));
-}
-
 function refuse(io: Io, message: string): number {
   io.stderr(`pharn-loop: ${message}\n`);
   return EXIT_STOPPED;
@@ -723,5 +819,11 @@ function refuse(io: Io, message: string): number {
 
 function usageError(io: Io, message: string): number {
   io.stderr(`pharn-loop: ${message}\n\n${HELP}`);
+  return EXIT_USAGE;
+}
+
+/** A configuration file that is not valid: one line for each reason, without the help, which is about the command line. */
+function configError(io: Io, lines: readonly string[]): number {
+  for (const line of lines) io.stderr(`pharn-loop: ${line}\n`);
   return EXIT_USAGE;
 }
