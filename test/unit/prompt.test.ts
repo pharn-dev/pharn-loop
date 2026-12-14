@@ -17,7 +17,7 @@ import {
 } from "../../src/driver/prompt.js";
 import { MAX_AGENT_TIMEOUT_MS, MAX_QUESTION_CHARS, MAX_QUESTIONS } from "../../src/driver/state.js";
 import { tailText } from "../../src/driver/tail.js";
-import { expectedBuild, expectedHead, SANDBOX_LINE } from "../support/expected-prompt.js";
+import { ASK_LINE, expectedBuild, expectedHead, SANDBOX_LINE } from "../support/expected-prompt.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
 /**
@@ -86,6 +86,7 @@ function longest(overrides: Parameters<typeof sampleState>[0]) {
 
 const FACTS: PromptFacts = {
   task: "add a rate limit to the login route",
+  replies: true,
   criteria: [],
   gates: ["pnpm lint", "pnpm test:coverage"],
   path: [],
@@ -149,8 +150,12 @@ Where you run them, a sandbox may refuse what they need, such as a local port or
 When they pass it runs its check on the run's commits: "npx pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info"
 
 This is iteration 1 of 3: 2 left after it. The turn is killed after 1h0m0s.
-If the task is too unclear to build, change no file and make your final message only {"questions":["..."]}, with 1 to 5 questions.
 `);
+  });
+
+  test("the build template of an agent whose replies the port does not read never says how to ask", () => {
+    expect(buildPrompt({ ...FACTS, replies: false })).toBe(buildPrompt(FACTS).replace(`${ASK_LINE}\n`, ""));
+    expect(buildPrompt({ ...FACTS, replies: false })).not.toContain("questions");
   });
 
   test("the fix template with the answers, whole: it never says how to ask", () => {
@@ -237,6 +242,7 @@ describe("the byte budget of a template", () => {
   const criteria = Array.from({ length: MAX_CRITERIA }, (_, index) => `criterion ${index} holds`);
   const facts: PromptFacts = {
     task: TASK,
+    replies: true,
     criteria,
     gates: MOST_GATES,
     path: ["node_modules/.bin"],
@@ -574,9 +580,16 @@ describe("the agent prompt", () => {
 describe("the questions of an unclear task (PL1.13)", () => {
   const answers = { questions: ["Which route?", "Per user or per IP?"], text: "Only /login, per IP" };
 
-  test("a build turn after the answers states them under the task, and still says how to ask", () => {
+  test("a build turn after the answers states them under the task, and no longer says how to ask: one round per run", () => {
     const state = sampleState({ task: TASK, phase: "build", iteration: 1, answers, criteria: ["a log line"] });
     expect(promptFor(state, NOTHING)).toBe(expectedBuild(state));
+    expect(promptFor(state, NOTHING)).not.toContain(ASK_LINE);
+  });
+
+  test("a build turn of a run whose agent the port reads no reply from is not told how to ask", () => {
+    const state = sampleState({ task: TASK, phase: "build", iteration: 1, replies: false });
+    expect(promptFor(state, NOTHING)).toBe(expectedBuild(state));
+    expect(promptFor(state, NOTHING)).not.toContain(ASK_LINE);
   });
 
   test("every fix turn after them states them too", () => {

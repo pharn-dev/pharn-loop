@@ -189,6 +189,13 @@ describe("validate", () => {
     ]);
   });
 
+  test("minLength counts code points, as maxLength does", () => {
+    const long = { type: "string", minLength: 2 };
+    // One code point and two UTF-16 units: too short, though its length in JavaScript is 2.
+    expect(validate(long, "😀", "q")).toEqual(["q: is shorter than 2 characters"]);
+    expect(validate(long, "😀😀", "")).toEqual([]);
+  });
+
   test("maxLength counts code points, as JSON Schema does", () => {
     const short = { type: "string", maxLength: 3 };
     expect(validate(short, "abc", "")).toEqual([]);
@@ -214,12 +221,16 @@ describe("the reply schema", () => {
     expect(new URL(".", REPLY_SCHEMA_URL).href).toBe(new URL(".", SCHEMA_URL).href);
   });
 
-  test("takes 1 to MAX_QUESTIONS questions of at most MAX_QUESTION_CHARS characters, and no other key", () => {
+  test("takes 1 to MAX_QUESTIONS questions, each one line of at most MAX_QUESTION_CHARS characters, and no other key", () => {
     expect(reply.additionalProperties).toBe(false);
     expect(reply.required).toBeUndefined();
     const questions = (reply.properties as Record<string, Schema>).questions as Schema;
     expect(questions).toMatchObject({ type: "array", minItems: 1, maxItems: MAX_QUESTIONS });
-    expect(questions.items).toEqual({ type: "string", pattern: "\\S", maxLength: MAX_QUESTION_CHARS });
+    expect(questions.items).toEqual({
+      type: "string",
+      pattern: "^[^\\r\\n]*\\S[^\\r\\n]*$",
+      maxLength: MAX_QUESTION_CHARS,
+    });
   });
 });
 

@@ -10,14 +10,17 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - A build turn can answer with questions when the task is unclear. The build prompt ends with one
   line that says how: change no file, and make the final message only a JSON object of 1 to 5
-  questions, valid against the new published schema `schema/pharn-loop-reply.v1.json`. Claude Code's
-  and Codex CLI's final message is read whole; `--agent-command`'s output is not read, so it cannot
-  ask. Such a turn is not committed, and the run stops `needs-person` with the new cause
+  questions, each one line, valid against the new published schema
+  `schema/pharn-loop-reply.v1.json`. Claude Code's and Codex CLI's final message is read whole, alone
+  or inside one code fence that is the whole message; `--agent-command`'s output is not read, so it
+  cannot ask, and its build prompt does not say how. Such a turn is not committed, and the run stops `needs-person` with the new cause
   `task-unclear`; `run` and `status` print the questions.
   `pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)` reads the answers as `run` reads
   a task, keeps them in the run's state, never in the work tree or a commit, and runs the build turn
   again with the questions and the answers under the task in every later prompt. A run takes one
-  round of questions. The run state is version 9: a run from an older version is refused; remove it
+  round of questions: the build prompt after the answers no longer says how to ask. `answer`
+  refuses a run that takes no answers before it reads them, and the skill `init` installs says how
+  to start it. The run state is version 9: a run from an older version is refused; remove it
   with `pharn-loop clean <id>`.
 
 - `pharn-loop init [--agent <agent> ...] [--force | --check]` sets the loop up in a repository. It

@@ -52,6 +52,8 @@ export interface RunOptions {
   adapter: string;
   /** The agent as the steps name it. */
   agent: string;
+  /** True when the agent port reads the agent's final message: only then does the build prompt say how to ask. */
+  replies: boolean;
   agentTimeoutMs: number;
   gates: string[];
   /** Directories, relative to the worktree, that go first on the PATH of each gate command. */
@@ -155,6 +157,23 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
 }
 
 /**
+ * Why run `state` takes no answers, or null when it does: it stopped needs-person (task-unclear) on the questions of its
+ * last build turn, and has no answers yet. Read from the state alone, so the command line can refuse before it reads
+ * the answers or checks anything else; `answerRun` asks again under the run's lock.
+ */
+export function answerBlocker(state: RunState): string | null {
+  if (state.stop?.cause !== "task-unclear") {
+    const how = state.stop === null ? "it has not stopped" : `it stopped ${state.stop.stop} (${state.stop.cause})`;
+    return `${how}: only a run stopped needs-person (task-unclear) takes answers`;
+  }
+  if (state.answers !== null) {
+    return "it asked again after its answers: one round of questions per run; start a new run with a clearer task";
+  }
+  if ((state.steps.at(-1)?.questions ?? null) === null) return "its last step asked no question";
+  return null;
+}
+
+/**
  * Takes a person's answers to the questions of a run stopped on them, and drives the run on from its build turn. Refused,
  * with nothing changed, when the run did not stop on questions, already has its answers, or cannot go on as `resumeRun`
  * could not: its driver still runs, or its work tree is not the one its last step left.
@@ -166,16 +185,8 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
   } catch (error) {
     return { kind: "refused", reason: `cannot read its state: ${message(error)}` };
   }
-  if (state.stop?.cause !== "task-unclear") {
-    const how = state.stop === null ? "it has not stopped" : `it stopped ${state.stop.stop} (${state.stop.cause})`;
-    return { kind: "refused", reason: `${how}: only a run stopped needs-person (task-unclear) takes answers` };
-  }
-  if (state.answers !== null) {
-    return {
-      kind: "refused",
-      reason: "it asked again after its answers: one round of questions per run; start a new run with a clearer task",
-    };
-  }
+  const refused = answerBlocker(state);
+  if (refused !== null) return { kind: "refused", reason: refused };
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
   completeLog(state, ports);

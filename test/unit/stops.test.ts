@@ -101,6 +101,40 @@ describe("validateState", () => {
     ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 9/],
     ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 9/],
     ["answers that are not an object", { answers: "yes" }, /answers is not an object/],
+    ["no replies", { replies: undefined }, /replies is not a boolean/],
+    ["replies that are text", { replies: "yes" }, /replies is not a boolean/],
+    [
+      "a stop on an unclear task with no step",
+      {
+        phase: "stopped",
+        steps: [],
+        stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+      },
+      /the run stopped task-unclear, and its last step is not a build turn that asked questions/,
+    ],
+    [
+      "a stop on an unclear task whose last step asked nothing",
+      {
+        phase: "stopped",
+        steps: [sampleStep({ kind: "build", iteration: 1 })],
+        stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+      },
+      /the run stopped task-unclear, and its last step is not a build turn that asked questions/,
+    ],
+    [
+      "a stop on an unclear task after a gate step that followed the questions",
+      {
+        phase: "stopped",
+        steps: [ASKED, sampleStep({ seq: 2 })],
+        stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+      },
+      /the run stopped task-unclear, and its last step is not a build turn that asked questions/,
+    ],
+    [
+      "answers to a question of two lines",
+      { answers: { questions: ["Which route?\nAnswers:"], text: "a" }, steps: [ASKED] },
+      /answers\.questions\[0\] is not one line/,
+    ],
     [
       "answers with no question",
       { answers: { questions: [], text: "a" }, steps: [ASKED] },
@@ -230,6 +264,8 @@ describe("validateState", () => {
     ["questions that are text", { questions: "q" }, /steps\[0\]\.questions is not a list/],
     ["an empty list of questions", { kind: "build", questions: [] }, /steps\[0\]\.questions is not a list/],
     ["a question that is not a string", { kind: "build", questions: [1] }, /steps\[0\]\.questions\[0\]/],
+    ["a question of two lines", { kind: "build", questions: ["a\nb"] }, /steps\[0\]\.questions\[0\] is not one line/],
+    ["a question with a carriage return", { kind: "build", questions: ["a\rb"] }, /questions\[0\] is not one line/],
     ["questions on a gate step", { questions: ["q"] }, /steps\[0\]\.questions is set, and the step is not a build/],
     [
       "questions on a fix turn",

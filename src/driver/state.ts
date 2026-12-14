@@ -173,6 +173,11 @@ export interface RunState {
   adapter: string;
   /** The agent as the steps name it: the adapter's name, or the command of a command template. */
   agent: string;
+  /**
+   * True when the agent port reads the agent's final message, so a build turn may reply with questions and its prompt
+   * says how. False for a command template, whose output is not read.
+   */
+  replies: boolean;
   /** The time limit of one agent turn. */
   agentTimeoutMs: number;
   gates: string[];
@@ -255,6 +260,7 @@ export function validateState(value: unknown): RunState {
   ] as const) {
     text(state[field], field);
   }
+  if (typeof state.replies !== "boolean") throw new StateError("replies is not a boolean");
   if (isAbsolute(state.coverage as string)) throw new StateError("coverage is not a relative path");
   if (!Array.isArray(state.junit)) throw new StateError("junit is not a list");
   for (const [index, path] of state.junit.entries()) {
@@ -302,6 +308,12 @@ export function validateState(value: unknown): RunState {
   textOrNull(state.squash, "squash");
   if (state.squash !== null && (state.stop as StopReason | null)?.stop !== "green") {
     throw new StateError("squash is set, and the run did not stop green");
+  }
+  if ((state.stop as StopReason | null)?.cause === "task-unclear") {
+    const last = (state.steps as Record<string, unknown>[]).at(-1);
+    if (last?.kind !== "build" || last.questions === null) {
+      throw new StateError("the run stopped task-unclear, and its last step is not a build turn that asked questions");
+    }
   }
   if (state.answers !== null) {
     const answers = record(state.answers, "answers");
@@ -356,7 +368,13 @@ function questions(value: unknown, name: string): void {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_QUESTIONS) {
     throw new StateError(`${name} is not a list of 1 to ${MAX_QUESTIONS} questions`);
   }
-  for (const [index, question] of value.entries()) text(question, `${name}[${index}]`);
+  for (const [index, question] of value.entries()) {
+    text(question, `${name}[${index}]`);
+    // A question is one line of the next prompt: a line break in it could pass for the prompt's own lines.
+    if ([...(question as string)].some((char) => char === "\n" || char === "\r")) {
+      throw new StateError(`${name}[${index}] is not one line`);
+    }
+  }
 }
 
 function roundEntry(value: unknown, name: string): void {

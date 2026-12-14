@@ -38,13 +38,14 @@ function ownBytes(prompt, commands, texts = []) {
 const PATH = ["node_modules/.bin"];
 
 function facts(gates, path, criteria, iteration, cap, timeoutMs) {
-  return { task: TASK, criteria, gates, path, check: CHECK, iteration, cap, timeoutMs, answers: null };
+  return { task: TASK, replies: true, criteria, gates, path, check: CHECK, iteration, cap, timeoutMs, answers: null };
 }
 
 /** The state of the fix turn of iteration 100 of 100, with the longest time limit, after `steps`. */
 function lastFix(steps) {
   return {
     task: TASK,
+    replies: true,
     criteria: [],
     gates: MOST,
     gatePath: PATH,

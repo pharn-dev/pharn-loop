@@ -105,7 +105,8 @@ message a JSON object of 1 to 5 questions
 `needs-person (task-unclear)` and `status` prints the questions. `pharn-loop answer <id> "<answers>"`
 (or `--answer-file <file>`, or `-` for standard input) keeps the answers in the run's state, never
 in a commit, and runs the build turn again with them. A run takes one round of questions, and an
-agent started with `--agent-command` cannot ask: its output is not read.
+agent started with `--agent-command` cannot ask: its output is not read, so its prompt does not say
+how. `answer` runs the rest of the run, as `run` does: start it in the background.
 
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |

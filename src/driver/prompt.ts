@@ -12,13 +12,16 @@ import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 // coverage report was not written; after a turn that left no change, which the gate does not run on, that the run's
 // commits hold none. Nothing a green command printed is in it, and nothing of an earlier round. The build prompt ends with
 // the one other outcome a build turn has: when the task is too unclear to build, it changes no file and makes its final
-// message only a JSON object of questions (schema/pharn-loop-reply.v1.json). Once a person answered them, both templates
-// hold the questions and the answers right under the task. The templates name no step and no stage (CONSTITUTION.md,
+// message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left out when the agent port
+// reads no reply from the agent (a command template) and once a person answered the questions: then both templates
+// hold the questions and the answers right under the task, and a run takes no second round. The templates name no step and no stage (CONSTITUTION.md,
 // rules 4 and 5), and test/unit/prompt.test.ts holds their size.
 
 /** What both templates state, read from the run's state. */
 export interface PromptFacts {
   task: string;
+  /** True when the agent port reads the agent's replies: only then does a build prompt say how to ask. */
+  replies: boolean;
   /** The task's acceptance criteria, its checklist items; empty when it has none. */
   criteria: readonly string[];
   /** The gate commands, in the order the driver runs them. */
@@ -34,7 +37,10 @@ export interface PromptFacts {
   answers: { questions: readonly string[]; text: string } | null;
 }
 
-/** The last line of the build prompt: what a build turn does instead of a change when the task is too unclear. */
+/**
+ * The last line of the build prompt: what a build turn does instead of a change when the task is too unclear. It is
+ * left out when the port reads no reply from the agent, and once the run has its answers: a run takes one round.
+ */
 export const ASK_LINE = `If the task is too unclear to build, change no file and make your final message only {"questions":["..."]}, with 1 to ${MAX_QUESTIONS} questions.`;
 
 /** The prompt of a build turn. */
@@ -44,8 +50,7 @@ export function buildPrompt(facts: PromptFacts): string {
 ${answersText(facts)}${criteriaText(facts)}${gateText(facts)}
 
 ${limitsText(facts)}
-${ASK_LINE}
-`;
+${askText(facts)}`;
 }
 
 /** The prompt of a fix turn. `red` is the red result of the round before it (`redResult`). */
@@ -57,6 +62,10 @@ ${answersText(facts)}${criteriaText(facts)}${gateText(facts)}
 ${limitsText(facts)}
 
 ${red}`;
+}
+
+function askText({ replies, answers }: PromptFacts): string {
+  return replies && answers === null ? `${ASK_LINE}\n` : "";
 }
 
 function answersText({ answers }: PromptFacts): string {
@@ -118,6 +127,7 @@ export interface RedFiles {
 export function promptFor(state: RunState, files: RedFiles): string {
   const facts: PromptFacts = {
     task: state.task,
+    replies: state.replies,
     criteria: state.criteria,
     gates: state.gates,
     path: state.gatePath,

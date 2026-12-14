@@ -145,7 +145,7 @@ export function validate(schema: Schema, value: unknown, path: string): string[]
   }
   if (typeof value === "string") {
     const minLength = numberOf(schema.minLength);
-    if (minLength !== null && value.length < minLength) fail(`is shorter than ${minLength} characters`);
+    if (minLength !== null && [...value].length < minLength) fail(`is shorter than ${minLength} characters`);
     // Counted in code points, as JSON Schema counts a string's length.
     const maxLength = numberOf(schema.maxLength);
     if (maxLength !== null && [...value].length > maxLength) fail(`is longer than ${maxLength} characters`);

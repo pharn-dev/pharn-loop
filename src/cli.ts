@@ -1,11 +1,11 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS } from "./agents/index.js";
+import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { CONFIG_KEYS, CONFIG_PATH, type RunFlag, type RunValues, readConfig } from "./config.js";
-import { answerRun, resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
+import { answerBlocker, answerRun, resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
 import { type Ports, runRefs } from "./driver/ports.js";
@@ -665,10 +665,17 @@ function labelOf(flag: RunFlag): string {
   return CONFIG_KEYS.find((key) => key.flag === flag)?.key ?? flag;
 }
 
-/** The run's adapter and agent from the values of --agent or --agent-command, checked already; null when neither is given. */
-function agentOf(values: RunValues): { adapter: string; agent: string } | null {
-  if (values["agent-command"] !== undefined) return { adapter: COMMAND_ADAPTER, agent: values["agent-command"] };
-  if (values.agent !== undefined) return { adapter: values.agent, agent: values.agent };
+/**
+ * The run's adapter and agent from the values of --agent or --agent-command, checked already, and whether the port reads
+ * the agent's replies; null when neither is given.
+ */
+function agentOf(values: RunValues): { adapter: string; agent: string; replies: boolean } | null {
+  if (values["agent-command"] !== undefined) {
+    return { adapter: COMMAND_ADAPTER, agent: values["agent-command"], replies: readsReplies(COMMAND_ADAPTER) };
+  }
+  if (values.agent !== undefined) {
+    return { adapter: values.agent, agent: values.agent, replies: readsReplies(values.agent) };
+  }
   return null;
 }
 
@@ -855,7 +862,16 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
-  // The answers are read once nothing but the run can refuse them: standard input may wait for its end.
+  // A run that takes no answers is refused first, before the answers are read (standard input may wait for its end)
+  // and before the version checks, which only matter to a run that goes on. answerRun asks again under the lock.
+  let stopped: RunState;
+  try {
+    stopped = store.read(id);
+  } catch (error) {
+    return refuse(io, `cannot answer run ${id}: cannot read its state: ${escapeControlCharacters(messageOf(error))}`);
+  }
+  const takesNone = answerBlocker(stopped);
+  if (takesNone !== null) return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(takesNone)}`);
   const read = await readTask(source.source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin }, "answers");
   if ("error" in read) return usageError(io, read.error);
   const lock = takeLock(commonDir, id);
@@ -1139,8 +1155,10 @@ function questionLines(state: RunState): string {
   const asked = state.steps.at(-1)?.questions ?? [];
   let lines = `questions:\n${asked.map((question) => `- ${escapeControlCharacters(question)}\n`).join("")}`;
   if (state.answers === null) {
+    // answer runs the rest of the run, as run does: it is started the same way, in the background.
     lines +=
-      `answer: pharn-loop answer ${state.id} "<answers>" ` + "(or --answer-file <file>, or - for standard input)\n";
+      `answer, in the background as run: pharn-loop answer ${state.id} "<answers>" ` +
+      "(or --answer-file <file>, or - for standard input)\n";
   } else {
     lines +=
       "it asked again after its answers: a run takes one round of questions; start a new run with a clearer task\n";

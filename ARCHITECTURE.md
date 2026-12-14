@@ -67,7 +67,7 @@ other three do not run by default.
   the cause `task-unclear`. `pharn-loop answer` keeps the answers in the run's state and runs the
   build turn again, as iteration 1, with the questions and the answers under the task in every
   later prompt. A run takes one round of questions. A clear task costs no extra session: the build
-  prompt only says how to ask. Planned: an unattended run does not ask; the agent states its
+  prompt only says how to ask, to an agent whose reply the adapter reads, and not after the answers. Planned: an unattended run does not ask; the agent states its
   assumptions, and they go into the pull request description (PL2.5).
 - **A plan for a large task.** `pharn-loop plan "<task>"` splits a task into smaller ones and puts
   them in the queue. A person runs it. The driver only suggests it, after a run hits its iteration

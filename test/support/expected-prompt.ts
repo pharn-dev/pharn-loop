@@ -53,7 +53,14 @@ export function expectedHead(
   ].join("\n");
 }
 
-/** A build prompt of the run: the head, then the line that says how to ask instead of building. */
-export function expectedBuild(state: Parameters<typeof expectedHead>[0], limit = "1h0m0s"): string {
-  return `${expectedHead(state, 1, limit)}${ASK_LINE}\n`;
+/**
+ * A build prompt of the run: the head, then the line that says how to ask instead of building, when the port reads the
+ * agent's replies (a state without `replies` is taken as one that does) and the run has no answers yet.
+ */
+export function expectedBuild(
+  state: Parameters<typeof expectedHead>[0] & { replies?: boolean },
+  limit = "1h0m0s",
+): string {
+  const asks = (state.replies ?? true) && (state.answers ?? null) === null;
+  return `${expectedHead(state, 1, limit)}${asks ? `${ASK_LINE}\n` : ""}`;
 }

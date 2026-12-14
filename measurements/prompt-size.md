@@ -32,8 +32,8 @@ questions and the answers are text from outside, and only the block's own words 
 | Fix, 16 green, red check, fix list cut | 673 |
 | Fix, 16 criteria, 16 gate commands all exited 255, each printed | 952 |
 | Fix, 16 criteria, 16 gate commands all timed out, each printed | 936 |
-| Build, 2 gate commands, 5 questions answered | 610 |
-| Build, 16 gate commands from package.json, 16 criteria, longest limits, 5 questions answered | 783 |
+| Build, 2 gate commands, 5 questions answered | 479 |
+| Build, 16 gate commands from package.json, 16 criteria, longest limits, 5 questions answered | 652 |
 | Fix, 16 criteria, 16 gate commands all exited 255, each printed, 5 questions answered | 989 |
 
 - The largest is 989 bytes: a fix turn with 16 criteria, after all 16 gate commands were red and
@@ -48,13 +48,13 @@ A build turn may now reply with questions instead of a change when its task is t
 ([CORE-791](https://linear.app/pharn-dev/issue/CORE-791)). The build template ends with one more
 line, 131 bytes with its line break, that says how: change no file, and make the final message only
 a JSON object of 1 to 5 questions. Every build row grew by that much. The fix template does not have
-it. Once a person answers the questions, both templates hold a block right under the task: the
+it, nor does a build prompt once a person answered the questions, since a run takes one round, nor
+one to an agent started with `--agent-command`, whose reply the adapter does not read. Once a person answers the questions, both templates hold a block right under the task: the
 questions, one line each, then the answers. Its own words are `Questions:`, `Answers:`, a `- ` and a
 line break for each question, and two line breaks: 37 bytes with 5 questions. The budget was not
 raised: the largest prompt went from 952 bytes to 989.
 
-Whether agents ask when they should, and only then, is not measured yet (PL3.2). The line stays only
-if that measurement shows it pays for itself.
+Whether agents ask when they should, and only then, is in [ask-line.md](./ask-line.md).
 
 ## What changed with PL1.10
 

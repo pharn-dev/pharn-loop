@@ -4,8 +4,9 @@
 // test/unit/machine.test.ts.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import {
@@ -19,6 +20,7 @@ import {
 } from "../support/driver-harness.js";
 import { expectedBuild } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
+import { fakePharnCi } from "../support/fake-pharn-ci.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import {
   type Scenario,
@@ -69,7 +71,7 @@ async function start(repo: FixtureRepo, env: NodeJS.ProcessEnv, adapter = "claud
 function questionLines(id: string): string {
   return (
     `questions:\n${QUESTIONS.map((question) => `- ${question}\n`).join("")}` +
-    `answer: pharn-loop answer ${id} "<answers>" (or --answer-file <file>, or - for standard input)\n`
+    `answer, in the background as run: pharn-loop answer ${id} "<answers>" (or --answer-file <file>, or - for standard input)\n`
   );
 }
 
@@ -285,6 +287,12 @@ describe("what is not a turn that asked", () => {
       step: "build (iteration 1): the run's commits hold no change from the base",
     });
     expect(state.steps.at(-1)).toMatchObject({ kind: "build", finalMessage: null, questions: null });
+    // Nor is it told it may ask: a reply it gave would be lost, and the turn red.
+    expect(state.replies).toBe(false);
+    const seq = state.steps.at(-1)?.seq;
+    const prompt = readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${seq}.txt`), "utf8");
+    expect(prompt).toBe(expectedBuild(state));
+    expect(prompt).not.toContain('{"questions"');
   });
 });
 
@@ -299,7 +307,7 @@ describe("answer refuses", () => {
     expect(again.stdout).toContain(
       "it asked again after its answers: a run takes one round of questions; start a new run with a clearer task\n",
     );
-    expect(again.stdout).not.toContain("answer: pharn-loop answer");
+    expect(again.stdout).not.toContain("pharn-loop answer");
     const state = readRunState(repo, id);
     expect(state.steps.filter((step) => step.questions !== null)).toHaveLength(2);
     expect(commitsOf(repo, state)).toBe("");
@@ -344,5 +352,31 @@ describe("answer refuses", () => {
     const other = "20261211T103500123Z-a1b2c3";
     const missing = await runCli(["answer", other, ANSWERS], repo, fake.env);
     expect(missing).toMatchObject({ code: EXIT_STOPPED, stderr: `pharn-loop: no run ${other} in this repository\n` });
+  });
+
+  test("a run that takes no answers before it reads standard input, and before it checks pharn-ci", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD));
+    const { id } = await start(repo, fake.env);
+    const before = stateText(repo, id);
+    // Standard input that never ends, and a pharn-ci of another version: either would decide first if read first.
+    const stdin = new PassThrough();
+    onTestFinished(() => {
+      stdin.destroy();
+    });
+    const other = fakePharnCi({ version: "0.0.1" });
+    onTestFinished(other.cleanup);
+    let stderr = "";
+    const code = await main(
+      ["answer", id, "-"],
+      { stdout: () => {}, stderr: (text) => (stderr += text) },
+      { cwd: repo.dir, env: fake.env, pharnCi: other.argv, stdin },
+    );
+    expect(code).toBe(EXIT_STOPPED);
+    expect(stderr).toBe(
+      `pharn-loop: cannot answer run ${id}: it stopped green (gate-passed): only a run stopped needs-person ` +
+        "(task-unclear) takes answers\n",
+    );
+    expect(stateText(repo, id)).toBe(before);
   });
 });
