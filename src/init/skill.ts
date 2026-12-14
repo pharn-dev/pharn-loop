@@ -40,9 +40,9 @@ export const TASK_MARKER = "PHARN_LOOP_TASK";
 export const TASK_PLACEHOLDER = "the task";
 
 /** The body of every agent's skill, with LAUNCHER where the command that starts pharn-loop goes. */
-export const SKILL_BODY = `Use this when the user asks for pharn-loop by name to make a change: the task is the text they gave with it. pharn-loop builds it on a branch and in a worktree of its own, with agent sessions of its own, until its gate passes or the run stops. You start it; you do not build the task yourself.
+export const SKILL_BODY = `Use this when the user asks for pharn-loop by name to make a change: the task is the text they gave with it. pharn-loop builds it on a branch and worktree of its own, with its own agent sessions, until its gate passes or the run stops. You start it; you do not build the task yourself.
 
-Start it in the background, so your shell does not wait, with the task as standard input, word for word, between the two marker lines; if the task has such a line, change both:
+Start it in the background, with the task as standard input, word for word, between the two marker lines; if a line of the task is the marker, change both to a word that no line of it is:
 
 \`\`\`sh
 log="$(mktemp)"

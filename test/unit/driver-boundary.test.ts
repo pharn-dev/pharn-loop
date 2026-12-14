@@ -107,9 +107,21 @@ describe("the checks themselves", () => {
   });
 
   test("take a slash after a value for a division, not a regex", () => {
-    const code = codeOnly("const a = b / c; const d = (e) / 2 + f[0] / g;");
-    expect(code).toBe("const a = b / c; const d = (e) / 2 + f[0] / g;");
+    const code = codeOnly("const a = b / c; const d = (e) / 2 + f[0] / g; const h = returned / i; const j = x.in / 2;");
+    expect(code).toBe("const a = b / c; const d = (e) / 2 + f[0] / g; const h = returned / i; const j = x.in / 2;");
     expect(regexLiterals(code)).toEqual([]);
+  });
+
+  test.each([
+    ["an arrow", "const quote = () => /'/;"],
+    ["an operator", "const quote = 1 + /'/.source.length;"],
+    ["a keyword", "switch (x) { case /'/.source: }"],
+    ["typeof", "const quote = typeof /'/;"],
+  ])("read a regex after %s as one, so the code after it stays code", (_where, line) => {
+    const source = `${line}\nfetch("https://example.invalid");`;
+    expect(codeOnly(source)).toContain("fetch(");
+    expect(withoutComments(source)).toBe(source);
+    expect(regexLiterals(codeOnly(source))).toEqual(["/'/"]);
   });
 
   test("end an interpolation at its own brace, not at one in a string or a comment inside it", () => {

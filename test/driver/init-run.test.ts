@@ -114,7 +114,8 @@ test("the skill's shell block starts a run with the task as standard input, and 
 }, 150_000);
 
 // A task that holds a line equal to the marker would end the here-document there, and the agent's shell would run the
-// lines after it. The skill tells the agent to change both marker lines then. Run as an agent that does so, the block
+// lines after it. The skill tells the agent to change both marker lines then, to a word that no line of the task is.
+// Run as an agent that does so, with a task that holds the first word it might pick as well, the block
 // passes the whole task on as standard input and runs none of it. No run is started: `npx` is a stub that keeps what
 // it reads.
 test("the skill's shell block, with both marker lines changed as it says, passes a task that holds the marker whole", async () => {
@@ -122,7 +123,9 @@ test("the skill's shell block, with both marker lines changed as it says, passes
   onTestFinished(repo.cleanup);
   expect((await runCli(["init", "--agent", "codex"], repo)).code).toBe(EXIT_OK);
   const skill = readFileSync(join(repo.dir, ".agents/skills/pharn-loop/SKILL.md"), "utf8");
-  expect(skill).toContain("between the two marker lines; if the task has such a line, change both:");
+  expect(skill).toContain(
+    "between the two marker lines; if a line of the task is the marker, change both to a word that no line of it is:",
+  );
   const block = /```sh\n([\s\S]*?)```/.exec(skill)?.[1] ?? "";
 
   const bin = join(repo.dir, "stub-bin");
@@ -133,9 +136,13 @@ test("the skill's shell block, with both marker lines changed as it says, passes
     `#!/bin/sh\ncat > ${shellQuote(`${received}.part`)} && mv ${shellQuote(`${received}.part`)} ${shellQuote(received)}\n`,
   );
   chmodSync(join(bin, "npx"), 0o755);
-  const task = `Fix the parser.\n${TASK_MARKER}\ntouch injected\nThe end.`;
-  const other = `${TASK_MARKER}_2`;
-  expect(task.split("\n")).not.toContain(other);
+  // The task holds the marker, and the first word an agent might change it to as well.
+  const task = `Fix the parser.\n${TASK_MARKER}\ntouch injected\n${TASK_MARKER}_2\ntouch injected-2\nThe end.`;
+  // As the skill says: a word that no line of the task is.
+  const lines = task.split("\n");
+  let other = `${TASK_MARKER}_2`;
+  for (let n = 3; lines.includes(other); n++) other = `${TASK_MARKER}_${n}`;
+  expect(other).toBe(`${TASK_MARKER}_3`);
   const script = block
     .replace(`\n${TASK_PLACEHOLDER}\n`, `\n${task}\n`)
     .replace(`<<'${TASK_MARKER}' &`, `<<'${other}' &`)
@@ -152,4 +159,5 @@ test("the skill's shell block, with both marker lines changed as it says, passes
   await waitFor(() => existsSync(received), "the task the stub reads", 10_000);
   expect(readFileSync(received, "utf8")).toBe(`${task}\n`);
   expect(existsSync(join(repo.dir, "injected"))).toBe(false);
+  expect(existsSync(join(repo.dir, "injected-2"))).toBe(false);
 });

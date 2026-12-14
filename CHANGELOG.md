@@ -23,8 +23,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   the skill would be started in place of. A checkout that turns line breaks into CRLF changes no
   skill, and the pin keeps the line breaks, the indent and a byte-order mark of `package.json`. A
   project with pharn-loop in its `dependencies` is left as it is, and is pinned when that holds
-  this version. The skill tells the agent to use other marker lines for a task that holds its
-  marker line, which would otherwise end the task early and run the rest as commands.
+  this version. The skill tells the agent to change both marker lines, to a word that no line
+  of the task is, for a task that holds its marker line, which would otherwise end the task early
+  and run the rest as commands.
   Without `--agent`, `init` updates the skills installed already, found through no symbolic link.
   Each file is named as it is written, and a file that cannot be written is named. `--check` writes nothing and exits
   1 when a file differs, a value is still to fill in or the pin is not this version. `init` writes

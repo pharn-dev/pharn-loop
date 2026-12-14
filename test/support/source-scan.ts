@@ -82,15 +82,26 @@ function commentEnd(source: string, index: number): number | null {
 }
 
 /**
+ * What a regex literal can follow, as the end of the code before it: a punctuator or an operator, the arrow `=>`
+ * among them, or a keyword after which a value starts. A slash after anything else, a name, a number or a closing
+ * bracket, divides.
+ */
+const VALUE_STARTS = String.raw`[=(,:!&|?{};[+\-*%<>~^]|\b(?:return|typeof|instanceof|in|of|case|do|else|void|delete|throw|yield|await)`;
+/** The end of the code before a slash that opens a regex. Matched on its last characters, white space trimmed. */
+const BEFORE_REGEX = new RegExp(`(?:${VALUE_STARTS})$`);
+/** The longest text BEFORE_REGEX reads: `instanceof`, and the character before it for its `\b`. */
+const BEFORE_REGEX_LENGTH = "instanceof".length + 1;
+
+/**
  * The index after the regex literal that opens at `start`, or null when none does: no slash there, or a slash that
- * divides. `before` is the text scanned so far: a slash where a value starts, after the same characters that
- * `regexLiterals` looks for, opens a regex. A slash inside a character class does not end one, and neither does an
- * escaped one; a regex does not span lines.
+ * divides. `before` is the text scanned so far: a slash at the start, or after what BEFORE_REGEX finds, opens a regex,
+ * as `regexLiterals` reads them. A slash inside a character class does not end one, and neither does an escaped one;
+ * a regex does not span lines.
  */
 function regexEnd(source: string, start: number, before: string): number | null {
   if (source[start] !== "/") return null;
   const prior = before.trimEnd();
-  if (!(prior === "" || "=(,:!&|?{};[".includes(prior.at(-1) as string) || /\breturn$/.test(prior))) return null;
+  if (!(prior === "" || BEFORE_REGEX.test(prior.slice(-BEFORE_REGEX_LENGTH)))) return null;
   let index = start + 1;
   let inClass = false;
   while (index < source.length) {
@@ -162,7 +173,8 @@ function closingBrace(source: string, start: number): number {
 /** Regex literals in code: a slash where a value starts, not a division. */
 export function regexLiterals(code: string): string[] {
   // A character class is one part of it: a slash inside one does not end the regex.
-  return [
-    ...code.matchAll(/(?:^|[=(,:!&|?{};[]|\breturn)\s*(\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\n\\[])+\/)/g),
-  ].map((match) => match[1] as string);
+  const literal = String.raw`\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\n\\[])+\/`;
+  return [...code.matchAll(new RegExp(`(?:^|${VALUE_STARTS})\\s*(${literal})`, "g"))].map(
+    (match) => match[1] as string,
+  );
 }
