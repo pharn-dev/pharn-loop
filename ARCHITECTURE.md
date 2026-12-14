@@ -10,8 +10,9 @@
 > configuration file, or from a Node project's `package.json` at the base, run as the base has them.
 > The configuration file is built: `.pharn/loop.json`, read from the base commit and checked against
 > its schema, with a command-line form for every key. The fix loop is built: a red gate sends the agent only what was red, up
-> to the iteration cap. The prompts of the build and the fix turn are built, without the task's
-> acceptance criteria: no run finds any in a task yet. Every other part is not built yet. A part is described as
+> to the iteration cap. The prompts of the build and the fix turn are built, with the task's
+> acceptance criteria: its checklist items. The task comes from an argument, a file or standard
+> input, and is kept in the run's state. Every other part is not built yet. A part is described as
 > built only after its code and tests are on `main`.
 
 ## One run

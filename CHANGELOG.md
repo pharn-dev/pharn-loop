@@ -8,6 +8,18 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- A task enters the loop as an argument, as a file with `--task-file <file>` (relative to the
+  directory `pharn-loop` runs in), or from standard input with `-`, and the three give the same
+  prompt: one byte order mark at the start and the line breaks at the end are dropped, nothing else.
+  The task must be UTF-8 text with no NUL character, at most 65,536 bytes once those are dropped; a
+  longer one is refused and not read further. Standard input is read only once nothing but the task
+  can refuse the run. Its checklist items (`- [ ] text`, `[x]`, ordered or nested, one line each,
+  outside fenced code blocks and HTML comments) are its acceptance criteria, at most 16: every prompt
+  holds the task as it is, then the criteria. The task is kept in the run's state under the git
+  directory, never in the work tree or a commit, and no process gets it as an argument: the branch
+  name holds only a slug made from it. `--task-file` has no key in `.pharn/loop.json`. The run state
+  is version 8: it holds the task's acceptance criteria. A run started by an earlier build cannot be
+  resumed or cleaned by this one.
 - One configuration file, `.pharn/loop.json`, with a published JSON Schema,
   `schema/pharn-loop.v1.json`, which the package ships. A run reads the file from the commit it
   starts from, never from the work tree, and checks it against the schema before anything is made

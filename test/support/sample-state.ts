@@ -6,6 +6,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     version: STATE_VERSION,
     id: "20261211T103500123Z-a1b2c3",
     task: "Add a rate limit to the login route",
+    criteria: [],
     base: "0123456789abcdef0123456789abcdef01234567",
     baseTree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
     root: "/tmp/worktrees/repo-0123abcd/20261211T103500123Z-a1b2c3",

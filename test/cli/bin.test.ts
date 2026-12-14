@@ -2,7 +2,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, onTestFinished, test } from "vitest";
+import { createFixtureRepo } from "../support/fixture-repo.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
 const packageVersion: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
@@ -34,4 +35,30 @@ test("pharn-loop with an unknown option exits 2 and writes only to stderr", () =
   expect(result.status).toBe(2);
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("Unknown option '--nope'");
+});
+
+/** Runs `run -` with `input` as its standard input, in a repository nothing but the task refuses the run in. */
+function runStdin(input: string | Buffer) {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  return spawnSync(
+    process.execPath,
+    [BIN, "run", "-", "--agent-command", "true", "--coverage", "coverage.info", "--gate", "true"],
+    { encoding: "utf8", input, cwd: repo.dir, env: repo.env, timeout: 30_000 },
+  );
+}
+
+// `run -` reads the task from the process's own standard input: here an empty one, so the run stops before anything is
+// made for it, and the binary does not wait for more.
+test("pharn-loop run - reads standard input, and an empty one is a usage error", () => {
+  const result = runStdin(" \n");
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("pharn-loop: run needs a task: standard input holds none\n");
+});
+
+test("pharn-loop run - refuses standard input that is not UTF-8 text", () => {
+  const result = runStdin(Buffer.from([0x66, 0xff]));
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("pharn-loop: the task from standard input is not UTF-8 text\n");
 });

@@ -1,7 +1,7 @@
 // Measures the size of the prompt templates' own words (src/driver/prompt.ts): everything in a prompt but the text given
 // from outside, counted as test/unit/prompt.test.ts counts it. Run `pnpm build`, then `node measurements/prompt-size.mjs`.
 // It prints the table of prompt-size.md.
-import { buildPrompt, fixPrompt, MAX_GATES, promptFor, redResult } from "../dist/driver/prompt.js";
+import { buildPrompt, fixPrompt, MAX_CRITERIA, MAX_GATES, promptFor, redResult } from "../dist/driver/prompt.js";
 import { MAX_AGENT_TIMEOUT_MS } from "../dist/driver/state.js";
 
 const TASK = "T";
@@ -9,7 +9,7 @@ const CHECK =
   "pharn-ci@0.13.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info";
 const FEW = ["pnpm lint", "pnpm test:coverage"];
 const MOST = Array.from({ length: MAX_GATES }, (_, index) => `gate ${index}`);
-const CRITERIA = Array.from({ length: 10 }, (_, index) => `criterion ${index} holds`);
+const CRITERIA = Array.from({ length: MAX_CRITERIA }, (_, index) => `criterion ${index} holds`);
 const FIXES = `{"kind":"add-test","hint":"Add tests."}\n`;
 
 /**
@@ -45,6 +45,7 @@ function facts(gates, path, criteria, iteration, cap, timeoutMs) {
 function lastFix(steps) {
   return {
     task: TASK,
+    criteria: [],
     gates: MOST,
     gatePath: PATH,
     checker: { version: "0.13.0", command: CHECK },
@@ -82,7 +83,7 @@ const allKilled = MOST.map((command, index) => step(index + 3, "gate", command, 
 const printed = (steps) => steps.map((each) => ({ ...each, output: `/o-${each.seq}` }));
 const ONE_LINE = { outputTail: () => "x\n", fixes: () => null };
 const LINES = Array.from({ length: MAX_GATES }, () => "x");
-/** A fix prompt with the 10 criteria and the red result of `steps`, which `files` left. */
+/** A fix prompt with the most criteria and the red result of `steps`, which `files` left. */
 const withCriteria = (steps, files) => fixPrompt(longest, redResult(lastFix(steps), files));
 const greenThenCheck = [
   ...MOST.map((command, index) => step(index + 3, "gate", command, { exitCode: 0 })),
@@ -95,7 +96,7 @@ const rows = [
   ["Fix, 2 gate commands, 1 red", ownBytes(fixPrompt({ ...typical, iteration: 2 }, red), FEW)],
   ["Build, 2 gate commands from package.json", ownBytes(buildPrompt({ ...typical, path: PATH }), FEW)],
   [
-    "Build, 16 gate commands from package.json, 10 criteria, longest limits",
+    `Build, 16 gate commands from package.json, ${MAX_CRITERIA} criteria, longest limits`,
     ownBytes(buildPrompt(longest), MOST, CRITERIA),
   ],
   ["Fix, the same, no red result", ownBytes(fixPrompt(longest, ""), MOST, CRITERIA)],
@@ -103,11 +104,11 @@ const rows = [
   ["Fix, 16 gate commands, all timed out", ownBytes(promptFor(lastFix(allKilled), NOTHING), MOST)],
   ["Fix, 16 green, red check, fix list cut", ownBytes(promptFor(lastFix(greenThenCheck), withFixes), MOST, [FIXES])],
   [
-    "Fix, 10 criteria, 16 gate commands all exited 255, each printed",
+    `Fix, ${MAX_CRITERIA} criteria, 16 gate commands all exited 255, each printed`,
     ownBytes(withCriteria(printed(allRed), ONE_LINE), MOST, [...CRITERIA, ...LINES]),
   ],
   [
-    "Fix, 10 criteria, 16 gate commands all timed out, each printed",
+    `Fix, ${MAX_CRITERIA} criteria, 16 gate commands all timed out, each printed`,
     ownBytes(withCriteria(printed(allKilled), ONE_LINE), MOST, [...CRITERIA, ...LINES]),
   ],
 ];

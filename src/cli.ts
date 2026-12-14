@@ -9,7 +9,7 @@ import { resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
 import { type Ports, runRefs } from "./driver/ports.js";
-import { MAX_GATES } from "./driver/prompt.js";
+import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
 import { MAX_AGENT_TIMEOUT_MS, type RunState } from "./driver/state.js";
@@ -25,6 +25,7 @@ import {
 } from "./gate/pharn-ci.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
 import { acquireLock, lockPath } from "./lock.js";
+import { criteriaOf, MAX_TASK_BYTES, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { escapeControlCharacters, shown } from "./text.js";
 import { version } from "./version.js";
 import { worktreePath } from "./worktree-path.js";
@@ -44,6 +45,8 @@ export interface Context {
    * does: a run calls the pharn-ci this package pins.
    */
   pharnCi?: readonly [string, ...string[]];
+  /** What `run -` reads the task from: by default the process's standard input. */
+  stdin?: AsyncIterable<Uint8Array>;
 }
 
 /** Exit codes: 0 done (a run ended green), 1 a run stopped otherwise or could not go on, 2 the command line was not understood. */
@@ -86,14 +89,15 @@ export const GATE_FLOOR_MINUTES = GATE_TIMEOUT_FLOOR_MS / 60_000;
 export const HELP = `pharn-loop: a task in, a green branch out, checked by a gate the agent cannot game.
 
 Usage:
-  pharn-loop run "<task>" (--agent <agent> | --agent-command "<template>") --coverage <report>
+  pharn-loop run ("<task>" | --task-file <file> | -)
+                 (--agent <agent> | --agent-command "<template>") --coverage <report>
                  [--gate "<command>" ...] [--junit <report> ...] [--setup "<command>"]
                  [--agent-timeout <minutes>] [--gate-timeout <minutes>] [--gate-floor <minutes>]
                  [--max-iter <n>] [--model <model>] [--allowed-path <path> ...]
                  [--protected-path <path> ...]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
       Prints the run id, the branch, the worktree and the gate's pharn-ci version first.
-      Every option can be set in .pharn/loop.json instead.
+      Every option but --task-file can be set in .pharn/loop.json instead.
   pharn-loop status [<id>]
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
@@ -110,6 +114,15 @@ committed are not part of it. It works in its own worktree under $XDG_STATE_HOME
 ~/.local/state/pharn-loop), on a branch pharn-loop/<slug>-<suffix>, the suffix from the run id.
 Every agent turn is committed; a green run is squashed into one commit. Nothing is pushed. Runs in
 one repository can go on side by side.
+
+The task is the argument, the text of the file --task-file names (relative to this directory), or
+with - what standard input holds until it ends. Each is read the same way: a byte order mark at its
+start and the line breaks at its end are dropped, and it must be UTF-8 text with no NUL character,
+at most ${MAX_TASK_BYTES} bytes once those are dropped. Its checklist items (- [ ] text, or [x], at any
+depth, outside a fenced code block or an HTML comment) are its acceptance criteria, at most ${MAX_CRITERIA}, one
+line each. The prompt holds the task as it is, then the criteria. The task is kept in the run's state
+under the git directory, never in the work tree, a commit or a process's arguments; the branch name
+holds a slug made from it. An argument that starts with - goes after --.
 
 --agent starts claude-code (Claude Code) or codex (Codex CLI) headless, in the mode that asks no
 question and limits the agent to the run's worktree as far as that agent can. --agent-command runs
@@ -133,9 +146,9 @@ Each command's limit after that is 4 times the time it took there, and at least 
 (default ${GATE_FLOOR_MINUTES} minutes), which only lengthens it. A command killed at its limit is unmeasured, never
 passed. pharn-ci exit 2 ends the run terminal.
 
-Each agent turn's prompt holds the task, the gate commands, the iteration and the time limit. After a
-red gate it also holds what was red: the commands that failed with the end of their output, or
-pharn-ci's fix objects. A run makes at most --max-iter agent turns
+Each agent turn's prompt holds the task, its acceptance criteria, the gate commands, the iteration
+and the time limit. After a red gate it also holds what was red: the commands that failed with the
+end of their output, or pharn-ci's fix objects. A run makes at most --max-iter agent turns
 (default ${DEFAULT_MAX_ITER}, at most ${MAX_MAX_ITER}), then stops cap with its branch as the last turn left it. A fix that only
 a person can make, a review or a split of the change, stops the run needs-person.
 
@@ -191,13 +204,17 @@ export async function main(
   }
   if (command === undefined) return usageError(io, "no command given");
   const values = runValues(parsed.values);
-  const runOnly = CONFIG_KEYS.filter(({ flag }) => values[flag] !== undefined).map(({ flag }) => `--${flag}`);
+  const taskFiles = listOf((parsed.values as Record<string, unknown>)["task-file"]);
+  const runOnly = [
+    ...(taskFiles.length > 0 ? ["--task-file"] : []),
+    ...CONFIG_KEYS.filter(({ flag }) => values[flag] !== undefined).map(({ flag }) => `--${flag}`),
+  ];
   if (command !== "run" && runOnly.length > 0) {
     const named = runOnly.length === 1 ? `${runOnly[0]} is an option` : `${and(runOnly)} are options`;
     return usageError(io, `${named} of run, not of ${command}`);
   }
   try {
-    if (command === "run") return await run(rest, values, io, context);
+    if (command === "run") return await run(rest, taskFiles, values, io, context);
     if (command === "status") return status(rest, io, context);
     if (command === "clean") return clean(rest, io, context);
     return await resume(rest, io, context);
@@ -209,10 +226,15 @@ export async function main(
 
 export { escapeControlCharacters } from "./text.js";
 
-/** The parser's options: --help, --version, and one option of `run` for each key of the configuration file. */
+/**
+ * The parser's options: --help, --version, --task-file, and one option of `run` for each key of the configuration file.
+ * --task-file has no key: a task in the configuration would be a file of the repository holding it. It is a list, so
+ * that giving it twice is an error rather than the last one winning.
+ */
 export const OPTIONS = {
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
+  "task-file": { type: "string", multiple: true },
   ...Object.fromEntries(CONFIG_KEYS.map(({ flag, multiple }) => [flag, { type: "string", multiple }])),
 } as const satisfies NonNullable<Parameters<typeof parseArgs>[0]>["options"];
 
@@ -230,10 +252,20 @@ function runValues(parsed: Record<string, unknown>): RunValues {
   return values as RunValues;
 }
 
-async function run(rest: readonly string[], cli: RunValues, io: Io, context: Context): Promise<number> {
-  const [task, ...extra] = rest;
-  if (task === undefined || task.trim() === "") return usageError(io, "run needs a task");
-  if (extra.length > 0) return usageError(io, 'run takes one task: put it in quotes, as in run "<task>"');
+/** The strings the parser gave for an option it takes as a list, none when it gave none. */
+function listOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+async function run(
+  rest: readonly string[],
+  taskFiles: readonly string[],
+  cli: RunValues,
+  io: Io,
+  context: Context,
+): Promise<number> {
+  const source = taskSource(rest, taskFiles);
+  if ("error" in source) return usageError(io, source.error);
   // The values the command line gives are checked before git is asked anything; the file's after it is read.
   const given = valueProblem(cli, (flag) => `--${flag}`);
   if (given !== null) return usageError(io, given);
@@ -301,6 +333,20 @@ async function run(rest: readonly string[], cli: RunValues, io: Io, context: Con
     gates = found.gates.map((gate) => gate.command);
     discovered = found.gates.map((gate) => gate.script);
   }
+  // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
+  // on: stored in the run's state and written into prompts. No process gets it as an argument: git gets only the
+  // branch name, whose slug is made from it.
+  const read = await readTask(source.source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
+  if ("error" in read) return usageError(io, read.error);
+  const task = read.text;
+  const criteria = criteriaOf(task);
+  if (criteria.length > MAX_CRITERIA) {
+    return usageError(
+      io,
+      `the task has ${criteria.length} checklist items: a run takes at most ${MAX_CRITERIA} acceptance criteria; ` +
+        "split the task",
+    );
+  }
   const mismatch = pharnCiMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
   const commonDir = git.commonDir(root);
@@ -336,6 +382,7 @@ async function run(rest: readonly string[], cli: RunValues, io: Io, context: Con
         {
           id,
           task,
+          criteria,
           base,
           root: path,
           branch,
@@ -361,6 +408,29 @@ async function run(rest: readonly string[], cli: RunValues, io: Io, context: Con
   } finally {
     lock.release();
   }
+}
+
+/**
+ * Where the task comes from: the argument, `-` for standard input, or --task-file. An error when the command line gives
+ * none, or more than one.
+ */
+function taskSource(rest: readonly string[], files: readonly string[]): { source: TaskSource } | { error: string } {
+  if (rest.length > 1) return { error: 'run takes one task: put it in quotes, as in run "<task>"' };
+  if (files.length > 1) return { error: "run takes one --task-file" };
+  const [argument] = rest;
+  const [file] = files;
+  if (argument !== undefined && file !== undefined) {
+    return { error: "run takes one task: an argument, --task-file <file> or - for standard input" };
+  }
+  if (file !== undefined) {
+    return file.trim() === ""
+      ? { error: "--task-file takes a file, not an empty one" }
+      : { source: { kind: "file", path: file } };
+  }
+  if (argument === "-") return { source: { kind: "stdin" } };
+  // A blank argument is no task, which the command line alone says: it is refused before git is asked anything.
+  if (argument !== undefined && argument.trim() !== "") return { source: { kind: "argument", text: argument } };
+  return { error: NEEDS_TASK };
 }
 
 /**

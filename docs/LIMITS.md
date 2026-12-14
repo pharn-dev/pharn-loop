@@ -110,9 +110,10 @@
   outside the group: it is killed at the time limit while it still has its parent, and
   not when the command exits by itself.
 - **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
-  words, without the task, the commands and what was red, stay within 1,024 bytes; the largest
-  [measured](../measurements/prompt-size.md) 934. No agent run has shown yet whether more or fewer
-  words do better. The text of the task and of the commands has no limit of its own.
+  words, without the task, its criteria, the commands and what was red, stay within 1,024 bytes;
+  the largest [measured](../measurements/prompt-size.md) 952. No agent run has shown yet whether
+  more or fewer words do better. The text of the commands has no limit of its own; a task has one
+  (below).
 - **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
   found in `package.json`, is in the prompt as it is written, with the pharn-ci command and so the
   base commit and the path of the coverage report. They reach the agent and its provider on every
@@ -259,6 +260,35 @@
   check it.
 - **A run takes at most 16 `--gate` commands**, so the prompt of a build or a
   fix turn stays within its budget.
+- **The task is the argument, a file (`--task-file`) or standard input (`-`), read the same way.**
+  One byte order mark at its start and the line breaks at its end are dropped, and nothing else is
+  changed. It must be UTF-8 text with no NUL character, at most 65,536 bytes once those are dropped:
+  a longer one is refused, and no more than 65,542 bytes of it are read, so `--task-file /dev/zero`
+  or an endless pipe stops too. An argument that starts with `-` goes after `--`. Standard input is read only
+  for `-`, never because no task was given, and only once nothing but the task can refuse the run:
+  a run that git, the configuration, the agent, `--coverage` or the gate commands refuse does not
+  wait for it. `--task-file` has no key in `.pharn/loop.json`, and its path is relative to the
+  directory `pharn-loop` runs in. The task is kept in the run's state and written into prompts. It is
+  never in a commit message and never a process's argument, except for the branch name git is given:
+  its slug is made from the task, at most 32 lowercase ASCII letters, digits and dashes. A task file
+  committed at the base is in the run's worktree like any other file of the base, and an agent may
+  write the task into a file itself: nothing looks for that.
+- **An argument that is not UTF-8 is taken, not refused.** Node decodes the command line before
+  `pharn-loop` reads it, and turns each byte that is not UTF-8 into U+FFFD (`�`). The bytes the shell
+  gave are gone by then, so `pharn-loop` cannot tell them from a `�` written on purpose, and the task
+  it runs is not the one you typed. A file or standard input with such bytes is refused. This lasts as
+  long as Node gives a program no way to read its arguments' bytes. To be sure the task is read as
+  its bytes are, or refused, give it with `--task-file` or `-`.
+- **The acceptance criteria are the task's checklist items, one line each, at most 16.** An item is a
+  line with a bullet (`-`, `*`, `+`) or an ordered marker (`1.`, `1)`) at any indent, then `[ ]`,
+  `[x]` or `[X]`, then text; nested items are criteria of their own, in order, and a ticked one counts.
+  A line that continues an item is not part of it. No line of a fenced code block (three or more
+  backticks or tildes, at any indent) is a criterion; a fence that is not closed runs to the end of
+  the task. No line of an HTML comment is one either: a comment opens on a line that starts with
+  `<!--`, at any indent, and runs to the first line that holds `-->`, or to the end of the task. An
+  item in a block quote is not one. An item in a code block indented with no fence is one: the task
+  is read line by line, not as Markdown, and such a line looks like a nested item. The prompt holds
+  the task as it is, the checklist included, then the criteria. A task with more than 16 is refused: split it.
 - **A run's state stays until `pharn-loop clean <id>`.** It holds the task text, the prompts, the
   agents' transcripts and the end of what red gate commands printed, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`

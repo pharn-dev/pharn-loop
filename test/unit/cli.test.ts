@@ -100,6 +100,21 @@ describe("usage errors of the commands", () => {
     [["run"], "run needs a task"],
     [["run", "  "], "run needs a task"],
     [["run", "a", "b", "--agent-command", "x", "--gate", "g"], "run takes one task"],
+    [["run"], "run needs a task: give it as an argument, with --task-file <file>, or as - to read standard input"],
+    [
+      ["run", "a", "--task-file", "t.md", "--agent-command", "x"],
+      "run takes one task: an argument, --task-file <file> or - for standard input",
+    ],
+    [
+      ["run", "-", "--task-file", "t.md", "--agent-command", "x"],
+      "run takes one task: an argument, --task-file <file> or - for standard input",
+    ],
+    [["run", "--task-file", "a.md", "--task-file", "b.md"], "run takes one --task-file"],
+    [["run", "--task-file=", "--agent-command", "x"], "--task-file takes a file, not an empty one"],
+    // A task that cannot be read, or has too many criteria, is refused once the repository is known:
+    // test/driver/task-input.test.ts.
+    [["status", "--task-file", "t.md"], "--task-file is an option of run, not of status"],
+    [["clean", "--task-file", "t.md", "--gate", "g"], "--task-file and --gate are options of run, not of clean"],
     [["run", "task", "--agent-command", " ", "--gate", "g"], "--agent-command takes a command, not an empty one"],
     [
       ["run", "task", "--agent", "claude-code", "--agent-command", "x", "--gate", "g"],

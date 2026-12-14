@@ -13,8 +13,8 @@ A template's own words are the prompt without the text given from outside: the t
 criteria, each gate command and the check at every place the prompt names them, the output of red
 commands and the fix objects. The `npx` before the check and the line that names the gate commands'
 `PATH` are the template's own. The test counts them the same way. The long cases take as many gate
-commands as a run takes (16), found in `package.json` so the `PATH` line is there, 10 criteria,
-iteration 100 of 100 and the longest time limit, so each number in the prompt is as long as it gets.
+commands as a run takes (16), found in `package.json` so the `PATH` line is there, as many
+acceptance criteria as a run takes (16), iteration 100 of 100 and the longest time limit, so each number in the prompt is as long as it gets.
 The last two rows add the criteria to a red result where every red command printed one line: its
 intro then says the output is under each.
 
@@ -23,18 +23,26 @@ intro then says the output is under each.
 | Build, 2 gate commands | 442 |
 | Fix, 2 gate commands, 1 red | 513 |
 | Build, 2 gate commands from package.json | 495 |
-| Build, 16 gate commands from package.json, 10 criteria, longest limits | 597 |
-| Fix, the same, no red result | 598 |
+| Build, 16 gate commands from package.json, 16 criteria, longest limits | 615 |
+| Fix, the same, no red result | 616 |
 | Fix, 16 gate commands, all exited 255 | 829 |
 | Fix, 16 gate commands, all timed out | 813 |
 | Fix, 16 green, red check, fix list cut | 673 |
-| Fix, 10 criteria, 16 gate commands all exited 255, each printed | 934 |
-| Fix, 10 criteria, 16 gate commands all timed out, each printed | 918 |
+| Fix, 16 criteria, 16 gate commands all exited 255, each printed | 952 |
+| Fix, 16 criteria, 16 gate commands all timed out, each printed | 936 |
 
-- The largest is 934 bytes: a fix turn with 10 criteria after all 16 gate commands were red and
+- The largest is 952 bytes: a fix turn with 16 criteria after all 16 gate commands were red and
   printed something. 1,024 bytes is the smallest power of two that holds it, and the budget.
-- The budget leaves about 90 bytes. Text added to a template beyond that needs a new measurement
+- The budget leaves about 70 bytes. Text added to a template beyond that needs a new measurement
   (AGENTS.md, rule 5).
+
+## What changed with PL1.10
+
+A run now finds its acceptance criteria in its task, and takes at most 16
+([CORE-699](https://linear.app/pharn-dev/issue/CORE-699)). The rows with criteria were measured with
+10 before; they are measured with 16, the most a run takes. Each criterion adds 3 bytes of the
+template's own, its `- ` and its line break, so those rows grew by 18 bytes. The template's words did
+not change, and the budget was not raised: the largest prompt went from 934 bytes to 952.
 
 ## What changed since 2026-12-13
 

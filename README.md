@@ -47,7 +47,12 @@ your agent. Then you start a task from inside the agent, or from a terminal:
 
 ```bash
 npx pharn-loop run "Add a rate limit to the login route"
+npx pharn-loop run --task-file task.md
+gh issue view 42 --json body --jq .body | npx pharn-loop run -
 ```
+
+The task is the argument, a file or standard input, read the same way. Its checklist items
+(`- [ ] ...`) are its acceptance criteria, stated in every prompt under the task.
 
 The installed command only starts the driver. The process is code, not a prompt.
 

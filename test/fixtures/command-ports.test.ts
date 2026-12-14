@@ -315,6 +315,7 @@ describe("a step that cannot be spawned", () => {
       {
         id,
         task: "t",
+        criteria: [],
         base: "b",
         root: missing,
         branch: "pharn-loop/t",

@@ -38,6 +38,8 @@ import { tailText } from "./tail.js";
 export interface RunOptions {
   id: string;
   task: string;
+  /** The task's acceptance criteria, in order; empty when it has none. */
+  criteria: string[];
   base: string;
   /** The run's worktree, checked out on `branch` at `base`. */
   root: string;
@@ -69,6 +71,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     version: STATE_VERSION,
     ...options,
     baseTree: ports.tree(options.root),
+    criteria: [...options.criteria],
     gates: [...options.gates],
     gatePath: [...options.gatePath],
     junit: [...options.junit],

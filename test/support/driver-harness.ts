@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { createAgentPort } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
 import { type Context, type Io, main } from "../../src/cli.js";
@@ -58,12 +59,14 @@ export function driverRepo(files: Readonly<Record<string, string>> = { "README.m
  * run's worktree goes in its state home; given a directory, there with `env`, by default the isolated git environment.
  * pharn-ci is `pharnCi`, by default a fake that passes every check (`fake-pharn-ci.ts`), and a `run` that names no
  * `--coverage` gets `--coverage coverage.info`, as every run needs one: give `--coverage` to test the option itself.
+ * Standard input holds `stdin`, by default nothing: a test never reads the test runner's own.
  */
 export async function runCli(
   argv: readonly string[],
   at: string | FixtureRepo,
   env: NodeJS.ProcessEnv = typeof at === "string" ? isolatedGitEnv() : at.env,
   pharnCi: readonly [string, ...string[]] = GREEN_PHARN_CI,
+  stdin: string | Uint8Array = "",
 ): Promise<CliResult> {
   const cwd = typeof at === "string" ? at : at.dir;
   let stdout = "";
@@ -76,7 +79,7 @@ export async function runCli(
       stderr += text;
     },
   };
-  const context: Context = { cwd, env, pharnCi };
+  const context: Context = { cwd, env, pharnCi, stdin: Readable.from([Buffer.from(stdin)]) };
   const hasCoverage = argv.some((arg) => arg === "--coverage" || arg.startsWith("--coverage="));
   const args = argv[0] === "run" && !hasCoverage ? [...argv, "--coverage", TEST_COVERAGE] : argv;
   const code = await main(args, io, context);
@@ -178,6 +181,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
   return {
     id,
     task,
+    criteria: [],
     base,
     root,
     branch,
