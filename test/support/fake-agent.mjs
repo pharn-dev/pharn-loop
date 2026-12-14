@@ -38,6 +38,18 @@ if (name === "claude") {
     total_cost_usd: 0.0123,
     ...(withUsage && {
       usage: { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 },
+      modelUsage: {
+        "fake-model": {
+          inputTokens: 120,
+          outputTokens: 45,
+          cacheReadInputTokens: 1000,
+          cacheCreationInputTokens: 200,
+          webSearchRequests: 0,
+          costUSD: 0.0123,
+          contextWindow: 200000,
+          maxOutputTokens: 64000,
+        },
+      },
     }),
   });
 } else if (name === "codex") {

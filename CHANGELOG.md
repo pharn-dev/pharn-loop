@@ -159,3 +159,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   passed, and the agent ended its turn calling the suite red. The prompt now says that a sandbox may
   refuse what a command needs and fail one that passes in the driver's run
   ([CORE-853](https://linear.app/pharn-dev/issue/CORE-853)).
+- Claude Code's recorded tokens cover the whole session. A session can print more than one `result`
+  event, when background work starts another turn after the first, and the adapter read the tokens
+  of the last one's `usage`, which covers only its turn, beside a cost that covers the whole
+  session. It now sums the last result's `modelUsage` over its models, which covers the same calls
+  as the cost, subagents included
+  ([CORE-851](https://linear.app/pharn-dev/issue/CORE-851)).

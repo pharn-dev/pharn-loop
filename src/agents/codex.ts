@@ -1,4 +1,4 @@
-import { type Adapter, type AgentOutput, asObject, type OutputReader, readAll, tokenCount } from "./adapter.js";
+import { type Adapter, type AgentOutput, asObject, type OutputReader, readAll, sum, tokenCount } from "./adapter.js";
 
 // Codex CLI, non-interactive. Flags read on 2026-12-11 from https://learn.chatgpt.com/docs/non-interactive-mode,
 // https://learn.chatgpt.com/docs/developer-commands?surface=cli and https://learn.chatgpt.com/docs/sandboxing (the
@@ -74,9 +74,4 @@ export function codexReader(): OutputReader {
 /** The final message and the usage of a Codex event stream that is already whole. */
 export function parseCodexEvents(stdout: string): AgentOutput {
   return readAll(codexReader(), stdout);
-}
-
-/** `total` plus `count`, or null once either is not known. */
-function sum(total: number | null, count: number | null): number | null {
-  return total === null || count === null ? null : total + count;
 }

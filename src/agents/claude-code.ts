@@ -1,4 +1,13 @@
-import { type Adapter, type AgentOutput, amount, asObject, type OutputReader, readAll, tokenCount } from "./adapter.js";
+import {
+  type Adapter,
+  type AgentOutput,
+  amount,
+  asObject,
+  type OutputReader,
+  readAll,
+  sum,
+  tokenCount,
+} from "./adapter.js";
 
 // Claude Code in print mode. Flags read on 2026-12-11 from https://code.claude.com/docs/en/headless,
 // https://code.claude.com/docs/en/cli-reference, https://code.claude.com/docs/en/permission-modes and
@@ -7,7 +16,7 @@ import { type Adapter, type AgentOutput, amount, asObject, type OutputReader, re
 // - `-p` runs one session and exits. The prompt is its standard input, never an argument.
 // - `--output-format stream-json --verbose` prints one JSON event per line. The driver keeps them as the transcript, so
 //   a session killed at its time limit still leaves one, and the last `result` event holds the final message and the
-//   usage.
+//   usage. A session can print more than one `result`: a task notification can follow one and start another turn.
 // - `--permission-mode dontAsk` asks no question: anything that would ask is denied. The tools a coding turn needs are
 //   allowed. The settings refuse writes by the file tools outside the working directory, and run every Bash command in
 //   Claude Code's sandbox (Seatbelt on macOS, bubblewrap on Linux), which writes only to the working directory, a
@@ -64,24 +73,41 @@ export function parseClaudeStream(stdout: string): AgentOutput {
 }
 
 /**
- * The final message and the usage a `result` event holds. `input_tokens` counts the input that was not read from the
- * cache; `cache_read_input_tokens` and `cache_creation_input_tokens` count the rest.
+ * The final message and the usage a `result` event holds. What its fields cover was read on 2026-12-14 from
+ * https://code.claude.com/docs/en/agent-sdk/typescript (SDKResultMessage), https://code.claude.com/docs/en/agent-sdk/cost-tracking
+ * and https://code.claude.com/docs/en/headless:
+ *
+ * - `modelUsage` holds, per model, the totals of every model call of the session so far, subagents included, and
+ *   `total_cost_usd` covers the same calls. The last `result` therefore covers the whole session: its models' counts are
+ *   summed, and no `result` is added to another.
+ * - `usage` covers only the last turn, without subagents, and is not read.
+ * - `--resume` and `--continue` would add earlier sessions' spend. The adapter passes neither.
+ *
+ * `cacheReadInputTokens` and `cacheCreationInputTokens` are counted apart from `inputTokens`, as the API counts them.
+ * A model without input or output tokens makes the usage unknown, and one without a cache count makes that count null:
+ * a partial sum is never recorded.
  */
 function resultOf(result: Record<string, unknown> | null): AgentOutput {
   if (result === null) return { finalMessage: null, usage: "unknown" };
   const finalMessage = typeof result.result === "string" ? result.result : null;
-  const usage = asObject(result.usage);
-  const inputTokens = tokenCount(usage?.input_tokens);
-  const outputTokens = tokenCount(usage?.output_tokens);
-  if (usage === null || inputTokens === null || outputTokens === null) return { finalMessage, usage: "unknown" };
+  const models = asObject(result.modelUsage);
+  if (models === null) return { finalMessage, usage: "unknown" };
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens: number | null = 0;
+  let cacheWriteTokens: number | null = 0;
+  for (const value of Object.values(models)) {
+    const model = asObject(value);
+    const input = tokenCount(model?.inputTokens);
+    const output = tokenCount(model?.outputTokens);
+    if (input === null || output === null) return { finalMessage, usage: "unknown" };
+    inputTokens += input;
+    outputTokens += output;
+    cacheReadTokens = sum(cacheReadTokens, tokenCount(model?.cacheReadInputTokens));
+    cacheWriteTokens = sum(cacheWriteTokens, tokenCount(model?.cacheCreationInputTokens));
+  }
   return {
     finalMessage,
-    usage: {
-      inputTokens,
-      outputTokens,
-      cacheReadTokens: tokenCount(usage.cache_read_input_tokens),
-      cacheWriteTokens: tokenCount(usage.cache_creation_input_tokens),
-      costUsd: amount(result.total_cost_usd),
-    },
+    usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: amount(result.total_cost_usd) },
   };
 }
