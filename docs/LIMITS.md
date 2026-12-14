@@ -223,7 +223,8 @@
   runs in the driver's process group, so a service it starts in the background keeps running for the
   gate.
 - **Usage is what the agent reports.** Claude Code and Codex report tokens, and Claude Code a cost
-  estimate. They count cached input differently: Claude Code apart from `inputTokens`, Codex inside
+  estimate. Claude Code's are the whole session's, subagents included: the `modelUsage` of its last
+  `result` event, summed over its models, and its `total_cost_usd`. They count cached input differently: Claude Code apart from `inputTokens`, Codex inside
   it, both the input read from the cache and the input written to it. Codex's reasoning tokens are
   inside `outputTokens` and are not recorded apart. A command template reports nothing, and its
   usage is `unknown`. A turn's final message and usage are recorded, never read by the driver. An

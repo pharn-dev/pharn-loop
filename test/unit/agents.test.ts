@@ -10,6 +10,16 @@ import { expandTemplate, template } from "../../src/agents/template.js";
 const lines = (...events: unknown[]): string => events.map((event) => `${JSON.stringify(event)}\n`).join("");
 
 describe("Claude Code's stream", () => {
+  const model = (input: number, output: number, cacheRead: number, cacheWrite: number) => ({
+    inputTokens: input,
+    outputTokens: output,
+    cacheReadInputTokens: cacheRead,
+    cacheCreationInputTokens: cacheWrite,
+    webSearchRequests: 0,
+    costUSD: 0.1,
+    contextWindow: 200000,
+    maxOutputTokens: 64000,
+  });
   const result = {
     type: "result",
     subtype: "success",
@@ -17,7 +27,10 @@ describe("Claude Code's stream", () => {
     result: "Done.",
     total_cost_usd: 0.42,
     usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 40 },
+    modelUsage: { "claude-sonnet-5-5": model(10, 20, 300, 40) },
   };
+  // A result whose modelUsage is the given value.
+  const withModels = (modelUsage: unknown) => ({ type: "result", result: "x", modelUsage });
 
   test("the last result event gives the final message and the usage", () => {
     const stdout = lines({ type: "system", subtype: "init" }, { type: "assistant", message: {} }, result);
@@ -27,13 +40,82 @@ describe("Claude Code's stream", () => {
     });
   });
 
+  test("a session with two results records the whole session's usage, from the last result's modelUsage", () => {
+    // Shaped like the CORE-682 real run: background tasks resumed the session after its first result. The second
+    // result's usage covers only the turn after the first; its modelUsage and its cost cover the whole session.
+    const stdout = lines(
+      { type: "system", subtype: "init" },
+      { type: "assistant", message: {} },
+      {
+        ...result,
+        result: "Waiting for the tests.",
+        total_cost_usd: 0.31,
+        usage: {
+          input_tokens: 30,
+          output_tokens: 5046,
+          cache_read_input_tokens: 1019104,
+          cache_creation_input_tokens: 72551,
+        },
+        modelUsage: { "claude-sonnet-5-5": model(30, 5046, 1019104, 72551) },
+      },
+      { type: "system", subtype: "task_notification" },
+      { type: "assistant", message: {} },
+      {
+        ...result,
+        result: "All green.",
+        total_cost_usd: 0.5024,
+        usage: {
+          input_tokens: 8,
+          output_tokens: 1149,
+          cache_read_input_tokens: 265026,
+          cache_creation_input_tokens: 5430,
+        },
+        modelUsage: { "claude-sonnet-5-5": model(38, 6195, 1284130, 77981) },
+      },
+    );
+    expect(parseClaudeStream(stdout)).toEqual({
+      finalMessage: "All green.",
+      usage: {
+        inputTokens: 38,
+        outputTokens: 6195,
+        cacheReadTokens: 1284130,
+        cacheWriteTokens: 77981,
+        costUsd: 0.5024,
+      },
+    });
+  });
+
+  test("the counts of every model in modelUsage are summed", () => {
+    const stdout = lines({
+      ...result,
+      modelUsage: { "claude-sonnet-5-5": model(10, 20, 300, 40), "claude-haiku-5-5": model(1, 2, 3, 4) },
+    });
+    expect(parseClaudeStream(stdout).usage).toEqual({
+      inputTokens: 11,
+      outputTokens: 22,
+      cacheReadTokens: 303,
+      cacheWriteTokens: 44,
+      costUsd: 0.42,
+    });
+  });
+
+  test("a modelUsage with no model reports that no tokens were used", () => {
+    expect(parseClaudeStream(lines({ ...result, total_cost_usd: 0, modelUsage: {} })).usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0,
+    });
+  });
+
   test("an error result still gives its message and usage", () => {
     const error = { ...result, subtype: "error_max_turns", is_error: true, result: "Stopped." };
     expect(parseClaudeStream(lines(error))).toMatchObject({ finalMessage: "Stopped.", usage: { inputTokens: 10 } });
   });
 
   test("cache counts and cost that are not reported are null, not 0", () => {
-    const bare = { type: "result", result: "x", usage: { input_tokens: 1, output_tokens: 2 } };
+    const bare = withModels({ m: { inputTokens: 1, outputTokens: 2 } });
     expect(parseClaudeStream(lines(bare)).usage).toEqual({
       inputTokens: 1,
       outputTokens: 2,
@@ -43,15 +125,29 @@ describe("Claude Code's stream", () => {
     });
   });
 
+  test("a cache count that one model does not report makes that count null, not a partial sum", () => {
+    const stdout = lines(
+      withModels({ a: model(1, 1, 1, 1), b: { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 1 } }),
+    );
+    expect(parseClaudeStream(stdout).usage).toMatchObject({
+      inputTokens: 2,
+      cacheReadTokens: 2,
+      cacheWriteTokens: null,
+    });
+  });
+
   test.each([
     ["no result event", lines({ type: "assistant", message: {} })],
     ["nothing", ""],
-    ["a result without usage", lines({ type: "result", result: "x" })],
-    ["usage without output tokens", lines({ type: "result", usage: { input_tokens: 1 } })],
-    ["a negative count", lines({ type: "result", usage: { input_tokens: -1, output_tokens: 2 } })],
-    ["a count that is text", lines({ type: "result", usage: { input_tokens: "1", output_tokens: 2 } })],
-    ["a fractional count", lines({ type: "result", usage: { input_tokens: 1.5, output_tokens: 2 } })],
-    ["usage that is a list", lines({ type: "result", usage: [1, 2] })],
+    ["a result without modelUsage", lines({ type: "result", result: "x" })],
+    ["a result with usage but no modelUsage", lines({ ...result, modelUsage: undefined })],
+    ["a model without output tokens", lines(withModels({ m: { inputTokens: 1 } }))],
+    ["one good model and one without counts", lines(withModels({ a: model(1, 1, 1, 1), b: {} }))],
+    ["a model that is not an object", lines(withModels({ m: 3 }))],
+    ["a negative count", lines(withModels({ m: { inputTokens: -1, outputTokens: 2 } }))],
+    ["a count that is text", lines(withModels({ m: { inputTokens: "1", outputTokens: 2 } }))],
+    ["a fractional count", lines(withModels({ m: { inputTokens: 1.5, outputTokens: 2 } }))],
+    ["modelUsage that is a list", lines(withModels([model(1, 1, 1, 1)]))],
     ["lines that are not JSON", "not json\n{broken\n"],
   ])("%s: the usage is unknown", (_name, stdout) => {
     expect(parseClaudeStream(stdout).usage).toBe("unknown");

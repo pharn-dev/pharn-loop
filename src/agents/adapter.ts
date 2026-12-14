@@ -78,3 +78,8 @@ export function tokenCount(value: unknown): number | null {
 export function amount(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
+
+/** `total` plus `count`, or null once either is not known. */
+export function sum(total: number | null, count: number | null): number | null {
+  return total === null || count === null ? null : total + count;
+}
