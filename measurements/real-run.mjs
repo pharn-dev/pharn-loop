@@ -124,7 +124,7 @@ function stepNames(log, state, names) {
     if (AGENT_KINDS.has(step.kind)) return "agent turn";
     if (step.kind === "check") {
       places.delete(`${step.iteration}`);
-      return `check (pharn-ci ${state.checker.version})`;
+      return `check (pharn-gate ${state.checker.version})`;
     }
     const key = `${step.iteration}`;
     const place = places.get(key) ?? 0;
@@ -391,7 +391,7 @@ function collect(argv) {
     what: {
       loopCommit,
       node: process.version,
-      checker: `pharn-ci ${state.checker.version}`,
+      checker: `pharn-gate ${state.checker.version}`,
       adapter: state.adapter,
       agentVersion: options["agent-version"] ?? "not given",
       models: models.size === 0 ? "not reported" : [...models].sort(),

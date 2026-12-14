@@ -62,8 +62,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   with no file works as before. The file holds no secret. A value with a NUL character, which no
   process takes as an argument, is an error too.
 - `--junit <report>` (or `junit` in the file), once per JUnit XML file the gate commands write, at
-  most 16: each is passed to `pharn-ci check` as `--junit`, normalized (`reports//junit.xml` is
-  `reports/junit.xml`), and pharn-ci reports it in its flaky section. A path pharn-ci would refuse
+  most 16: each is passed to `pharn-gate check` as `--junit`, normalized (`reports//junit.xml` is
+  `reports/junit.xml`), and pharn-gate reports it in its flaky section. A path pharn-gate would refuse
   (with `\`, starting with `!`, over 1,024 characters) is a usage error before the run starts.
 - `--model`, `--allowed-path` and `--protected-path` (`model`, `allowedPaths`, `protectedPaths`) are
   accepted and not used yet: they are planned, and `run` prints a line for each one it is given.
@@ -80,7 +80,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   at 934 at most.
 - The fix loop: after a red gate the next agent turn's prompt ends with only what was red. That is
   each red gate command with the end of its output, at most 8,192 bytes in all, or, after a red
-  `pharn-ci check`, the fix objects of its errors and blocking findings as JSON, at most 4,096 bytes.
+  `pharn-gate check`, the fix objects of its errors and blocking findings as JSON, at most 4,096 bytes.
   Below the coverage threshold they name the uncovered lines of each file. What the limits hold is
   measured in `measurements/fix-prompt-limits.md`.
   What a green command printed is never stored or sent. The end of red output is kept in the run's
@@ -89,7 +89,7 @@ All notable changes to pharn-loop are recorded here. The format follows
 - `--max-iter <n>` (default 3, at most 100) sets the iteration cap: how many agent turns a run makes
   at most.
 - A run stops `needs-person (review-requested)` or `needs-person (split-requested)` when a fix object
-  of what made `pharn-ci check` fail asks for a review (`request-review`) or a split (`split-pr`),
+  of what made `pharn-gate check` fail asks for a review (`request-review`) or a split (`split-pr`),
   with no other agent turn.
 - Agent adapters: `--agent claude-code` starts Claude Code with `claude -p --output-format
   stream-json`, and `--agent codex` starts Codex CLI with `codex exec --json`. Each asks no question
@@ -132,22 +132,22 @@ All notable changes to pharn-loop are recorded here. The format follows
   needs the repository only, not the run's worktree. Any other stop keeps the
   branch and the worktree, and `run` and `status` print where they are. Nothing is pushed. A run
   refuses to start when git has no name and email to commit with.
-- The gate runs pharn-ci after the gate commands: once every command exited 0,
-  `pharn-ci check --base <base commit> --format json --coverage <report>` runs in the run's
-  worktree. pharn-ci 0.13.0 is a dependency, pinned to that exact version; `run` and `status` print
-  `gate: pharn-ci 0.13.0`, every check in the run's log names it, and `run` and `resume` refuse
+- The gate runs pharn-gate after the gate commands: once every command exited 0,
+  `pharn-gate check --base <base commit> --format json --coverage <report>` runs in the run's
+  worktree. pharn-gate 0.14.0 is a dependency, pinned to that exact version; `run` and `status` print
+  `gate: pharn-gate 0.14.0`, every check in the run's log names it, and `run` and `resume` refuse
   any other installed version; `clean` removes a run that has not stopped and started with another
   version, which no resume goes on with. Exit 0 is green; exit 1 sends the run to a fix turn, or
   stops it at the cap; exit 2, any other code or a call past 10 minutes stops it
   `terminal (check-error)`. The report is kept in the run's state directory, and `run`, `resume`
   and `status` print `check report: <path>` for a run that stopped on the check. Test integrity runs
-  in pharn-ci's `warn` mode (`docs/LIMITS.md`).
-- pharn-ci also runs on the base commit, after the entry gate commands and before any agent turn:
+  in pharn-gate's `warn` mode (`docs/LIMITS.md`).
+- pharn-gate also runs on the base commit, after the entry gate commands and before any agent turn:
   exit 1 there stops the run `blocked-at-entry (base-red)`, exit 2 `terminal (check-error)`. A base
   whose `.pharn/ci.yml` sets a coverage threshold or test integrity in `block` mode is not blocked
   for having no change to measure: a check whose only error is `DIFF_UNAVAILABLE` passes on the
   base, and stays red after an agent turn.
-- The coverage report must exist and not be empty before each check: pharn-ci is not started
+- The coverage report must exist and not be empty before each check: pharn-gate is not started
   without it. The driver removes it before every round, so only a report that round's commands wrote
   counts, not one an earlier round, the base commit or the agent left. On the base the run stops
   `blocked-at-entry (coverage-missing)`; later the round is red and the fix turn is told the report
@@ -204,6 +204,13 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
+- The gate is called by its new name: the dependency is `pharn-gate` 0.14.0, pinned to that exact
+  version, in place of `pharn-ci` 0.13.0, and the driver starts the package's `pharn-gate` command.
+  `run` and `status` print `gate: pharn-gate 0.14.0`, and the prompt names the check as
+  `npx pharn-gate@0.14.0 check ...`. The flags, exit codes and fix objects the driver reads are the
+  same. A run that has not stopped and that an earlier build started with pharn-ci 0.13.0 is a run
+  with another version: `resume` refuses it, and `clean` removes it
+  ([CORE-799](https://linear.app/pharn-dev/issue/CORE-799)).
 - `run` refuses a second `--agent`: before, the last one won. `run` refuses a value of the
   configuration file or the command line that still starts with `FILL IN: `, the mark `init` leaves,
   before anything is made for the run.
@@ -229,7 +236,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   `managed-mcp.json`, on which Claude Code exits when given that flag, the flag is left out and the
   file decides which servers start ([CORE-852](https://linear.app/pharn-dev/issue/CORE-852)).
 - An agent turn that changes nothing no longer ends the run green with an empty branch. It did when
-  the base set no coverage threshold, where pharn-ci only warns about an empty change, and in CI with
+  the base set no coverage threshold, where pharn-gate only warns about an empty change, and in CI with
   a threshold too. The driver now compares the tree of the turn's commit with the base's: when they
   are the same, the turn is red without running the gate, the next turn's prompt says the run's
   commits hold no change, and at the cap the run stops `cap (iteration-cap)`

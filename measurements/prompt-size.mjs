@@ -6,7 +6,7 @@ import { MAX_AGENT_TIMEOUT_MS } from "../dist/driver/state.js";
 
 const TASK = "T";
 const CHECK =
-  "pharn-ci@0.13.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info";
+  "pharn-gate@0.14.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info";
 const FEW = ["pnpm lint", "pnpm test:coverage"];
 const MOST = Array.from({ length: MAX_GATES }, (_, index) => `gate ${index}`);
 const CRITERIA = Array.from({ length: MAX_CRITERIA }, (_, index) => `criterion ${index} holds`);
@@ -48,7 +48,7 @@ function lastFix(steps) {
     criteria: [],
     gates: MOST,
     gatePath: PATH,
-    checker: { version: "0.13.0", command: CHECK },
+    checker: { version: "0.14.0", command: CHECK },
     coverage: "coverage/lcov.info",
     phase: "fix",
     iteration: 100,

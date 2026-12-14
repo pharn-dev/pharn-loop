@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Absolute path of the fake pharn-ci script. */
-export const FAKE_PHARN_CI = fileURLToPath(new URL("./fake-pharn-ci.mjs", import.meta.url));
+/** Absolute path of the fake pharn-gate script. */
+export const FAKE_PHARN_GATE = fileURLToPath(new URL("./fake-pharn-gate.mjs", import.meta.url));
 
-/** A pharn-ci at the pinned version that passes every check and records nothing. */
-export const GREEN_PHARN_CI: readonly [string, ...string[]] = [process.execPath, FAKE_PHARN_CI];
+/** A pharn-gate at the pinned version that passes every check and records nothing. */
+export const GREEN_PHARN_GATE: readonly [string, ...string[]] = [process.execPath, FAKE_PHARN_GATE];
 
-export interface FakePharnCiScenario {
+export interface FakePharnGateScenario {
   /** What `--version` prints; the pin when absent. */
   version?: string;
   /** The exit code of each check, in order; the last one repeats. */
@@ -20,22 +20,22 @@ export interface FakePharnCiScenario {
   hang?: boolean;
 }
 
-export interface FakePharnCi {
-  /** The program and arguments that start it, for `Context.pharnCi` or `createCheckPort`. */
+export interface FakePharnGate {
+  /** The program and arguments that start it, for `Context.pharnGate` or `createCheckPort`. */
   argv: readonly [string, ...string[]];
   /** The checks it ran, in order: their arguments and working directory. */
   calls: () => { args: string[]; cwd: string }[];
   cleanup: () => void;
 }
 
-/** A fake pharn-ci playing `scenario`, its files outside any fixture repository. */
-export function fakePharnCi(scenario: FakePharnCiScenario = {}): FakePharnCi {
-  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-pharn-ci-"));
+/** A fake pharn-gate playing `scenario`, its files outside any fixture repository. */
+export function fakePharnGate(scenario: FakePharnGateScenario = {}): FakePharnGate {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-pharn-gate-"));
   const calls = join(dir, "calls.jsonl");
   const path = join(dir, "scenario.json");
   writeFileSync(path, JSON.stringify({ ...scenario, calls }));
   return {
-    argv: [process.execPath, FAKE_PHARN_CI, path],
+    argv: [process.execPath, FAKE_PHARN_GATE, path],
     calls: () =>
       existsSync(calls)
         ? readFileSync(calls, "utf8")

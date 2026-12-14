@@ -1,6 +1,6 @@
 // The fix loop: a fix turn gets only what was red in the round before it, and the loop stops green, at the cap, when only
 // a person can go on, or at the second agent timeout. The acceptance criteria of PL1.6 (CORE-680), with the stub agent,
-// real gate commands and a fake pharn-ci whose report each test writes.
+// real gate commands and a fake pharn-gate whose report each test writes.
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
-import { type FakePharnCiScenario, fakePharnCi } from "../support/fake-pharn-ci.js";
+import { type FakePharnGateScenario, fakePharnGate } from "../support/fake-pharn-gate.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
@@ -68,11 +68,11 @@ async function runTask(
     gates = [RED_GATE],
     args = [],
     check = {},
-  }: { gates?: string[]; args?: string[]; check?: FakePharnCiScenario } = {},
+  }: { gates?: string[]; args?: string[]; check?: FakePharnGateScenario } = {},
 ): Promise<Ran> {
   const repo = newRepo();
   const stub = newScenario(scenario);
-  const fake = fakePharnCi(check);
+  const fake = fakePharnGate(check);
   onTestFinished(fake.cleanup);
   const commands = [...gates, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
   const argv = ["run", TASK, "--agent-command", stubAgentCommand(stub), ...commands, ...args];

@@ -19,10 +19,10 @@ import {
   clearCoverage,
   createCheckPort,
   installedVersion,
-  PHARN_CI_PACKAGE,
-  PHARN_CI_VERSION,
-  pharnCiArgv,
-} from "./gate/pharn-ci.js";
+  PHARN_GATE_PACKAGE,
+  PHARN_GATE_VERSION,
+  pharnGateArgv,
+} from "./gate/pharn-gate.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
@@ -55,10 +55,10 @@ export interface Context {
   cwd: string;
   env: NodeJS.ProcessEnv;
   /**
-   * For tests only: the program that stands in for pharn-ci. The binary never sets it, and no environment variable
-   * does: a run calls the pharn-ci this package pins.
+   * For tests only: the program that stands in for pharn-gate. The binary never sets it, and no environment variable
+   * does: a run calls the pharn-gate this package pins.
    */
-  pharnCi?: readonly [string, ...string[]];
+  pharnGate?: readonly [string, ...string[]];
   /** What `run -` reads the task from: by default the process's standard input. */
   stdin?: AsyncIterable<Uint8Array>;
 }
@@ -77,7 +77,7 @@ export const MAX_MAX_ITER = 100;
 /** The most --junit files a run takes. */
 export const MAX_JUNIT = 16;
 
-/** The longest --junit path pharn-ci takes, in characters (its limit of a pattern, in pharn-ci 0.13.0). */
+/** The longest --junit path pharn-gate takes, in characters (its limit of a pattern, in pharn-gate 0.14.0). */
 export const MAX_JUNIT_CHARS = 1024;
 
 /** The most --allowed-path, and the most --protected-path, a run takes. */
@@ -110,7 +110,7 @@ Usage:
                  [--max-iter <n>] [--model <model>] [--allowed-path <path> ...]
                  [--protected-path <path> ...]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
-      Prints the run id, the branch, the worktree and the gate's pharn-ci version first.
+      Prints the run id, the branch, the worktree and the pharn-gate version first.
       Every option but --task-file can be set in .pharn/loop.json instead.
   pharn-loop init [--agent <agent> ...] [--force | --check]
       Set the loop up in this repository: the configuration file, the pinned version and a skill
@@ -150,29 +150,29 @@ ${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is kille
 gate judges what the first such turn left, and the second ends the run terminal. Run a real agent
 only in a container or a CI job.
 
-The gate is the --gate commands, each run with sh -c, then pharn-ci check (pharn-ci ${PHARN_CI_VERSION},
-pinned) on the run's commits against the commit it started from, once every command passed.
---coverage names the lcov or Cobertura report the commands write, a file relative to the
-repository root; pharn-ci reads it, and a round that leaves it missing or empty is not green.
-Without --gate, a Node project's commands are taken from package.json at that commit: the first
-of test:coverage and test, then lint, typecheck and format:check, each run as that commit's
+The gate is the --gate commands, each run with sh -c, then pharn-gate check (pharn-gate
+${PHARN_GATE_VERSION}, pinned) on the run's commits against the commit it started from, once every
+command passed. --coverage names the lcov or Cobertura report the commands write, a file relative
+to the repository root; pharn-gate reads it, and a round that leaves it missing or empty is not
+green. Without --gate, a Node project's commands are taken from package.json at that commit: the
+first of test:coverage and test, then lint, typecheck and format:check, each run as that commit's
 script text, with its pre and post scripts, and node_modules/.bin on the PATH. The gate runs once
-on the starting commit before any agent turn, pharn-ci included: a command that fails there, or
+on the starting commit before any agent turn, pharn-gate included: a command that fails there, or
 does not finish within --gate-timeout (default ${GATE_TIMEOUT_MINUTES} minutes), or no coverage report, stops the run.
 Each command's limit after that is 4 times the time it took there, and at least --gate-floor
 (default ${GATE_FLOOR_MINUTES} minutes), which only lengthens it. A command killed at its limit is unmeasured, never
-passed. pharn-ci exit 2 ends the run terminal.
+passed. pharn-gate exit 2 ends the run terminal.
 
 Each agent turn's prompt holds the task, its acceptance criteria, the gate commands, the iteration
 and the time limit. After a red gate it also holds what was red: the commands that failed with the
-end of their output, or pharn-ci's fix objects. A run makes at most --max-iter agent turns
+end of their output, or pharn-gate's fix objects. A run makes at most --max-iter agent turns
 (default ${DEFAULT_MAX_ITER}, at most ${MAX_MAX_ITER}), then stops cap with its branch as the last turn left it. A fix that only
 a person can make, a review or a split of the change, stops the run needs-person.
 
 --setup runs once in the new worktree before the gate, to install what the gate needs. --junit
-names a JUnit XML file the commands write, relative to the repository root; pharn-ci reports it in
-its flaky section, and only warns when it is missing. --model, --allowed-path and --protected-path
-are accepted and not used yet: they are planned.
+names a JUnit XML file the commands write, relative to the repository root; pharn-gate reports it
+in its flaky section, and only warns when it is missing. --model, --allowed-path and
+--protected-path are accepted and not used yet: they are planned.
 
 The configuration file ${CONFIG_PATH}, when the commit the run starts from has one, sets the same
 values: each key is the option's name in camelCase (maxIter for --max-iter, gate for --gate,
@@ -392,7 +392,7 @@ async function run(
   const floorMinutes = values["gate-floor"] ?? String(GATE_FLOOR_MINUTES);
   const maxIter = values["max-iter"] ?? String(DEFAULT_MAX_ITER);
   const [setup = null] = values.setup ?? [];
-  // pharn-ci refuses a JUnit pattern with "//" in it, so each path is passed on as normalize writes it.
+  // pharn-gate refuses a JUnit pattern with "//" in it, so each path is passed on as normalize writes it.
   const junit = (values.junit ?? []).map((path) => posix.normalize(path));
   let gates = values.gate ?? [];
   let discovered: string[] = [];
@@ -422,7 +422,7 @@ async function run(
         "split the task",
     );
   }
-  const mismatch = pharnCiMismatch(context);
+  const mismatch = pharnGateMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
@@ -437,7 +437,7 @@ async function run(
     } catch (error) {
       return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
-    io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_CI_PACKAGE} ${PHARN_CI_VERSION}\n`);
+    io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GATE_PACKAGE} ${PHARN_GATE_VERSION}\n`);
     if (text !== null) io.stdout(`config: ${CONFIG_PATH} at ${base}\n`);
     for (const { flag } of CONFIG_KEYS.filter((key) => key.planned && values[key.flag] !== undefined)) {
       const name = fromFile.has(flag) ? `${labelOf(flag)} in ${CONFIG_PATH}` : `--${flag}`;
@@ -468,7 +468,7 @@ async function run(
           gatePath: discovered.length > 0 ? [...DISCOVERED_PATH] : [],
           coverage,
           junit: [...junit],
-          checker: { version: PHARN_CI_VERSION, command: checkCommand(base, coverage, junit) },
+          checker: { version: PHARN_GATE_VERSION, command: checkCommand(base, coverage, junit) },
           entryTimeoutMs: Number(gateMinutes) * 60_000,
           gateFloorMs: Number(floorMinutes) * 60_000,
           cap: Number(maxIter),
@@ -510,7 +510,7 @@ function taskSource(rest: readonly string[], files: readonly string[]): { source
 
 /**
  * Why `report` cannot name a report the gate commands write, the coverage report or a JUnit file, or null when it can:
- * a file inside the repository, given relative to its root, that pharn-ci cannot read as an option.
+ * a file inside the repository, given relative to its root, that pharn-gate cannot read as an option.
  */
 function reportProblem(report: string): string | null {
   if (isAbsolute(report)) return "takes a path relative to the repository root, not an absolute one";
@@ -523,17 +523,17 @@ function reportProblem(report: string): string | null {
 }
 
 /**
- * Why the pharn-ci this run would call is not the pinned one, or null when it is: the program is asked its version.
+ * Why the pharn-gate this run would call is not the pinned one, or null when it is: the program is asked its version.
  */
-function pharnCiMismatch(context: Context): string | null {
-  const installed = installedVersion(context.pharnCi ?? pharnCiArgv(), worktreeEnv(context.env));
-  if (installed === PHARN_CI_VERSION) return null;
+function pharnGateMismatch(context: Context): string | null {
+  const installed = installedVersion(context.pharnGate ?? pharnGateArgv(), worktreeEnv(context.env));
+  if (installed === PHARN_GATE_VERSION) return null;
   const answer = installed === null ? "does not answer --version" : `is version ${shown(installed)}`;
-  return `the gate's ${PHARN_CI_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_CI_VERSION}`;
+  return `the gate's ${PHARN_GATE_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_GATE_VERSION}`;
 }
 
 /**
- * Why pharn-ci 0.13.0 would refuse `path`, which passed `reportProblem`, as a JUnit pattern and end the run
+ * Why pharn-gate 0.14.0 would refuse `path`, which passed `reportProblem`, as a JUnit pattern and end the run
  * terminal, or null when it takes it. It refuses a few more patterns than a coverage path: `normalize` is not enough.
  */
 function junitProblem(path: string): string | null {
@@ -768,7 +768,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
     return refuse(io, `run ${id}: cannot read its state: ${reason}`);
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
-  io.stdout(`gate: ${PHARN_CI_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
+  io.stdout(`gate: ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
   io.stdout(whereLines(state));
   io.stdout(runningLine(state));
   return EXIT_OK;
@@ -804,16 +804,16 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
   }
   try {
     const pinned = checkerVersion(store, id);
-    if (pinned !== null && pinned !== PHARN_CI_VERSION) {
+    if (pinned !== null && pinned !== PHARN_GATE_VERSION) {
       return refuse(
         io,
-        `cannot resume run ${id}: it started with ${PHARN_CI_PACKAGE} ${escapeControlCharacters(pinned)}, and this ` +
-          `pharn-loop calls ${PHARN_CI_VERSION}: a run is judged by one version; pharn-loop clean ${id} removes it`,
+        `cannot resume run ${id}: it started with ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(pinned)}, and this ` +
+          `pharn-loop calls ${PHARN_GATE_VERSION}: a run is judged by one version; pharn-loop clean ${id} removes it`,
       );
     }
     // A run that goes on may run the check: the program it would call must answer the pinned version, as at `run`.
     if (pinned !== null) {
-      const mismatch = pharnCiMismatch(context);
+      const mismatch = pharnGateMismatch(context);
       if (mismatch !== null) return refuse(io, `cannot resume run ${id}: ${mismatch}`);
     }
     const result = await resumeRun(id, ports(store, io, context, commonDir));
@@ -828,7 +828,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
 }
 
 /**
- * The pharn-ci version run `id` started with, when the run has not stopped and so may still run a check. Null for a
+ * The pharn-gate version run `id` started with, when the run has not stopped and so may still run a check. Null for a
  * stopped run, which runs no check on resume, and when its state cannot be read: the resume says why.
  */
 function checkerVersion(store: Store, id: string): string | null {
@@ -897,7 +897,7 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
 /**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
  * on with it. A run that has not stopped and that no resume can ever go on with, because its worktree is not the one
- * its last step left or it started with another pharn-ci, is removed, and `note` says why. `squashed` is the squash the state recorded before `clean`.
+ * its last step left or it started with another pharn-gate, is removed, and `note` says why. `squashed` is the squash the state recorded before `clean`.
  */
 function whyUnfinished(
   state: RunState,
@@ -913,14 +913,14 @@ function whyUnfinished(
   if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
     return { ...result, keep: `the process of its step is still running: process ${step.pid}` };
   }
-  // A run that started with another pharn-ci is one this pharn-loop never resumes.
-  if (state.checker.version !== PHARN_CI_VERSION) {
+  // A run that started with another pharn-gate is one this pharn-loop never resumes.
+  if (state.checker.version !== PHARN_GATE_VERSION) {
     const started = escapeControlCharacters(state.checker.version);
     return {
       ...result,
       note:
-        `had not stopped and cannot be resumed by this pharn-loop: it started with ${PHARN_CI_PACKAGE} ${started}, ` +
-        `and this pharn-loop calls ${PHARN_CI_VERSION}`,
+        `had not stopped and cannot be resumed by this pharn-loop: it started with ${PHARN_GATE_PACKAGE} ${started}, ` +
+        `and this pharn-loop calls ${PHARN_GATE_VERSION}`,
     };
   }
   const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree });
@@ -955,9 +955,9 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   return {
     agent: createAgentPort(env),
     gate: createCommandPorts(env).gate,
-    // The pinned pharn-ci is looked up when the check runs, so `clean` works without it.
+    // The pinned pharn-gate is looked up when the check runs, so `clean` works without it.
     check: {
-      run: (request) => createCheckPort(env, context.pharnCi ?? pharnCiArgv()).run(request),
+      run: (request) => createCheckPort(env, context.pharnGate ?? pharnGateArgv()).run(request),
       clear: clearCoverage,
     },
     store,

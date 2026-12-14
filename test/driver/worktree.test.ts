@@ -101,11 +101,11 @@ describe("the acceptance criteria", () => {
     expect(repo.git("diff", "--name-status", state.base, state.branch)).toBe("M\tcode.txt\n");
   });
 
-  test("AC2: after the first agent turn, the diff base...HEAD that pharn-ci reads is not empty", async () => {
+  test("AC2: after the first agent turn, the diff base...HEAD that pharn-gate reads is not empty", async () => {
     const repo = newRepo();
     const base = repo.git("rev-parse", "HEAD").trim();
     // A gate that is green on the base, and after the turn only when the turn's change is in base...HEAD, which is
-    // what `pharn-ci check --base <base>` reads. Left uncommitted, the change would be red: it is not in that range.
+    // what `pharn-gate check --base <base>` reads. Left uncommitted, the change would be red: it is not in that range.
     const gate = `if [ "$(git rev-parse HEAD)" = ${base} ]; then [ ! -e feature.txt ]; else ! git diff --quiet ${base}...HEAD; fi`;
     const ran = await runIn(repo, { steps: [{ write: "feature.txt", content: "built\n" }] }, [gate]);
     expect(ran.stderr).toBe("");
@@ -135,7 +135,7 @@ describe("the acceptance criteria", () => {
     // The task is never committed: it lives in the run's state only.
     expect(repo.git("log", "--format=%B", `${state.base}..${ref}`)).not.toContain(TASK);
     expect(ran.stdout).toBe(
-      `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-ci 0.13.0\n` +
+      `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-gate 0.14.0\n` +
         `stop: green (gate-passed): gate (iteration 2)\n${whereLines(state)}`,
     );
   });
@@ -161,7 +161,7 @@ describe("the acceptance criteria", () => {
       onTestFinished(stub.cleanup);
       const child = spawn(
         process.execPath,
-        // The built binary calls the pinned pharn-ci itself, on the coverage report the gate command writes.
+        // The built binary calls the pinned pharn-gate itself, on the coverage report the gate command writes.
         [
           BIN,
           "run",
@@ -198,7 +198,7 @@ describe("the acceptance criteria", () => {
 
 /** Both runs are green, each on its own branch and worktree with its own change only, and the checkout is untouched. */
 function expectApart(repo: FixtureRepo, first: CliResult, second: CliResult): void {
-  // The real pharn-ci, which the built binary calls, names the report format it found on standard error.
+  // The real pharn-gate, which the built binary calls, names the report format it found on standard error.
   const own = (stderr: string): string => stderr.replaceAll("coverage: lcov (auto-detected)\n", "");
   expect([first.code, own(first.stderr)]).toEqual([EXIT_OK, ""]);
   expect([second.code, own(second.stderr)]).toEqual([EXIT_OK, ""]);

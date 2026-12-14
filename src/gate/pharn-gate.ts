@@ -7,50 +7,50 @@ import type { PersonFix } from "../driver/state.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
 
-// The check after a green round of gate commands: pharn-ci, called as its published command at the version this package
-// pins as a dependency, never imported (its packages other than the command are private). It is started with node from
-// the dependency's own `bin`, so no other `pharn-ci` on the PATH can stand in for it. Its command is built from the
+// The check after a green round of gate commands: pharn-gate, called as its published command at the version this
+// package pins as a dependency, never imported (its packages other than the command are private). It is started with
+// node from the dependency's own `bin`, so no command on the PATH can stand in for it; of the two commands the package
+// installs, `pharn-gate` and its old name, the one named after the package is started. Its command is built from the
 // run's base commit, coverage path and JUnit paths only: no task text and no agent output reaches it. It answers with
 // its exit code, 0 pass or warn, 1 fail, 2 a usage or runtime error, and the driver decides from that and the fields the
 // port sets.
 // Its JSON report is kept in the run's directory, never read by the driver. The port reads two things in it. The first
-// is the fix objects of what made the check fail (`redFixes`): each is checked against the shape pharn-ci documents,
+// is the fix objects of what made the check fail (`redFixes`): each is checked against the shape pharn-gate documents,
 // then handed on as a line of JSON for the next fix turn, the lines no test ran named in it, and one that only a person
 // can do is reported as `needsPerson`, which ends the run. The second is whether there was a change at all. At entry the work tree is the
-// base, so there is no change to measure, and pharn-ci says so with DIFF_UNAVAILABLE: an error, and exit 1, when the
+// base, so there is no change to measure, and pharn-gate says so with DIFF_UNAVAILABLE: an error, and exit 1, when the
 // base sets a coverage threshold or test integrity in block mode. A failed check whose only errors are that one is
 // `noChange`, which the driver accepts at entry only.
-// pharn-ci only warns when the coverage report is missing or empty, so the port looks for it first and, without one,
-// does not start pharn-ci and says so: no round is green without the coverage the gate commands must write. So that the
-// report is one this round's commands wrote, not one an earlier round, the base commit or the agent left, the driver
+// pharn-gate only warns when the coverage report is missing or empty, so the port looks for it first and, without one,
+// does not start pharn-gate and says so: no round is green without the coverage the gate commands must write. So that
+// the report is one this round's commands wrote, not one an earlier round, the base commit or the agent left, the driver
 // has the port remove it before the first command of every round (`clearCoverage`). Only a real file inside the
 // worktree, its directories' symbolic links resolved, is removed or read: a symbolic link, or a path reached through a
 // link out of the worktree, counts as missing.
-// The rename to pharn-gate changes this file.
 
-export const PHARN_CI_PACKAGE = "pharn-ci";
+export const PHARN_GATE_PACKAGE = "pharn-gate";
 
-/** The version of pharn-ci the run calls: the exact version of the dependency in package.json. */
-export const PHARN_CI_VERSION = "0.13.0";
+/** The version of pharn-gate the run calls: the exact version of the dependency in package.json. */
+export const PHARN_GATE_VERSION = "0.14.0";
 
-/** Starts the pinned pharn-ci: node, and the `bin` of the dependency. */
-export function pharnCiArgv(): [string, ...string[]] {
-  const manifestPath = createRequire(import.meta.url).resolve(`${PHARN_CI_PACKAGE}/package.json`);
+/** Starts the pinned pharn-gate: node, and the `bin` of the dependency. */
+export function pharnGateArgv(): [string, ...string[]] {
+  const manifestPath = createRequire(import.meta.url).resolve(`${PHARN_GATE_PACKAGE}/package.json`);
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { bin?: unknown };
   const bins = manifest.bin;
   const bin =
     typeof bins === "string"
       ? bins
       : typeof bins === "object" && bins !== null
-        ? (bins as Record<string, unknown>)[PHARN_CI_PACKAGE]
+        ? (bins as Record<string, unknown>)[PHARN_GATE_PACKAGE]
         : undefined;
-  if (typeof bin !== "string") throw new Error(`the ${PHARN_CI_PACKAGE} package at ${manifestPath} names no command`);
+  if (typeof bin !== "string") throw new Error(`the ${PHARN_GATE_PACKAGE} package at ${manifestPath} names no command`);
   return [process.execPath, join(dirname(manifestPath), bin)];
 }
 
 /**
  * The arguments of the check: the run's base, a JSON report, the coverage report the gate commands wrote, and each
- * JUnit file they write. pharn-ci reports a JUnit file in its flaky section, and only warns when none is found.
+ * JUnit file they write. pharn-gate reports a JUnit file in its flaky section, and only warns when none is found.
  */
 export function checkArgs(base: string, coverage: string, junit: readonly string[]): string[] {
   return [
@@ -67,10 +67,10 @@ export function checkArgs(base: string, coverage: string, junit: readonly string
 
 /** The check as the run's steps name it, with its pinned version: a command line that `npx` runs as it stands. */
 export function checkCommand(base: string, coverage: string, junit: readonly string[]): string {
-  return [`${PHARN_CI_PACKAGE}@${PHARN_CI_VERSION}`, ...checkArgs(base, coverage, junit)].map(shellWord).join(" ");
+  return [`${PHARN_GATE_PACKAGE}@${PHARN_GATE_VERSION}`, ...checkArgs(base, coverage, junit)].map(shellWord).join(" ");
 }
 
-/** The version the pharn-ci that `argv` starts prints, or null when it does not answer. */
+/** The version the pharn-gate that `argv` starts prints, or null when it does not answer. */
 export function installedVersion(argv: readonly [string, ...string[]], env: NodeJS.ProcessEnv): string | null {
   const [program, ...args] = argv;
   const result = spawnSync(program, [...args, "--version"], {
@@ -83,7 +83,7 @@ export function installedVersion(argv: readonly [string, ...string[]], env: Node
 }
 
 /**
- * The check port: pharn-ci started by `argv`, in a process group of its own under its time limit, with no standard
+ * The check port: pharn-gate started by `argv`, in a process group of its own under its time limit, with no standard
  * input. Its standard output, the JSON report, goes to the report file only, which the step's record names; its
  * standard error goes to the output.
  */
@@ -148,7 +148,7 @@ type RedFixes = Pick<CheckResult, "fixes" | "needsPerson">;
 
 const NO_FIXES: RedFixes = { fixes: [], needsPerson: null };
 
-/** The kinds of a fix object: `$defs.fix` of pharn-ci's schema/report.v2.json at 0.13.0. */
+/** The kinds of a fix object: `$defs.fix` of pharn-gate's schema/report.v2.json at 0.14.0. */
 const FIX_KINDS: ReadonlySet<unknown> = new Set([
   "add-test",
   "restore-test",
@@ -169,7 +169,7 @@ const MAX_HINT_CHARS = 200;
  */
 const MAX_FIX_BYTES = 2048;
 
-/** pharn-ci's message for a change whose covered share is below the threshold. Its fix object names no file. */
+/** pharn-gate's message for a change whose covered share is below the threshold. Its fix object names no file. */
 const BELOW_THRESHOLD = "DIFF_COVERAGE_BELOW_THRESHOLD";
 
 /** The most ranges of uncovered lines named for one file. */
@@ -186,8 +186,8 @@ const FINDINGS = [
 /**
  * The fix objects of the JSON report at `path` that belong to what made the check fail: those of its messages of level
  * error, then those of its findings of severity block. A report also holds fixes for warnings and notes, which left the
- * check as it was: those are not red. Each fix is kept only in the shape pharn-ci documents, written as one line of JSON,
- * and once. The fix of a change below the coverage threshold points to "the report", which no agent gets: it is handed on
+ * check as it was: those are not red. Each fix is kept only in the shape pharn-gate documents, written as one line of
+ * JSON, and once. The fix of a change below the coverage threshold points to "the report", which no agent gets: it is handed on
  * once for each file with uncovered lines, with those lines as its target, after the other fixes. `needsPerson` is what
  * only a person can do: a review before a split. It is decided from the kind alone, so a fix left out for its shape still
  * stops the run. A report that cannot be read, or that holds no such fix, gives none: the exit code alone makes the round
@@ -278,7 +278,7 @@ function entriesOf(value: unknown): Record<string, unknown>[] {
   return value.map(objectOf).filter((entry) => entry !== null);
 }
 
-/** pharn-ci's message for a diff it could not compute, such as one from the base to itself. */
+/** pharn-gate's message for a diff it could not compute, such as one from the base to itself. */
 const DIFF_UNAVAILABLE = "DIFF_UNAVAILABLE";
 
 /**

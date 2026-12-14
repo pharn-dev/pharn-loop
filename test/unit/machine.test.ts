@@ -605,8 +605,8 @@ describe("stepName", () => {
     expect(step("setup", 0, "pnpm i")).toBe('setup "pnpm i"');
     expect(step("entry", 0, 'say "hi"')).toBe('entry gate "say \\"hi\\""');
     expect(step("gate", 2, "test")).toBe('gate "test" (iteration 2)');
-    expect(step("check", 2, "pharn-ci check")).toBe('check "pharn-ci check" (iteration 2)');
-    expect(step("check", 0, "pharn-ci check")).toBe('entry check "pharn-ci check"');
+    expect(step("check", 2, "pharn-gate check")).toBe('check "pharn-gate check" (iteration 2)');
+    expect(step("check", 0, "pharn-gate check")).toBe('entry check "pharn-gate check"');
     expect(step("build", 1, "agent")).toBe("build (iteration 1)");
     expect(step("fix", 3, "agent")).toBe("fix (iteration 3)");
   });

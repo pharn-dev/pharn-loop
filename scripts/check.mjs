@@ -1,5 +1,5 @@
 // Runs the checks CI runs, in CI's order, and stops at the first that fails: `pnpm check` before you push.
-// Not run here: `pnpm audit` (it needs the registry), pharn-ci (it runs on a pull request) and the GitHub Apps.
+// Not run here: `pnpm audit` (it needs the registry), pharn-gate (it runs on a pull request) and the GitHub Apps.
 // Run from the repo root: node scripts/check.mjs
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
