@@ -119,8 +119,10 @@ below keeps an agent from reading your files or your credentials.
   Where the sandbox cannot start, for example in a container without bubblewrap or user
   namespaces, the session fails instead of running unsandboxed. It starts no MCP server: not those
   of the repository's `.mcp.json`, which `claude -p` would otherwise start with no question and
-  outside the sandbox, nor those of your settings, your plugins or your claude.ai connectors. To give
-  the agent MCP servers, start Claude Code with `--agent-command`. These limits need Claude Code
+  outside the sandbox, nor those of your settings, your plugins or your claude.ai connectors. Where
+  your organization deploys a `managed-mcp.json`, that file decides which servers start: the adapter
+  then leaves out the flag that keeps them all out, on which Claude Code would exit. To give the
+  agent MCP servers, start Claude Code with `--agent-command`. These limits need Claude Code
   2.1.314 or later, the first version with the setting that keeps the file tools in the worktree.
   The adapter does not check the version, and what an older one does with these settings was not
   tested. What it does not limit: reads, the commands and hosts your user and managed

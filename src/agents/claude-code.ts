@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
 import {
   type Adapter,
   type AgentOutput,
   amount,
   asObject,
+  jsonObject,
   type OutputReader,
   readAll,
   sum,
@@ -34,8 +36,14 @@ import {
 //   sandbox and its network limit, so a repository could run any command it names on the host. The flag also leaves out
 //   the servers of the user's settings, of plugins and of claude.ai connectors. Read on 2026-12-14 from
 //   https://code.claude.com/docs/en/cli-reference and https://code.claude.com/docs/en/mcp, checked against
-//   `claude --help` of 2.1.341, and run on 2.1.341 and 2.1.346 in a repository whose `.mcp.json` names a server: the
-//   `init` event listed no MCP server and the server did not start.
+//   `claude --help` of 2.1.341, and measured on 2.1.341 and 2.1.346 (measurements/claude-code-mcp.md).
+// - Where an organization deploys a `managed-mcp.json` that Claude Code can read and parse, Claude Code exits at
+//   startup when given `--strict-mcp-config`, and the file alone decides: the servers of `.mcp.json`, of
+//   `~/.claude.json` and of plugins do not start, those the file names do (https://code.claude.com/docs/en/managed-mcp,
+//   read on 2026-12-14). There the adapter leaves the flag out. It counts the file as deployed only when it reads as a
+//   JSON object whose `mcpServers` is an object, so that Claude Code deploys it too: a file Claude Code would not take
+//   keeps the flag, and the session fails at startup instead of starting a repository's servers. This case follows the
+//   page and was not run.
 // - These settings need Claude Code 2.1.314 or later: the settings page gives that version for
 //   `permissions.blockWritesOutsideWorkingDirectories`. What an older version does with them was not tested, and the
 //   adapter does not check the version.
@@ -46,9 +54,27 @@ export const CLAUDE_CODE_SETTINGS = {
 
 export const CLAUDE_CODE_TOOLS = "Read,Edit,Write,Glob,Grep,Bash";
 
-export const claudeCode: Adapter = {
-  argv: () => [
-    "claude",
+/** Where Claude Code looks for an organization's `managed-mcp.json` on each platform the loop runs on. */
+export const MANAGED_MCP_PATHS: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "/Library/Application Support/ClaudeCode/managed-mcp.json",
+  linux: "/etc/claude-code/managed-mcp.json",
+};
+
+/** True when `path` holds a managed MCP file Claude Code deploys: a JSON object whose `mcpServers` is an object. */
+export function managedMcpDeployed(path: string | null = MANAGED_MCP_PATHS[process.platform] ?? null): boolean {
+  if (path === null) return false;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return false;
+  }
+  return asObject(jsonObject(text)?.mcpServers) !== null;
+}
+
+/** Claude Code's arguments. `--strict-mcp-config` keeps every MCP server out, unless a managed file already does. */
+export function claudeArgs(managedMcp: boolean): string[] {
+  return [
     "-p",
     "--output-format",
     "stream-json",
@@ -57,10 +83,14 @@ export const claudeCode: Adapter = {
     "dontAsk",
     "--allowedTools",
     CLAUDE_CODE_TOOLS,
-    "--strict-mcp-config",
+    ...(managedMcp ? [] : ["--strict-mcp-config"]),
     "--settings",
     JSON.stringify(CLAUDE_CODE_SETTINGS),
-  ],
+  ];
+}
+
+export const claudeCode: Adapter = {
+  argv: () => ["claude", ...claudeArgs(managedMcpDeployed())],
   reader: claudeReader,
   transcriptStderr: false,
 };

@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { CLAUDE_CODE_SETTINGS, CLAUDE_CODE_TOOLS } from "../../src/agents/claude-code.js";
+import { CLAUDE_CODE_SETTINGS, CLAUDE_CODE_TOOLS, managedMcpDeployed } from "../../src/agents/claude-code.js";
 import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
@@ -150,12 +150,15 @@ describe("how each agent is started", () => {
       "dontAsk",
       "--allowedTools",
       CLAUDE_CODE_TOOLS,
-      "--strict-mcp-config",
+      // On a machine with an organization's managed MCP file, that file keeps the other servers out instead
+      // (test/unit/agents.test.ts).
+      ...(managedMcpDeployed() ? [] : ["--strict-mcp-config"]),
       "--settings",
       JSON.stringify(CLAUDE_CODE_SETTINGS),
     ]);
     // `--strict-mcp-config` loads only the servers `--mcp-config` names: with none named, no MCP server starts, not even
-    // one the repository's `.mcp.json` declares.
+    // one the repository's `.mcp.json` declares. This checks the arguments; measurements/claude-code-mcp.md measured
+    // that Claude Code starts no server with them.
     expect(call?.argv.some((arg) => arg.startsWith("--mcp-config"))).toBe(false);
     expect(JSON.parse(call?.argv.at(-1) as string)).toEqual({
       permissions: { blockWritesOutsideWorkingDirectories: true },
