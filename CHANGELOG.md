@@ -8,6 +8,14 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- A release is published to npm by the `release` workflow, which a maintainer runs by hand on
+  `main`, with npm Trusted Publishing and a provenance attestation, and no npm token is stored. Only
+  the publishing job can request the id-token; it runs in an environment a person approves, installs
+  nothing and publishes the tarball the build job ran from an empty directory. Then the workflow
+  creates the exact tag `vX.Y.Z`, which never moves, and the GitHub Release, and a smoke job runs
+  `npx pharn-loop --version` from an empty directory against the registry and checks that the
+  provenance names the tagged commit (`docs/RELEASING.md`). No version is released yet
+  ([CORE-700](https://linear.app/pharn-dev/issue/CORE-700)).
 - A task enters the loop as an argument, as a file with `--task-file <file>` (relative to the
   directory `pharn-loop` runs in), or from standard input with `-`, and the three give the same
   prompt: one byte order mark at the start and the line breaks at the end are dropped, nothing else.

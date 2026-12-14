@@ -51,12 +51,18 @@ wins.
 - `test/`: one directory per test layer (`unit/`, `driver/`, `fixtures/`, `cli/`) and the shared
   helpers in `support/`. [`CONTRIBUTING.md`](./CONTRIBUTING.md#tests) says what goes where.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.
-- `scripts/check-pack.mjs`: packs the package and runs the tarball from an empty directory.
+- `scripts/check-pack.mjs`: packs the package and runs the tarball from an empty directory; `--out`
+  keeps the tarball for the release.
+- `scripts/release-notes.mjs`: prints a version's release notes from `CHANGELOG.md`, or why it
+  cannot.
+- `scripts/check-release.mjs`: checks a published version against the npm registry: `npx` from an
+  empty directory, the provenance, the published file.
 - `scripts/check.mjs`: `pnpm check`, the checks CI runs, in its order. It leaves out `pnpm audit`,
   pharn-ci and the GitHub Apps.
 - `measurements/`: what was measured, each with the script that measures it.
 - `docs/`: threat model, limits and release process.
-- `.github/`: workflows, rulesets as code, issue and pull request templates.
+- `.github/`: workflows, rulesets as code, issue and pull request templates. `release.yml` publishes
+  a release to npm; a maintainer runs it by hand ([`docs/RELEASING.md`](./docs/RELEASING.md)).
 
 ## Rules
 
