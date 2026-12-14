@@ -12,7 +12,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   lock, as `clean <id>` does, and keeps its branch. It keeps and names each run that has not
   stopped, with why, and names `clean <id>` for one that no resume can go on with. It goes on past a
   run it cannot read or remove, names it, and exits 1. `--dry-run`, with an id or without, says what
-  `clean` would remove and keep, and writes nothing.
+  `clean` would remove and keep, and changes no ref, worktree, run state or lock.
 
 - A build turn can answer with questions when the task is unclear. The build prompt ends with one
   line that says how: change no file, and make the final message only a JSON object of 1 to 5

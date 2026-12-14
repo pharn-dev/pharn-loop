@@ -314,9 +314,11 @@
   `clean` does the same for every run of the repository, oldest first, one at a time under its
   lock, but removes only the runs that have stopped: it keeps and names every other, with why, and
   names `clean <id>` for a run that no resume can go on with. It goes on past a run it cannot read
-  or remove, names it, and exits 1. `--dry-run` reads the states, the processes and the locks and
-  writes nothing, so what only the removal finds, a worktree locked with `git worktree lock` or a
-  squash that cannot be done, shows only when `clean` runs. Two `clean` at once: one may name a
+  or remove, names it, and exits 1. `--dry-run` reads the states, the processes and the locks, and
+  changes no ref, worktree, run state or lock. To tell whether a run that has not stopped can be
+  resumed, it hashes the run's work tree as `resume` does, which adds objects that no ref holds to
+  the git object database; `git gc` removes them. What only the removal finds, a worktree locked
+  with `git worktree lock` or a squash that cannot be done, shows only when `clean` runs. Two `clean` at once: one may name a
   run that the other removed as a run it cannot read.
 - **`clean` reads only the state version of its build.** A run started by a build with another
   version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand: `git worktree remove --force <root>`,

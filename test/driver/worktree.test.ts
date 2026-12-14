@@ -799,7 +799,7 @@ describe("clean", () => {
     });
   });
 
-  test("--dry-run says what clean removes and keeps, and writes nothing", async () => {
+  test("--dry-run says what clean removes and keeps, and changes no ref, worktree, state or lock", async () => {
     const repo = newRepo();
     const squashed = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
     const unsquashed = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
@@ -829,7 +829,7 @@ describe("clean", () => {
     expect(existsSync(join(fixtureRunsDir(repo), resumable.id))).toBe(true);
   });
 
-  test("<id> --dry-run says whether clean <id> removes the run, and writes nothing", async () => {
+  test("<id> --dry-run says whether clean <id> removes the run, and changes no ref, worktree, state or lock", async () => {
     const repo = newRepo();
     const stopped = await stoppedRun(repo, { steps: [] }, ["false"]);
     const resumable = await resumableRun(repo);

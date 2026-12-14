@@ -125,7 +125,8 @@ Usage:
   pharn-loop clean [<id>] [--dry-run]
       Remove a stopped run's worktree, its refs and its state, squashing a green run first. Its
       branch is kept. Without an id, every run that has stopped; a run that has not stopped is
-      kept and named. --dry-run says what clean would remove and keep, and changes nothing.
+      kept and named. --dry-run says what clean would remove and keep, and changes no ref,
+      worktree, run state or lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
@@ -988,7 +989,7 @@ type CleanOutcome =
  * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, and otherwise
  * squashes a green run that is not squashed, then removes its worktree, its refs, its state and its lock. With
  * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`,
- * reads the lock instead of taking it and writes nothing. What the removal throws reaches the caller.
+ * reads the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
  */
 function cleanOne(
   id: string,
