@@ -1,8 +1,8 @@
 // One process at a time for a run: the run's lock under the git common directory.
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { acquireLock, type Holder, lockPath } from "../../src/lock.js";
+import { acquireLock, type Holder, lockHolder, lockPath } from "../../src/lock.js";
 import { createFixtureRepo } from "../support/fixture-repo.js";
 
 const RUN_A = "20261211T103500123Z-aaaaaa";
@@ -143,5 +143,37 @@ describe("a run's lock", () => {
     writeFileSync(join(dir, "7.abcd1234.tmp"), "x");
     writeFileSync(join(dir, "07"), "x");
     expect(acquireLock(dir, holder(RUN_B), alive)).toEqual({ kind: "busy", holder: holder(RUN_A) });
+  });
+});
+
+describe("lockHolder", () => {
+  test("names the live holder, and reads only: it creates no directory and no file", () => {
+    const dir = commonDir();
+    expect(lockHolder(dir, alive)).toBeNull();
+    expect(existsSync(dir)).toBe(false);
+
+    mkdirSync(dir, { recursive: true });
+    expect(lockHolder(dir, alive)).toBeNull();
+    expect(files(dir)).toEqual({});
+
+    const taken = acquireLock(dir, holder(RUN_A), alive);
+    expect(taken.kind).toBe("held");
+    expect(lockHolder(dir, alive)).toEqual(holder(RUN_A));
+    expect(lockHolder(dir, dead)).toBeNull();
+    expect(files(dir)).toEqual({ 1: holder(RUN_A) });
+  });
+
+  test("a lock file that cannot be read has no holder", () => {
+    const dir = commonDir();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "1"), "{");
+    expect(lockHolder(dir, alive)).toBeNull();
+  });
+
+  test("a lock path that is not a directory is an error", () => {
+    const dir = commonDir();
+    mkdirSync(join(dir, ".."), { recursive: true });
+    writeFileSync(dir, "");
+    expect(() => lockHolder(dir, alive)).toThrow("ENOTDIR");
   });
 });

@@ -104,15 +104,17 @@ describe("every key has a command-line form", () => {
       expect(options[flag], flag).toEqual({ type: "string", multiple: flag === "agent" ? true : multiple });
       if (properties[key]?.type === "array") expect(multiple, key).toBe(true);
     }
-    // And the parser takes nothing else but --help, --version, --task-file, init's --force and --check, and answer's
-    // --answer-file. --task-file has no key on purpose: a task in the configuration would be a file of the repository
-    // holding it, and a run's task is never committed (PL1.10). Nor has --answer-file: answers belong to one run.
+    // And the parser takes nothing else but --help, --version, --task-file, init's --force and --check, answer's
+    // --answer-file and clean's --dry-run. --task-file has no key on purpose: a task in the configuration would be a
+    // file of the repository holding it, and a run's task is never committed (PL1.10). Nor has --answer-file: answers
+    // belong to one run.
     expect(Object.keys(OPTIONS).sort()).toEqual(
-      ["help", "version", "task-file", "force", "check", "answer-file", ...flags].sort(),
+      ["help", "version", "task-file", "force", "check", "answer-file", "dry-run", ...flags].sort(),
     );
     expect(options["answer-file"]).toEqual({ type: "string", multiple: true });
     expect(options.force).toEqual({ type: "boolean" });
     expect(options.check).toEqual({ type: "boolean" });
+    expect(options["dry-run"]).toEqual({ type: "boolean" });
     expect(options["task-file"]).toEqual({ type: "string", multiple: true });
     expect(Object.keys(properties)).not.toContain("taskFile");
     expect(Object.keys(properties)).not.toContain("task");

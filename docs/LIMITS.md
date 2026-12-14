@@ -301,18 +301,25 @@
   item in a block quote is not one. An item in a code block indented with no fence is one: the task
   is read line by line, not as Markdown, and such a line looks like a nested item. The prompt holds
   the task as it is, the checklist included, then the criteria. A task with more than 16 is refused: split it.
-- **A run's state stays until `pharn-loop clean <id>`.** It holds the task text, the prompts, the
+- **A run's state stays until `pharn-loop clean`.** It holds the task text, the prompts, the
   agents' transcripts and the end of what red gate commands printed, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`
   (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). `clean <id>`
   removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state and its
   lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
-  run whose driver or step is alive and a run that `resume` can go on with. A run that has not
-  stopped and that no resume can go on with, because its worktree changed since its last step or
-  is gone, is removed, and `clean` says why. A locked worktree is refused until `git worktree unlock`, and
-  the run's state stays. `clean` with no id, for every stopped run, is planned.
+  run whose lock another process holds, a run whose driver or step is alive and a run that `resume`
+  can go on with. A run that has not stopped and that no resume can go on with, because its
+  worktree changed since its last step or is gone, is removed, and `clean` says why. A locked
+  worktree is refused until `git worktree unlock`, and the run's state stays. Without an id,
+  `clean` does the same for every run of the repository, oldest first, one at a time under its
+  lock, but removes only the runs that have stopped: it keeps and names every other, with why, and
+  names `clean <id>` for a run that no resume can go on with. It goes on past a run it cannot read
+  or remove, names it, and exits 1. `--dry-run` reads the states, the processes and the locks and
+  writes nothing, so what only the removal finds, a worktree locked with `git worktree lock` or a
+  squash that cannot be done, shows only when `clean` runs. Two `clean` at once: one may name a
+  run that the other removed as a run it cannot read.
 - **`clean` reads only the state version of its build.** A run started by a build with another
-  version cannot be cleaned or resumed. Remove it by hand: `git worktree remove --force <root>`,
+  version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand: `git worktree remove --force <root>`,
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that

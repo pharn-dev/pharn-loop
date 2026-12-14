@@ -13,7 +13,7 @@
 | `pharn-loop init`: configuration, a pinned version, a thin command per agent    | built ([test](./test/fixtures/init.test.ts)) |
 | `pharn-loop run "<task>"`: one task to a green branch                           | built ([record](./measurements/real-run-2026-12-14.md)) |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | built ([test](./test/driver/worktree.test.ts)) |
-| `pharn-loop clean <id>`: a stopped run's worktree, refs and state removed       | built ([test](./test/driver/worktree.test.ts)) |
+| `pharn-loop clean [<id>]`: stopped runs' worktrees, refs and state; `--dry-run` | built ([test](./test/driver/worktree.test.ts)) |
 | A setup command run once in the run's worktree before the entry gate            | built ([test](./test/driver/worktree.test.ts)) |
 | Run state under the git directory, nothing in the work tree                     | built ([test](./test/driver/transitions.test.ts)) |
 | Gate timeouts measured on the base commit, not fixed                            | built ([test](./test/driver/gate.test.ts)) |

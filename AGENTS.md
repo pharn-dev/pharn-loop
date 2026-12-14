@@ -8,7 +8,7 @@ pharn-loop is an agent-agnostic delivery loop: a task in, a green branch out, ch
 agent cannot game. The code so far is the CLI and the driver: `pharn-loop run`, `status` and
 `resume` run a task as a state machine and keep its state under the git directory. Each run works in
 its own worktree and branch, commits every agent turn and squashes a green run; `pharn-loop clean`
-removes a stopped run. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
+removes stopped runs. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
 command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
 base, then pharn-gate at a pinned version. The task comes from an argument, a file (`--task-file`) or

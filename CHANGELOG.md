@@ -8,6 +8,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- `pharn-loop clean` with no id removes every run that has stopped, oldest first, each under its
+  lock, as `clean <id>` does, and keeps its branch. It keeps and names each run that has not
+  stopped, with why, and names `clean <id>` for one that no resume can go on with. It goes on past a
+  run it cannot read or remove, names it, and exits 1. `--dry-run`, with an id or without, says what
+  `clean` would remove and keep, and writes nothing.
+
 - A build turn can answer with questions when the task is unclear. The build prompt ends with one
   line that says how: change no file, and make the final message only a JSON object of 1 to 5
   questions, each one line, valid against the new published schema
@@ -21,7 +27,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   round of questions: the build prompt after the answers no longer says how to ask. `answer`
   refuses a run that takes no answers before it reads them, and the skill `init` installs says how
   to start it. The run state is version 9: a run from an older version is refused; remove it
-  with `pharn-loop clean <id>`.
+  by hand, as `docs/LIMITS.md` says.
 
 - `pharn-loop init [--agent <agent> ...] [--force | --check]` sets the loop up in a repository. It
   writes `.pharn/loop.json` once and never replaces it, even with `--force`; a value only you know
