@@ -1,9 +1,20 @@
 // A run works in its own worktree, on its own branch, and never touches the developer's checkout. It commits every
-// agent turn, squashes a green run into one commit, pushes nothing, and `clean` removes what it left but its branch.
+// agent turn, squashes a green run into one commit, pushes nothing, and `clean` removes what it left but its branch:
+// of one run, or of every run that has stopped.
 // The acceptance criteria of PL1.3 (CORE-677) are the first four tests.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -687,10 +698,178 @@ describe("clean", () => {
     expect(existsSync(state.root)).toBe(true);
   });
 
+  test("without an id, removes every stopped run and leaves the running and the resumable run untouched", async () => {
+    const repo = newRepo();
+    const green = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    const red = await stoppedRun(repo, { steps: [] }, ["false"]);
+    expect(red.stop?.cause).toBe("base-red");
+    const resumable = await resumableRun(repo);
+    const running = await resumableRun(repo);
+    const pid = sleeper();
+    plant(repo, running.id, { driverPid: pid, driverStart: processStart(pid) });
+    const kept = [resumable, running];
+    const before = kept.map(({ id }) => readFileSync(statePath(repo, id), "utf8"));
+
+    const cleaned = await runCli(["clean"], repo);
+    expect(cleaned).toEqual({
+      code: EXIT_OK,
+      stdout:
+        removedLines(green, 1) +
+        removedLines(red, 0) +
+        `kept run ${resumable.id}: it has not stopped: pharn-loop resume ${resumable.id} goes on with it\n` +
+        `kept run ${running.id}: it is still running: its driver is process ${pid}\n` +
+        "removed 2 runs; kept 2\n",
+      stderr: "",
+    });
+    for (const { id, root } of [green, red]) {
+      expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(false);
+      expect(existsSync(root)).toBe(false);
+      expect((await runCli(["status", id], repo)).stderr).toBe(`pharn-loop: no run ${id} in this repository\n`);
+    }
+    expect((await runCli(["status"], repo)).stdout).toContain(running.id);
+    expect(kept.map(({ id }) => readFileSync(statePath(repo, id), "utf8"))).toEqual(before);
+    for (const { root } of kept) expect(existsSync(root)).toBe(true);
+  });
+
+  test("without an id, keeps a stopped run whose lock another process holds", async () => {
+    const repo = newRepo();
+    const state = await stoppedRun(repo, { steps: [] }, ["false"]);
+    const pid = holdLock(repo, state.id);
+    expect(await runCli(["clean"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout: `kept run ${state.id}: process ${pid} is working on it\nremoved 0 runs; kept 1\n`,
+      stderr: "",
+    });
+    expect(existsSync(join(fixtureRunsDir(repo), state.id))).toBe(true);
+    expect(existsSync(state.root)).toBe(true);
+  });
+
+  test("without an id, keeps a run that has not stopped and that no resume can go on with, and names what removes it", async () => {
+    const repo = newRepo();
+    const state = await unresumableRun(repo);
+    const { id } = state;
+    const cleaned = await runCli(["clean"], repo);
+    expect(cleaned.code).toBe(EXIT_OK);
+    expect(cleaned.stderr).toBe("");
+    expect(cleaned.stdout).toMatch(
+      new RegExp(
+        `^kept run ${id}: it has not stopped and cannot be resumed: its work tree .* changed since the run's last ` +
+          `step.*; pharn-loop clean ${id} removes it\nremoved 0 runs; kept 1\n$`,
+      ),
+    );
+    expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(true);
+    expect((await runCli(["clean", id], repo)).code).toBe(EXIT_OK);
+    expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(false);
+  });
+
+  test("without an id, goes on past the runs it cannot remove or read, names each, and exits 1", async () => {
+    const repo = newRepo();
+    const locked = await stoppedRun(repo, { steps: [FIXED] }, ["true"]);
+    const unreadable = await stoppedRun(repo, { steps: [] }, ["false"]);
+    const plain = await stoppedRun(repo, { steps: [] }, ["false"]);
+    const here = await stoppedRun(repo, { steps: [] }, ["false"]);
+    repo.git("worktree", "lock", locked.root);
+    writeFileSync(statePath(repo, unreadable.id), "{");
+
+    const cleaned = await runCli(["clean"], here.root, repo.env);
+    expect(cleaned.code).toBe(EXIT_STOPPED);
+    expect(cleaned.stdout).toBe(`${removedLines(plain, 0)}removed 1 run; kept 3\n`);
+    const errors = cleaned.stderr.split("\n");
+    expect(errors[0]).toBe(
+      `pharn-loop: cannot clean run ${locked.id}: the worktree ${locked.root} is locked: ` +
+        `git worktree unlock ${locked.root} lets clean remove it`,
+    );
+    expect(errors[1]).toMatch(
+      new RegExp(`^pharn-loop: cannot clean run ${unreadable.id}: cannot read its state: not JSON: `),
+    );
+    expect(errors.slice(2)).toEqual([
+      `pharn-loop: cannot clean run ${here.id}: this directory is in its worktree; run clean from another checkout`,
+      "",
+    ]);
+    for (const { id } of [locked, unreadable, here]) expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(true);
+    expect(repo.git("rev-parse", iterationsRef(locked.id)).trim()).toBe(locked.steps.at(-1)?.commit);
+    expect(existsSync(join(fixtureRunsDir(repo), plain.id))).toBe(false);
+  });
+
+  test("without an id and with no run, removes nothing", async () => {
+    expect(await runCli(["clean"], newRepo())).toEqual({
+      code: EXIT_OK,
+      stdout: "removed 0 runs; kept 0\n",
+      stderr: "",
+    });
+  });
+
+  test("--dry-run says what clean removes and keeps, and changes no ref, worktree, state or lock", async () => {
+    const repo = newRepo();
+    const squashed = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    const unsquashed = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    repo.git("update-ref", `refs/heads/${unsquashed.branch}`, unsquashed.steps.at(-1)?.commit as string);
+    repo.git("update-ref", "-d", iterationsRef(unsquashed.id));
+    plant(repo, unsquashed.id, { squash: null });
+    const resumable = await resumableRun(repo);
+    const before = snapshot(repo);
+
+    expect(await runCli(["clean", "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `would remove run ${squashed.id}, on the branch ${squashed.branch}: it stopped green (gate-passed)\n` +
+        `would remove run ${unsquashed.id}, on the branch ${unsquashed.branch}: it stopped green (gate-passed); ` +
+        "clean squashes its iterations first\n" +
+        `would keep run ${resumable.id}: it has not stopped: pharn-loop resume ${resumable.id} goes on with it\n` +
+        "would remove 2 runs; would keep 1\n",
+      stderr: "",
+    });
+    expect(snapshot(repo)).toEqual(before);
+
+    const cleaned = await runCli(["clean"], repo);
+    expect(cleaned.code).toBe(EXIT_OK);
+    expect(cleaned.stdout).toMatch(/removed 2 runs; kept 1\n$/);
+    expect(existsSync(join(fixtureRunsDir(repo), squashed.id))).toBe(false);
+    expect(existsSync(join(fixtureRunsDir(repo), unsquashed.id))).toBe(false);
+    expect(existsSync(join(fixtureRunsDir(repo), resumable.id))).toBe(true);
+  });
+
+  test("<id> --dry-run says whether clean <id> removes the run, and changes no ref, worktree, state or lock", async () => {
+    const repo = newRepo();
+    const stopped = await stoppedRun(repo, { steps: [] }, ["false"]);
+    const resumable = await resumableRun(repo);
+    const busy = await stoppedRun(repo, { steps: [] }, ["false"]);
+    const pid = holdLock(repo, busy.id);
+    const unresumable = await unresumableRun(repo);
+    const before = snapshot(repo);
+
+    expect(await runCli(["clean", stopped.id, "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout: `would remove run ${stopped.id}, on the branch ${stopped.branch}: it stopped blocked-at-entry (base-red)\n`,
+      stderr: "",
+    });
+    expect(await runCli(["clean", resumable.id, "--dry-run"], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        `pharn-loop: cannot clean run ${resumable.id}: it has not stopped: ` +
+        `pharn-loop resume ${resumable.id} goes on with it\n`,
+    });
+    expect(await runCli(["clean", busy.id, "--dry-run"], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: cannot clean run ${busy.id}: process ${pid} is working on it\n`,
+    });
+    const would = await runCli(["clean", unresumable.id, "--dry-run"], repo);
+    expect(would.code).toBe(EXIT_OK);
+    expect(would.stdout).toMatch(
+      new RegExp(
+        `^would remove run ${unresumable.id}, on the branch ${unresumable.branch}: it has not stopped and cannot be ` +
+          "resumed: its work tree .* changed since the run's last step.*\n$",
+      ),
+    );
+    expect(snapshot(repo)).toEqual(before);
+  });
+
   test.each([
-    [["clean"], EXIT_USAGE, "clean takes one run id"],
-    [["clean", "a", "b"], EXIT_USAGE, "clean takes one run id"],
+    [["clean", "a", "b"], EXIT_USAGE, "clean takes at most one run id"],
     [["clean", "../x"], EXIT_USAGE, 'not a run id: "../x"'],
+    [["clean", "../x", "--dry-run"], EXIT_USAGE, 'not a run id: "../x"'],
     [["clean", "20261211T103500123Z-a1b2c3"], EXIT_STOPPED, "no run 20261211T103500123Z-a1b2c3 in this repository"],
   ])("%j fails: %s", async (argv, code, message) => {
     const repo = newRepo();
@@ -710,4 +889,93 @@ function markerDir(): string {
 function plant(repo: FixtureRepo, id: string, fields: Record<string, unknown>): void {
   const path = join(fixtureRunsDir(repo), id, "state.json");
   writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...fields }));
+}
+
+function statePath(repo: FixtureRepo, id: string): string {
+  return join(fixtureRunsDir(repo), id, "state.json");
+}
+
+/** A run of TASK in `repo` that has stopped. */
+async function stoppedRun(repo: FixtureRepo, scenario: Scenario, gates: string[]): Promise<RunState> {
+  const state = readRunState(repo, printedRunId((await runIn(repo, scenario, gates)).stdout));
+  expect(state.stop).not.toBeNull();
+  return state;
+}
+
+/** A run whose driver was killed in its build step, as its last step left the worktree: a resume goes on with it. */
+async function resumableRun(repo: FixtureRepo): Promise<RunState> {
+  const state = readRunState(repo, printedRunId((await runIn(repo, { steps: [] }, ["true"])).stdout));
+  repo.git("update-ref", `refs/heads/${state.branch}`, state.steps.at(-1)?.commit as string);
+  plant(repo, state.id, {
+    phase: "build",
+    iteration: 1,
+    stop: null,
+    squash: null,
+    inFlight: null,
+    driverStart: "Thu Jan  1 00:00:00 2026",
+  });
+  return state;
+}
+
+/** A run whose driver was killed during a gate step that wrote a file: no resume can go on with it. */
+async function unresumableRun(repo: FixtureRepo): Promise<RunState> {
+  const state = readRunState(repo, printedRunId((await runIn(repo, { steps: [FIXED] }, ["true"])).stdout));
+  plant(repo, state.id, {
+    phase: "gate",
+    stop: null,
+    squash: null,
+    inFlight: null,
+    driverStart: "Thu Jan  1 00:00:00 2026",
+  });
+  writeFileSync(join(state.root, "coverage.txt"), "x\n");
+  return state;
+}
+
+/** The lines `clean` prints for a stopped run it removes, whose refs were `refs` many. */
+function removedLines(state: RunState, refs: number): string {
+  return (
+    `removed the worktree ${state.root}\n` +
+    `removed ${refs} ${refs === 1 ? "ref" : "refs"} under ${runRefs(state.id)}\n` +
+    `removed the state of run ${state.id}\n` +
+    `kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`
+  );
+}
+
+/** A process that lives for the test. */
+function sleeper(): number {
+  const child = spawn("sleep", ["30"], { stdio: "ignore" });
+  onTestFinished(() => {
+    child.kill("SIGKILL");
+  });
+  return child.pid as number;
+}
+
+/** Has a live process other than this one hold run `id`'s lock, and returns its process id. */
+function holdLock(repo: FixtureRepo, id: string): number {
+  const pid = sleeper();
+  const lock = lockPath(join(repo.dir, ".git"), id);
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, "1"), JSON.stringify({ pid, start: processStart(pid), run: id }));
+  return pid;
+}
+
+/** Everything `clean` could change: the refs, the worktrees, and every file and directory under the run states and locks. */
+function snapshot(repo: FixtureRepo): Record<string, string> {
+  const files: Record<string, string> = {
+    refs: repo.git("for-each-ref"),
+    worktrees: repo.git("worktree", "list", "--porcelain"),
+  };
+  const walk = (dir: string, prefix: string): void => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) {
+        files[`${prefix}${name}/`] = "";
+        walk(path, `${prefix}${name}/`);
+      } else {
+        files[`${prefix}${name}`] = readFileSync(path, "utf8");
+      }
+    }
+  };
+  walk(join(repo.dir, ".git", "pharn-loop"), "");
+  return files;
 }

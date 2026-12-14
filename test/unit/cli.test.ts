@@ -47,6 +47,7 @@ describe("main", () => {
     expect(HELP).toContain(".pharn/loop.json");
     expect(HELP).toContain("pharn-loop init [--agent <agent> ...] [--force | --check]");
     expect(HELP).toContain('pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)');
+    expect(HELP).toContain("pharn-loop clean [<id>] [--dry-run]");
     expect(HELP).toContain("needs-person (task-unclear)");
     // The CI workflow templates are planned (PL5.3, PL10.4): no --ci until they are built.
     expect(HELP).not.toContain("--ci");
@@ -304,8 +305,11 @@ describe("usage errors of the commands", () => {
       ["run", "task", "--agent", "codex", `--max-iter=${value}`, "--coverage", "c"],
       `--max-iter takes a whole number of agent turns, 1 to 100: ${JSON.stringify(value)}`,
     ]),
-    [["clean"], "clean takes one run id"],
+    [["clean", "a", "b"], "clean takes at most one run id"],
     [["clean", "../x"], 'not a run id: "../x"'],
+    [["clean", "../x", "--dry-run"], 'not a run id: "../x"'],
+    [["status", "--dry-run"], "--dry-run is an option of clean, not of status"],
+    [["run", "task", "--agent", "codex", "--dry-run"], "--dry-run is an option of clean, not of run"],
     [["status", "a", "b"], "status takes at most one run id"],
     [["status", "../x"], 'not a run id: "../x"'],
     [["resume"], "resume takes one run id"],
@@ -339,9 +343,12 @@ describe("usage errors of the commands", () => {
     expect(result.stderr).not.toContain("\u001b");
   });
 
-  test.each([["run"], ["init"], ["status"], ["resume"], ["answer"]])("%s --help prints the help", async (command) => {
-    expect(await run(command, "--help")).toEqual({ code: EXIT_OK, stdout: HELP, stderr: "" });
-  });
+  test.each([["run"], ["init"], ["status"], ["resume"], ["answer"], ["clean"]])(
+    "%s --help prints the help",
+    async (command) => {
+      expect(await run(command, "--help")).toEqual({ code: EXIT_OK, stdout: HELP, stderr: "" });
+    },
+  );
 });
 
 describe("escapeControlCharacters", () => {

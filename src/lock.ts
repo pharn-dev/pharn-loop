@@ -5,8 +5,8 @@ import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE, FILE_MODE } from "./driver/run-store.js";
 
 // One process at a time for a run. Each run has its own lock, so runs in one repository go on side by side, each in its
-// own worktree. `run`, `resume` and `clean` take the run's lock before they look at the run and hold it until they are
-// done. The lock is a directory under the git common directory of numbered files, each naming a holder: its process id,
+// own worktree. `run`, `resume`, `answer` and `clean` take the run's lock before they look at the run and hold it until
+// they are done; `clean --dry-run` reads the lock and does not take it. The lock is a directory under the git common directory of numbered files, each naming a holder: its process id,
 // the start of that process, and the run it acts on. The highest number is the lock. A taker
 // that finds its holder gone does not remove it: it creates the next number, and only one taker can create a number. A
 // file is removed only by its own holder, so no taker ever removes or replaces a lock that another taker holds.
@@ -56,6 +56,23 @@ export function acquireLock(
   const current = top > 0 ? parseHolder(readText(join(dir, String(top))) ?? "") : null;
   if (current !== null) return { kind: "busy", holder: current };
   throw new Error(`cannot take the lock ${dir}`);
+}
+
+/**
+ * The live holder of the lock whose directory is `dir` (see `lockPath`), or null when no live process holds it: no
+ * directory, no file, or a stale one. Reads only: it creates no directory and no file.
+ */
+export function lockHolder(dir: string, isAlive: (pid: number, start: string | null) => boolean): Holder | null {
+  let top: number;
+  try {
+    top = highest(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  if (top === 0) return null;
+  const current = parseHolder(readText(join(dir, String(top))) ?? "");
+  return current !== null && isAlive(current.pid, current.start) ? current : null;
 }
 
 /** The highest number among the lock's files, 0 when there is none. */

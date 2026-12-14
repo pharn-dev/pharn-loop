@@ -38,7 +38,7 @@ import {
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
-import { acquireLock, lockPath } from "./lock.js";
+import { acquireLock, lockHolder, lockPath } from "./lock.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { escapeControlCharacters, shown } from "./text.js";
 import { version } from "./version.js";
@@ -122,9 +122,11 @@ Usage:
       Continue a run whose driver was killed.
   pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)
       Answer the questions of a run stopped on them, and go on with it.
-  pharn-loop clean <id>
+  pharn-loop clean [<id>] [--dry-run]
       Remove a stopped run's worktree, its refs and its state, squashing a green run first. Its
-      branch is kept.
+      branch is kept. Without an id, every run that has stopped; a run that has not stopped is
+      kept and named. --dry-run says what clean would remove and keep, and changes no ref,
+      worktree, run state or lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
@@ -206,7 +208,8 @@ still to fill in. Commit the files: a run reads the configuration from the commi
 The run's state is kept under the git directory, never in the work tree.
 Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error or a
 configuration file that is not valid. init exits 1 when it kept a file that is not as this version
-writes it, could not write one, or --check found a difference.
+writes it, could not write one, or --check found a difference. clean exits 1 when it keeps the run
+it was given; without an id, only when it cannot read or remove a run.
 
 https://github.com/pharn-dev/pharn-loop
 `;
@@ -221,7 +224,7 @@ const COMMAND_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   status: new Set(),
   resume: new Set(),
   answer: new Set(["answer-file"]),
-  clean: new Set(),
+  clean: new Set(["dry-run"]),
 };
 
 /** Runs the command line and returns the exit code. Writes only through io. */
@@ -268,7 +271,7 @@ export async function main(
       return init(rest, agents, { force: given.force === true, check: given.check === true }, io, context);
     }
     if (command === "status") return status(rest, io, context);
-    if (command === "clean") return clean(rest, io, context);
+    if (command === "clean") return clean(rest, given["dry-run"] === true, io, context);
     if (command === "answer") return await answer(rest, listOf(given["answer-file"]), io, context);
     return await resume(rest, io, context);
   } catch (error) {
@@ -281,7 +284,7 @@ export { escapeControlCharacters } from "./text.js";
 
 /**
  * The parser's options: --help, --version, --task-file, one option of `run` for each key of the configuration file,
- * init's --force and --check, and answer's --answer-file, a list for the same reason as --task-file. --task-file has no key: a task in the configuration would be a file of the repository
+ * init's --force and --check, answer's --answer-file, a list for the same reason as --task-file, and clean's --dry-run. --task-file has no key: a task in the configuration would be a file of the repository
  * holding it. It is a list, so that giving it twice is an error rather than the last one winning. --agent is a list
  * too: init takes it once per agent, and run refuses a second one.
  */
@@ -294,6 +297,7 @@ export const OPTIONS = {
   force: { type: "boolean" },
   check: { type: "boolean" },
   "answer-file": { type: "string", multiple: true },
+  "dry-run": { type: "boolean" },
 } as const satisfies NonNullable<Parameters<typeof parseArgs>[0]>["options"];
 
 function parse(argv: readonly string[]) {
@@ -945,18 +949,63 @@ function checkerVersion(store: Store, id: string): string | null {
   }
 }
 
-function clean(rest: readonly string[], io: Io, context: Context): number {
+function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Context): number {
   const [id, ...extra] = rest;
-  if (id === undefined || extra.length > 0) return usageError(io, "clean takes one run id");
-  if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
+  if (extra.length > 0) return usageError(io, "clean takes at most one run id");
+  if (id !== undefined && !isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
   const git = createGit(context.env);
   const root = git.toplevel(context.cwd);
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
+  const where = { git, root, commonDir, store };
+  if (id === undefined) return cleanAll(where, dryRun, io, context);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
-  const lock = takeLock(commonDir, id);
-  if (lock.kind === "busy") {
-    return refuse(io, `cannot clean run ${id}: process ${lock.holder.pid} is working on it`);
+  const outcome = cleanOne(id, where, { dryRun, removeUnfinished: true }, io, context);
+  if (outcome.kind === "would-remove") {
+    io.stdout(`${outcome.line}\n`);
+    return EXIT_OK;
+  }
+  if (outcome.kind === "kept" || outcome.kind === "failed") return refuse(io, `cannot clean run ${id}: ${outcome.why}`);
+  return EXIT_OK;
+}
+
+/** The repository `clean` works in: its git, its root, its git common directory and its run store. */
+interface CleanWhere {
+  git: Git;
+  root: string;
+  commonDir: string;
+  store: Store;
+}
+
+/** What `cleanOne` did with a run. A removed run's lines went to the output as it worked. */
+type CleanOutcome =
+  | { kind: "removed" }
+  | { kind: "would-remove"; line: string }
+  | { kind: "kept"; why: string }
+  | { kind: "unfinished"; unresumable: string }
+  | { kind: "failed"; why: string };
+
+/**
+ * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, and otherwise
+ * squashes a green run that is not squashed, then removes its worktree, its refs, its state and its lock. With
+ * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`,
+ * reads the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
+ */
+function cleanOne(
+  id: string,
+  { git, root, commonDir, store }: CleanWhere,
+  options: { dryRun: boolean; removeUnfinished: boolean },
+  io: Io,
+  context: Context,
+): CleanOutcome {
+  let release = () => {};
+  if (options.dryRun) {
+    const holder = lockHolder(lockPath(commonDir, id), isAlive);
+    if (holder !== null) return { kind: "kept", why: `process ${holder.pid} is working on it` };
+  } else {
+    const lock = takeLock(commonDir, id);
+    if (lock.kind === "busy") return { kind: "kept", why: `process ${lock.holder.pid} is working on it` };
+    release = lock.release;
   }
   let cleaned = false;
   try {
@@ -964,14 +1013,25 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
     try {
       state = store.read(id);
     } catch (error) {
-      return refuse(io, `cannot clean run ${id}: cannot read its state: ${escapeControlCharacters(messageOf(error))}`);
+      return { kind: "failed", why: `cannot read its state: ${escapeControlCharacters(messageOf(error))}` };
     }
     const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)));
-    if (unfinished.keep !== null) return refuse(io, `cannot clean run ${id}: ${unfinished.keep}`);
-    if (isInside(context.cwd, state.root)) {
-      return refuse(io, `cannot clean run ${id}: this directory is in its worktree; run clean from another checkout`);
+    if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
+    if (unfinished.unresumable !== null && !options.removeUnfinished) {
+      return { kind: "unfinished", unresumable: unfinished.unresumable };
     }
-    if (unfinished.note !== null) io.stdout(`run ${id} ${unfinished.note}\n`);
+    if (isInside(context.cwd, state.root)) {
+      return { kind: "failed", why: "this directory is in its worktree; run clean from another checkout" };
+    }
+    if (options.dryRun) {
+      const why =
+        state.stop === null
+          ? `it has not stopped and ${unfinished.unresumable}`
+          : `it stopped ${state.stop.stop} (${state.stop.cause})` +
+            (state.stop.stop === "green" && state.squash === null ? "; clean squashes its iterations first" : "");
+      return { kind: "would-remove", line: `would remove run ${id}, on the branch ${state.branch}: ${why}` };
+    }
+    if (unfinished.unresumable !== null) io.stdout(`run ${id} had not stopped and ${unfinished.unresumable}\n`);
     // A green run is squashed first, as a resume would. One whose squash cannot be done keeps its iterations under its
     // ref, so its last commit stays reachable once its worktree is gone.
     state = squashGreen(state, ports(store, io, context, commonDir));
@@ -992,24 +1052,64 @@ function clean(rest: readonly string[], io: Io, context: Context): number {
     cleaned = true;
     io.stdout(`removed the state of run ${id}\n`);
     io.stdout(`kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`);
-    return EXIT_OK;
+    return { kind: "removed" };
   } finally {
-    lock.release();
+    release();
     if (cleaned) rmSync(lockPath(commonDir, id), { recursive: true, force: true });
   }
 }
 
 /**
+ * `clean` without an id: every run of the repository, oldest first, one at a time. Removes the runs that have stopped and
+ * keeps and names every other. A run it cannot read or remove is named on the error output, and it goes on with the
+ * next. Exits 1 when there was such a run.
+ */
+function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context): number {
+  const keep = dryRun ? "would keep" : "kept";
+  let removed = 0;
+  let kept = 0;
+  let failed = false;
+  for (const id of where.store.list()) {
+    let outcome: CleanOutcome;
+    try {
+      outcome = cleanOne(id, where, { dryRun, removeUnfinished: false }, io, context);
+    } catch (error) {
+      outcome = { kind: "failed", why: escapeControlCharacters(messageOf(error)) };
+    }
+    if (outcome.kind === "removed" || outcome.kind === "would-remove") {
+      removed++;
+      if (outcome.kind === "would-remove") io.stdout(`${outcome.line}\n`);
+      continue;
+    }
+    kept++;
+    if (outcome.kind === "kept") io.stdout(`${keep} run ${id}: ${outcome.why}\n`);
+    if (outcome.kind === "unfinished") {
+      io.stdout(
+        `${keep} run ${id}: it has not stopped and ${outcome.unresumable}; pharn-loop clean ${id} removes it\n`,
+      );
+    }
+    if (outcome.kind === "failed") {
+      failed = true;
+      io.stderr(`pharn-loop: cannot clean run ${id}: ${outcome.why}\n`);
+    }
+  }
+  const runs = `${removed} ${removed === 1 ? "run" : "runs"}`;
+  io.stdout(dryRun ? `would remove ${runs}; would keep ${kept}\n` : `removed ${runs}; kept ${kept}\n`);
+  return failed ? EXIT_STOPPED : EXIT_OK;
+}
+
+/**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
- * on with it. A run that has not stopped and that no resume can ever go on with, because its worktree is not the one
- * its last step left or it started with another pharn-gate, is removed, and `note` says why. `squashed` is the squash the state recorded before `clean`.
+ * on with it. For a run that has not stopped and that no resume can ever go on with, because its worktree is not the
+ * one its last step left or it started with another pharn-gate, `unresumable` says why, as what follows "it has not
+ * stopped and". `squashed` is the squash the state recorded before `clean`.
  */
 function whyUnfinished(
   state: RunState,
   /** Git for the run's worktree. */
   git: Git,
-): { keep: string | null; note: string | null; squashed: string | null } {
-  const result = { keep: null, note: null, squashed: state.squash };
+): { keep: string | null; unresumable: string | null; squashed: string | null } {
+  const result = { keep: null, unresumable: null, squashed: state.squash };
   if (state.stop !== null) return result;
   if (isAlive(state.driverPid, state.driverStart)) {
     return { ...result, keep: `it is still running: its driver is process ${state.driverPid}` };
@@ -1023,8 +1123,8 @@ function whyUnfinished(
     const started = escapeControlCharacters(state.checker.version);
     return {
       ...result,
-      note:
-        `had not stopped and cannot be resumed by this pharn-loop: it started with ${PHARN_GATE_PACKAGE} ${started}, ` +
+      unresumable:
+        `cannot be resumed by this pharn-loop: it started with ${PHARN_GATE_PACKAGE} ${started}, ` +
         `and this pharn-loop calls ${PHARN_GATE_VERSION}`,
     };
   }
@@ -1032,7 +1132,7 @@ function whyUnfinished(
   if (blocked === null) {
     return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
   }
-  return { ...result, note: `had not stopped and cannot be resumed: ${escapeControlCharacters(blocked.reason)}` };
+  return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(blocked.reason)}` };
 }
 
 /** True when `path` is `dir` or inside it, symbolic links resolved. */
