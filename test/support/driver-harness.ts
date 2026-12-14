@@ -39,6 +39,12 @@ export const FIXTURE_LCOV = "fixture.lcov";
 export const WRITES_COVERAGE = `cp ${FIXTURE_LCOV} ${TEST_COVERAGE}`;
 
 /**
+ * An agent command that leaves a change: it writes `feature.txt`. A turn after which the run's commits hold the base's
+ * tree is red before the gate (E12), so a run that needs a gate round after its turns needs an agent that changes a file.
+ */
+export const WRITES_FEATURE = "printf 'built\\n' > feature.txt";
+
+/**
  * A fixture repository for runs: `files`, `FIXTURE_LCOV`, and a `.gitignore` that ignores the coverage report at
  * `TEST_COVERAGE`, which no commit holds: a round's gate commands write it (`WRITES_COVERAGE`, or the ports of
  * `fixturePorts`).
@@ -158,8 +164,8 @@ export function stepTrace(steps: readonly StepRecord[]): string[] {
 
 /**
  * The options of a new run in the fixture repository, as `pharn-loop run` makes them: a new id, and a worktree on the
- * run's branch at HEAD, created here. Fields can be replaced; the agent is the command template `true`, the gate
- * `true` and the entry limit a minute unless given.
+ * run's branch at HEAD, created here. Fields can be replaced; the agent is the command template `WRITES_FEATURE`, the
+ * gate `true` and the entry limit a minute unless given.
  */
 export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {}): RunOptions {
   const git = createGit(repo.env);
@@ -177,7 +183,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     branch,
     setup: null,
     adapter: "command",
-    agent: "true",
+    agent: WRITES_FEATURE,
     agentTimeoutMs: 60_000,
     gates: ["true"],
     gatePath: [],

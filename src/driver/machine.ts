@@ -1,5 +1,5 @@
 import { CHECK_TIMEOUT_MS, gateTimeoutMs } from "./gate-timeout.js";
-import type { PersonFix, RoundEntry, RunState, Step, StepKind } from "./state.js";
+import type { PersonFix, RoundEntry, RunState, Step, StepKind, StepRecord } from "./state.js";
 import { type Cause, stopReason } from "./stops.js";
 
 // The state machine. `next` is pure: it reads the state and how the step that just finished ended, and returns the
@@ -15,6 +15,10 @@ import { type Cause, stopReason } from "./stops.js";
 //   E4  entry or gate                       cannot-start           terminal (gate-error)
 //   E11 build or fix                        killed at time limit,  terminal (agent-timeout)
 //                                           the run's second
+//   E12 build or fix                        0, or killed at time   fix, iteration + 1, or cap (iteration-cap) at
+//                                           limit the run's first, the cap: the gate does not run
+//                                           and the run's commits
+//                                           hold the base's tree
 //   E11 build or fix                        killed at time limit,  gate, command 1
 //                                           the run's first
 //   E5  build or fix                        0                      gate, command 1
@@ -35,17 +39,20 @@ import { type Cause, stopReason } from "./stops.js";
 //
 // E11 is checked first, whatever the turn's exit code: the port says it killed the turn. The first turn of a run killed
 // at its time limit goes to the gate, which judges what it left as it judges any other turn. The second, in a row or
-// not, stops the run. A gate command killed at its time limit is unmeasured: it counts as red in its round, so a run
-// never ends green on it, and on the base it blocks the run. At entry each gate command runs under the run's entry
-// limit; E2 sets the limit of each one for the rest of the run from its duration there (gate-timeout.ts). The check
-// runs only after a green round: it reads the coverage report the gate commands wrote, which a red round may not have
-// written. Its tool answers 0 for pass, 1 for fail and 2 for an error of its own, so only 1 sends the run to a fix
-// turn: an error of the check is not a red gate an agent could fix. Nor is a red check whose report asks for a review
-// or a split of the change: C2p comes before the cap and before any fix turn, and decides from the one field the port
-// sets, never from the report. The check also runs once at entry, on the base, at iteration 0: an error of its own that
-// the base already has, or a coverage report the gate commands do not write, stops the run before any agent turn. A
-// round that leaves no coverage report is never green: the report is removed before each round, the port says so
-// without starting the tool, on the base it blocks the run, later it is red.
+// not, stops the run. E12 comes before the gate: a turn after which the run's commits hold the base's tree left no
+// change, and a run with no change is never green, whatever the gate and the check would say. The driver decides it
+// from git, the tree it records once the turn is committed against the one the run started from, never from the check,
+// whose tool may only warn about an empty change (CORE-804). A gate command killed at its time limit is unmeasured: it
+// counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
+// command runs under the run's entry limit; E2 sets the limit of each one for the rest of the run from its duration
+// there (gate-timeout.ts). The check runs only after a green round: it reads the coverage report the gate commands
+// wrote, which a red round may not have written. Its tool answers 0 for pass, 1 for fail and 2 for an error of its own,
+// so only 1 sends the run to a fix turn: an error of the check is not a red gate an agent could fix. Nor is a red check
+// whose report asks for a review or a split of the change: C2p comes before the cap and before any fix turn, and
+// decides from the one field the port sets, never from the report. The check also runs once at entry, on the base, at
+// iteration 0: an error of its own that the base already has, or a coverage report the gate commands do not write,
+// stops the run before any agent turn. A round that leaves no coverage report is never green: the report is removed
+// before each round, the port says so without starting the tool, on the base it blocks the run, later it is red.
 //
 // One stop does not come from an exit code: when the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
@@ -63,6 +70,8 @@ export interface StepOutcome {
   noChange: boolean;
   /** What the step asked of a person, when it was the check and exited 1; else null. */
   needsPerson: PersonFix | null;
+  /** True when the step was an agent turn and, once it was committed, the run's commits held the base's tree. */
+  holdsBaseTree: boolean;
 }
 
 /** The exit code of a check that ran and found the change red. */
@@ -119,6 +128,7 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
   if (step.kind === "build" || step.kind === "fix") {
     if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
     if (!timedOut && exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
+    if (outcome.holdsBaseTree) return redGate(state, `${stepName(step)}: ${EMPTY_CHANGE}`); // E12
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5, E11
   }
   if (step.kind === "check") {
@@ -129,7 +139,8 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
       return entry ? stopRun(state, "coverage-missing", missing) : redGate(state, missing); // C0m, C2m
     }
     // At entry the work tree is the base, so there is no change to measure: a check red for that alone passes there,
-    // as a base with a coverage threshold makes it. After a round, a change that is empty stays red.
+    // as a base with a coverage threshold makes it. After a round the run's commits hold a change, since a turn that
+    // left none never reaches the gate (E12): a check red for no change to measure there stays red.
     const passedEntry = entry && !timedOut && exitCode === CHECK_RED && outcome.noChange;
     if ((!timedOut && exitCode === 0) || passedEntry) {
       if (entry) return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [] }; // C0
@@ -165,6 +176,18 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
 /** True when an agent turn of the run was already killed at its time limit. */
 function hasTimedOutTurn(state: RunState): boolean {
   return state.steps.some((step) => step.timedOut && (step.kind === "build" || step.kind === "fix"));
+}
+
+/** Why a turn after which the run's commits hold the base's tree is red (E12). */
+export const EMPTY_CHANGE = "the run's commits hold no change from the base";
+
+/**
+ * True when `step` is an agent turn after which the run's commits held the base's tree: it left no change (E12). The
+ * driver commits a turn's whole work tree before it reads the tree it records, so that tree is the turn's commit's, and
+ * the run's `baseTree` is the base's: the run's worktree was new when it was read.
+ */
+export function holdsBaseTree(state: Pick<RunState, "baseTree">, step: StepRecord): boolean {
+  return (step.kind === "build" || step.kind === "fix") && step.tree !== null && step.tree === state.baseTree;
 }
 
 /** The state after a red gate: a fix turn while the cap allows one, else the cap. `step` names what was red. */

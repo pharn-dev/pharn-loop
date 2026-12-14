@@ -29,7 +29,9 @@ entry ──> build ──> gate ──> green
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
 3. **Gate.** The project's commands run with timeouts taken from the entry measurement. Then
-   pharn-gate checks the run's commits against the base.
+   pharn-gate checks the run's commits against the base. A turn after which the run's commits hold
+   the base's tree changed nothing: it is red without the gate, since an empty change is never
+   green.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.

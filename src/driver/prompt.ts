@@ -1,15 +1,16 @@
-import { duration } from "./machine.js";
+import { duration, EMPTY_CHANGE, holdsBaseTree } from "./machine.js";
 import type { RunState, StepRecord } from "./state.js";
 
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
 // states the goal and the real limits: the task as it is, its acceptance criteria, the gate commands and the check the
-// driver will run, written so the agent can run them too, and that a sandbox the agent runs them in may fail one that the
-// driver's run passes, the iteration with how many are left, and the turn's time limit. Both real runs of PL1.8 saw that:
-// the agent's sandbox refused a local port, a pipe or a subprocess the test command needed, and the gate passed it
-// (measurements/real-run-2026-12-14.md, CORE-853). The line names no agent: a command template may run in none. A fix
-// prompt ends with the red result of the round before it: the gate commands that were red with the end of their output,
-// or the check with the fix objects of its report, each with its exit code, that it timed out or that the coverage report
-// was not written. Nothing a green command printed is in it, and nothing of an earlier round. The templates name no
+// driver will run, written so the agent can run them too, and that a sandbox the agent runs them in may fail one that
+// the driver's run passes, the iteration with how many are left, and the turn's time limit. Both real runs of PL1.8 saw
+// that: the agent's sandbox refused a local port, a pipe or a subprocess the test command needed, and the gate passed
+// it (measurements/real-run-2026-12-14.md, CORE-853). The line names no agent: a command template may run in none. A
+// fix prompt ends with the red result of the round before it: the gate commands that were red with the end of their
+// output, or the check with the fix objects of its report, each with its exit code, that it timed out or that the
+// coverage report was not written; after a turn that left no change, which the gate does not run on, that the run's
+// commits hold none. Nothing a green command printed is in it, and nothing of an earlier round. The templates name no
 // step and no stage (CONSTITUTION.md, rules 4 and 5), and test/unit/prompt.test.ts holds their size.
 
 /** What both templates state, read from the run's state. */
@@ -114,7 +115,13 @@ export function promptFor(state: RunState, files: RedFiles): string {
  */
 export function redResult(state: RunState, files: RedFiles): string {
   const judged = state.iteration - 1;
-  const red = state.steps.filter((step) => step.iteration === judged && isRed(step));
+  const judgedSteps = state.steps.filter((step) => step.iteration === judged);
+  // A turn that left no change is red before the gate (E12): no gate command and no check of its iteration ran.
+  const gated = judgedSteps.some((step) => step.kind === "gate" || step.kind === "check");
+  if (!gated && judgedSteps.some((step) => holdsBaseTree(state, step))) {
+    return `The gate is red after iteration ${judged}: ${EMPTY_CHANGE}, so the gate commands did not run.\n`;
+  }
+  const red = judgedSteps.filter(isRed);
   const share = Math.floor(RED_OUTPUT_BYTES / Math.max(1, red.filter((step) => step.output !== null).length));
   const lines: string[] = [];
   let anyOutput = false;

@@ -34,6 +34,7 @@ import {
   TEST_COVERAGE,
   TEST_LCOV,
   WRITES_COVERAGE,
+  WRITES_FEATURE,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { type FakePharnCi, fakePharnCi } from "../support/fake-pharn-ci.js";
@@ -135,6 +136,30 @@ describe("the entry run on the base commit", () => {
       { iteration: 0, exitCode: 1, noChange: true },
       { iteration: 1, exitCode: 0, noChange: false },
     ]);
+    expect(agent.sessions()).toBe(1);
+  });
+
+  test.each([
+    ["sets no coverage threshold", {}],
+    ["sets a coverage threshold", { ".pharn/ci.yml": "coverage:\n  threshold: 80\n" }],
+  ])("a turn that changes nothing is never green, with the pinned pharn-ci, when the base %s", async (_name, files) => {
+    // CORE-804: pharn-ci only warns about an empty change when the base sets no threshold, and exits 0 after the turn's
+    // commit when it sets one. The driver finds the empty change in git, before the gate, whatever pharn-ci would say.
+    const repo = newRepo({ "code.txt": "ok\n", ...files });
+    const agent = stub({ steps: [] });
+    const ports = fixturePorts(repo);
+    const run = fixtureRun(repo, { task: TASK, agent: agent.command, gates: ["true"], cap: 1 });
+
+    const state = await startRun(run, { ...ports, check: createCheckPort(repo.env, pharnCiArgv()) });
+
+    expect(state.stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: "build (iteration 1): the run's commits hold no change from the base",
+    });
+    expect(state.squash).toBeNull();
+    expect(state.steps.map((step) => `${step.kind} ${step.iteration}`)).toEqual(["entry 0", "check 0", "build 1"]);
+    expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("");
     expect(agent.sessions()).toBe(1);
   });
 
@@ -316,7 +341,7 @@ describe("a gate command past its measured limit", () => {
     const agent = stub({
       turns: [
         { steps: [{ write: "code.txt", content: "slow\n" }] },
-        { steps: [{ write: "code.txt", content: "ok\n" }] },
+        { steps: [{ write: "code.txt", content: "quick\n" }] },
       ],
     });
     const ports = fixturePorts(repo);
@@ -468,7 +493,13 @@ describe("pharn-ci after a green round", () => {
     // The gate command writes the report on the base only. The agent's turn writes a full one itself, which the driver
     // removes before the round: only a report the round's commands write counts.
     const gate = `if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
-    const agent = stub({ steps: [{ write: TEST_COVERAGE, content: TEST_LCOV }] });
+    // It changes a file too: a turn that leaves the base's tree never reaches the gate (E12).
+    const agent = stub({
+      steps: [
+        { write: "feature.txt", content: "built\n" },
+        { write: TEST_COVERAGE, content: TEST_LCOV },
+      ],
+    });
     const result = await runCli(
       ["run", TASK, "--agent-command", agent.command, "--gate", gate],
       repo,
@@ -615,7 +646,7 @@ describe("gate commands from package.json", () => {
     // A change not committed is not part of the run, and its scripts are not the gate's.
     writeFileSync(join(repo.dir, "package.json"), JSON.stringify({ name: "p", scripts: { typecheck: "exit 1" } }));
     const base = repo.git("rev-parse", "HEAD").trim();
-    const result = await runCli(["run", TASK, "--agent-command", "true"], repo);
+    const result = await runCli(["run", TASK, "--agent-command", WRITES_FEATURE], repo);
     expect(result.stdout).toContain(`gate commands from package.json at ${base}: the scripts test, lint\n`);
     const state = readRunState(repo, printedRunId(result.stdout));
     // Each is the script's text: the gate port puts node_modules/.bin first on the PATH, so no stop names it.
@@ -669,7 +700,7 @@ describe("gate commands from package.json", () => {
       "printf '#!/bin/sh\\necho local\\n' > node_modules/.bin/pharn-loop-local-tool && " +
       "chmod +x node_modules/.bin/pharn-loop-local-tool && " +
       '[ "$(pharn-loop-local-tool)" = "decoy" ]';
-    const result = await runCli(["run", TASK, "--agent-command", "true", "--setup", setup], repo, env);
+    const result = await runCli(["run", TASK, "--agent-command", WRITES_FEATURE, "--setup", setup], repo, env);
     expect(result.code).toBe(EXIT_OK);
     const state = readRunState(repo, printedRunId(result.stdout));
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });

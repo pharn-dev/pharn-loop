@@ -48,7 +48,12 @@
   there is no change to measure, which pharn-ci reports as `DIFF_UNAVAILABLE`: an error, and exit 1,
   when `.pharn/ci.yml` sets a coverage threshold or test integrity in `block` mode. A check on the
   base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
-  turn the same result stays red: a run never ends green on an empty change. pharn-ci reads
+  turn the same result stays red. pharn-ci does not decide alone whether a run changed anything:
+  without a threshold it only warns about an empty change, and with one it exits 0 after the turn's
+  commit. So after each agent turn the driver compares the tree it committed with the base's: when
+  they are the same, the turn is red without the gate, and the next turn's prompt says that the
+  run's commits hold no change; at the cap the run stops `cap (iteration-cap)`. A run never ends
+  green on an empty change, whatever `.pharn/ci.yml` sets. pharn-ci reads
   `.pharn/ci.yml` from the base commit, so a threshold the run's commits add or loosen does not
   count. Its report is kept in the run's state directory; the driver does not read it, and the check
   port reads only its verdict, the codes of its errors, and the fix objects of its errors and of its

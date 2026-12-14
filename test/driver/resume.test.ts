@@ -30,6 +30,7 @@ import {
   stepTrace,
   TEST_COVERAGE,
   WRITES_COVERAGE,
+  WRITES_FEATURE,
   whereLines,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
@@ -42,8 +43,9 @@ const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
 const NO_BUG = `! grep -q bug code.txt && ${WRITES_COVERAGE}`;
 /** Red after the build turn, green after the fix turn: steps 1 entry, 2 build, 3 gate, 4 fix, 5 gate. */
 const uninterruptedStop: StopReason = { stop: "green", cause: "gate-passed", step: "gate (iteration 2)" };
+/** The fix is not the base's code.txt: a turn that leaves the base's tree is red before the gate (E12). */
 const RED_THEN_FIXED = {
-  turns: [{ steps: [{ write: "code.txt", content: "bug\n" }] }, { steps: [{ write: "code.txt", content: "ok\n" }] }],
+  turns: [{ steps: [{ write: "code.txt", content: "bug\n" }] }, { steps: [{ write: "code.txt", content: "fixed\n" }] }],
 };
 
 class Killed extends Error {}
@@ -323,7 +325,7 @@ describe("resume after a kill at a step boundary, in process", () => {
         ports.store.write(state);
       },
     };
-    const run = options(repo, "true", [`echo ran >> ${JSON.stringify(marker)}`]);
+    const run = options(repo, WRITES_FEATURE, [`echo ran >> ${JSON.stringify(marker)}`]);
     await expect(startRun(run, { ...ports, store })).rejects.toThrow("disk full");
     // The entry gate started, and its command never ran: the state holds it in flight with no process id.
     expect(existsSync(marker)).toBe(false);
@@ -375,7 +377,7 @@ describe("a squash that fails", () => {
       '[ "$(git rev-list --count HEAD)" -lt 2 ] || { b=$(git symbolic-ref --short HEAD) && ' +
       'git checkout --quiet --detach && git branch --quiet -D "$b"; }';
     const result = await runCli(
-      ["run", "t", "--agent-command", "true", "--gate", gate, "--gate", WRITES_COVERAGE],
+      ["run", "t", "--agent-command", WRITES_FEATURE, "--gate", gate, "--gate", WRITES_COVERAGE],
       repo,
     );
     const id = printedRunId(result.stdout);

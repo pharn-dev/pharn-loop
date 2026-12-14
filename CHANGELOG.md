@@ -154,6 +154,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- An agent turn that changes nothing no longer ends the run green with an empty branch. It did when
+  the base set no coverage threshold, where pharn-ci only warns about an empty change, and in CI with
+  a threshold too. The driver now compares the tree of the turn's commit with the base's: when they
+  are the same, the turn is red without running the gate, the next turn's prompt says the run's
+  commits hold no change, and at the cap the run stops `cap (iteration-cap)`
+  ([CORE-804](https://linear.app/pharn-dev/issue/CORE-804)).
 - The prompt no longer implies that a gate command the agent runs in its own sandbox gives the
   gate's result. In both real runs the agent's sandbox failed the test command that the gate
   passed, and the agent ended its turn calling the suite red. The prompt now says that a sandbox may
