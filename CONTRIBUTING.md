@@ -74,7 +74,8 @@ approves. It reads the environment secrets `TARGET_READ_TOKEN`, `CLAUDE_CODE_OAU
 nothing from the target reaches the log or a plain artifact: the task is a secret, the driver's
 output goes to files, the plain artifact is the record that `measurements/real-run.mjs` writes from
 an allowlist, and the rest is one archive encrypted to `REAL_RUN_AGE_RECIPIENT`. `agents: rehearsal`
-runs the whole job with `--agent-command true`, with no agent and no model.
+runs the whole job with `--agent-command true`, with no agent and no model. Its turn changes
+nothing, so the run stops `cap (iteration-cap)` at the build turn, and the job passes on that stop.
 
 ### Fixture repositories
 

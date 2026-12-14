@@ -2,13 +2,29 @@
 // test/driver/transitions.test.ts.
 import { describe, expect, test } from "vitest";
 import { CHECK_TIMEOUT_MS } from "../../src/driver/gate-timeout.js";
-import { cannotStart, currentStep, duration, next, type StepOutcome, stepName } from "../../src/driver/machine.js";
+import {
+  cannotStart,
+  currentStep,
+  duration,
+  holdsBaseTree,
+  next,
+  type StepOutcome,
+  stepName,
+} from "../../src/driver/machine.js";
 import type { RunState } from "../../src/driver/state.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
 /** A step that ended on its own, with `exitCode`, after `durationMs`. */
 function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
-  return { exitCode, timedOut: false, durationMs, coverageMissing: false, noChange: false, needsPerson: null };
+  return {
+    exitCode,
+    timedOut: false,
+    durationMs,
+    coverageMissing: false,
+    noChange: false,
+    needsPerson: null,
+    holdsBaseTree: false,
+  };
 }
 
 /** A step killed at its time limit: a signal's exit code, unless given. */
@@ -20,6 +36,7 @@ function killed(exitCode = 143): StepOutcome {
     coverageMissing: false,
     noChange: false,
     needsPerson: null,
+    holdsBaseTree: false,
   };
 }
 
@@ -31,6 +48,7 @@ const NO_CHANGE: StepOutcome = {
   coverageMissing: false,
   noChange: true,
   needsPerson: null,
+  holdsBaseTree: false,
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -41,6 +59,7 @@ const NO_REPORT: StepOutcome = {
   coverageMissing: true,
   noChange: false,
   needsPerson: null,
+  holdsBaseTree: false,
 };
 
 /** Applies the outcomes in order, from `state`; a number or null is a step that ended with that exit code. */
@@ -303,6 +322,65 @@ describe("agent turns", () => {
     const gating = sampleState({ phase: "gate", iteration: 1, gates: ["lint"], gateTimeoutsMs: [120_000] });
     expect(next(gating, killed(0))).toMatchObject({ phase: "fix", iteration: 2, stop: null });
   });
+
+  /** `outcome` of a turn after which the run's commits held the base's tree: it left no change. */
+  const leftNoChange = (outcome: StepOutcome): StepOutcome => ({ ...outcome, holdsBaseTree: true });
+
+  test.each([
+    ["build", building],
+    ["fix", fixing],
+  ])("E12: a %s turn that left no change is red without the gate: the next fix turn starts", (_kind, state) => {
+    for (const outcome of [ended(0), killed(0), killed(143), noCode].map(leftNoChange)) {
+      expect(next(state, outcome)).toMatchObject({
+        phase: "fix",
+        iteration: state.iteration + 1,
+        gateIndex: 0,
+        round: [],
+        stop: null,
+      });
+    }
+  });
+
+  test.each([
+    ["build", sampleState({ phase: "build", iteration: 1, cap: 1, gateTimeoutsMs: MEASURED }), "build (iteration 1)"],
+    ["fix", { ...fixing, iteration: 3 }, "fix (iteration 3)"],
+  ])(
+    "E12: a %s turn that left no change at the cap stops the run at the cap, naming the turn",
+    (_kind, state, step) => {
+      expect(next(state, leftNoChange(ended(0))).stop).toEqual({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: `${step}: the run's commits hold no change from the base`,
+      });
+    },
+  );
+
+  test("E12 comes after E6, E7 and the second E11: such a turn stops terminal whether it left a change or none", () => {
+    expect(next(building, leftNoChange(ended(1))).stop?.cause).toBe("agent-failed");
+    expect(next(fixing, leftNoChange(ended(127))).stop?.cause).toBe("agent-failed");
+    expect(next({ ...fixing, steps: [timedOutBuild] }, leftNoChange(killed())).stop?.cause).toBe("agent-timeout");
+  });
+});
+
+describe("holdsBaseTree", () => {
+  const state = sampleState();
+
+  test("is true for an agent turn whose recorded tree is the base's", () => {
+    expect(holdsBaseTree(state, sampleStep({ kind: "build", iteration: 1, tree: state.baseTree }))).toBe(true);
+    expect(holdsBaseTree(state, sampleStep({ kind: "fix", iteration: 2, tree: state.baseTree }))).toBe(true);
+  });
+
+  test("is false for an agent turn whose tree is another, or could not be read", () => {
+    expect(holdsBaseTree(state, sampleStep({ kind: "build", iteration: 1, tree: "f".repeat(40) }))).toBe(false);
+    expect(holdsBaseTree(state, sampleStep({ kind: "fix", iteration: 2, tree: null }))).toBe(false);
+  });
+
+  test.each([["setup"], ["entry"], ["gate"], ["check"]] as const)(
+    "is false for a %s step, even on the base's tree",
+    (kind) => {
+      expect(holdsBaseTree(state, sampleStep({ kind, tree: state.baseTree }))).toBe(false);
+    },
+  );
 });
 
 describe("gate rounds", () => {
@@ -474,6 +552,17 @@ describe("whole runs", () => {
     // entry (2), entry check, build, gate (2), check red, fix, gate (2), check green.
     const state = play(sampleState(), 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0);
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
+  });
+
+  test("a run whose turns leave no change runs no gate command after entry and stops at the cap", () => {
+    // entry (2), entry check, then three agent turns that each leave the base's tree.
+    const none = { ...ended(0), holdsBaseTree: true };
+    const state = play(sampleState(), 0, 0, 0, none, none, none);
+    expect(state.stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: "fix (iteration 3): the run's commits hold no change from the base",
+    });
   });
 
   test("a run whose check stays red stops at the cap after three agent turns", () => {

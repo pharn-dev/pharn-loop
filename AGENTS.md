@@ -13,7 +13,8 @@ command template), with a time limit per turn. The gate runs the project's comma
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
 base, then pharn-ci at a pinned version. Each agent turn gets one prompt: the task, the gate commands and the
 limits. After a red gate the next one also gets what was red, and only that, until the gate is green
-or the iteration cap is reached. The configuration file is not built.
+or the iteration cap is reached. A turn after which the run's commits hold the base's tree is red
+without the gate. The configuration file is not built.
 
 ## Layout
 

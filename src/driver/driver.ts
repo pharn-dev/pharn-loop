@@ -1,5 +1,5 @@
 import { CHECK_TIMEOUT_MS } from "./gate-timeout.js";
-import { currentStep, next, stepName, stopRun } from "./machine.js";
+import { currentStep, holdsBaseTree, next, stepName, stopRun } from "./machine.js";
 import {
   type AgentResult,
   type CheckResult,
@@ -23,16 +23,17 @@ import { tailText } from "./tail.js";
 //   4. the step appended to the log. A log behind the state is completed from the state on resume.
 // After each agent turn, whatever its exit code, the driver commits the work tree, so the run's branch holds every turn
 // and a gate that reads commits sees it. After each step it records HEAD and the work tree's tree id, so a resume can
-// tell whether the work tree is still the one the run left. An agent turn has a time limit; the port kills a turn past
-// it and says so: the first such turn of a run goes to the gate, the second stops it terminal (agent-timeout). A gate
-// command has one too, measured at entry, and the check a fixed one; each step records the limit it ran under and its
-// duration. The check runs once at entry, after the gate commands passed on the base, and then after every green round;
-// before each round the coverage report is removed, so the check reads only the one that round wrote. The turn's usage,
-// final message and transcript, and the check's report, are recorded as the ports return them, and never read. What a
-// red step left for the next fix turn is stored before the step is recorded: the end of a red gate command's output,
-// and the fix objects the check port took from a red report. The output of a green command is dropped, so it can reach
-// no prompt. A green run is then squashed: one commit on the base with the last iteration's tree, the iterations kept
-// under a ref of the run. The squash is recorded after the green stop, and a resume finishes one that did not happen.
+// tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
+// change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
+// first such turn of a run goes to the gate, the second stops it terminal (agent-timeout). A gate command has one too,
+// measured at entry, and the check a fixed one; each step records the limit it ran under and its duration. The check
+// runs once at entry, after the gate commands passed on the base, and then after every green round; before each round
+// the coverage report is removed, so the check reads only the one that round wrote. The turn's usage, final message and
+// transcript, and the check's report, are recorded as the ports return them, and never read. What a red step left for
+// the next fix turn is stored before the step is recorded: the end of a red gate command's output, and the fix objects
+// the check port took from a red report. The output of a green command is dropped, so it can reach no prompt. A green
+// run is then squashed: one commit on the base with the last iteration's tree, the iterations kept under a ref of the
+// run. The squash is recorded after the green stop, and a resume finishes one that did not happen.
 
 export interface RunOptions {
   id: string;
@@ -310,7 +311,15 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const after =
       workTree === null || !committed
         ? stopRun(state, "git-error", stepName(step))
-        : next(state, { exitCode, timedOut, durationMs, coverageMissing, noChange, needsPerson });
+        : next(state, {
+            exitCode,
+            timedOut,
+            durationMs,
+            coverageMissing,
+            noChange,
+            needsPerson,
+            holdsBaseTree: holdsBaseTree(state, record),
+          });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
