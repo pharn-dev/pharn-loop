@@ -98,6 +98,7 @@ jobs:
           [[ "$SUBJECT" =~ ^chore:\ release\ ${VERSION//./\\.}\ \(#[0-9]+\)$ ]] || { echo "::error::HEAD is '$SUBJECT', not the 'chore: release $VERSION (#N)' merge commit"; exit 1; }
           mkdir -p "$RUNNER_TEMP/release"
           node scripts/release-notes.mjs "$VERSION" CHANGELOG.md > "$RUNNER_TEMP/release/RELEASE_NOTES.md"
+          [ -s "$RUNNER_TEMP/release/RELEASE_NOTES.md" ] || { echo "::error::release-notes.mjs printed no notes"; exit 1; }
 
       - run: pnpm install --frozen-lockfile
 
