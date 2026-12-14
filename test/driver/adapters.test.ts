@@ -131,7 +131,7 @@ describe("the same stub task through each adapter", () => {
 });
 
 describe("how each agent is started", () => {
-  test("claude-code: print mode, a stream of JSON events, no question, file writes and Bash kept in the worktree", async () => {
+  test("claude-code: print mode, a stream of JSON events, no question, no MCP server, file writes and Bash kept in the worktree", async () => {
     const repo = newRepo();
     const fake = agents(repo, scenario(BUILD));
     const ran = await runCli(
@@ -150,9 +150,13 @@ describe("how each agent is started", () => {
       "dontAsk",
       "--allowedTools",
       CLAUDE_CODE_TOOLS,
+      "--strict-mcp-config",
       "--settings",
       JSON.stringify(CLAUDE_CODE_SETTINGS),
     ]);
+    // `--strict-mcp-config` loads only the servers `--mcp-config` names: with none named, no MCP server starts, not even
+    // one the repository's `.mcp.json` declares.
+    expect(call?.argv.some((arg) => arg.startsWith("--mcp-config"))).toBe(false);
     expect(JSON.parse(call?.argv.at(-1) as string)).toEqual({
       permissions: { blockWritesOutsideWorkingDirectories: true },
       sandbox: {

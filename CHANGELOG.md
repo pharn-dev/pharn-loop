@@ -154,6 +154,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- `--agent claude-code` starts no MCP server: it passes `--strict-mcp-config` and no `--mcp-config`.
+  Before, `claude -p` started the servers of the target repository's `.mcp.json` with no question,
+  outside the Bash sandbox and its network limit, so a repository could run any command it named on
+  the host. Servers from your settings, plugins and claude.ai connectors are left out too
+  ([CORE-852](https://linear.app/pharn-dev/issue/CORE-852)).
 - The prompt no longer implies that a gate command the agent runs in its own sandbox gives the
   gate's result. In both real runs the agent's sandbox failed the test command that the gate
   passed, and the agent ended its turn calling the suite red. The prompt now says that a sandbox may

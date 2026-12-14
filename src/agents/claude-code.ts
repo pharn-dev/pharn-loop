@@ -19,6 +19,14 @@ import { type Adapter, type AgentOutput, amount, asObject, type OutputReader, re
 //   command they exclude runs outside the sandbox, with Bash allowed and no question. `allowUnsandboxedCommands: false`
 //   given on the command line makes Claude Code ignore the entries of a repository's own settings that loosen the
 //   sandbox (https://code.claude.com/docs/en/sandboxing).
+// - `--strict-mcp-config` with no `--mcp-config` starts no MCP server. Without it, `claude -p` starts the servers of a
+//   repository's `.mcp.json` with no question, even in a folder never trusted
+//   (https://code.claude.com/docs/en/headless). An MCP server is a process Claude Code starts itself, outside the Bash
+//   sandbox and its network limit, so a repository could run any command it names on the host. The flag also leaves out
+//   the servers of the user's settings, of plugins and of claude.ai connectors. Read on 2026-12-14 from
+//   https://code.claude.com/docs/en/cli-reference and https://code.claude.com/docs/en/mcp, checked against
+//   `claude --help` of 2.1.341, and run on 2.1.341 and 2.1.346 in a repository whose `.mcp.json` names a server: the
+//   `init` event listed no MCP server and the server did not start.
 // - These settings need Claude Code 2.1.314 or later: the settings page gives that version for
 //   `permissions.blockWritesOutsideWorkingDirectories`. What an older version does with them was not tested, and the
 //   adapter does not check the version.
@@ -40,6 +48,7 @@ export const claudeCode: Adapter = {
     "dontAsk",
     "--allowedTools",
     CLAUDE_CODE_TOOLS,
+    "--strict-mcp-config",
     "--settings",
     JSON.stringify(CLAUDE_CODE_SETTINGS),
   ],
