@@ -106,7 +106,9 @@ describe.each(AGENTS)("the skill of %s", (agent) => {
 
   test("says what to do with a task that holds the marker line, which would end the here-document early", () => {
     const { body } = split(skillOf(agent, launcherFor(true, LONG_VERSION)));
-    expect(body).toContain("between the two marker lines; if the task has such a line, change both:\n\n```sh\n");
+    expect(body).toContain(
+      "between the two marker lines; if a line of the task is the marker, change both to a word that no line of it is:\n\n```sh\n",
+    );
     // The marker lines the sentence means are the two of the block that follows it.
     expect(body.split(TASK_MARKER)).toHaveLength(3);
   });
