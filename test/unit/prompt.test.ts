@@ -351,6 +351,39 @@ describe("the agent prompt", () => {
     expect(ownBytes(prompt, state.gates)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
+  test("of a fix turn after a turn that left no change says so, and that the gate commands did not run", () => {
+    const steps = [
+      sampleStep({ seq: 1, kind: "entry", iteration: 0, command: "lint", exitCode: 0 }),
+      sampleStep({ seq: 2, kind: "check", iteration: 0, command: CHECK, exitCode: 0 }),
+      sampleStep({ seq: 3, kind: "build", iteration: 1, command: "agent", exitCode: 0, tree: sampleState().baseTree }),
+    ];
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    const prompt = promptFor(state, NOTHING);
+    expect(prompt).toBe(
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1: the run's commits hold no change from the base, ` +
+        "so the gate commands did not run.\n",
+    );
+    expect(ownBytes(prompt, state.gates)).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("of a fix turn after a turn that left no change stays within the budget with as many gate commands as a run takes", () => {
+    const empty = sampleStep({ seq: 40, kind: "fix", iteration: 99, command: "agent", tree: sampleState().baseTree });
+    const prompt = promptFor(longest({ gates: MOST_GATES, steps: [empty] }), NOTHING);
+    expect(prompt).toContain("so the gate commands did not run.\n");
+    expect(ownBytes(prompt, MOST_GATES)).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("of a fix turn names the red commands of a round that ran, whatever tree the turn before it left", () => {
+    const steps = [
+      sampleStep({ seq: 3, kind: "build", iteration: 1, command: "agent", exitCode: 0, tree: sampleState().baseTree }),
+      sampleStep({ seq: 4, kind: "gate", iteration: 1, command: "lint", exitCode: 1 }),
+    ];
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    expect(promptFor(state, NOTHING)).toBe(
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- "lint" exited 1\n`,
+    );
+  });
+
   test("of a fix turn puts the end of each red command's output under it, and nothing under one that printed nothing", () => {
     const steps = [
       sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "test", exitCode: 1, output: "/o-3" }),

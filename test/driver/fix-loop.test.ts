@@ -26,7 +26,8 @@ import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../
 
 const TASK = "Remove the bug from code.txt";
 const BUG = { write: "code.txt", content: "bug\n" };
-const FIXED = { write: "code.txt", content: "ok\n" };
+/** Free of the bug, and not the base's code.txt: a turn that leaves the base's tree is red before the gate (E12). */
+const FIXED = { write: "code.txt", content: "fixed\n" };
 /** Red while code.txt holds a bug, and then it says so. */
 const RED_GATE = "! grep -q bug code.txt || { echo RED-MARKER; echo RED-ERR >&2; exit 1; }";
 const GREEN_GATE = "echo GREEN-MARKER";
@@ -170,7 +171,7 @@ describe("the input of a fix turn", () => {
   });
 
   test("holds nothing of an earlier round", async () => {
-    const gate = "grep -q ok code.txt || { cat code.txt; exit 1; }";
+    const gate = "! grep -q BUG code.txt || { cat code.txt; exit 1; }";
     const ran = await runTask(
       {
         turns: [

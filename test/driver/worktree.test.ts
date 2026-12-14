@@ -498,7 +498,7 @@ describe("clean", () => {
 
   test("refuses a locked worktree, and keeps the run's refs and state for another try", async () => {
     const repo = newRepo();
-    const ran = await runIn(repo, { steps: [] }, ["true"]);
+    const ran = await runIn(repo, { steps: [FIXED] }, ["true"]);
     const state = readRunState(repo, printedRunId(ran.stdout));
     repo.git("worktree", "lock", state.root);
     const cleaned = await runCli(["clean", state.id], repo);
@@ -568,7 +568,7 @@ describe("clean", () => {
 
   test("removes a run that has not stopped when no resume can go on with it: its worktree changed", async () => {
     const repo = newRepo();
-    const ran = await runIn(repo, { steps: [] }, ["true"]);
+    const ran = await runIn(repo, { steps: [FIXED] }, ["true"]);
     const state = readRunState(repo, printedRunId(ran.stdout));
     const { id } = state;
     // A driver killed during a gate step whose command wrote a file: the worktree is not the one its last step left.

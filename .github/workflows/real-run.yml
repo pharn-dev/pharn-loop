@@ -17,7 +17,9 @@ name: Real run
 #   uploaded.
 #
 # `agents: rehearsal` runs the whole job with `--agent-command true`: no agent, no model, no subscription. It shows
-# whether the base is green on the runner, how long each gate takes, and that the log shows nothing of the target.
+# whether the base is green on the runner, how long each gate takes, and that the log shows nothing of the target. Its
+# turn changes nothing, which is never green: the run stops `cap (iteration-cap)` at the build turn, with no gate round
+# after it, and that stop is what a rehearsal passes on.
 #
 # Third-party actions are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
 
@@ -299,11 +301,34 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # A run that did not stop green shows red.
+      # A run that did not stop green shows red. A rehearsal shows red unless it stopped cap (iteration-cap) at the build
+      # turn, read from the record: only the stop and its cause are printed, both from the driver's closed lists.
       - name: The driver's exit code
         if: always()
         env:
           CODE: ${{ steps.run.outputs.exit }}
         run: |
           [[ -n "$CODE" ]] || { echo "the driver did not run"; exit 1; }
+          if [[ "$AGENT" == rehearsal ]]; then
+            node -e '
+              const [code, path] = process.argv.slice(1);
+              let result = null;
+              try {
+                result = JSON.parse(require("node:fs").readFileSync(path, "utf8")).result;
+              } catch {}
+              const ok =
+                code === "1" &&
+                result?.stop === "cap" &&
+                result?.cause === "iteration-cap" &&
+                result?.lastStep?.kind === "build";
+              console.log(
+                ok
+                  ? "the rehearsal stopped cap (iteration-cap) at the build turn, as a turn that changes nothing does"
+                  : `the rehearsal did not stop cap (iteration-cap) at the build turn: exit ${code}, ` +
+                      `stop ${result?.stop ?? "unknown"} (${result?.cause ?? "unknown"})`,
+              );
+              process.exit(ok ? 0 : 1);
+            ' "$CODE" "$RUNNER_TEMP/record.json"
+            exit 0
+          fi
           exit "$CODE"
