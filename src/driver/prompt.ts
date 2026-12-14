@@ -3,7 +3,10 @@ import type { RunState, StepRecord } from "./state.js";
 
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
 // states the goal and the real limits: the task as it is, its acceptance criteria, the gate commands and the check the
-// driver will run, as the agent can run them too, the iteration with how many are left, and the turn's time limit. A fix
+// driver will run, written so the agent can run them too, and that a sandbox the agent runs them in may fail one that the
+// driver's run passes, the iteration with how many are left, and the turn's time limit. Both real runs of PL1.8 saw that:
+// the agent's sandbox refused a local port, a pipe or a subprocess the test command needed, and the gate passed it
+// (measurements/real-run-2026-12-14.md, CORE-853). The line names no agent: a command template may run in none. A fix
 // prompt ends with the red result of the round before it: the gate commands that were red with the end of their output,
 // or the check with the fix objects of its report, each with its exit code, that it timed out or that the coverage report
 // was not written. Nothing a green command printed is in it, and nothing of an earlier round. The templates name no
@@ -56,6 +59,7 @@ function gateText({ gates, path, check }: PromptFacts): string {
     path.length === 0 ? "" : `\nThey run with ${path.map((dir) => JSON.stringify(dir)).join(", ")} first on the PATH.`;
   return `The change is done when the gate passes. After this turn the driver commits the work tree and runs these commands in it, in this order; each must exit 0:
 ${gates.map((gate) => `- ${JSON.stringify(gate)}`).join("\n")}${first}
+Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.
 When they pass it runs its check on the run's commits: ${JSON.stringify(`npx ${check}`)}`;
 }
 

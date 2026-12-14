@@ -15,13 +15,13 @@ import {
 } from "../../src/driver/prompt.js";
 import { MAX_AGENT_TIMEOUT_MS } from "../../src/driver/state.js";
 import { tailText } from "../../src/driver/tail.js";
-import { expectedHead } from "../support/expected-prompt.js";
+import { expectedHead, SANDBOX_LINE } from "../support/expected-prompt.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
 /**
  * The most bytes of its own a template may hold: everything in a prompt but the text given from outside (the task, its
  * criteria, the commands, the coverage report's path, the red output and the fix objects). The largest template measured
- * 793 bytes (measurements/prompt-size.md), and 1,024 holds it.
+ * 934 bytes (measurements/prompt-size.md), and 1,024 holds it.
  */
 const BUDGET_BYTES = 1024;
 
@@ -113,6 +113,7 @@ The change is done when the gate passes. After this turn the driver commits the 
 - "pnpm lint"
 - "pnpm test:coverage"
 They run with "node_modules/.bin" first on the PATH.
+Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.
 When they pass it runs its check on the run's commits: "npx pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info"
 
 This is iteration 1 of 3: 2 left after it. The turn is killed after 1h0m0s.
@@ -130,6 +131,7 @@ Acceptance criteria:
 The change is done when the gate passes. After this turn the driver commits the work tree and runs these commands in it, in this order; each must exit 0:
 - "pnpm lint"
 - "pnpm test:coverage"
+Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.
 When they pass it runs its check on the run's commits: "npx pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info"
 
 This is iteration 2 of 3: 1 left after it. The turn is killed after 1h0m0s.
@@ -243,8 +245,36 @@ describe("the agent prompt", () => {
     const state = sampleState({ phase: "build", iteration: 1, gatePath: ["node_modules/.bin"] });
     const prompt = promptFor(state, NOTHING);
     expect(prompt).toBe(expectedHead(state, 1));
-    expect(prompt).toContain(`\n- "test"\nThey run with "node_modules/.bin" first on the PATH.\nWhen they pass`);
+    expect(prompt).toContain(`\n- "test"\nThey run with "node_modules/.bin" first on the PATH.\n${SANDBOX_LINE}\n`);
   });
+
+  // In both real runs of PL1.8 the agent ran the test command in its own sandbox, where it failed, and the driver's run
+  // passed it (measurements/real-run-2026-12-14.md, CORE-853). The prompt does not let the agent take its own result for
+  // the gate's: it says so, under the gate commands and their PATH, before the check.
+  test.each([
+    ["build", [], `- "test"`],
+    ["build", ["node_modules/.bin"], `They run with "node_modules/.bin" first on the PATH.`],
+    ["fix", [], `- "test"`],
+    ["fix", ["node_modules/.bin"], `They run with "node_modules/.bin" first on the PATH.`],
+  ])(
+    "of a %s turn with PATH directories %j says a sandbox may fail a gate command the driver's run passes",
+    (phase, gatePath, before) => {
+      const steps = [sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "test", exitCode: 1 })];
+      const state = sampleState({
+        phase: phase as "build" | "fix",
+        iteration: phase === "build" ? 1 : 2,
+        gatePath,
+        steps,
+      });
+      const lines = promptFor(state, NOTHING).split("\n");
+      expect(lines.filter((line) => line === SANDBOX_LINE)).toHaveLength(1);
+      const sandbox = lines.indexOf(SANDBOX_LINE);
+      expect(lines[sandbox - 1]).toBe(before);
+      expect(lines[sandbox + 1]).toBe(
+        `When they pass it runs its check on the run's commits: ${JSON.stringify(`npx ${CHECK}`)}`,
+      );
+    },
+  );
 
   test.each([
     [2, 3, "This is iteration 2 of 3: 1 left after it."],

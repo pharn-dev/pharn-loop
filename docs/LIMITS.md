@@ -92,7 +92,7 @@
   not when the command exits by itself.
 - **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
   words, without the task, the commands and what was red, stay within 1,024 bytes; the largest
-  [measured](../measurements/prompt-size.md) 793. No agent run has shown yet whether more or fewer
+  [measured](../measurements/prompt-size.md) 934. No agent run has shown yet whether more or fewer
   words do better. The text of the task and of the commands has no limit of its own.
 - **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
   found in `package.json`, is in the prompt as it is written, with the pharn-ci command and so the
@@ -105,6 +105,17 @@
   agent's `npx` takes it from the project, or else downloads that version from the npm registry, and
   needs the network for it. For gate commands found in `package.json` the prompt says the driver puts
   `node_modules/.bin` first on their `PATH`: the agent's shell may not, so it has to as well.
+- **What the agent sees of a gate command in its own sandbox is not the gate's result.** An agent
+  runs its commands in its own sandbox, if it has one, and the driver runs the gate commands outside
+  it. A command that needs something the sandbox refuses can be red where the agent runs it and
+  green in the gate. In both
+  [real runs](../measurements/real-run-2026-12-14.md#what-else-the-transcripts-show) the target's
+  test command was red in the agent's sandbox and green in the gate. Codex's sandbox refused a bind
+  on `127.0.0.1` and a pipe in `/tmp`, and under Claude Code's the subprocesses that some tests
+  start exited non-zero. The prompt says that a sandbox may refuse what a command needs and fail
+  one that passes in the driver's run. The loop does not make the two agree: it neither loosens
+  the agent's sandbox nor runs the gate commands for the agent during its turn. Only the driver's
+  run decides, and a fix turn gets what was red there.
 - **Of the gate's result, a fix turn gets only what was red in the round before it.** The rest of its
   prompt is what a build turn gets: the task, the gate commands and the limits. After a red round of gate commands
   that is each red command, how it ended, and the end of what it printed on standard output and

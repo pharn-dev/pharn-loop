@@ -1,7 +1,7 @@
 # The size of the prompt templates' own words
 
 `test/unit/prompt.test.ts` holds each prompt template's own words to a byte budget. This measurement
-gives the size those words have today, so the budget is set from it. Measured on 2026-12-13 with
+gives the size those words have today, so the budget is set from it. Measured on 2026-12-14 with
 [`prompt-size.mjs`](./prompt-size.mjs), with Node 24.13.1. To repeat it:
 
 ```bash
@@ -20,24 +20,34 @@ intro then says the output is under each.
 
 | Prompt | Own bytes |
 | --- | ---: |
-| Build, 2 gate commands | 301 |
-| Fix, 2 gate commands, 1 red | 372 |
-| Build, 2 gate commands from package.json | 354 |
-| Build, 16 gate commands from package.json, 10 criteria, longest limits | 456 |
-| Fix, the same, no red result | 457 |
-| Fix, 16 gate commands, all exited 255 | 688 |
-| Fix, 16 gate commands, all timed out | 672 |
-| Fix, 16 green, red check, fix list cut | 532 |
-| Fix, 10 criteria, 16 gate commands all exited 255, each printed | 793 |
-| Fix, 10 criteria, 16 gate commands all timed out, each printed | 777 |
+| Build, 2 gate commands | 442 |
+| Fix, 2 gate commands, 1 red | 513 |
+| Build, 2 gate commands from package.json | 495 |
+| Build, 16 gate commands from package.json, 10 criteria, longest limits | 597 |
+| Fix, the same, no red result | 598 |
+| Fix, 16 gate commands, all exited 255 | 829 |
+| Fix, 16 gate commands, all timed out | 813 |
+| Fix, 16 green, red check, fix list cut | 673 |
+| Fix, 10 criteria, 16 gate commands all exited 255, each printed | 934 |
+| Fix, 10 criteria, 16 gate commands all timed out, each printed | 918 |
 
-- The largest is 793 bytes: a fix turn with 10 criteria after all 16 gate commands were red and
+- The largest is 934 bytes: a fix turn with 10 criteria after all 16 gate commands were red and
   printed something. 1,024 bytes is the smallest power of two that holds it, and the budget.
-- The budget leaves about 230 bytes. Text added to a template beyond that needs a new measurement
+- The budget leaves about 90 bytes. Text added to a template beyond that needs a new measurement
   (AGENTS.md, rule 5).
+
+## What changed since 2026-12-13
+
+Every row grew by 141 bytes, the line that says a sandbox may fail a gate command the driver's run
+passes. Both real runs of PL1.8 are the measurement it needs
+([record](./real-run-2026-12-14.md#what-else-the-transcripts-show),
+[CORE-853](https://linear.app/pharn-dev/issue/CORE-853)). Each agent ran the target's test command
+in its own sandbox, where it failed, and the gate passed it. Each ended its turn saying the suite
+was still red. The budget was not raised: the largest prompt went from 793 bytes to 934.
 
 ## What it does not say
 
-- Whether an agent does better with more words or fewer. No agent ran. The real runs of PL1.8 are
-  the first to show it.
+- Whether an agent does better with more words or fewer. The real runs of PL1.8 show only that,
+  without the sandbox line, both agents reported the red of their own sandbox as the suite's.
+  Whether the line changes what an agent does is not measured.
 - How long the task, the commands or the red output are. They have limits of their own, or none.
