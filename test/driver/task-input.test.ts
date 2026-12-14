@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_OK } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, type Io, main } from "../../src/cli.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import {
@@ -21,7 +21,7 @@ import {
   WRITES_FEATURE,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
-import type { FixtureRepo } from "../support/fixture-repo.js";
+import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 
 /** A sentence of the task, searched for after a run. */
 const SENTENCE = "The login route answers 429 after five failed logins in one minute.";
@@ -196,5 +196,48 @@ describe("a task", () => {
       ).toEqual([]);
     }
     expect(existsSync(join(state.root, "feature.txt"))).toBe(true);
+  });
+});
+
+describe("a task that is refused", () => {
+  test.each([
+    [
+      ["--task-file", "/nonexistent/pharn-loop/task.md"],
+      '--task-file "/nonexistent/pharn-loop/task.md": cannot read it: ENOENT',
+    ],
+    [["--", "fix\u0000it"], "the task from the argument holds a NUL character"],
+    [
+      // A task that starts with - goes after --, or the parser takes it for an option.
+      ["--", Array.from({ length: 17 }, (_, i) => `- [ ] criterion ${i}`).join("\n")],
+      "the task has 17 checklist items: a run takes at most 16 acceptance criteria; split the task",
+    ],
+  ])("%j is a usage error, and no run is made", async (task, error) => {
+    const repo = fixture();
+    const ran = await runCli(["run", ...GREEN, ...task], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toContain(error);
+    expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+  });
+
+  test("standard input is not read when the run is refused without the task", async () => {
+    let read = false;
+    const stdin: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]: () => {
+        read = true;
+        throw new Error("standard input was read");
+      },
+    };
+    let stderr = "";
+    const io: Io = {
+      stdout: () => {},
+      stderr: (text) => {
+        stderr += text;
+      },
+    };
+    const code = await main(["run", "-", ...GREEN], io, { cwd: outside(), env: isolatedGitEnv(), stdin });
+    expect(code).toBe(EXIT_STOPPED);
+    expect(stderr).toBe("pharn-loop: not inside a git work tree\n");
+    expect(read).toBe(false);
   });
 });

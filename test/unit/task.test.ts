@@ -5,7 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { criteriaOf, MAX_TASK_BYTES, NEEDS_TASK, readTask, type TaskSource, taskText } from "../../src/task.js";
+import {
+  criteriaOf,
+  MAX_READ_BYTES,
+  MAX_TASK_BYTES,
+  NEEDS_TASK,
+  readTask,
+  type TaskSource,
+  taskText,
+} from "../../src/task.js";
 
 const FROM = "standard input";
 const BOM = [0xef, 0xbb, 0xbf];
@@ -53,6 +61,15 @@ describe("taskText", () => {
       error: `the task from standard input is longer than ${MAX_TASK_BYTES} bytes`,
     });
   });
+
+  test(`a task of ${MAX_TASK_BYTES} bytes is taken with a byte order mark and a line break at its end`, () => {
+    const task = "a".repeat(MAX_TASK_BYTES);
+    expect(taskText(bytes(`${task}\n`), FROM)).toEqual({ text: task });
+    expect(taskText(Buffer.from([...BOM, ...bytes(`${task}\r\n`)]), FROM)).toEqual({ text: task });
+    expect(taskText(Buffer.from([...BOM, ...bytes(`a${task}\r\n`)]), FROM)).toEqual({
+      error: `the task from standard input is longer than ${MAX_TASK_BYTES} bytes`,
+    });
+  });
 });
 
 describe("criteriaOf", () => {
@@ -95,6 +112,25 @@ describe("criteriaOf", () => {
     ["a fence that is not closed", "- [ ] out\n```\n- [ ] in\n- [ ] in too"],
   ])("no line of %s is a criterion", (_, task) => {
     expect(criteriaOf(task)).toEqual(["out"]);
+  });
+
+  test.each([
+    ["an HTML comment of many lines", "<!--\n- [ ] in\n- [x] in too\n-->\n- [ ] out"],
+    ["an HTML comment with text after its opening", "<!-- the template:\n- [ ] in\n  -->\n- [ ] out"],
+    ["an indented HTML comment", "- [ ] out\n  <!--\n  - [ ] in\n  -->"],
+    ["an HTML comment on one line", "<!-- - [ ] in -->\n- [ ] out"],
+    ["an HTML comment that is not closed", "- [ ] out\n<!--\n- [ ] in\n- [ ] in too"],
+    ["an HTML comment that holds a fence", "<!--\n```\n-->\n- [ ] out"],
+  ])("no line of %s is a criterion", (_, task) => {
+    expect(criteriaOf(task)).toEqual(["out"]);
+  });
+
+  test("an HTML comment in a fenced code block is code, and opens no comment", () => {
+    expect(criteriaOf("```\n<!--\n```\n- [ ] out")).toEqual(["out"]);
+  });
+
+  test("an item in a code block indented with no fence is a criterion: it reads as a nested item", () => {
+    expect(criteriaOf("Some text.\n\n    - [ ] indented\n\n- [ ] out")).toEqual(["indented", "out"]);
   });
 
   test("a line with backticks before and after its text is inline code, not a fence", () => {
@@ -202,7 +238,45 @@ describe("readTask", () => {
     expect(await readTask({ kind: "stdin" }, { cwd: "/", stdin: endless() })).toEqual({
       error: `the task from standard input is longer than ${MAX_TASK_BYTES} bytes`,
     });
-    expect(chunks).toBe(Math.ceil((MAX_TASK_BYTES + 1) / 1000));
+    expect(chunks).toBe(Math.ceil((MAX_READ_BYTES + 1) / 1000));
+  });
+
+  test("names standard input when it cannot be read, with the reason's control characters escaped", async () => {
+    async function* failing(): AsyncGenerator<Uint8Array> {
+      yield bytes("fix");
+      throw new Error("EIO: i/o error\u001b[2J");
+    }
+    const result = await readTask({ kind: "stdin" }, { cwd: "/", stdin: failing() });
+    expect(result).toEqual({ error: "standard input: cannot read it: EIO: i/o error\\u001b[2J" });
+  });
+
+  test("refuses an argument with a lone surrogate, as bytes that are not UTF-8 from a file", async () => {
+    expect(await readTask({ kind: "argument", text: "fix \ud800 it" }, { cwd: "/", stdin: NO_STDIN })).toEqual({
+      error: "the task from the argument is not UTF-8 text",
+    });
+  });
+
+  test(`takes a task of ${MAX_TASK_BYTES} bytes and refuses one more from the argument, a file and standard input`, async () => {
+    const cwd = tempDir();
+    const task = "a".repeat(MAX_TASK_BYTES);
+    writeFileSync(join(cwd, "max.md"), Buffer.from([...BOM, ...bytes(`${task}\r\n`)]));
+    writeFileSync(join(cwd, "over.md"), `a${task}\n`);
+    const taken: [TaskSource, AsyncIterable<Uint8Array>][] = [
+      [{ kind: "argument", text: `${task}\n` }, NO_STDIN],
+      [{ kind: "file", path: "max.md" }, NO_STDIN],
+      [{ kind: "stdin" }, stdinOf(bytes(`${task}\n`))],
+    ];
+    for (const [source, stdin] of taken) expect(await readTask(source, { cwd, stdin })).toEqual({ text: task });
+    const refused: [TaskSource, AsyncIterable<Uint8Array>][] = [
+      [{ kind: "argument", text: `a${task}` }, NO_STDIN],
+      [{ kind: "file", path: "over.md" }, NO_STDIN],
+      [{ kind: "stdin" }, stdinOf(bytes(`a${task}\n`))],
+    ];
+    for (const [source, stdin] of refused) {
+      expect(await readTask(source, { cwd, stdin })).toEqual({
+        error: expect.stringMatching(new RegExp(`is longer than ${MAX_TASK_BYTES} bytes$`)),
+      });
+    }
   });
 
   test("refuses an empty standard input", async () => {

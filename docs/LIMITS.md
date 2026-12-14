@@ -262,22 +262,30 @@
   fix turn stays within its budget.
 - **The task is the argument, a file (`--task-file`) or standard input (`-`), read the same way.**
   One byte order mark at its start and the line breaks at its end are dropped, and nothing else is
-  changed. It must be UTF-8 text with no NUL character, at most 65,536 bytes: a longer one is
-  refused, and no more of it is read, so `--task-file /dev/zero` or an endless pipe stops too. An
-  argument that starts with `-` goes after `--`. Standard input is read only for `-`, never because
-  no task was given. `--task-file` has no key in `.pharn/loop.json`, and its path is relative to the
-  directory `pharn-loop` runs in. The task is kept in the run's state and written into prompts; it is
-  never a process's argument and never in a commit message. A task file committed at the base is in
-  the run's worktree like any other file of the base, and an agent may write the task into a file
-  itself: nothing looks for that.
+  changed. It must be UTF-8 text with no NUL character, at most 65,536 bytes once those are dropped:
+  a longer one is refused, and no more than 65,542 bytes of it are read, so `--task-file /dev/zero`
+  or an endless pipe stops too. Node decodes the command line before `pharn-loop` reads
+  it, so bytes of an argument that are not UTF-8 arrive as U+FFFD (`�`) and are taken; a file or
+  standard input with such bytes is refused, so give a task whose bytes you are not sure of with
+  `--task-file` or `-`. An argument that starts with `-` goes after `--`. Standard input is read only
+  for `-`, never because no task was given, and only once nothing but the task can refuse the run:
+  a run that git, the configuration, the agent, `--coverage` or the gate commands refuse does not
+  wait for it. `--task-file` has no key in `.pharn/loop.json`, and its path is relative to the
+  directory `pharn-loop` runs in. The task is kept in the run's state and written into prompts. It is
+  never in a commit message and never a process's argument, except for the branch name git is given:
+  its slug is made from the task, at most 32 lowercase ASCII letters, digits and dashes. A task file
+  committed at the base is in the run's worktree like any other file of the base, and an agent may
+  write the task into a file itself: nothing looks for that.
 - **The acceptance criteria are the task's checklist items, one line each, at most 16.** An item is a
   line with a bullet (`-`, `*`, `+`) or an ordered marker (`1.`, `1)`) at any indent, then `[ ]`,
   `[x]` or `[X]`, then text; nested items are criteria of their own, in order, and a ticked one counts.
   A line that continues an item is not part of it. No line of a fenced code block (three or more
   backticks or tildes, at any indent) is a criterion; a fence that is not closed runs to the end of
-  the task. An item in a block quote, in an HTML comment, or in a code block indented with no fence is
-  not one either: the task is read line by line, not as Markdown. The prompt holds the task as it
-  is, the checklist included, then the criteria. A task with more than 16 is refused: split it.
+  the task. No line of an HTML comment is one either: a comment opens on a line that starts with
+  `<!--`, at any indent, and runs to the first line that holds `-->`, or to the end of the task. An
+  item in a block quote is not one. An item in a code block indented with no fence is one: the task
+  is read line by line, not as Markdown, and such a line looks like a nested item. The prompt holds
+  the task as it is, the checklist included, then the criteria. A task with more than 16 is refused: split it.
 - **A run's state stays until `pharn-loop clean <id>`.** It holds the task text, the prompts, the
   agents' transcripts and the end of what red gate commands printed, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`

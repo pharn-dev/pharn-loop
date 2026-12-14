@@ -111,16 +111,8 @@ describe("usage errors of the commands", () => {
     ],
     [["run", "--task-file", "a.md", "--task-file", "b.md"], "run takes one --task-file"],
     [["run", "--task-file=", "--agent-command", "x"], "--task-file takes a file, not an empty one"],
-    [
-      ["run", "--task-file", "/nonexistent/pharn-loop/task.md", "--agent-command", "x"],
-      '--task-file "/nonexistent/pharn-loop/task.md": cannot read it: ENOENT',
-    ],
-    [["run", "fix\u0000it", "--agent-command", "x"], "the task from the argument holds a NUL character"],
-    [
-      // A task that starts with - goes after --, or the parser takes it for an option.
-      ["run", "--agent-command", "x", "--", Array.from({ length: 17 }, (_, i) => `- [ ] criterion ${i}`).join("\n")],
-      "the task has 17 checklist items: a run takes at most 16 acceptance criteria; split the task",
-    ],
+    // A task that cannot be read, or has too many criteria, is refused once the repository is known:
+    // test/driver/task-input.test.ts.
     [["status", "--task-file", "t.md"], "--task-file is an option of run, not of status"],
     [["clean", "--task-file", "t.md", "--gate", "g"], "--task-file and --gate are options of run, not of clean"],
     [["run", "task", "--agent-command", " ", "--gate", "g"], "--agent-command takes a command, not an empty one"],

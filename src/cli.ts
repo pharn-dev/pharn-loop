@@ -118,10 +118,11 @@ one repository can go on side by side.
 The task is the argument, the text of the file --task-file names (relative to this directory), or
 with - what standard input holds until it ends. Each is read the same way: a byte order mark at its
 start and the line breaks at its end are dropped, and it must be UTF-8 text with no NUL character,
-at most ${MAX_TASK_BYTES} bytes. Its checklist items (- [ ] text, or [x], at any depth, outside a fenced code
-block) are its acceptance criteria, at most ${MAX_CRITERIA}, one line each. The prompt holds the task as it is,
-then the criteria. The task is kept in the run's state under the git directory, never in the work
-tree, a commit or a process's arguments. An argument that starts with - goes after --.
+at most ${MAX_TASK_BYTES} bytes once those are dropped. Its checklist items (- [ ] text, or [x], at any
+depth, outside a fenced code block or an HTML comment) are its acceptance criteria, at most ${MAX_CRITERIA}, one
+line each. The prompt holds the task as it is, then the criteria. The task is kept in the run's state
+under the git directory, never in the work tree, a commit or a process's arguments; the branch name
+holds a slug made from it. An argument that starts with - goes after --.
 
 --agent starts claude-code (Claude Code) or codex (Codex CLI) headless, in the mode that asks no
 question and limits the agent to the run's worktree as far as that agent can. --agent-command runs
@@ -268,19 +269,6 @@ async function run(
   // The values the command line gives are checked before git is asked anything; the file's after it is read.
   const given = valueProblem(cli, (flag) => `--${flag}`);
   if (given !== null) return usageError(io, given);
-  // The task is read once the command line is known to be whole: standard input may wait for its end. It is data from
-  // here on: stored in the run's state, written into prompts, and never an argument of any process.
-  const read = await readTask(source.source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
-  if ("error" in read) return usageError(io, read.error);
-  const task = read.text;
-  const criteria = criteriaOf(task);
-  if (criteria.length > MAX_CRITERIA) {
-    return usageError(
-      io,
-      `the task has ${criteria.length} checklist items: a run takes at most ${MAX_CRITERIA} acceptance criteria; ` +
-        "split the task",
-    );
-  }
 
   const git = createGit(context.env);
   let root: string;
@@ -344,6 +332,20 @@ async function run(
     }
     gates = found.gates.map((gate) => gate.command);
     discovered = found.gates.map((gate) => gate.script);
+  }
+  // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
+  // on: stored in the run's state and written into prompts. No process gets it as an argument: git gets only the
+  // branch name, whose slug is made from it.
+  const read = await readTask(source.source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
+  if ("error" in read) return usageError(io, read.error);
+  const task = read.text;
+  const criteria = criteriaOf(task);
+  if (criteria.length > MAX_CRITERIA) {
+    return usageError(
+      io,
+      `the task has ${criteria.length} checklist items: a run takes at most ${MAX_CRITERIA} acceptance criteria; ` +
+        "split the task",
+    );
   }
   const mismatch = pharnCiMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
@@ -426,7 +428,8 @@ function taskSource(rest: readonly string[], files: readonly string[]): { source
       : { source: { kind: "file", path: file } };
   }
   if (argument === "-") return { source: { kind: "stdin" } };
-  if (argument !== undefined) return { source: { kind: "argument", text: argument } };
+  // A blank argument is no task, which the command line alone says: it is refused before git is asked anything.
+  if (argument !== undefined && argument.trim() !== "") return { source: { kind: "argument", text: argument } };
   return { error: NEEDS_TASK };
 }
 
