@@ -82,7 +82,10 @@ The transcript stays in the run's state under the git directory.
 
 The prompt is the same for every agent: the task, the gate commands and the pharn-ci check the
 driver will run, written so the agent can run them too, the iteration with how many are left, and
-the turn's time limit. After a red gate it also holds what was red: each failed command with the end of its output, or the fix objects of
+the turn's time limit. It also says that a sandbox the agent runs them in may refuse what they
+need and fail a command that passes in the driver's run: in both
+[real runs](./measurements/real-run-2026-12-14.md#what-else-the-transcripts-show) the agent's
+sandbox failed the test command that the gate then passed. Only the driver's run decides. After a red gate it also holds what was red: each failed command with the end of its output, or the fix objects of
 pharn-ci's report. So the gate commands, and what a red one prints, reach the agent and its provider:
 do not write a secret in one, or let one print it. A run makes at most `--max-iter` agent turns,
 3 by default.
