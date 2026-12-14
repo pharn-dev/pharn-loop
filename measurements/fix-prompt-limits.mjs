@@ -1,5 +1,5 @@
 // Measures what the size limits of a fix prompt hold (src/driver/prompt.ts): how many failures of real tools are in the
-// end of their output, and how many fix objects of the pinned pharn-ci fit. Run `pnpm build`, then
+// end of their output, and how many fix objects of the pinned pharn-gate fit. Run `pnpm build`, then
 // `node measurements/fix-prompt-limits.mjs`. It works in a temporary directory and prints the tables of
 // fix-prompt-limits.md.
 import { spawnSync } from "node:child_process";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tailText } from "../dist/driver/tail.js";
-import { checkArgs, pharnCiArgv, redFixes } from "../dist/gate/pharn-ci.js";
+import { checkArgs, pharnGateArgv, redFixes } from "../dist/gate/pharn-gate.js";
 
 const LIMITS = [1024, 2048, 4096, 8192, 16384];
 const COUNTS = [1, 5, 20, 50];
@@ -125,7 +125,7 @@ function fixesOf(kind, count) {
     commit();
     const uncovered = (n) => `SF:${source(n)}\nDA:1,0\nDA:2,0\nend_of_record\n`;
     put("lcov.info", kind === "deleted" ? "SF:x.js\nDA:1,1\nend_of_record\n" : numbers(count).map(uncovered).join(""));
-    put("report.json", run(dir, [...pharnCiArgv(), ...checkArgs(base, "lcov.info")], 1));
+    put("report.json", run(dir, [...pharnGateArgv(), ...checkArgs(base, "lcov.info")], 1));
     return redFixes(join(dir, "report.json")).fixes.map((line) => Buffer.byteLength(line) + 1);
   });
 }

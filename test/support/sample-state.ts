@@ -20,9 +20,9 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     coverage: "coverage/lcov.info",
     junit: [],
     checker: {
-      version: "0.13.0",
+      version: "0.14.0",
       command:
-        "pharn-ci@0.13.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info",
+        "pharn-gate@0.14.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info",
     },
     entryTimeoutMs: 1_800_000,
     gateFloorMs: 120_000,

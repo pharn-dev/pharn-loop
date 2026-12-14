@@ -112,6 +112,21 @@ function gateNames(repo, state) {
   };
 }
 
+/** The names the check's tool has had: pharn-ci up to 0.13.0, then pharn-gate. */
+const CHECKER_NAMES = new Set(["pharn-gate", "pharn-ci"]);
+
+/**
+ * The name of the check's tool as the run recorded it: the package its command starts (`<name>@<version> check ...`),
+ * so a run started with pharn-ci keeps that name in its record. The record never holds command text, so only a name in
+ * CHECKER_NAMES is written, and any other is "the check".
+ */
+function checkerName(state) {
+  const word = state.checker.command.split(" ", 1)[0];
+  const at = word.lastIndexOf("@");
+  const name = at > 0 ? word.slice(0, at) : word;
+  return CHECKER_NAMES.has(name) ? name : "the check";
+}
+
 /**
  * The name of each logged step in the record, never its command text. A round runs the gate commands in order, so a
  * gate command is named by its place in its round; when the command there is not that one (a round cut short and
@@ -124,7 +139,7 @@ function stepNames(log, state, names) {
     if (AGENT_KINDS.has(step.kind)) return "agent turn";
     if (step.kind === "check") {
       places.delete(`${step.iteration}`);
-      return `check (pharn-ci ${state.checker.version})`;
+      return `check (${checkerName(state)} ${state.checker.version})`;
     }
     const key = `${step.iteration}`;
     const place = places.get(key) ?? 0;
@@ -391,7 +406,7 @@ function collect(argv) {
     what: {
       loopCommit,
       node: process.version,
-      checker: `pharn-ci ${state.checker.version}`,
+      checker: `${checkerName(state)} ${state.checker.version}`,
       adapter: state.adapter,
       agentVersion: options["agent-version"] ?? "not given",
       models: models.size === 0 ? "not reported" : [...models].sort(),

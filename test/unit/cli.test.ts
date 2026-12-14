@@ -162,7 +162,7 @@ describe("usage errors of the commands", () => {
       ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", " "],
       "--junit takes a file, not an empty one",
     ],
-    // What pharn-ci 0.13.0 refuses as a JUnit pattern, which would end the run terminal at its first check.
+    // What pharn-gate 0.14.0 refuses as a JUnit pattern, which would end the run terminal at its first check.
     [
       ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", "reports\\junit.xml"],
       '--junit "reports\\\\junit.xml": takes / as the separator, not \\',

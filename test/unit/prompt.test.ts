@@ -88,7 +88,7 @@ const FACTS: PromptFacts = {
   criteria: [],
   gates: ["pnpm lint", "pnpm test:coverage"],
   path: [],
-  check: "pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info",
+  check: "pharn-gate@0.14.0 check --base 0123 --format json --coverage coverage/lcov.info",
   iteration: 1,
   cap: 3,
   timeoutMs: 3_600_000,
@@ -115,7 +115,7 @@ The change is done when the gate passes. After this turn the driver commits the 
 - "pnpm test:coverage"
 They run with "node_modules/.bin" first on the PATH.
 Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.
-When they pass it runs its check on the run's commits: "npx pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info"
+When they pass it runs its check on the run's commits: "npx pharn-gate@0.14.0 check --base 0123 --format json --coverage coverage/lcov.info"
 
 This is iteration 1 of 3: 2 left after it. The turn is killed after 1h0m0s.
 `);
@@ -133,7 +133,7 @@ The change is done when the gate passes. After this turn the driver commits the 
 - "pnpm lint"
 - "pnpm test:coverage"
 Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.
-When they pass it runs its check on the run's commits: "npx pharn-ci@0.13.0 check --base 0123 --format json --coverage coverage/lcov.info"
+When they pass it runs its check on the run's commits: "npx pharn-gate@0.14.0 check --base 0123 --format json --coverage coverage/lcov.info"
 
 This is iteration 2 of 3: 1 left after it. The turn is killed after 1h0m0s.
 

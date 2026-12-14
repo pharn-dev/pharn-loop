@@ -5,7 +5,7 @@
 > each run with a commit per agent turn and the squash on green (**Where things live**), and the
 > **Agent adapter** row: Claude Code, Codex CLI and a command template, with a time limit per turn.
 > The **Gate** row is built in part: the project's commands, each with a time limit measured on the
-> base commit, then `pharn-ci check` with the base commit, which also runs on the base before any
+> base commit, then `pharn-gate check` with the base commit, which also runs on the base before any
 > agent turn and needs the coverage report to be there. The commands come from `--gate`, from the
 > configuration file, or from a Node project's `package.json` at the base, run as the base has them.
 > The configuration file is built: `.pharn/loop.json`, read from the base commit and checked against
@@ -135,5 +135,5 @@ pharn-gate can read. No file is written for any of it.
 
 ## The gate tool
 
-The gate is [pharn-gate](https://github.com/pharn-dev/pharn-ci), today published as `pharn-ci`. It
-is a separate project, it uses no model, and it is called as a pinned command.
+The gate is [pharn-gate](https://github.com/pharn-dev/pharn-gate). It is a separate project, it uses
+no model, and it is called as a pinned command.

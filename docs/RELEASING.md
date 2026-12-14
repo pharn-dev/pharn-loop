@@ -1,8 +1,8 @@
 # pharn-loop: Releasing
 
 > **Status:** the release workflow ([`release.yml`](../.github/workflows/release.yml)) is built, and
-> no version is released yet. The first release waits until the gate dependency is `pharn-gate`
-> (PL1.15), so that no released version depends on the `pharn-ci` package.
+> no version is released yet. The gate dependency is `pharn-gate` (PL1.15), so no released version
+> depends on the `pharn-ci` package, the gate's old name.
 
 ## What a release is
 
