@@ -12,7 +12,8 @@
 > its schema, with a command-line form for every key. The fix loop is built: a red gate sends the agent only what was red, up
 > to the iteration cap. The prompts of the build and the fix turn are built, with the task's
 > acceptance criteria: its checklist items. The task comes from an argument, a file or standard
-> input, and is kept in the run's state. Every other part is not built yet. A part is described as
+> input, and is kept in the run's state. `pharn-loop init` is built: the configuration, the pinned
+> version and a skill per agent. Every other part is not built yet. A part is described as
 > built only after its code and tests are on `main`.
 
 ## One run
@@ -96,10 +97,17 @@ interface, and a test checks the import boundary.
   checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value also
   has a command-line form, and the command line wins. Its keys for the allowed and protected paths
   and for the model are accepted and not used yet.
-- **What `init` installs:** the configuration, a pinned version, and one thin command or skill per
-  chosen agent, all generated from one template. The command starts `pharn-loop run` and reads
-  `pharn-loop status`. It holds no stage and no rule. These files are protected paths: a run that
-  edits them stops for a person.
+- **What `init` installs:** the configuration `.pharn/loop.json`, written once and never replaced,
+  with the values only a person knows marked `FILL IN: `, which `run` refuses; in a Node project, an
+  exact pin of this version in `package.json`'s `devDependencies`; and one skill per chosen agent,
+  from one body: `.claude/skills/pharn-loop/SKILL.md` for Claude Code, typed as `/pharn-loop <task>`,
+  and `.agents/skills/pharn-loop/SKILL.md` for Codex CLI, typed as `$pharn-loop <task>`, with an
+  `agents/openai.yaml` that keeps Codex from starting it on its own. The skill starts
+  `pharn-loop run -` in the background with the task as standard input, and reads
+  `pharn-loop status`. It holds no stage and no rule. A hash in its frontmatter tells a file `init`
+  wrote from one a person changed, which `init` keeps unless `--force`. Planned: these files become
+  protected paths, so a run that edits them stops for a person (PL13.4), and `init --ci` installs
+  the CI workflow templates (PL5.3, PL10.4).
 
 ## Two ways to start a run
 

@@ -1,0 +1,378 @@
+// `pharn-loop init` in a real git repository (PL1.12, CORE-790): what it writes, that a second init changes nothing,
+// that a file changed by hand is kept, and that it writes nothing outside the repository.
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
+import { CONFIG_PATH, readConfig } from "../../src/config.js";
+import { FILL_IN } from "../../src/init/config-file.js";
+import { version } from "../../src/version.js";
+import { runCli } from "../support/driver-harness.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+
+const CLAUDE_SKILL = ".claude/skills/pharn-loop/SKILL.md";
+const CODEX_SKILL = ".agents/skills/pharn-loop/SKILL.md";
+const CODEX_POLICY = ".agents/skills/pharn-loop/agents/openai.yaml";
+const NODE_MANIFEST = `${JSON.stringify(
+  { name: "app", private: true, scripts: { "test:coverage": "vitest --coverage", lint: "biome check" } },
+  null,
+  2,
+)}\n`;
+
+function repoWith(files: Record<string, string> = { "README.md": "# app\n" }): FixtureRepo {
+  const repo = createFixtureRepo(files);
+  onTestFinished(repo.cleanup);
+  return repo;
+}
+
+function read(repo: FixtureRepo, path: string): string {
+  return readFileSync(join(repo.dir, path), "utf8");
+}
+
+function write(repo: FixtureRepo, path: string, text: string): void {
+  mkdirSync(dirname(join(repo.dir, path)), { recursive: true });
+  writeFileSync(join(repo.dir, path), text);
+}
+
+/** Each file's bytes and modification time, to tell that a second init touched none of them. */
+function snapshot(repo: FixtureRepo, paths: readonly string[]): Record<string, { text: string; mtimeMs: number }> {
+  return Object.fromEntries(
+    paths.map((path) => [path, { text: read(repo, path), mtimeMs: statSync(join(repo.dir, path)).mtimeMs }]),
+  );
+}
+
+describe("init in a Node project", () => {
+  test("writes the configuration, pins this version and installs the skill", async () => {
+    const repo = repoWith({ "package.json": NODE_MANIFEST });
+    const result = await runCli(["init", "--agent", "claude-code"], repo);
+    expect(result).toEqual({
+      code: EXIT_OK,
+      stdout: [
+        `wrote ${CONFIG_PATH}`,
+        `pinned pharn-loop ${version} in package.json: run your package manager's install`,
+        `wrote ${CLAUDE_SKILL}`,
+        "gate: the scripts test:coverage, lint of package.json, at the commit a run starts from",
+        `fill in: coverage in ${CONFIG_PATH}`,
+        `commit these files: a run reads ${CONFIG_PATH} from the commit it starts from`,
+        "claude-code: type /pharn-loop <task>",
+        "",
+      ].join("\n"),
+      stderr: "",
+    });
+    const config = JSON.parse(read(repo, CONFIG_PATH));
+    expect(config).toMatchObject({ agent: "claude-code", coverage: expect.stringMatching(`^${FILL_IN}`) });
+    expect(config).not.toHaveProperty("gate");
+    expect(JSON.parse(read(repo, "package.json")).devDependencies).toEqual({ "pharn-loop": version });
+    expect(read(repo, CLAUDE_SKILL)).toContain('nohup npx --no pharn-loop run - >"$log"');
+  });
+});
+
+describe("init in a project that is not a Node project", () => {
+  test("marks the gate to fill in, pins nothing, and the skill runs this exact version", async () => {
+    const repo = repoWith();
+    const result = await runCli(["init", "--agent", "codex"], repo);
+    expect(result.code).toBe(EXIT_OK);
+    expect(result.stdout).toContain(`fill in: gate and coverage in ${CONFIG_PATH}\n`);
+    expect(result.stdout).toContain(`wrote ${CODEX_SKILL}\nwrote ${CODEX_POLICY}\n`);
+    expect(result.stdout).toContain("codex: type $pharn-loop <task>\n");
+    expect(result.stdout).not.toContain("package.json");
+    expect(JSON.parse(read(repo, CONFIG_PATH)).gate).toEqual([expect.stringMatching(`^${FILL_IN}`)]);
+    expect(read(repo, CODEX_SKILL)).toContain(`nohup npx --yes pharn-loop@${version} run - >"$log"`);
+    expect(repo.git("status", "--porcelain", "--untracked-files=all").split("\n").sort().filter(Boolean)).toEqual(
+      [CODEX_POLICY, CODEX_SKILL, CONFIG_PATH].map((path) => `?? ${path}`).sort(),
+    );
+  });
+
+  test("runs from a directory below the root, and writes at the root", async () => {
+    const repo = repoWith({ "src/a.txt": "a\n" });
+    const result = await runCli(["init", "--agent", "codex"], join(repo.dir, "src"), repo.env);
+    expect(result.code).toBe(EXIT_OK);
+    expect(read(repo, CONFIG_PATH)).toContain('"agent": "codex"');
+  });
+});
+
+describe("init a second time", () => {
+  test("changes nothing: every file is unchanged, its bytes and its modification time", async () => {
+    const repo = repoWith({ "package.json": NODE_MANIFEST });
+    expect((await runCli(["init", "--agent", "claude-code", "--agent", "codex"], repo)).code).toBe(EXIT_OK);
+    const paths = [CONFIG_PATH, "package.json", CLAUDE_SKILL, CODEX_SKILL, CODEX_POLICY];
+    const before = snapshot(repo, paths);
+    const status = repo.git("status", "--porcelain", "--untracked-files=all");
+    const again = await runCli(["init", "--agent", "claude-code", "--agent", "codex"], repo);
+    expect(again.code).toBe(EXIT_OK);
+    expect(again.stdout).toBe(
+      [
+        ...paths.map((path) => `unchanged ${path}`),
+        `fill in: coverage in ${CONFIG_PATH}`,
+        "claude-code: type /pharn-loop <task>",
+        "codex: type $pharn-loop <task>",
+        "",
+      ].join("\n"),
+    );
+    expect(snapshot(repo, paths)).toEqual(before);
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
+  });
+
+  test("without --agent updates the agents installed already", async () => {
+    const repo = repoWith();
+    await runCli(["init", "--agent", "codex"], repo);
+    const again = await runCli(["init"], repo);
+    expect(again.code).toBe(EXIT_OK);
+    expect(again.stdout).toContain(`unchanged ${CODEX_SKILL}\n`);
+    expect(again.stdout).not.toContain(CLAUDE_SKILL);
+  });
+
+  test("updates a skill an older version wrote, as it is untouched", async () => {
+    const repo = repoWith();
+    await runCli(["init", "--agent", "claude-code"], repo);
+    // What an older version would have written: a pristine file of other text.
+    const { AGENT_SKILLS, launcherFor } = await import("../../src/init/skill.js");
+    const older = AGENT_SKILLS["claude-code"]?.files(launcherFor(false, "0.0.1-old"), "0.0.1-old")[0]?.text ?? "";
+    write(repo, CLAUDE_SKILL, older);
+    const again = await runCli(["init", "--agent", "claude-code"], repo);
+    expect(again.code).toBe(EXIT_OK);
+    expect(again.stdout).toContain(`updated ${CLAUDE_SKILL}\n`);
+    expect(read(repo, CLAUDE_SKILL)).toContain(`pharn-loop@${version}`);
+  });
+});
+
+describe("a file changed by hand", () => {
+  test("is kept and named, and init exits 1; --force replaces it", async () => {
+    const repo = repoWith();
+    await runCli(["init", "--agent", "claude-code"], repo);
+    const mine = read(repo, CLAUDE_SKILL).replace("Tell the user what it says.", "Tell me.");
+    write(repo, CLAUDE_SKILL, mine);
+    const kept = await runCli(["init", "--agent", "claude-code"], repo);
+    expect(kept.code).toBe(EXIT_STOPPED);
+    expect(kept.stdout).toContain(`kept ${CLAUDE_SKILL}: changed by hand; init --force replaces it\n`);
+    expect(read(repo, CLAUDE_SKILL)).toBe(mine);
+
+    const forced = await runCli(["init", "--agent", "claude-code", "--force"], repo);
+    expect(forced.code).toBe(EXIT_OK);
+    expect(forced.stdout).toContain(`replaced ${CLAUDE_SKILL}\n`);
+    expect(read(repo, CLAUDE_SKILL)).not.toBe(mine);
+  });
+
+  test("a person's own skill of that name, with no hash, is kept too", async () => {
+    const repo = repoWith();
+    write(repo, CODEX_SKILL, "---\nname: pharn-loop\ndescription: mine\n---\n\nMine.\n");
+    const result = await runCli(["init", "--agent", "codex"], repo);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stdout).toContain(`kept ${CODEX_SKILL}: changed by hand`);
+    // The files that were not changed by hand are written.
+    expect(result.stdout).toContain(`wrote ${CODEX_POLICY}\n`);
+  });
+
+  test("the configuration is never replaced, even with --force", async () => {
+    const repo = repoWith();
+    await runCli(["init", "--agent", "claude-code"], repo);
+    const mine = `${JSON.stringify({ agent: "claude-code", gate: ["make test"], coverage: "lcov.info" }, null, 2)}\n`;
+    write(repo, CONFIG_PATH, mine);
+    for (const argv of [["init"], ["init", "--force"]]) {
+      const result = await runCli(argv, repo);
+      expect(result.code).toBe(EXIT_OK);
+      expect(result.stdout).toContain(`kept ${CONFIG_PATH}: yours to edit: init never replaces it\n`);
+      expect(result.stdout).not.toContain("fill in:");
+      expect(read(repo, CONFIG_PATH)).toBe(mine);
+    }
+  });
+
+  test("a pin that is a range is kept unless --force", async () => {
+    const manifest = NODE_MANIFEST.replace(
+      '"private": true',
+      '"private": true,\n  "devDependencies": { "pharn-loop": "^0.1.0" }',
+    );
+    const repo = repoWith({ "package.json": manifest });
+    const kept = await runCli(["init", "--agent", "codex"], repo);
+    expect(kept.code).toBe(EXIT_STOPPED);
+    expect(kept.stdout).toContain('kept package.json: devDependencies holds pharn-loop "^0.1.0", not an exact version');
+    expect(read(repo, "package.json")).toBe(manifest);
+    const forced = await runCli(["init", "--agent", "codex", "--force"], repo);
+    expect(forced.code).toBe(EXIT_OK);
+    expect(JSON.parse(read(repo, "package.json")).devDependencies).toEqual({ "pharn-loop": version });
+  });
+});
+
+describe("nothing outside the repository", () => {
+  test("the home and state directories and the repository's parent are as they were", async () => {
+    const repo = repoWith({ "package.json": NODE_MANIFEST });
+    const homes = mkdtempSync(join(tmpdir(), "pharn-loop-init-homes-"));
+    onTestFinished(() => rmSync(homes, { recursive: true, force: true }));
+    const dirs = ["home", "config", "state", "codex"].map((name) => join(homes, name));
+    for (const dir of dirs) mkdirSync(dir);
+    const [home, config, state, codex] = dirs as [string, string, string, string];
+    const env = { ...repo.env, HOME: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: state, CODEX_HOME: codex };
+    const parent = dirname(repo.dir);
+    const before = readdirSync(parent).sort();
+    const result = await runCli(["init", "--agent", "claude-code", "--agent", "codex"], repo, env);
+    expect(result.code).toBe(EXIT_OK);
+    for (const dir of dirs) expect(readdirSync(dir), dir).toEqual([]);
+    expect(readdirSync(parent).sort()).toEqual(before);
+  });
+
+  test("a directory that is a symbolic link to outside the repository refuses init, and nothing is written", async () => {
+    const repo = repoWith();
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-init-outside-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    symlinkSync(outside, join(repo.dir, ".claude"));
+    const result = await runCli(["init", "--agent", "claude-code"], repo);
+    expect(result).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: "pharn-loop: .claude is a symbolic link: init writes no file through one\n",
+    });
+    expect(readdirSync(outside)).toEqual([]);
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("?? .claude\n");
+  });
+
+  test("a symbolic link on another agent's path does not stop init for this one", async () => {
+    const repo = repoWith();
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-init-outside-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    symlinkSync(outside, join(repo.dir, ".claude"));
+    const result = await runCli(["init", "--agent", "codex"], repo);
+    expect(result.code).toBe(EXIT_OK);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  test("a file that is a symbolic link refuses init", async () => {
+    const repo = repoWith();
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-init-outside-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(join(outside, "loop.json"), "{}\n");
+    mkdirSync(join(repo.dir, ".pharn"));
+    symlinkSync(join(outside, "loop.json"), join(repo.dir, CONFIG_PATH));
+    const result = await runCli(["init", "--agent", "codex"], repo);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stderr).toBe(`pharn-loop: ${CONFIG_PATH} is a symbolic link: init writes no file through one\n`);
+    expect(readFileSync(join(outside, "loop.json"), "utf8")).toBe("{}\n");
+  });
+});
+
+describe("init --check", () => {
+  /** A Node project set up by init, the coverage report filled in. */
+  async function ready(): Promise<FixtureRepo> {
+    const repo = repoWith({ "package.json": NODE_MANIFEST });
+    await runCli(["init", "--agent", "claude-code"], repo);
+    const config = JSON.parse(read(repo, CONFIG_PATH));
+    write(repo, CONFIG_PATH, `${JSON.stringify({ ...config, coverage: "coverage/lcov.info" }, null, 2)}\n`);
+    return repo;
+  }
+
+  test("exits 0 when the files are as this version writes them, and writes nothing", async () => {
+    const repo = await ready();
+    const status = repo.git("status", "--porcelain", "--untracked-files=all");
+    const result = await runCli(["init", "--check"], repo);
+    expect(result).toEqual({
+      code: EXIT_OK,
+      stdout: `init --check: the files are as pharn-loop ${version} writes them\n`,
+      stderr: "",
+    });
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
+  });
+
+  test.each([
+    [
+      "a skill changed by hand",
+      (repo: FixtureRepo) => write(repo, CLAUDE_SKILL, `${read(repo, CLAUDE_SKILL)}more\n`),
+      `differs ${CLAUDE_SKILL}: changed by hand`,
+    ],
+    [
+      "a value still to fill in",
+      (repo: FixtureRepo) =>
+        write(repo, CONFIG_PATH, read(repo, CONFIG_PATH).replace('"coverage/lcov.info"', `"${FILL_IN}x"`)),
+      `fill in: coverage in ${CONFIG_PATH}`,
+    ],
+    [
+      "a pin that is a range",
+      (repo: FixtureRepo) =>
+        write(repo, "package.json", read(repo, "package.json").replace(`"${version}"`, '"^0.0.0"')),
+      'differs package.json: devDependencies holds pharn-loop "^0.0.0"',
+    ],
+    [
+      "a pin of another version",
+      (repo: FixtureRepo) => write(repo, "package.json", read(repo, "package.json").replace(`"${version}"`, '"0.0.1"')),
+      `not pinned pharn-loop ${version} in package.json`,
+    ],
+    [
+      "a configuration that is not valid",
+      (repo: FixtureRepo) => write(repo, CONFIG_PATH, '{ "maxIter": 0 }\n'),
+      `${CONFIG_PATH}: maxIter: takes 1 to 100, not 0`,
+    ],
+    ["no configuration", (repo: FixtureRepo) => rmSync(join(repo.dir, CONFIG_PATH)), `missing ${CONFIG_PATH}`],
+  ])("exits 1 on %s, names it and writes nothing", async (_name, change, line) => {
+    const repo = await ready();
+    change(repo);
+    const status = repo.git("status", "--porcelain", "--untracked-files=all");
+    const files = [CONFIG_PATH, "package.json", CLAUDE_SKILL].map((path) => {
+      try {
+        return read(repo, path);
+      } catch {
+        return null;
+      }
+    });
+    const result = await runCli(["init", "--check"], repo);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stdout).toContain(line);
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(status);
+    expect(
+      [CONFIG_PATH, "package.json", CLAUDE_SKILL].map((path) => {
+        try {
+          return read(repo, path);
+        } catch {
+          return null;
+        }
+      }),
+    ).toEqual(files);
+  });
+
+  test("a skill of an agent named but not installed is missing", async () => {
+    const repo = await ready();
+    const result = await runCli(["init", "--check", "--agent", "codex"], repo);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stdout).toContain(`missing ${CODEX_SKILL}\n`);
+  });
+
+  test("a configuration init wrote is valid against the schema", async () => {
+    const repo = await ready();
+    expect(readConfig(read(repo, CONFIG_PATH))).toHaveProperty("values");
+  });
+});
+
+describe("init refuses", () => {
+  test("outside a git work tree", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-init-nogit-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const result = await runCli(["init", "--agent", "codex"], dir, {
+      ...isolatedGitEnv(),
+      GIT_CEILING_DIRECTORIES: dirname(dir),
+    });
+    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: "pharn-loop: not inside a git work tree\n" });
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  test("with no --agent and no skill installed", async () => {
+    const repo = repoWith();
+    const result = await runCli(["init"], repo);
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(result.stderr).toContain("pharn-loop: init needs --agent claude-code or --agent codex\n");
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
+  });
+
+  test("a package.json that is not JSON, and writes nothing", async () => {
+    const repo = repoWith({ "package.json": "{ not json" });
+    const result = await runCli(["init", "--agent", "codex"], repo);
+    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: "pharn-loop: package.json is not JSON\n" });
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
+  });
+});

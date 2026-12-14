@@ -32,14 +32,18 @@ Your repository receives the code change and nothing else.
 
 The gate is [pharn-gate](https://github.com/pharn-dev/pharn-ci), today published as `pharn-ci`.
 
-Planned use. Nothing is published yet.
+Nothing is published yet. Once it is:
 
 ```bash
-npx pharn-loop init --agent claude-code   # once per repository
+npx pharn-loop init --agent claude-code   # once per repository; --agent codex, or both
 ```
 
-`init` will write a configuration file, pin the version and add a thin `/pharn-loop` command for
-your agent. Then you start a task from inside the agent, or from a terminal:
+`init` writes `.pharn/loop.json`, pins the version in a Node project's `package.json` and installs
+a skill for each agent: `/pharn-loop <task>` in Claude Code, `$pharn-loop <task>` in Codex CLI. Fill
+in the values marked `FILL IN:` (the coverage report your tests write; outside a Node project, the
+test command too), then commit the files: a run reads its configuration from the commit it starts
+from. `init` again updates the skills it wrote and keeps any you changed; `init --check` says what
+differs. Then you start a task from inside the agent, or from a terminal:
 
 ```text
 /pharn-loop Add a rate limit to the login route

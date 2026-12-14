@@ -32,7 +32,7 @@ describe("main", () => {
   test("the help lists only the options that exist", () => {
     expect(HELP).toContain("--help");
     expect(HELP).toContain("--version");
-    for (const command of ["run", "status", "resume", "clean"]) {
+    for (const command of ["run", "init", "status", "resume", "clean"]) {
       expect(HELP).toMatch(new RegExp(`pharn-loop ${command}\\b`));
     }
     expect(HELP).toContain("--setup");
@@ -42,8 +42,9 @@ describe("main", () => {
     // Every option the parser takes is in the help: the options of run come from the configuration's keys.
     for (const option of Object.keys(OPTIONS)) expect(HELP).toContain(`--${option}`);
     expect(HELP).toContain(".pharn/loop.json");
-    // init is planned (PL1.12). It is listed in the pull request that builds it.
-    expect(HELP).not.toMatch(/pharn-loop init\b/);
+    expect(HELP).toContain("pharn-loop init [--agent <agent> ...] [--force | --check]");
+    // The CI workflow templates are planned (PL5.3, PL10.4): no --ci until they are built.
+    expect(HELP).not.toContain("--ci");
   });
 
   test("no argument is a usage error", async () => {
@@ -283,6 +284,17 @@ describe("usage errors of the commands", () => {
     [["clean", "--setup", "s"], "--setup is an option of run, not of clean"],
     [["resume", "--gate-floor", "5"], "--gate-floor is an option of run, not of resume"],
     [["resume", "--max-iter", "5"], "--max-iter is an option of run, not of resume"],
+    [["run", "task", "--agent", "codex", "--agent", "claude-code"], "run takes one --agent"],
+    [["run", "task", "--agent", "codex", "--force"], "--force is an option of init, not of run"],
+    [["status", "--check", "--gate", "g"], "--gate is an option of run, not of status; --check is an option of init"],
+    [["init", "--task-file", "t.md"], "--task-file is an option of run, not of init"],
+    [
+      ["init", "--agent", "codex", "--gate", "g", "--coverage", "c"],
+      "--gate and --coverage are options of run, not of init",
+    ],
+    [["init", "now"], "init takes no argument"],
+    [["init", "--force", "--check"], "init takes --force or --check, not both"],
+    [["init", "--agent", "cursor"], '--agent takes one of claude-code, codex, not "cursor"'],
     ...["0", "-1", "1.5", "x", "", "03", "101", "1000", " 3"].map((value): [string[], string] => [
       ["run", "task", "--agent", "codex", `--max-iter=${value}`, "--coverage", "c"],
       `--max-iter takes a whole number of agent turns, 1 to 100: ${JSON.stringify(value)}`,
@@ -302,7 +314,7 @@ describe("usage errors of the commands", () => {
     expect(result.stderr).not.toContain("\u001b");
   });
 
-  test.each([["run"], ["status"], ["resume"]])("%s --help prints the help", async (command) => {
+  test.each([["run"], ["init"], ["status"], ["resume"]])("%s --help prints the help", async (command) => {
     expect(await run(command, "--help")).toEqual({ code: EXIT_OK, stdout: HELP, stderr: "" });
   });
 });

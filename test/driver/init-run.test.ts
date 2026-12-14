@@ -1,0 +1,114 @@
+// The skill `pharn-loop init` installs starts a run (PL1.12, CORE-790, acceptance criterion 1): its shell block, run as
+// an agent would run it, starts `run -` in the background with the task as standard input, and returns while the run
+// goes on. The block starts the built binary through npx, as an installed project does, so this test covers nothing:
+// the in-process tests of test/fixtures/init.test.ts do. `claude` is the fake agent; pharn-ci is the real pinned one.
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, onTestFinished, test } from "vitest";
+import { EXIT_OK } from "../../src/cli.js";
+import { CONFIG_PATH } from "../../src/config.js";
+import type { RunState } from "../../src/driver/state.js";
+import { TASK_MARKER, TASK_PLACEHOLDER } from "../../src/init/skill.js";
+import { version } from "../../src/version.js";
+import { driverRepo, readRunState, runCli, TEST_COVERAGE, WRITES_COVERAGE } from "../support/driver-harness.js";
+import { fakeAgents } from "../support/fake-agents.js";
+import { shellQuote, writeScenario } from "../support/stub-agent-scenario.js";
+import { waitFor } from "../support/wait.js";
+
+const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
+const SKILL = ".claude/skills/pharn-loop/SKILL.md";
+/** A task the shell would expand, were it not in a quoted here-document. */
+const TASK = "Add feature.txt with \"quotes\", 'single' ones, $(touch expanded) and `touch backticked` in $HOME";
+
+test("the skill's shell block starts a run with the task as standard input, and returns at once", async () => {
+  const repo = driverRepo({
+    "package.json": `${JSON.stringify({ name: "app", private: true, scripts: { "test:coverage": WRITES_COVERAGE } }, null, 2)}\n`,
+    ".gitignore": `${TEST_COVERAGE}\nnode_modules/\n`,
+  });
+  // What installing the pinned dev dependency leaves: the package, and its bin in node_modules/.bin.
+  mkdirSync(join(repo.dir, "node_modules", ".bin"), { recursive: true });
+  mkdirSync(join(repo.dir, "node_modules", "pharn-loop"));
+  writeFileSync(
+    join(repo.dir, "node_modules", "pharn-loop", "package.json"),
+    `${JSON.stringify({ name: "pharn-loop", version, bin: { "pharn-loop": "dist/bin.js" } })}\n`,
+  );
+  const bin = join(repo.dir, "node_modules", ".bin", "pharn-loop");
+  writeFileSync(bin, `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(BIN)} "$@"\n`);
+  chmodSync(bin, 0o755);
+
+  expect((await runCli(["init", "--agent", "claude-code"], repo)).code).toBe(EXIT_OK);
+  // The person fills in the coverage report and commits what init wrote.
+  const config = JSON.parse(readFileSync(join(repo.dir, CONFIG_PATH), "utf8"));
+  writeFileSync(join(repo.dir, CONFIG_PATH), `${JSON.stringify({ ...config, coverage: TEST_COVERAGE }, null, 2)}\n`);
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "--message", "set up pharn-loop");
+
+  const scenario = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
+  const fake = fakeAgents(repo.env, scenario.path);
+  let driverPid: number | null = null;
+  onTestFinished(() => {
+    if (driverPid !== null) {
+      try {
+        process.kill(driverPid, "SIGKILL");
+      } catch {
+        // It has ended.
+      }
+    }
+    fake.cleanup();
+    scenario.cleanup();
+    repo.cleanup();
+  });
+
+  // As the agent: the skill's one shell block, with the task in place of its placeholder line.
+  const skill = readFileSync(join(repo.dir, SKILL), "utf8");
+  const block = /```sh\n([\s\S]*?)```/.exec(skill)?.[1] ?? "";
+  expect(block).toContain(`<<'${TASK_MARKER}' &\n${TASK_PLACEHOLDER}\n${TASK_MARKER}\n`);
+  const script = block.replace(`\n${TASK_PLACEHOLDER}\n`, `\n${TASK}\n`);
+  const started = Date.now();
+  // The launcher must work with no network: the pinned dependency is installed.
+  const shell = spawnSync("sh", ["-c", script], {
+    cwd: repo.dir,
+    env: { ...fake.env, npm_config_offline: "true" },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  expect(shell.status, shell.stderr).toBe(0);
+  expect(Date.now() - started).toBeLessThan(15_000);
+  const log = shell.stdout.trim();
+  expect(existsSync(log)).toBe(true);
+
+  let id = "";
+  await waitFor(
+    () => {
+      id = /^run (\S+)$/m.exec(readFileSync(log, "utf8"))?.[1] ?? "";
+      return id !== "";
+    },
+    "the run's id in its log",
+    30_000,
+  );
+  /** The run's state once it is written: the id is printed first. */
+  const stateOf = (): RunState | null => {
+    try {
+      return readRunState(repo, id);
+    } catch {
+      return null;
+    }
+  };
+  await waitFor(() => stateOf() !== null, "the run's state", 30_000);
+  driverPid = stateOf()?.driverPid ?? null;
+  await waitFor(() => stateOf()?.stop != null, "the run to stop", 90_000);
+
+  const state = readRunState(repo, id);
+  expect(state.task).toBe(TASK);
+  // The shell expanded nothing in the task.
+  expect(existsSync(join(repo.dir, "expanded"))).toBe(false);
+  expect(existsSync(join(repo.dir, "backticked"))).toBe(false);
+  const calls = fake.calls().filter((call) => call.name === "claude");
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls[0]?.stdin).toContain(TASK);
+  const status = await runCli(["status", id], repo);
+  expect(status.code).toBe(EXIT_OK);
+  expect(status.stdout).toMatch(/^stop: \S+ \(\S+\)/m);
+}, 150_000);

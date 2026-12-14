@@ -97,12 +97,17 @@ describe("every key has a command-line form", () => {
     expect(new Set(flags).size).toBe(flags.length);
     const options = OPTIONS as Record<string, { type: string; multiple?: boolean }>;
     for (const { key, flag, multiple } of CONFIG_KEYS) {
-      expect(options[flag], flag).toEqual({ type: "string", multiple });
+      // --agent alone is parsed as a list though its key is not one: init takes it once per agent, and run refuses a
+      // second one (test/unit/cli.test.ts), so it is never the last one that wins.
+      expect(options[flag], flag).toEqual({ type: "string", multiple: flag === "agent" ? true : multiple });
       if (properties[key]?.type === "array") expect(multiple, key).toBe(true);
     }
-    // And the parser takes nothing else but --help, --version and --task-file. --task-file has no key on purpose: a task
-    // in the configuration would be a file of the repository holding it, and a run's task is never committed (PL1.10).
-    expect(Object.keys(OPTIONS).sort()).toEqual(["help", "version", "task-file", ...flags].sort());
+    // And the parser takes nothing else but --help, --version, --task-file and init's --force and --check. --task-file
+    // has no key on purpose: a task in the configuration would be a file of the repository holding it, and a run's task
+    // is never committed (PL1.10).
+    expect(Object.keys(OPTIONS).sort()).toEqual(["help", "version", "task-file", "force", "check", ...flags].sort());
+    expect(options.force).toEqual({ type: "boolean" });
+    expect(options.check).toEqual({ type: "boolean" });
     expect(options["task-file"]).toEqual({ type: "string", multiple: true });
     expect(Object.keys(properties)).not.toContain("taskFile");
     expect(Object.keys(properties)).not.toContain("task");

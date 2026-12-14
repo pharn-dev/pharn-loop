@@ -303,6 +303,16 @@
   version cannot be cleaned or resumed. Remove it by hand: `git worktree remove --force <root>`,
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.
+- **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that
+  shell, such as Claude Code's or Codex's `workspace-write`, can refuse the run's writes under the
+  git directory and in the state directory, or the network that `npx --yes` needs outside a Node
+  project. The run then does not start, and the log the skill reads says why. Whether a run started
+  from inside Claude Code can start its own `claude -p` with the variables the outer session sets
+  is not measured yet.
+- **The files `init` installs are not protected yet.** A run can change them on its branch until
+  the protected paths are built (PL13.4).
+- **`init` does not run the package manager.** It pins the version in `package.json`; installing
+  it and updating the lockfile are yours.
 
 ## Where a run may execute
 
