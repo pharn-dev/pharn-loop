@@ -264,10 +264,7 @@
   One byte order mark at its start and the line breaks at its end are dropped, and nothing else is
   changed. It must be UTF-8 text with no NUL character, at most 65,536 bytes once those are dropped:
   a longer one is refused, and no more than 65,542 bytes of it are read, so `--task-file /dev/zero`
-  or an endless pipe stops too. Node decodes the command line before `pharn-loop` reads
-  it, so bytes of an argument that are not UTF-8 arrive as U+FFFD (`�`) and are taken; a file or
-  standard input with such bytes is refused, so give a task whose bytes you are not sure of with
-  `--task-file` or `-`. An argument that starts with `-` goes after `--`. Standard input is read only
+  or an endless pipe stops too. An argument that starts with `-` goes after `--`. Standard input is read only
   for `-`, never because no task was given, and only once nothing but the task can refuse the run:
   a run that git, the configuration, the agent, `--coverage` or the gate commands refuse does not
   wait for it. `--task-file` has no key in `.pharn/loop.json`, and its path is relative to the
@@ -276,6 +273,12 @@
   its slug is made from the task, at most 32 lowercase ASCII letters, digits and dashes. A task file
   committed at the base is in the run's worktree like any other file of the base, and an agent may
   write the task into a file itself: nothing looks for that.
+- **An argument that is not UTF-8 is taken, not refused.** Node decodes the command line before
+  `pharn-loop` reads it, and turns each byte that is not UTF-8 into U+FFFD (`�`). The bytes the shell
+  gave are gone by then, so `pharn-loop` cannot tell them from a `�` written on purpose, and the task
+  it runs is not the one you typed. A file or standard input with such bytes is refused. This lasts as
+  long as Node gives a program no way to read its arguments' bytes. To be sure the task is read as
+  its bytes are, or refused, give it with `--task-file` or `-`.
 - **The acceptance criteria are the task's checklist items, one line each, at most 16.** An item is a
   line with a bullet (`-`, `*`, `+`) or an ordered marker (`1.`, `1)`) at any indent, then `[ ]`,
   `[x]` or `[X]`, then text; nested items are criteria of their own, in order, and a ticked one counts.
