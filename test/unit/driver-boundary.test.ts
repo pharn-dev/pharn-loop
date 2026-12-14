@@ -91,6 +91,27 @@ describe("the checks themselves", () => {
     expect(code).not.toContain(".test(");
   });
 
+  test("read a quote inside a regex literal as part of it, so the code after it stays code", () => {
+    const source = `const quote = /'/;\nfetch("https://example.invalid");\nconst range = /[/"]/g; spawn(a);`;
+    const code = codeOnly(source);
+    expect(code).toContain("fetch(");
+    expect(code).toContain("spawn(");
+    expect(regexLiterals(code)).toEqual(["/'/", '/[/"]/']);
+    expect(withoutComments(source)).toBe(source);
+  });
+
+  test("read an escaped slash before a regex's own as part of it, not as a comment", () => {
+    const source = "const url = /https?:\\/\\//; fetch(url); // gone";
+    expect(withoutComments(source)).toBe("const url = /https?:\\/\\//; fetch(url); ");
+    expect(codeOnly(source)).toContain("fetch(url)");
+  });
+
+  test("take a slash after a value for a division, not a regex", () => {
+    const code = codeOnly("const a = b / c; const d = (e) / 2 + f[0] / g;");
+    expect(code).toBe("const a = b / c; const d = (e) / 2 + f[0] / g;");
+    expect(regexLiterals(code)).toEqual([]);
+  });
+
   test("end an interpolation at its own brace, not at one in a string or a comment inside it", () => {
     const open = "$" + "{";
     const code = codeOnly(`const a = \`marker ${open}"{" /* { */} .test(\`;`);

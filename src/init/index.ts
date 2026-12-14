@@ -1,7 +1,9 @@
 import {
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -214,11 +216,19 @@ export function applyInit(root: string, actions: readonly Action[]): void {
     const target = join(root, action.path);
     mkdirSync(dirname(target), { recursive: true });
     const temporary = `${target}.${process.pid}.tmp`;
+    // Created here or not at all: `wx` fails on anything at that path, a symbolic link included, so no file is written
+    // through one. A temporary file that was there already is someone else's, and it is left as it is.
+    const descriptor = openSync(temporary, "wx");
     try {
-      writeFileSync(temporary, action.text);
+      try {
+        writeFileSync(descriptor, action.text);
+      } finally {
+        closeSync(descriptor);
+      }
       renameSync(temporary, target);
-    } finally {
+    } catch (error) {
       rmSync(temporary, { force: true });
+      throw error;
     }
   }
 }

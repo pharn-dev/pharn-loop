@@ -1,7 +1,6 @@
 // `pharn-loop init` in a real git repository (PL1.12, CORE-790): what it writes, that a second init changes nothing,
 // that a file changed by hand is kept, and that it writes nothing outside the repository.
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -351,26 +350,40 @@ describe("a file init cannot write", () => {
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
   });
 
-  // The owner of a directory cannot be kept out of it when the test runs as root.
-  test.skipIf(process.getuid?.() === 0)(
-    "a write that fails names its file, after the lines of the files written before it",
-    async () => {
-      const repo = repoWith({ "package.json": NODE_MANIFEST });
-      const locked = join(repo.dir, ".claude");
-      mkdirSync(locked);
-      chmodSync(locked, 0o500);
-      onTestFinished(() => chmodSync(locked, 0o700));
-      const result = await runCli(["init", "--agent", "claude-code"], repo);
-      expect(result.code).toBe(EXIT_STOPPED);
-      expect(result.stdout).toBe(
-        `wrote ${CONFIG_PATH}\npinned pharn-loop ${version} in package.json: run your package manager's install\n`,
-      );
-      expect(result.stderr).toMatch(
-        new RegExp(`^pharn-loop: cannot write ${CLAUDE_SKILL.replaceAll(".", "\\.")}: .+\\n$`),
-      );
-      expect(JSON.parse(read(repo, "package.json")).devDependencies).toEqual({ "pharn-loop": version });
-    },
-  );
+  test("a write that fails names its file, after the lines of the files written before it", async () => {
+    const repo = repoWith({ "package.json": NODE_MANIFEST });
+    // A temporary file of this process's name, there already: init creates its own or none, so this write fails.
+    const temporary = `${CLAUDE_SKILL}.${process.pid}.tmp`;
+    write(repo, temporary, "someone else's\n");
+    const result = await runCli(["init", "--agent", "claude-code"], repo);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stdout).toBe(
+      `wrote ${CONFIG_PATH}\npinned pharn-loop ${version} in package.json: run your package manager's install\n`,
+    );
+    expect(result.stderr).toMatch(
+      new RegExp(`^pharn-loop: cannot write ${CLAUDE_SKILL.replaceAll(".", "\\.")}: EEXIST.+\\n$`),
+    );
+    expect(JSON.parse(read(repo, "package.json")).devDependencies).toEqual({ "pharn-loop": version });
+    // The file that was there is left as it is, and no skill is installed.
+    expect(read(repo, temporary)).toBe("someone else's\n");
+    expect(existsSync(join(repo.dir, CLAUDE_SKILL))).toBe(false);
+  });
+
+  test("a temporary file that is a symbolic link is not written through", async () => {
+    const repo = repoWith();
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-init-outside-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(join(outside, "target"), "outside\n");
+    mkdirSync(join(repo.dir, ".pharn"));
+    symlinkSync(join(outside, "target"), join(repo.dir, `${CONFIG_PATH}.${process.pid}.tmp`));
+    const result = await runCli(["init", "--agent", "codex"], repo);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stderr).toMatch(
+      new RegExp(`^pharn-loop: cannot write ${CONFIG_PATH.replaceAll(".", "\\.")}: EEXIST`),
+    );
+    expect(readFileSync(join(outside, "target"), "utf8")).toBe("outside\n");
+    expect(existsSync(join(repo.dir, CONFIG_PATH))).toBe(false);
+  });
 });
 
 describe("init --check", () => {

@@ -149,10 +149,10 @@ describe("a package.json as an editor on Windows saves it", () => {
   });
 
   test("with a byte-order mark is pinned, and keeps the mark", () => {
-    expect(pinned('﻿{\n  "name": "app"\n}\n')).toBe(
-      '﻿{\n  "name": "app",\n  "devDependencies": {\n    "pharn-loop": "0.2.0"\n  }\n}\n',
+    expect(pinned('\uFEFF{\n  "name": "app"\n}\n')).toBe(
+      '\uFEFF{\n  "name": "app",\n  "devDependencies": {\n    "pharn-loop": "0.2.0"\n  }\n}\n',
     );
-    expect(pinPackage('﻿{ "devDependencies": { "pharn-loop": "0.2.0" } }', VERSION, false)).toEqual({
+    expect(pinPackage('\uFEFF{ "devDependencies": { "pharn-loop": "0.2.0" } }', VERSION, false)).toEqual({
       action: "unchanged",
     });
   });

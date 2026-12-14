@@ -98,9 +98,9 @@ describe("planInit", () => {
   });
 
   test("a package.json that starts with a byte-order mark is pinned, and keeps the mark", () => {
-    const result = plan({ "package.json": `﻿${NODE_MANIFEST}` });
+    const result = plan({ "package.json": `\uFEFF${NODE_MANIFEST}` });
     const pinned = result.actions.find((action) => action.path === "package.json");
-    expect(pinned).toMatchObject({ action: "pinned", text: expect.stringMatching(/^﻿\{/) });
+    expect(pinned).toMatchObject({ action: "pinned", text: expect.stringMatching(/^\uFEFF\{/) });
   });
 
   test("pharn-loop pinned to this version in dependencies is kept, and is no conflict", () => {

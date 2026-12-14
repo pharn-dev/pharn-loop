@@ -9,7 +9,7 @@ import { EXACT, isNewer } from "./semver.js";
 export const PACKAGE = "pharn-loop";
 
 /** A byte-order mark. It is no JSON, and npm reads a package.json that starts with one. */
-const BOM = "﻿";
+const BOM = "\uFEFF";
 
 /**
  * What became of the pin. `kept` leaves the file as it is: with `conflict`, the project is not pinned to this version,

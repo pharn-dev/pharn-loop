@@ -16,7 +16,7 @@ export function importSpecifiers(source: string): string[] {
   return specifiers;
 }
 
-/** `source` with its comments removed and its strings and template literals as they are. */
+/** `source` with its comments removed and its strings, template literals and regex literals as they are. */
 export function withoutComments(source: string): string {
   let text = "";
   let index = 0;
@@ -26,22 +26,29 @@ export function withoutComments(source: string): string {
       index = comment;
       continue;
     }
-    const end = isQuote(source[index]) ? literalEnd(source, index) : index + 1;
+    const end = regexEnd(source, index, text) ?? (isQuote(source[index]) ? literalEnd(source, index) : index + 1);
     text += source.slice(index, end);
     index = end;
   }
   return text;
 }
 
-/** `source` with its comments removed and every string or template literal emptied. */
+/**
+ * `source` with its comments removed and every string or template literal emptied. A regex literal is kept as it is:
+ * a quote inside it opens no string.
+ */
 export function codeOnly(source: string): string {
   let code = "";
   let index = 0;
   while (index < source.length) {
     const char = source[index] as string;
     const comment = commentEnd(source, index);
+    const regex = comment === null ? regexEnd(source, index, code) : null;
     if (comment !== null) {
       index = comment;
+    } else if (regex !== null) {
+      code += source.slice(index, regex);
+      index = regex;
     } else if (isQuote(char)) {
       // The code inside a template literal's `${...}` is code: it is kept, with its own strings emptied.
       const end = literalEnd(source, index);
@@ -70,6 +77,37 @@ function commentEnd(source: string, index: number): number | null {
   if (pair === "/*") {
     const end = source.indexOf("*/", index + 2);
     return end === -1 ? source.length : end + 2;
+  }
+  return null;
+}
+
+/**
+ * The index after the regex literal that opens at `start`, or null when none does: no slash there, or a slash that
+ * divides. `before` is the text scanned so far: a slash where a value starts, after the same characters that
+ * `regexLiterals` looks for, opens a regex. A slash inside a character class does not end one, and neither does an
+ * escaped one; a regex does not span lines.
+ */
+function regexEnd(source: string, start: number, before: string): number | null {
+  if (source[start] !== "/") return null;
+  const prior = before.trimEnd();
+  if (!(prior === "" || "=(,:!&|?{};[".includes(prior.at(-1) as string) || /\breturn$/.test(prior))) return null;
+  let index = start + 1;
+  let inClass = false;
+  while (index < source.length) {
+    const char = source[index];
+    if (char === "\n") return null;
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    else if (char === "/" && !inClass) {
+      index++;
+      while (/[a-z]/i.test(source[index] ?? "")) index++;
+      return index;
+    }
+    index++;
   }
   return null;
 }
@@ -123,7 +161,8 @@ function closingBrace(source: string, start: number): number {
 
 /** Regex literals in code: a slash where a value starts, not a division. */
 export function regexLiterals(code: string): string[] {
-  return [...code.matchAll(/(?:^|[=(,:!&|?{};[]|\breturn)\s*(\/(?![/*])(?:\\.|[^/\n\\])+\/)/g)].map(
-    (match) => match[1] as string,
-  );
+  // A character class is one part of it: a slash inside one does not end the regex.
+  return [
+    ...code.matchAll(/(?:^|[=(,:!&|?{};[]|\breturn)\s*(\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\n\\[])+\/)/g),
+  ].map((match) => match[1] as string);
 }

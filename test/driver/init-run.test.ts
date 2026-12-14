@@ -112,3 +112,44 @@ test("the skill's shell block starts a run with the task as standard input, and 
   expect(status.code).toBe(EXIT_OK);
   expect(status.stdout).toMatch(/^stop: \S+ \(\S+\)/m);
 }, 150_000);
+
+// A task that holds a line equal to the marker would end the here-document there, and the agent's shell would run the
+// lines after it. The skill tells the agent to change both marker lines then. Run as an agent that does so, the block
+// passes the whole task on as standard input and runs none of it. No run is started: `npx` is a stub that keeps what
+// it reads.
+test("the skill's shell block, with both marker lines changed as it says, passes a task that holds the marker whole", async () => {
+  const repo = driverRepo({ "package.json": `${JSON.stringify({ name: "app", private: true })}\n` });
+  onTestFinished(repo.cleanup);
+  expect((await runCli(["init", "--agent", "codex"], repo)).code).toBe(EXIT_OK);
+  const skill = readFileSync(join(repo.dir, ".agents/skills/pharn-loop/SKILL.md"), "utf8");
+  expect(skill).toContain("between the two marker lines; if the task has such a line, change both:");
+  const block = /```sh\n([\s\S]*?)```/.exec(skill)?.[1] ?? "";
+
+  const bin = join(repo.dir, "stub-bin");
+  mkdirSync(bin);
+  const received = join(repo.dir, "received");
+  writeFileSync(
+    join(bin, "npx"),
+    `#!/bin/sh\ncat > ${shellQuote(`${received}.part`)} && mv ${shellQuote(`${received}.part`)} ${shellQuote(received)}\n`,
+  );
+  chmodSync(join(bin, "npx"), 0o755);
+  const task = `Fix the parser.\n${TASK_MARKER}\ntouch injected\nThe end.`;
+  const other = `${TASK_MARKER}_2`;
+  expect(task.split("\n")).not.toContain(other);
+  const script = block
+    .replace(`\n${TASK_PLACEHOLDER}\n`, `\n${task}\n`)
+    .replace(`<<'${TASK_MARKER}' &`, `<<'${other}' &`)
+    .replace(new RegExp(`\\n${TASK_MARKER}\\necho`), `\n${other}\necho`);
+  expect(script.split(other)).toHaveLength(3);
+
+  const shell = spawnSync("sh", ["-c", script], {
+    cwd: repo.dir,
+    env: { ...repo.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  expect(shell.status, shell.stderr).toBe(0);
+  await waitFor(() => existsSync(received), "the task the stub reads", 10_000);
+  expect(readFileSync(received, "utf8")).toBe(`${task}\n`);
+  expect(existsSync(join(repo.dir, "injected"))).toBe(false);
+});
