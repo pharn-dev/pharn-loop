@@ -1,0 +1,307 @@
+name: release
+
+# Publishes a release: the npm package `pharn-loop` at version X.Y.Z, then the exact tag vX.Y.Z and its GitHub Release,
+# from a checked commit on main. A maintainer runs it by hand on main (docs/RELEASING.md). `dry_run` is true by default,
+# so a run checks and packs and publishes nothing unless it is unticked.
+#
+# Four jobs, and the split by permission is the point (the same split as pharn-cli's publish.yml and pharn-gate's
+# release.yml):
+#   - `build` has no id-token and no write permission. It refuses anything but main, a strict X.Y.Z equal to the version
+#     in package.json, a version already tagged, a HEAD that is not the release PR's merge commit and a changelog whose
+#     section for the version is missing or undated (scripts/release-notes.mjs). Then it installs, runs every check,
+#     packs the package, runs the tarball from an empty directory (scripts/check-pack.mjs) and uploads that very tarball.
+#     It also runs on a dry run.
+#   - `npm-publish` is the only job with `id-token: write`, and it runs in the `npm-publish` environment, which a person
+#     approves. It checks out nothing, installs nothing and runs no script of the project: it publishes the tarball
+#     `build` uploaded, by its exact name, with npm Trusted Publishing and a provenance attestation, so no npm token is
+#     stored. It skips the publish when the registry already has the version, so a re-run is safe.
+#   - `tag` is the only job with `contents: write`, and it runs in the `release` environment. It checks out nothing and
+#     installs nothing. It creates the tag at the commit `build` checked and the GitHub Release. It runs after npm, so a
+#     tag always means "on npm", and a rejected publish leaves no tag behind.
+#   - `smoke` runs after npm with read permission only. It runs `npx pharn-loop --version` from an empty directory
+#     against the registry and checks the provenance and that npm serves the file `build` packed
+#     (scripts/check-release.mjs).
+# Residual: `build` installs the dev dependencies and runs their code, so a compromised one can change what is packed,
+# and the provenance then attests that file. It cannot request the id-token or publish on its own.
+#
+# Tags are exact versions and never move: the only step that creates one uses `POST git/refs`, which refuses a tag that
+# exists, and the `release-tags` ruleset forbids updating or deleting `v*`. A bad release is fixed by a new patch
+# release. This workflow never runs on a pull request, so no job here is a required check, and no job name may collide
+# with one in ci.yml. Inputs reach a script through `env:` only. Third-party actions are pinned to a commit SHA (the
+# `Action pins` job), with the version in a comment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, X.Y.Z (must equal "version" in package.json)
+        required: true
+        type: string
+      dry_run:
+        description: Build and check only; publish nothing and create no tag
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One release at a time, and never cancelled halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # no id-token here: this job installs dependencies and runs their code
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      # Before the checkout, so a bad request costs nothing.
+      - name: Refuse anything but main and a strict X.Y.Z
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::run this workflow on main, not $GITHUB_REF"; exit 1; }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::version \"$VERSION\" is not X.Y.Z"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      # Before the install: git and Node built-ins only. The release PR is the last change merged before the run, so
+      # the tag never lands on a later change that its notes do not list (pharn-gate v0.2.0 was tagged four PRs late).
+      - name: Check the version, the tag, the release commit and the notes
+        run: |
+          set -euo pipefail
+          PKG="$(node -p "require('./package.json').version")"
+          [ "$PKG" = "$VERSION" ] || { echo "::error::version $VERSION is not package.json's $PKG"; exit 1; }
+          # --exit-code: 0 when the tag exists, 2 when it does not. Anything else cannot tell.
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null || rc=$?
+          case "$rc" in
+            0) echo "::error::v$VERSION is already tagged; tags never move, release a new version"; exit 1 ;;
+            2) ;;
+            *) echo "::error::git ls-remote exited $rc: cannot tell whether v$VERSION is tagged"; exit 1 ;;
+          esac
+          SUBJECT="$(git log -1 --format=%s)"
+          [[ "$SUBJECT" =~ ^chore:\ release\ ${VERSION//./\\.}\ \(#[0-9]+\)$ ]] || { echo "::error::HEAD is '$SUBJECT', not the 'chore: release $VERSION (#N)' merge commit"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/release"
+          node scripts/release-notes.mjs "$VERSION" CHANGELOG.md > "$RUNNER_TEMP/release/RELEASE_NOTES.md"
+
+      - run: pnpm install --frozen-lockfile
+
+      # No release ships a known moderate, high or critical advisory in a production dependency.
+      - run: pnpm audit --prod --audit-level=moderate
+
+      - run: pnpm lint
+
+      - run: pnpm typecheck
+
+      - name: Test (builds first)
+        run: pnpm test
+
+      - name: Check that every action is pinned to a commit SHA
+        run: node scripts/check-action-pins.mjs
+
+      # A clean build, packed and run from an empty directory. --out keeps that very tarball, and it is the one published.
+      - name: Pack, run the tarball from an empty directory, keep it
+        run: node scripts/check-pack.mjs --out "$RUNNER_TEMP/release"
+
+      - name: Check the tarball
+        run: |
+          set -euo pipefail
+          TARBALL="$RUNNER_TEMP/release/pharn-loop-$VERSION.tgz"
+          [ -f "$TARBALL" ] || { echo "::error::check-pack kept no $TARBALL"; exit 1; }
+          PACKED="$(tar -xzOf "$TARBALL" package/package.json | node -p "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).version")"
+          [ "$PACKED" = "$VERSION" ] || { echo "::error::the tarball is version $PACKED, not $VERSION"; exit 1; }
+          {
+            echo "### pharn-loop $VERSION from $GITHUB_SHA"
+            echo
+            echo "Tarball sha512: \`$(sha512sum "$TARBALL" | cut -d' ' -f1)\`"
+            echo
+            cat "$RUNNER_TEMP/release/RELEASE_NOTES.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Kept for 7 days, so a run that waits for an approval, or is re-run the next day, still finds it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            ${{ runner.temp }}/release/pharn-loop-${{ inputs.version }}.tgz
+            ${{ runner.temp }}/release/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 7
+
+  npm-publish:
+    name: Release npm publish
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A required reviewer, deployable from main only. npm's Trusted Publisher names this workflow and this environment.
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing and the provenance attestation. THIS job only.
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Refuse anything but main and a strict X.Y.Z
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::run this workflow on main, not $GITHUB_REF"; exit 1; }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::version \"$VERSION\" is not X.Y.Z"; exit 1; }
+
+      # No checkout and no install in this job: nothing from the repository or its dependencies runs while the id-token
+      # can be requested.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # Trusted Publishing needs npm >= 11.5.1 (and node >= 22.14.0). node 24 bundles a satisfying npm, so the floor is
+      # asserted here and nothing is installed. Fail-closed rests on the parse: an `npm --version` that prints nothing
+      # arrives as "" and exits 1 as an unparseable version.
+      - name: Assert npm floor
+        run: |
+          set -euo pipefail
+          node -e '
+            const parse = (v) => {
+              const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v ?? "").trim());
+              if (!m) { console.error(`npm floor: unparseable version ${JSON.stringify(v)}`); process.exit(1); }
+              return m.slice(1, 4).map(Number);
+            };
+            const [found, floor] = process.argv.slice(1);
+            const f = parse(found), n = parse(floor);
+            if ((f[0] - n[0] || f[1] - n[1] || f[2] - n[2]) < 0) {
+              console.error(`npm floor NOT met: found ${found.trim()}, need >= ${floor} (npm Trusted Publishing minimum)`);
+              process.exit(1);
+            }
+            console.log(`npm floor OK: npm ${found.trim()} >= ${floor}`);
+          ' "$(npm --version)" 11.5.1
+
+      # Idempotency: a re-run must not publish the version again. Only the HTTP status is read: 200 (already on npm)
+      # skips the publish, 404 publishes, anything else or no answer fails the run. Node built-ins only.
+      - name: Registry check
+        id: registry
+        env:
+          VERSION_URL: https://registry.npmjs.org/pharn-loop/${{ inputs.version }}
+        run: |
+          node --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            const url = process.env.VERSION_URL;
+            let status;
+            try {
+              const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15000) });
+              status = res.status;
+              await res.body?.cancel();
+            } catch (err) {
+              console.error(`registry check: no answer from ${url}: ${err.message}`);
+              process.exit(1);
+            }
+            const published = { 200: "true", 404: "false" }[status];
+            if (published === undefined) {
+              console.error(`registry check: unexpected HTTP ${status} from ${url}`);
+              process.exit(1);
+            }
+            console.log(`registry check: HTTP ${status} from ${url} -> published=${published}`);
+            appendFileSync(process.env.GITHUB_OUTPUT, `published=${published}\n`);
+          '
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: pkg
+
+      # Exactly the tarball of the requested version, by name; --ignore-scripts so nothing from the package runs here.
+      # `--provenance` signs an attestation with the same id-token. The leading `./` is load-bearing: a bare `pkg/x.tgz`
+      # matches npm's GitHub `owner/repo` shorthand and is resolved as a git repository.
+      - name: Publish
+        if: steps.registry.outputs.published == 'false'
+        run: npm publish "./pkg/pharn-loop-${VERSION}.tgz" --provenance --access public --ignore-scripts
+
+  tag:
+    name: Release tag
+    needs: npm-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A required reviewer, deployable from main only.
+    environment: release
+    permissions:
+      contents: write # the tag and the GitHub Release. THIS job only; it has no id-token.
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: pkg
+
+      # `gh` ships with the runner image; nothing is installed. The tag is created at $GITHUB_SHA, the commit `build`
+      # checked and `npm-publish` published from. `POST git/refs` refuses a tag that exists, so this step cannot move
+      # one. A re-run finds the tag at the same commit and goes on; a tag at any other commit fails the job.
+      - name: Create the tag and the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::version \"$VERSION\" is not X.Y.Z"; exit 1; }
+          TAG="v$VERSION"
+          AT="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")"
+          if [ -z "$AT" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null
+            echo "created $TAG at $GITHUB_SHA"
+          elif [ "$AT" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG points at $AT, not at $GITHUB_SHA; tags never move"
+            exit 1
+          else
+            echo "$TAG is already at $GITHUB_SHA"
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "the GitHub Release $TAG exists"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
+              --notes-file pkg/RELEASE_NOTES.md --latest
+          fi
+
+  smoke:
+    name: Release smoke
+    needs: npm-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # read-only: nothing here may write to the repository
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      # The released commit by SHA, not main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      # Against the registry, from an empty directory and an empty npm cache: `npx pharn-loop --version` prints the
+      # version, the provenance names this repository, this workflow and this commit, and npm serves the file `build`
+      # packed.
+      - name: npx from an empty directory, the provenance, and the published file
+        run: node scripts/check-release.mjs "$VERSION" --tarball "$RUNNER_TEMP/release/pharn-loop-$VERSION.tgz" --commit "$GITHUB_SHA"

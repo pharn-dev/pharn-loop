@@ -31,6 +31,9 @@ major version other than the one in `.nvmrc`, which is the one CI uses. It does 
 | `Socket Security: Project Report`      | Socket Security GitHub App                                                      |
 | `Socket Security: Pull Request Alerts` | Socket Security GitHub App                                                      |
 
+The `release` workflow (`.github/workflows/release.yml`) is not a check and never runs on a pull
+request: a maintainer runs it by hand on `main` ([`docs/RELEASING.md`](./docs/RELEASING.md)).
+
 pharn-ci, the gate this project ships, runs on every PR with `test-integrity: block` and an 80% diff
 coverage threshold. Diff coverage below the threshold fails the PR, and so does a block-level
 test-integrity finding, such as a deleted test, a skip of an existing test, a test left with no

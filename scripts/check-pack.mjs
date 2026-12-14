@@ -1,15 +1,24 @@
 // Packs the package as npm would publish it and runs the tarball from an empty directory, the way a user's
 // `npx pharn-loop` would. Fails unless the tarball holds the configuration schema, `--version` prints the version in
 // package.json and `--help` exits 0.
-// `--offline` keeps npx on the tarball: 0.0.0 is also the version of the placeholder that reserves the name on npm, so a
-// registry fallback could otherwise pass. The runtime dependencies, each pinned to an exact version, are put in the
-// empty npm cache first, so the offline install finds them. The check against the published package is PL1.11.
+// `--offline` keeps npx on the tarball: the version being packed may also be on npm (the placeholder that reserves the
+// name is 0.0.0), so a registry fallback could otherwise pass. The runtime dependencies, each pinned to an exact version,
+// are put in the empty npm cache first, so the offline install finds them. scripts/check-release.mjs checks a version
+// once it is published.
 // It removes dist/ and builds it again first, so the tarball holds the current source and no file left by an old build.
-// Run from the repo root: node scripts/check-pack.mjs
+// `--out <dir>` keeps the tarball in <dir> once every check has passed: release.yml publishes the tarball this script ran.
+// Run from the repo root: node scripts/check-pack.mjs [--out <dir>]
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+
+const args = process.argv.slice(2);
+if (!(args.length === 0 || (args.length === 2 && args[0] === "--out" && args[1] !== ""))) {
+  console.error("usage: node scripts/check-pack.mjs [--out <dir>]");
+  process.exit(2);
+}
+const outDir = args.length === 2 ? resolve(args[1]) : null;
 
 const { version, dependencies = {} } = JSON.parse(readFileSync("package.json", "utf8"));
 rmSync("dist", { recursive: true, force: true });
@@ -65,6 +74,12 @@ try {
     throw new Error(`npx <tarball> --help: exit ${helpRun.status}\n${helpRun.stdout}${helpRun.stderr}`);
   }
   console.log(`npx <tarball> --version printed ${version} from an empty directory`);
+  if (outDir !== null) {
+    mkdirSync(outDir, { recursive: true });
+    const kept = join(outDir, filename);
+    copyFileSync(tarball, kept);
+    console.log(`kept ${kept}`);
+  }
 } catch (error) {
   failed = true;
   console.error(`check-pack: ${error instanceof Error ? error.message : String(error)}`);
