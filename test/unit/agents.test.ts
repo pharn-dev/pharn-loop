@@ -1,8 +1,17 @@
 // What each adapter reads from an agent's output: the final message and the usage. Usage the output does not report is
 // "unknown", never 0. The shapes follow the agents' documentation, read on 2026-12-11.
-import { describe, expect, test } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
 import { jsonLines } from "../../src/agents/adapter.js";
-import { claudeCode, parseClaudeStream } from "../../src/agents/claude-code.js";
+import {
+  claudeArgs,
+  claudeCode,
+  MANAGED_MCP_PATHS,
+  managedMcpDeployed,
+  parseClaudeStream,
+} from "../../src/agents/claude-code.js";
 import { codex, parseCodexEvents } from "../../src/agents/codex.js";
 import { isAdapterName, NAMED_ADAPTERS } from "../../src/agents/index.js";
 import { expandTemplate, template } from "../../src/agents/template.js";
@@ -162,6 +171,53 @@ describe("Claude Code's stream", () => {
       finalMessage: null,
       usage: "unknown",
     });
+  });
+});
+
+describe("Claude Code's MCP servers", () => {
+  // A managed MCP file with `text` in a directory removed after the test.
+  const managedFile = (text: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-managed-mcp-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, "managed-mcp.json");
+    writeFileSync(path, text);
+    return path;
+  };
+
+  test("--strict-mcp-config keeps every server out, with no --mcp-config, when no managed file is deployed", () => {
+    const args = claudeArgs(false);
+    expect(args).toContain("--strict-mcp-config");
+    expect(args.some((arg) => arg.startsWith("--mcp-config"))).toBe(false);
+  });
+
+  test("a deployed managed file keeps the servers out instead: Claude Code exits on --strict-mcp-config there", () => {
+    const args = claudeArgs(true);
+    expect(args).not.toContain("--strict-mcp-config");
+    expect(args.some((arg) => arg.startsWith("--mcp-config"))).toBe(false);
+    expect(args).toEqual(claudeArgs(false).filter((arg) => arg !== "--strict-mcp-config"));
+  });
+
+  test("the managed file is looked for where Claude Code reads it", () => {
+    expect(MANAGED_MCP_PATHS).toEqual({
+      darwin: "/Library/Application Support/ClaudeCode/managed-mcp.json",
+      linux: "/etc/claude-code/managed-mcp.json",
+    });
+  });
+
+  test("a managed file counts as deployed only when it is a JSON object whose mcpServers is an object", () => {
+    expect(managedMcpDeployed(managedFile('{"mcpServers":{}}'))).toBe(true);
+    expect(managedMcpDeployed(managedFile('{\n  "mcpServers": { "a": { "command": "x" } }\n}\n'))).toBe(true);
+    expect(managedMcpDeployed(managedFile("{not json"))).toBe(false);
+    expect(managedMcpDeployed(managedFile("[]"))).toBe(false);
+    expect(managedMcpDeployed(managedFile("{}"))).toBe(false);
+    expect(managedMcpDeployed(managedFile('{"mcpServers":[]}'))).toBe(false);
+    expect(managedMcpDeployed(join(tmpdir(), "pharn-loop-no-such-dir", "managed-mcp.json"))).toBe(false);
+    expect(managedMcpDeployed(null)).toBe(false);
+  });
+
+  test("the adapter decides from the file on this machine", () => {
+    const argv = claudeCode.argv({ command: "claude-code", promptPath: "/p", cwd: "/w" });
+    expect(argv).toEqual(["claude", ...claudeArgs(managedMcpDeployed())]);
   });
 });
 

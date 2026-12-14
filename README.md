@@ -117,10 +117,15 @@ below keeps an agent from reading your files or your credentials.
   but a command that matches an entry of `sandbox.excludedCommands` in your user or managed settings
   runs outside it, with no limit and no question. A repository's own settings can add neither.
   Where the sandbox cannot start, for example in a container without bubblewrap or user
-  namespaces, the session fails instead of running unsandboxed. These limits need Claude Code
+  namespaces, the session fails instead of running unsandboxed. It starts no MCP server: not those
+  of the repository's `.mcp.json`, which `claude -p` would otherwise start with no question and
+  outside the sandbox, nor those of your settings, your plugins or your claude.ai connectors. Where
+  your organization deploys a `managed-mcp.json`, that file decides which servers start: the adapter
+  then leaves out the flag that keeps them all out, on which Claude Code would exit. To give the
+  agent MCP servers, start Claude Code with `--agent-command`. These limits need Claude Code
   2.1.314 or later, the first version with the setting that keeps the file tools in the worktree.
   The adapter does not check the version, and what an older one does with these settings was not
-  tested. What it does not limit: reads, MCP tools, the commands and hosts your user and managed
+  tested. What it does not limit: reads, the commands and hosts your user and managed
   settings let out of the sandbox, and the hooks of your user, project and organization settings,
   which `claude -p` runs even in a folder you never trusted. Its Read tool reads any file your user
   can, your credentials included. Only a sandboxed Bash command is kept from the common credential

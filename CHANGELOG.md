@@ -154,6 +154,13 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- `--agent claude-code` starts no MCP server: it passes `--strict-mcp-config` and no `--mcp-config`.
+  Before, `claude -p` started the servers of the target repository's `.mcp.json` with no question,
+  outside the Bash sandbox and its network limit, so a repository could run any command it named on
+  the host. Servers from your settings, plugins and claude.ai connectors are left out too
+  ([measured](./measurements/claude-code-mcp.md)). Where an organization deploys a
+  `managed-mcp.json`, on which Claude Code exits when given that flag, the flag is left out and the
+  file decides which servers start ([CORE-852](https://linear.app/pharn-dev/issue/CORE-852)).
 - An agent turn that changes nothing no longer ends the run green with an empty branch. It did when
   the base set no coverage threshold, where pharn-ci only warns about an empty change, and in CI with
   a threshold too. The driver now compares the tree of the turn's commit with the base's: when they

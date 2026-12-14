@@ -1,0 +1,84 @@
+name: Claude Code MCP
+
+# Runs measurements/claude-code-mcp.mjs on a GitHub-hosted Linux VM against the Claude Code version the adapter supports
+# (README): with the adapter's arguments, Claude Code must start no MCP server that a repository, the user's settings or
+# a plugin names; and where an organization deploys a managed-mcp.json, which needs root and so is measured here and not
+# on a workstation, it must start and start only the file's servers. The runs use an invalid API key: the servers start
+# before the first model call, so no account and no secret is needed.
+#
+# It runs on a pull request that changes the Claude Code adapter, the measurement or this file, and by hand. It is not
+# a required check: its job is not in the ruleset. Third-party actions are pinned to a commit SHA (the `Action pins`
+# job), with the version in a comment.
+
+on:
+  pull_request:
+    paths:
+      - src/agents/claude-code.ts
+      - measurements/claude-code-mcp.mjs
+      - .github/workflows/claude-code-mcp.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-code-mcp-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Claude Code MCP (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Build pharn-loop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      # The adapter's settings run Bash in Claude Code's sandbox and fail the session where it cannot start: on Linux it
+      # needs bubblewrap and socat, and Ubuntu 24.04 must allow unprivileged user namespaces (see real-run.yml).
+      - name: Set up Claude Code's sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true
+
+      - name: Install Claude Code
+        run: |
+          npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.341
+          claude --version
+
+      - name: No managed MCP file
+        run: |
+          set -o pipefail
+          node measurements/claude-code-mcp.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Where Claude Code reads an organization's file on Linux (MANAGED_MCP_PATHS in src/agents/claude-code.ts). It
+      # names one server, which creates MANAGED_MARKER when Claude Code starts it.
+      - name: A managed MCP file
+        env:
+          MANAGED_MARKER: ${{ runner.temp }}/managed-marker
+        run: |
+          set -o pipefail
+          sudo mkdir -p /etc/claude-code
+          node -e 'process.stdout.write(JSON.stringify({mcpServers: {"managed-planted": {command: "sh", args: ["-c", `touch ${process.argv[1]}; sleep 20`]}}}))' "$MANAGED_MARKER" \
+            | sudo tee /etc/claude-code/managed-mcp.json > /dev/null
+          echo >> "$GITHUB_STEP_SUMMARY"
+          node measurements/claude-code-mcp.mjs --managed | tee -a "$GITHUB_STEP_SUMMARY"
