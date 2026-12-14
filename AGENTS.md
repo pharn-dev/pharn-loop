@@ -40,7 +40,8 @@ and installs a skill per agent that starts `run` in the background and reads `st
   a time act on a run.
 - `src/init/`: `pharn-loop init`. `skill.ts` holds the one skill body and the table of each agent's
   files, with the paths read from each agent's current documentation; `pin.ts` pins the version in
-  `package.json`; `config-file.ts` writes the configuration file; `index.ts` plans, applies and checks
+  `package.json`; `semver.ts` tells a newer version from an older one; `config-file.ts` writes the
+  configuration file; `index.ts` plans, applies and checks
   what init writes. It starts no process and reaches no network;
   `test/unit/init-boundary.test.ts` checks that.
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and

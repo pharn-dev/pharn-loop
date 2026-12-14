@@ -1,6 +1,8 @@
 // `pharn-loop init` in a real git repository (PL1.12, CORE-790): what it writes, that a second init changes nothing,
 // that a file changed by hand is kept, and that it writes nothing outside the repository.
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -137,12 +139,60 @@ describe("init a second time", () => {
     await runCli(["init", "--agent", "claude-code"], repo);
     // What an older version would have written: a pristine file of other text.
     const { AGENT_SKILLS, launcherFor } = await import("../../src/init/skill.js");
-    const older = AGENT_SKILLS["claude-code"]?.files(launcherFor(false, "0.0.1-old"), "0.0.1-old")[0]?.text ?? "";
+    const older = AGENT_SKILLS["claude-code"]?.files(launcherFor(false, "0.0.0-old"), "0.0.0-old")[0]?.text ?? "";
     write(repo, CLAUDE_SKILL, older);
     const again = await runCli(["init", "--agent", "claude-code"], repo);
     expect(again.code).toBe(EXIT_OK);
     expect(again.stdout).toContain(`updated ${CLAUDE_SKILL}\n`);
     expect(read(repo, CLAUDE_SKILL)).toContain(`pharn-loop@${version}`);
+  });
+
+  test("keeps a skill a newer version wrote, and exits 1: it does not move the project back; --force does", async () => {
+    const repo = repoWith();
+    await runCli(["init", "--agent", "claude-code"], repo);
+    const { AGENT_SKILLS, launcherFor } = await import("../../src/init/skill.js");
+    const newer = AGENT_SKILLS["claude-code"]?.files(launcherFor(false, "999.0.0"), "999.0.0")[0]?.text ?? "";
+    write(repo, CLAUDE_SKILL, newer);
+    const kept = await runCli(["init", "--agent", "claude-code"], repo);
+    expect(kept.code).toBe(EXIT_STOPPED);
+    expect(kept.stdout).toContain(
+      `kept ${CLAUDE_SKILL}: written by pharn-loop 999.0.0, newer than this ${version}; init --force replaces it\n`,
+    );
+    expect(read(repo, CLAUDE_SKILL)).toBe(newer);
+    const forced = await runCli(["init", "--agent", "claude-code", "--force"], repo);
+    expect(forced.code).toBe(EXIT_OK);
+    expect(read(repo, CLAUDE_SKILL)).toContain(`pharn-loop@${version}`);
+  });
+
+  test("changes no skill whose line breaks a checkout turned into CRLF", async () => {
+    const repo = repoWith();
+    await runCli(["init", "--agent", "codex"], repo);
+    const crlf = Object.fromEntries(
+      [CODEX_SKILL, CODEX_POLICY].map((path) => [path, read(repo, path).replaceAll("\n", "\r\n")]),
+    );
+    for (const [path, text] of Object.entries(crlf)) write(repo, path, text);
+    const again = await runCli(["init"], repo);
+    expect(again.code).toBe(EXIT_OK);
+    expect(again.stdout).toContain(`unchanged ${CODEX_SKILL}\nunchanged ${CODEX_POLICY}\n`);
+    for (const [path, text] of Object.entries(crlf)) expect(read(repo, path)).toBe(text);
+  });
+});
+
+describe("a command file that is /pharn-loop already", () => {
+  const COMMAND = ".claude/commands/pharn-loop.md";
+
+  test("keeps the Claude Code skill from being installed over it, and init exits 1; --force installs it", async () => {
+    const repo = repoWith({ [COMMAND]: "Another tool's /pharn-loop.\n" });
+    const kept = await runCli(["init", "--agent", "claude-code"], repo);
+    expect(kept.code).toBe(EXIT_STOPPED);
+    expect(kept.stdout).toContain(
+      `kept ${CLAUDE_SKILL}: ${COMMAND} is /pharn-loop already, and the skill would be started in its place; init --force installs it\n`,
+    );
+    expect(existsSync(join(repo.dir, CLAUDE_SKILL))).toBe(false);
+    const forced = await runCli(["init", "--agent", "claude-code", "--force"], repo);
+    expect(forced.code).toBe(EXIT_OK);
+    expect(forced.stdout).toContain(`wrote ${CLAUDE_SKILL}\n`);
+    expect(read(repo, COMMAND)).toBe("Another tool's /pharn-loop.\n");
   });
 });
 
@@ -257,6 +307,70 @@ describe("nothing outside the repository", () => {
     expect(result.stderr).toBe(`pharn-loop: ${CONFIG_PATH} is a symbolic link: init writes no file through one\n`);
     expect(readFileSync(join(outside, "loop.json"), "utf8")).toBe("{}\n");
   });
+
+  test("without --agent, a skill found only through a symbolic link is another agent's, and init goes on", async () => {
+    const repo = repoWith();
+    expect((await runCli(["init", "--agent", "codex"], repo)).code).toBe(EXIT_OK);
+    // One skills directory for both agents, as a repository that shares its skills has it.
+    mkdirSync(join(repo.dir, ".claude"));
+    symlinkSync(join("..", ".agents", "skills"), join(repo.dir, ".claude", "skills"));
+    expect(existsSync(join(repo.dir, CLAUDE_SKILL))).toBe(true);
+    const again = await runCli(["init"], repo);
+    expect(again.stderr).toBe("");
+    expect(again.code).toBe(EXIT_OK);
+    expect(again.stdout).toContain(`unchanged ${CODEX_SKILL}\n`);
+    expect(again.stdout).not.toContain("claude-code");
+    const check = await runCli(["init", "--check"], repo);
+    expect(check.stderr).toBe("");
+    expect(check.stdout).not.toContain(".claude");
+  });
+});
+
+describe("a file init cannot write", () => {
+  test("a file where a directory has to be refuses init before anything is written", async () => {
+    const repo = repoWith({ "package.json": NODE_MANIFEST });
+    write(repo, ".claude", "not a directory\n");
+    const result = await runCli(["init", "--agent", "claude-code"], repo);
+    expect(result).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: .claude is not a directory: init cannot write ${CLAUDE_SKILL}\n`,
+    });
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("?? .claude\n");
+  });
+
+  test("a directory where a file goes refuses init before anything is written", async () => {
+    const repo = repoWith();
+    mkdirSync(join(repo.dir, CODEX_SKILL), { recursive: true });
+    const result = await runCli(["init", "--agent", "codex"], repo);
+    expect(result).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: ${CODEX_SKILL} is a directory: init writes a file there\n`,
+    });
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
+  });
+
+  // The owner of a directory cannot be kept out of it when the test runs as root.
+  test.skipIf(process.getuid?.() === 0)(
+    "a write that fails names its file, after the lines of the files written before it",
+    async () => {
+      const repo = repoWith({ "package.json": NODE_MANIFEST });
+      const locked = join(repo.dir, ".claude");
+      mkdirSync(locked);
+      chmodSync(locked, 0o500);
+      onTestFinished(() => chmodSync(locked, 0o700));
+      const result = await runCli(["init", "--agent", "claude-code"], repo);
+      expect(result.code).toBe(EXIT_STOPPED);
+      expect(result.stdout).toBe(
+        `wrote ${CONFIG_PATH}\npinned pharn-loop ${version} in package.json: run your package manager's install\n`,
+      );
+      expect(result.stderr).toMatch(
+        new RegExp(`^pharn-loop: cannot write ${CLAUDE_SKILL.replaceAll(".", "\\.")}: .+\\n$`),
+      );
+      expect(JSON.parse(read(repo, "package.json")).devDependencies).toEqual({ "pharn-loop": version });
+    },
+  );
 });
 
 describe("init --check", () => {
@@ -300,9 +414,16 @@ describe("init --check", () => {
       'differs package.json: devDependencies holds pharn-loop "^0.0.0"',
     ],
     [
-      "a pin of another version",
-      (repo: FixtureRepo) => write(repo, "package.json", read(repo, "package.json").replace(`"${version}"`, '"0.0.1"')),
+      "a pin of an older version",
+      (repo: FixtureRepo) =>
+        write(repo, "package.json", read(repo, "package.json").replace(`"${version}"`, '"0.0.0-old"')),
       `not pinned pharn-loop ${version} in package.json`,
+    ],
+    [
+      "a pin of a newer version",
+      (repo: FixtureRepo) =>
+        write(repo, "package.json", read(repo, "package.json").replace(`"${version}"`, '"999.0.0"')),
+      `differs package.json: devDependencies holds pharn-loop "999.0.0", newer than this ${version}`,
     ],
     [
       "a configuration that is not valid",

@@ -105,7 +105,9 @@ interface, and a test checks the import boundary.
   `agents/openai.yaml` that keeps Codex from starting it on its own. The skill starts
   `pharn-loop run -` in the background with the task as standard input, and reads
   `pharn-loop status`. It holds no stage and no rule. A hash in its frontmatter tells a file `init`
-  wrote from one a person changed, which `init` keeps unless `--force`. Planned: these files become
+  wrote from one a person changed, which `init` keeps unless `--force`. It also keeps a skill or a
+  pin that a newer version wrote, and a `.claude/commands/pharn-loop.md` that is `/pharn-loop`
+  already. Planned: these files become
   protected paths, so a run that edits them stops for a person (PL13.4), and `init --ci` installs
   the CI workflow templates (PL5.3, PL10.4).
 

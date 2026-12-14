@@ -7,7 +7,9 @@ import { createHash } from "node:crypto";
 //
 // - Claude Code: custom commands have been merged into skills. A project skill is `.claude/skills/<name>/SKILL.md`,
 //   typed as `/<name>`. `disable-model-invocation: true` lets only the user start it. When the body has no
-//   `$ARGUMENTS`, Claude Code appends `ARGUMENTS: <what the user typed>`, so the body needs no placeholder.
+//   `$ARGUMENTS`, Claude Code appends `ARGUMENTS: <what the user typed>`, so the body needs no placeholder. A file
+//   `.claude/commands/<name>.md`, the older format, is `/<name>` too, and a skill of that name wins over it: init
+//   says so before it installs the skill over a command another tool or the user put there.
 // - Codex CLI: custom prompts are deprecated and live only in `~/.codex/prompts`, outside the repository, so init
 //   writes none. A project skill is `.agents/skills/<name>/SKILL.md`, typed as `$<name>` or picked with `/skills`. Its
 //   `agents/openai.yaml` with `policy.allow_implicit_invocation: false` keeps Codex from starting it on its own.
@@ -40,7 +42,7 @@ export const TASK_PLACEHOLDER = "the task";
 /** The body of every agent's skill, with LAUNCHER where the command that starts pharn-loop goes. */
 export const SKILL_BODY = `Use this when the user asks for pharn-loop by name to make a change: the task is the text they gave with it. pharn-loop builds it on a branch and in a worktree of its own, with agent sessions of its own, until its gate passes or the run stops. You start it; you do not build the task yourself.
 
-Start it in the background, so your shell does not wait for it, with the task as standard input, word for word, between the two marker lines:
+Start it in the background, so your shell does not wait, with the task as standard input, word for word, between the two marker lines; if the task has such a line, change both:
 
 \`\`\`sh
 log="$(mktemp)"
@@ -61,14 +63,19 @@ export interface InstalledFile {
   text: string;
 }
 
-/** What init installs for one agent. `invoke` is how the user starts the skill there. */
+/**
+ * What init installs for one agent. `invoke` is how the user starts the skill there. `shadows` are the files that give
+ * the agent the same name already, which the skill would take the place of.
+ */
 export interface AgentSkill {
   skillPath: string;
   invoke: string;
+  shadows: readonly string[];
   files: (launcher: string, version: string) => InstalledFile[];
 }
 
 const CLAUDE_SKILL = `.claude/skills/${SKILL_NAME}/SKILL.md`;
+const CLAUDE_COMMAND = `.claude/commands/${SKILL_NAME}.md`;
 const CODEX_SKILL = `.agents/skills/${SKILL_NAME}/SKILL.md`;
 const CODEX_POLICY = `.agents/skills/${SKILL_NAME}/agents/openai.yaml`;
 
@@ -77,6 +84,7 @@ export const AGENT_SKILLS: Readonly<Record<string, AgentSkill>> = {
   "claude-code": {
     skillPath: CLAUDE_SKILL,
     invoke: `/${SKILL_NAME}`,
+    shadows: [CLAUDE_COMMAND],
     files: (launcher, version) => [
       {
         path: CLAUDE_SKILL,
@@ -96,6 +104,8 @@ export const AGENT_SKILLS: Readonly<Record<string, AgentSkill>> = {
   codex: {
     skillPath: CODEX_SKILL,
     invoke: `$${SKILL_NAME}`,
+    // Codex's custom prompts live outside the repository: init reads none.
+    shadows: [],
     files: (launcher, version) => [
       {
         path: CODEX_SKILL,
@@ -153,15 +163,31 @@ function sha256(text: string): string {
 }
 
 const HASH_LINE = /^(?: {2}|# )sha256: ([0-9a-f]{64})\n/gm;
+const GENERATED_BY = /^(?: {2}|# )generated-by: pharn-loop (\S+)$/m;
+
+/**
+ * `text` with each CRLF line break as LF, as init writes them: a checkout that turns line breaks into CRLF changes no
+ * file by hand.
+ */
+export function withLf(text: string): string {
+  return text.replaceAll("\r\n", "\n");
+}
 
 /**
  * "pristine" when `text` is a file init wrote, unchanged since: it has one hash line, and the hash is of the rest of
- * the text. "changed" otherwise, which a file with no hash line is: a person's own file of that name.
+ * the text. "changed" otherwise, which a file with no hash line is: a person's own file of that name. Line breaks are
+ * read as LF.
  */
 export function fileState(text: string): "pristine" | "changed" {
-  const lines = [...text.matchAll(HASH_LINE)];
+  const lf = withLf(text);
+  const lines = [...lf.matchAll(HASH_LINE)];
   const [line] = lines;
   if (lines.length !== 1 || line === undefined) return "changed";
-  const rest = text.slice(0, line.index) + text.slice(line.index + line[0].length);
+  const rest = lf.slice(0, line.index) + lf.slice(line.index + line[0].length);
   return sha256(rest) === line[1] ? "pristine" : "changed";
+}
+
+/** The version of pharn-loop that wrote `text`, a file init installed, or null when the file names none. */
+export function writtenBy(text: string): string | null {
+  return GENERATED_BY.exec(withLf(text))?.[1] ?? null;
 }

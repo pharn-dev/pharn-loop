@@ -3,15 +3,31 @@ import { describe, expect, test } from "vitest";
 import { CONFIG_PATH, readConfig } from "../../src/config.js";
 import { configText, FILL_IN, keysToFill } from "../../src/init/config-file.js";
 import { checkInit, installedPaths, planInit } from "../../src/init/index.js";
+import { AGENT_SKILLS, launcherFor } from "../../src/init/skill.js";
 
 const VERSION = "0.2.0";
 const NODE_MANIFEST = `${JSON.stringify({ name: "app", scripts: { test: "vitest", lint: "biome check" } }, null, 2)}\n`;
 
 /** `planInit` over `files`, which must succeed. */
 function plan(files: Record<string, string>, agents = ["claude-code"], force = false) {
-  const result = planInit({ agents, force, version: VERSION, read: (path) => files[path] ?? null });
+  const result = planInit({ agents, force, version: VERSION, ...over(files) });
   if ("error" in result) throw new Error(result.error);
   return result;
+}
+
+/** How a plan reads `files`, each a path relative to the repository root. */
+function over(files: Record<string, string>) {
+  return {
+    read: (path: string) => files[path] ?? null,
+    exists: (path: string) => Object.hasOwn(files, path),
+  };
+}
+
+/** The skill file init of `version` writes for `agent`, in a project that is not a Node project. */
+function skillOf(agent: string, version: string): { path: string; text: string } {
+  const file = AGENT_SKILLS[agent]?.files(launcherFor(false, version), version)[0];
+  if (file === undefined) throw new Error(`no skill for ${agent}`);
+  return file;
 }
 
 describe("the configuration init writes", () => {
@@ -70,22 +86,107 @@ describe("planInit", () => {
   });
 
   test("a package.json that is not JSON stops the plan", () => {
-    expect(
-      planInit({
-        agents: ["codex"],
-        force: false,
-        version: VERSION,
-        read: (path) => (path === "package.json" ? "{" : null),
-      }),
-    ).toEqual({
+    expect(planInit({ agents: ["codex"], force: false, version: VERSION, ...over({ "package.json": "{" }) })).toEqual({
       error: "package.json is not JSON",
     });
   });
 
   test("an agent with no skill stops the plan", () => {
-    expect(planInit({ agents: ["cursor"], force: false, version: VERSION, read: () => null })).toEqual({
+    expect(planInit({ agents: ["cursor"], force: false, version: VERSION, ...over({}) })).toEqual({
       error: 'no skill for the agent "cursor"',
     });
+  });
+
+  test("a package.json that starts with a byte-order mark is pinned, and keeps the mark", () => {
+    const result = plan({ "package.json": `﻿${NODE_MANIFEST}` });
+    const pinned = result.actions.find((action) => action.path === "package.json");
+    expect(pinned).toMatchObject({ action: "pinned", text: expect.stringMatching(/^﻿\{/) });
+  });
+
+  test("pharn-loop pinned to this version in dependencies is kept, and is no conflict", () => {
+    const manifest = `${JSON.stringify({ name: "app", dependencies: { "pharn-loop": VERSION } })}\n`;
+    const files = { "package.json": manifest };
+    expect(plan(files).actions.find((action) => action.path === "package.json")).toEqual({
+      path: "package.json",
+      action: "kept",
+      conflict: false,
+      note: `pharn-loop ${VERSION} is pinned in dependencies`,
+    });
+    const check = checkInit({ agents: ["claude-code"], version: VERSION, ...over(files) });
+    expect(check.filter((line) => line.includes("package.json"))).toEqual([]);
+  });
+});
+
+describe("a skill a newer version wrote", () => {
+  const newer = skillOf("claude-code", "0.3.0");
+
+  test("is kept, and named as a conflict: an older init does not move it back", () => {
+    const result = plan({ [newer.path]: newer.text });
+    expect(result.actions.at(-1)).toEqual({
+      path: newer.path,
+      action: "kept",
+      conflict: true,
+      note: `written by pharn-loop 0.3.0, newer than this ${VERSION}; init --force replaces it`,
+    });
+  });
+
+  test("is replaced with force", () => {
+    expect(plan({ [newer.path]: newer.text }, ["claude-code"], true).actions.at(-1)).toMatchObject({
+      action: "update",
+      text: skillOf("claude-code", VERSION).text,
+    });
+  });
+
+  test("one an older version wrote is updated", () => {
+    const older = skillOf("claude-code", "0.1.0");
+    expect(plan({ [older.path]: older.text }).actions.at(-1)).toMatchObject({ action: "update" });
+  });
+});
+
+describe("a skill whose line breaks a checkout turned into CRLF", () => {
+  test("is unchanged, and is not written again", () => {
+    const skill = skillOf("codex", VERSION);
+    const result = plan({ [skill.path]: skill.text.replaceAll("\n", "\r\n") }, ["codex"]);
+    expect(result.actions.find((action) => action.path === skill.path)).toEqual({
+      path: skill.path,
+      action: "unchanged",
+    });
+  });
+
+  test("of an older version is updated, not kept as changed by hand", () => {
+    const older = skillOf("codex", "0.1.0");
+    const result = plan({ [older.path]: older.text.replaceAll("\n", "\r\n") }, ["codex"]);
+    expect(result.actions.find((action) => action.path === older.path)).toMatchObject({ action: "update" });
+  });
+});
+
+describe("a command file that is /pharn-loop already", () => {
+  const COMMAND = ".claude/commands/pharn-loop.md";
+  const SKILL = ".claude/skills/pharn-loop/SKILL.md";
+
+  test("keeps init from installing the Claude Code skill over it", () => {
+    expect(plan({ [COMMAND]: "another tool's command\n" }).actions.at(-1)).toEqual({
+      path: SKILL,
+      action: "kept",
+      conflict: true,
+      note: `${COMMAND} is /pharn-loop already, and the skill would be started in its place; init --force installs it`,
+    });
+  });
+
+  test("the skill is installed with force", () => {
+    const result = plan({ [COMMAND]: "another tool's command\n" }, ["claude-code"], true);
+    expect(result.actions.at(-1)).toMatchObject({ path: SKILL, action: "write" });
+  });
+
+  test("a skill installed already is still updated", () => {
+    const older = skillOf("claude-code", "0.1.0");
+    const result = plan({ [COMMAND]: "another tool's command\n", [older.path]: older.text });
+    expect(result.actions.at(-1)).toMatchObject({ path: SKILL, action: "update" });
+  });
+
+  test("does not concern Codex, whose prompts live outside the repository", () => {
+    const result = plan({ [COMMAND]: "another tool's command\n" }, ["codex"]);
+    expect(result.actions.map(({ action }) => action)).toEqual(["write", "write", "write"]);
   });
 });
 
@@ -104,24 +205,16 @@ describe("installedPaths", () => {
 
 describe("checkInit", () => {
   test("names a configuration that is not valid", () => {
-    const lines = checkInit({
-      agents: ["claude-code"],
-      version: VERSION,
-      read: (path) => (path === CONFIG_PATH ? "{}" : null),
-    });
+    const lines = checkInit({ agents: ["claude-code"], version: VERSION, ...over({ [CONFIG_PATH]: "{}" }) });
     expect(lines).toContain("missing .claude/skills/pharn-loop/SKILL.md");
     expect(
-      checkInit({
-        agents: ["claude-code"],
-        version: VERSION,
-        read: (path) => (path === CONFIG_PATH ? '{"maxIter": 0}' : null),
-      }),
+      checkInit({ agents: ["claude-code"], version: VERSION, ...over({ [CONFIG_PATH]: '{"maxIter": 0}' }) }),
     ).toContain(`${CONFIG_PATH}: maxIter: takes 1 to 100, not 0`);
   });
 
   test("passes on the error of a plan that cannot be made", () => {
-    expect(
-      checkInit({ agents: ["codex"], version: VERSION, read: (path) => (path === "package.json" ? "[]" : null) }),
-    ).toEqual(["package.json is not a JSON object"]);
+    expect(checkInit({ agents: ["codex"], version: VERSION, ...over({ "package.json": "[]" }) })).toEqual([
+      "package.json is not a JSON object",
+    ]);
   });
 });

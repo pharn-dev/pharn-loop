@@ -12,6 +12,7 @@ import {
   SKILL_BUDGET_BYTES,
   SKILL_NAME,
   TASK_MARKER,
+  writtenBy,
 } from "../../src/init/skill.js";
 
 /** A long version, so the budget holds for any release. */
@@ -89,6 +90,31 @@ describe.each(AGENTS)("the skill of %s", (agent) => {
     expect(fileState(text.replace("Tell the user", "Tell them"))).toBe("changed");
     expect(fileState(`${text}\n`)).toBe("changed");
   });
+
+  test("is pristine with the CRLF line breaks a checkout gives it, and still changed once a byte of it is", () => {
+    const crlf = skillOf(agent, launcherFor(true, "0.1.0"), "0.1.0").replaceAll("\n", "\r\n");
+    expect(fileState(crlf)).toBe("pristine");
+    expect(fileState(crlf.replace("Tell the user", "Tell them"))).toBe("changed");
+  });
+
+  test("names the version that wrote it", () => {
+    const text = skillOf(agent, launcherFor(true, "0.3.0-rc.1"), "0.3.0-rc.1");
+    expect(writtenBy(text)).toBe("0.3.0-rc.1");
+    expect(writtenBy(text.replaceAll("\n", "\r\n"))).toBe("0.3.0-rc.1");
+    expect(writtenBy("---\nname: pharn-loop\n---\n\nMine.\n")).toBeNull();
+  });
+
+  test("says what to do with a task that holds the marker line, which would end the here-document early", () => {
+    const { body } = split(skillOf(agent, launcherFor(true, LONG_VERSION)));
+    expect(body).toContain("between the two marker lines; if the task has such a line, change both:\n\n```sh\n");
+    // The marker lines the sentence means are the two of the block that follows it.
+    expect(body.split(TASK_MARKER)).toHaveLength(3);
+  });
+});
+
+test("Claude Code's skill names the command file that is the same name, and Codex's names none", () => {
+  expect(AGENT_SKILLS["claude-code"]?.shadows).toEqual([`.claude/commands/${SKILL_NAME}.md`]);
+  expect(AGENT_SKILLS.codex?.shadows).toEqual([]);
 });
 
 describe("one body for every agent", () => {

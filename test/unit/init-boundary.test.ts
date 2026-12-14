@@ -52,9 +52,17 @@ describe.each(files)("src/init/$name", ({ source }) => {
   });
 });
 
-test("the gate's discovery, which init imports, imports nothing that reaches out", () => {
-  const discover = readFileSync(fileURLToPath(new URL("../../src/gate/discover.ts", import.meta.url)), "utf8");
-  expect(importSpecifiers(withoutComments(discover))).toEqual(["./shell.js"]);
-  const shell = readFileSync(fileURLToPath(new URL("../../src/gate/shell.ts", import.meta.url)), "utf8");
-  expect(importSpecifiers(withoutComments(shell))).toEqual([]);
+// The loop's modules that init imports are held to the same: each one's imports are listed here, so one that starts to
+// import a process or a network module fails this test.
+test.each([
+  ["gate/discover.ts", ["./shell.js"]],
+  ["gate/shell.ts", []],
+  ["config.ts", ["node:fs", "./text.js"]],
+  ["text.ts", []],
+  ["version.ts", ["node:fs"]],
+])("src/%s, which init imports, imports nothing that reaches out", (path, imports) => {
+  const source = readFileSync(fileURLToPath(new URL(`../../src/${path}`, import.meta.url)), "utf8");
+  expect(importSpecifiers(withoutComments(source))).toEqual(imports);
+  const code = codeOnly(source);
+  for (const token of FORBIDDEN) expect(code, token).not.toContain(token);
 });

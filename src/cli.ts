@@ -29,6 +29,7 @@ import {
   type Action,
   applyInit,
   checkInit,
+  installedAgents,
   installedPaths,
   MANIFEST,
   planInit,
@@ -187,15 +188,16 @@ package.json's devDependencies; run your package manager's install after. For ea
 installs a skill: claude-code gets .claude/skills/pharn-loop/SKILL.md, typed as /pharn-loop <task>,
 and codex .agents/skills/pharn-loop/SKILL.md, typed as $pharn-loop <task>. The skill starts run in
 the background with the task as standard input, and reads status. Without --agent, init updates the
-skills installed already. A skill changed by hand is kept unless --force. init writes only inside
-the repository, through no symbolic link, and makes no network or model request. --check writes
-nothing and exits 1 when a file differs from what this version writes, or a value is still to fill
-in. Commit the files: a run reads the configuration from the commit it starts from.
+skills installed already. Unless --force, it keeps a skill changed by hand, a skill or a pin that a
+newer pharn-loop wrote, and a .claude/commands/pharn-loop.md that is /pharn-loop already. init
+writes only inside the repository, through no symbolic link, and makes no network or model request.
+--check writes nothing and exits 1 when a file differs from what this version writes, or a value is
+still to fill in. Commit the files: a run reads the configuration from the commit it starts from.
 
 The run's state is kept under the git directory, never in the work tree.
 Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error or a
-configuration file that is not valid. init exits 1 when it kept a file changed by hand or --check
-found a difference.
+configuration file that is not valid. init exits 1 when it kept a file that is not as this version
+writes it, could not write one, or --check found a difference.
 
 https://github.com/pharn-dev/pharn-loop
 `;
@@ -685,16 +687,19 @@ function init(
   } catch {
     return refuse(io, "not inside a git work tree");
   }
-  // Without --agent, the agents whose skill is installed already.
+  // Without --agent, the agents whose skill is installed already, found through no symbolic link.
   const agents = [...new Set(given)];
-  if (agents.length === 0) {
-    agents.push(...names.filter((agent) => existsSync(join(root, AGENT_SKILLS[agent]?.skillPath ?? ""))));
-  }
+  if (agents.length === 0) agents.push(...installedAgents(root));
   if (agents.length === 0) return usageError(io, `init needs ${names.map((name) => `--agent ${name}`).join(" or ")}`);
   // Every file init reads or writes is checked before any is: no path of it may go through a symbolic link.
   const unsafe = unsafePath(root, installedPaths(agents, true));
   if (unsafe !== null) return refuse(io, unsafe);
-  const request = { agents, version, read: (path: string) => readUnder(root, path) };
+  const request = {
+    agents,
+    version,
+    read: (path: string) => readUnder(root, path),
+    exists: (path: string) => existsSync(join(root, path)),
+  };
   if (flags.check) {
     const differences = checkInit(request);
     for (const line of differences) io.stdout(`${line}\n`);
@@ -704,9 +709,14 @@ function init(
   }
   const plan = planInit({ ...request, force: flags.force });
   if ("error" in plan) return refuse(io, plan.error);
-  applyInit(root, plan.actions);
   let conflict = false;
+  // Each file is named as soon as it is written, so a write that fails leaves no file changed without a word.
   for (const action of plan.actions) {
+    try {
+      applyInit(root, [action]);
+    } catch (error) {
+      return refuse(io, `cannot write ${action.path}: ${escapeControlCharacters(messageOf(error))}`);
+    }
     if (action.action === "kept") conflict ||= action.conflict;
     io.stdout(`${actionLine(action)}\n`);
   }

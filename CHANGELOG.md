@@ -18,7 +18,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   `agents/openai.yaml` that keeps Codex from starting it on its own. The skill starts
   `run -` in the background with the task as standard input and reads `status`. A second `init`
   changes no file; a skill changed by hand is kept and named, and `init` exits 1, unless `--force`.
-  Without `--agent`, `init` updates the skills installed already. `--check` writes nothing and exits
+  The same holds for a skill or a pin that a newer pharn-loop wrote, so an older one does not move
+  the project back, and for a `.claude/commands/pharn-loop.md` that is `/pharn-loop` already, which
+  the skill would be started in place of. A checkout that turns line breaks into CRLF changes no
+  skill, and the pin keeps the line breaks, the indent and a byte-order mark of `package.json`. A
+  project with pharn-loop in its `dependencies` is left as it is, and is pinned when that holds
+  this version. The skill tells the agent to use other marker lines for a task that holds its
+  marker line, which would otherwise end the task early and run the rest as commands.
+  Without `--agent`, `init` updates the skills installed already, found through no symbolic link.
+  Each file is named as it is written, and a file that cannot be written is named. `--check` writes nothing and exits
   1 when a file differs, a value is still to fill in or the pin is not this version. `init` writes
   only inside the repository and through no symbolic link, and makes no network or model request
   ([CORE-790](https://linear.app/pharn-dev/issue/CORE-790)).
