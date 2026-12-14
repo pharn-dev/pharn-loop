@@ -286,7 +286,7 @@ describe("the check at entry, on the base commit", () => {
     });
     expect(ran.sessions).toBe(0);
     expect(fake.calls()).toHaveLength(1);
-    expect(fake.calls()[0]?.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE));
+    expect(fake.calls()[0]?.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE, []));
   });
 
   test("a check red on the base stops the run blocked at entry: no agent session", async () => {
@@ -374,7 +374,7 @@ describe("pharn-ci after a green round", () => {
     const calls = fake.calls();
     expect(calls).toHaveLength(3);
     for (const call of calls) {
-      expect(call.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE));
+      expect(call.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE, []));
       expect(call.args.slice(1, 3)).toEqual(["--base", ran.state.base]);
       expect(realpathSync(call.cwd)).toBe(realpathSync(ran.state.root));
     }
@@ -721,7 +721,7 @@ describe("gate commands from package.json", () => {
       expect(result.code).toBe(EXIT_USAGE);
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain(
-        `pharn-loop: run needs --gate: no gate command found in package.json at ${base}: ${why}`,
+        `pharn-loop: run needs --gate, or gate in .pharn/loop.json: no gate command found in package.json at ${base}: ${why}`,
       );
       expect(existsSync(join(fixtureRunsDir(repo)))).toBe(false);
       // Nothing was made for the run: no lock either.

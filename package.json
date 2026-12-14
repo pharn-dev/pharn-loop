@@ -30,7 +30,8 @@
     "pharn-loop": "dist/bin.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "schema"
   ],
   "engines": {
     "node": ">=24"

@@ -91,8 +91,12 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 6/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 6/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 7/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 7/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 7/],
+    ["junit that is not a list", { junit: "reports/junit.xml" }, /junit is not a list/],
+    ["a junit entry that is not a string", { junit: [1] }, /junit\[0\] is not a string/],
+    ["an absolute junit path", { junit: ["/tmp/junit.xml"] }, /junit\[0\] is not a relative path/],
     ["a branch that is not a string", { branch: null }, /branch is not a string/],
     ["a setup that is not a string", { setup: 1 }, /setup is not a string/],
     ["the setup phase without a setup", { phase: "setup", setup: null }, /phase is setup/],

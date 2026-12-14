@@ -445,12 +445,7 @@ describe("--setup", () => {
     const repo = newRepo();
     const ran = await runCli(["status", "--setup", "x"], repo);
     expect(ran.code).toBe(EXIT_USAGE);
-    expect(
-      ran.stderr.startsWith(
-        "pharn-loop: --agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, " +
-          "--max-iter and --setup are options of run, not of status\n",
-      ),
-    ).toBe(true);
+    expect(ran.stderr.startsWith("pharn-loop: --setup is an option of run, not of status\n")).toBe(true);
   });
 });
 

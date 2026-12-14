@@ -1,0 +1,277 @@
+// The configuration file .pharn/loop.json (PL1.9, CORE-698): read from the commit the run starts from, validated
+// against the schema, and each of its values given on the command line instead wins over it. A run with no file at all
+// is every other driver test.
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { type Context, EXIT_OK, EXIT_STOPPED, EXIT_USAGE, type Io, main } from "../../src/cli.js";
+import { CONFIG_PATH } from "../../src/config.js";
+import {
+  type CliResult,
+  driverRepo,
+  fixtureRunsDir,
+  printedRunId,
+  readRunState,
+  TEST_COVERAGE,
+  WRITES_COVERAGE,
+} from "../support/driver-harness.js";
+import { fakePharnCi, GREEN_PHARN_CI } from "../support/fake-pharn-ci.js";
+import type { FixtureRepo } from "../support/fixture-repo.js";
+import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
+
+const TASK = "Remove the bug from code.txt";
+const NO_BUG = "! grep -q bug code.txt";
+const BUG = { write: "code.txt", content: "bug\n" };
+const FIXED = { write: "code.txt", content: "fixed\n" };
+/** Two turns: the first leaves the bug, the second fixes it. */
+const TWO_TURNS: Scenario = { turns: [{ steps: [BUG] }, { steps: [FIXED] }] };
+
+/**
+ * The command line in the test process, as `runCli` runs it, but with no `--coverage` added: here the file may give it.
+ */
+async function cli(
+  argv: readonly string[],
+  repo: FixtureRepo,
+  pharnCi: readonly [string, ...string[]] = GREEN_PHARN_CI,
+): Promise<CliResult> {
+  let stdout = "";
+  let stderr = "";
+  const io: Io = {
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+  };
+  const context: Context = { cwd: repo.dir, env: repo.env, pharnCi };
+  const code = await main(argv, io, context);
+  return { code, stdout, stderr };
+}
+
+/** A fixture repository whose base commit holds code.txt and, when `config` is given, .pharn/loop.json with it. */
+function repoWith(config?: unknown): FixtureRepo {
+  const files: Record<string, string> = { "code.txt": "ok\n" };
+  if (config !== undefined) files[CONFIG_PATH] = `${JSON.stringify(config, null, 2)}\n`;
+  const repo = driverRepo(files);
+  onTestFinished(repo.cleanup);
+  return repo;
+}
+
+/** The stub agent's command for `scenario`. */
+function agentFor(scenario: Scenario): string {
+  const stub = writeScenario(scenario);
+  onTestFinished(stub.cleanup);
+  return stubAgentCommand(stub.path);
+}
+
+/** A file that sets everything a run needs. */
+function fullConfig(scenario: Scenario, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    $schema: "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json",
+    agentCommand: agentFor(scenario),
+    // The last gate command writes the coverage report, as a project's tests do: the check needs it.
+    gate: [NO_BUG, WRITES_COVERAGE],
+    coverage: TEST_COVERAGE,
+    ...extra,
+  };
+}
+
+/** Nothing was made for a run that did not start: no run directory, no lock, no run branch. */
+function expectNothingMade(repo: FixtureRepo): void {
+  expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+  expect(existsSync(join(repo.dir, ".git", "pharn-loop"))).toBe(false);
+  expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+}
+
+describe("a run set up by the file alone", () => {
+  test("takes the agent, the gate, the coverage report and the cap from .pharn/loop.json at the base", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { maxIter: 2, agentTimeout: 5, gateTimeout: 7, gateFloor: 3 }));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.stderr).not.toContain("not used yet");
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.stdout).toContain(`config: ${CONFIG_PATH} at ${base}\n`);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state).toMatchObject({
+      cap: 2,
+      adapter: "command",
+      gates: [NO_BUG, WRITES_COVERAGE],
+      coverage: TEST_COVERAGE,
+      junit: [],
+      agentTimeoutMs: 5 * 60_000,
+      entryTimeoutMs: 7 * 60_000,
+      gateFloorMs: 3 * 60_000,
+      stop: { stop: "green" },
+    });
+  });
+
+  test("a file only in the work tree, not committed, is not read", async () => {
+    const repo = repoWith();
+    mkdirSync(join(repo.dir, ".pharn"));
+    writeFileSync(join(repo.dir, CONFIG_PATH), JSON.stringify(fullConfig(TWO_TURNS)));
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toContain(
+      `pharn-loop: run needs --agent or --agent-command, or agent or agentCommand in ${CONFIG_PATH}\n`,
+    );
+    expectNothingMade(repo);
+  });
+
+  test("a run with no file and no --coverage asks for either", async () => {
+    const repo = repoWith();
+    const ran = await cli(["run", TASK, "--agent-command", "x", "--gate", "g"], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toContain(`pharn-loop: run needs --coverage <report>, or coverage in ${CONFIG_PATH}`);
+    expectNothingMade(repo);
+  });
+
+  test("a run with no file and no agent asks for either", async () => {
+    const repo = repoWith();
+    const ran = await cli(["run", TASK, "--gate", "g", "--coverage", "c"], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toContain("pharn-loop: run needs --agent or --agent-command");
+    expectNothingMade(repo);
+  });
+});
+
+describe("the command line wins over the file", () => {
+  test("--max-iter replaces maxIter", async () => {
+    // One turn is not enough for TWO_TURNS: the file's cap would stop the run.
+    const repo = repoWith(fullConfig(TWO_TURNS, { maxIter: 1 }));
+    const ran = await cli(["run", TASK, "--max-iter", "3"], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(readRunState(repo, printedRunId(ran.stdout))).toMatchObject({ cap: 3, stop: { stop: "green" } });
+  });
+
+  test("--gate replaces the file's whole list of gate commands", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { gate: ["false"] }));
+    const ran = await cli(["run", TASK, "--gate", NO_BUG, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(readRunState(repo, printedRunId(ran.stdout)).gates).toEqual([NO_BUG, WRITES_COVERAGE]);
+  });
+
+  test("--agent-command replaces the file's agent without a conflict between them", async () => {
+    const repo = repoWith({ agent: "codex", gate: [NO_BUG, WRITES_COVERAGE], coverage: TEST_COVERAGE });
+    const ran = await cli(["run", TASK, "--agent-command", agentFor(TWO_TURNS)], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(readRunState(repo, printedRunId(ran.stdout)).adapter).toBe("command");
+  });
+
+  test("a flag that is not valid is named as the flag, before the file is read", async () => {
+    const repo = repoWith({ unknown: true });
+    const ran = await cli(["run", TASK, "--max-iter", "0"], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toContain('pharn-loop: --max-iter takes a whole number of agent turns, 1 to 100: "0"');
+  });
+});
+
+describe("a file that is not valid", () => {
+  test("an unknown key is an error that names the key and the base, and nothing is made for the run", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { maxIterations: 3 }));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stdout).toBe("");
+    // The message only: the help is about the command line, not the file.
+    expect(ran.stderr).toBe(`pharn-loop: ${CONFIG_PATH} at ${base}: unknown key "maxIterations"\n`);
+    expectNothingMade(repo);
+  });
+
+  test("every reason is listed, one per line", async () => {
+    const repo = repoWith({ maxIter: 0, gate: ["ok", 3], agent: "aider" });
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toBe(
+      [
+        `pharn-loop: ${CONFIG_PATH} at ${base}: maxIter: takes 1 to 100, not 0`,
+        `pharn-loop: ${CONFIG_PATH} at ${base}: gate[1]: is 3, not a string`,
+        `pharn-loop: ${CONFIG_PATH} at ${base}: agent: takes one of claude-code, codex, not "aider"`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("a file that is not JSON is an error", async () => {
+    const repo = driverRepo({ "code.txt": "ok\n", [CONFIG_PATH]: "{ maxIter: 3 }\n" });
+    onTestFinished(repo.cleanup);
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toMatch(/^pharn-loop: \.pharn\/loop\.json at [0-9a-f]+: not JSON: /);
+    expectNothingMade(repo);
+  });
+
+  test("a file that sets agent and agentCommand is an error naming both", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { agent: "codex" }));
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toContain("sets agent and agentCommand: set one");
+  });
+
+  test("a coverage report the gate cannot read is named as the file's key", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { coverage: "/tmp/lcov.info" }));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toBe(
+      `pharn-loop: ${CONFIG_PATH} at ${base}: coverage "/tmp/lcov.info": takes a path relative to the repository ` +
+        "root, not an absolute one\n",
+    );
+    expectNothingMade(repo);
+  });
+
+  test("a JUnit glob is named as the file's key", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports/*.xml"] }));
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toContain(': junit "reports/*.xml": takes one file, not a glob\n');
+  });
+});
+
+describe("JUnit files", () => {
+  test("each one the file names reaches pharn-ci as --junit, and the check's command names it", async () => {
+    const fake = fakePharnCi();
+    onTestFinished(fake.cleanup);
+    const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports/junit.xml", "reports/e2e.xml"] }));
+    const ran = await cli(["run", TASK], repo, fake.argv);
+    expect(ran.code).toBe(EXIT_OK);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.junit).toEqual(["reports/junit.xml", "reports/e2e.xml"]);
+    expect(state.checker.command).toContain("--junit reports/junit.xml --junit reports/e2e.xml");
+    const checks = fake.calls();
+    expect(checks.length).toBeGreaterThan(0);
+    for (const call of checks) {
+      expect(call.args.slice(-4)).toEqual(["--junit", "reports/junit.xml", "--junit", "reports/e2e.xml"]);
+    }
+  });
+
+  test("--junit on the command line replaces the file's", async () => {
+    const fake = fakePharnCi();
+    onTestFinished(fake.cleanup);
+    const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports/junit.xml"] }));
+    const ran = await cli(["run", TASK, "--junit", "out/tests.xml"], repo, fake.argv);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(fake.calls().at(-1)?.args.slice(-2)).toEqual(["--junit", "out/tests.xml"]);
+  });
+});
+
+describe("planned keys", () => {
+  test("are accepted, and the run says each one it was given is not used yet", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { protectedPaths: [".github/"], model: "some-model" }));
+    const ran = await cli(["run", TASK, "--allowed-path", "src/"], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.stderr).toContain(`pharn-loop: model in ${CONFIG_PATH} is accepted and not used yet: it is planned\n`);
+    expect(ran.stderr).toContain("pharn-loop: --allowed-path is accepted and not used yet: it is planned\n");
+    expect(ran.stderr).toContain(
+      `pharn-loop: protectedPaths in ${CONFIG_PATH} is accepted and not used yet: it is planned\n`,
+    );
+  });
+
+  test("a run that stops is no different", async () => {
+    const repo = repoWith(fullConfig({ steps: [BUG] }, { maxIter: 1, allowedPaths: ["src/"] }));
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(readRunState(repo, printedRunId(ran.stdout)).stop).toMatchObject({ stop: "cap" });
+  });
+});

@@ -53,6 +53,8 @@ export interface RunOptions {
   gatePath: string[];
   /** The coverage report the gate commands write, relative to the worktree. */
   coverage: string;
+  /** The JUnit XML files the gate commands write, relative to the worktree. */
+  junit: string[];
   checker: Checker;
   /** The time limit of each gate command at entry. */
   entryTimeoutMs: number;
@@ -69,6 +71,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     baseTree: ports.tree(options.root),
     gates: [...options.gates],
     gatePath: [...options.gatePath],
+    junit: [...options.junit],
     checker: { ...options.checker },
     gateTimeoutsMs: null,
     phase: options.setup === null ? "entry" : "setup",
@@ -261,6 +264,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       result = await ports.check.run({
         base: state.base,
         coverage: state.coverage,
+        junit: state.junit,
         cwd: state.root,
         output: ports.output,
         onStart,

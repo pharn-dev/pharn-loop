@@ -325,6 +325,7 @@ describe("a step that cannot be spawned", () => {
         gates: ["true"],
         gatePath: [],
         coverage: "coverage.info",
+        junit: [],
         checker: { version: "0.13.0", command: "pharn-ci@0.13.0 check" },
         entryTimeoutMs: 60_000,
         gateFloorMs: 120_000,

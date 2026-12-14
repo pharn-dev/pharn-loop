@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { EXIT_OK, EXIT_USAGE, escapeControlCharacters, HELP, type Io, main } from "../../src/cli.js";
+import { EXIT_OK, EXIT_USAGE, escapeControlCharacters, HELP, type Io, main, OPTIONS } from "../../src/cli.js";
 import { readVersion, version } from "../../src/version.js";
 
 const packageVersion: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
@@ -39,6 +39,9 @@ describe("main", () => {
     expect(HELP).toContain("--coverage <report>");
     expect(HELP).toContain("--gate-timeout <minutes>");
     expect(HELP).toContain("--gate-floor <minutes>");
+    // Every option the parser takes is in the help: the options of run come from the configuration's keys.
+    for (const option of Object.keys(OPTIONS)) expect(HELP).toContain(`--${option}`);
+    expect(HELP).toContain(".pharn/loop.json");
     // init is planned (PL1.12). It is listed in the pull request that builds it.
     expect(HELP).not.toMatch(/pharn-loop init\b/);
   });
@@ -97,7 +100,6 @@ describe("usage errors of the commands", () => {
     [["run"], "run needs a task"],
     [["run", "  "], "run needs a task"],
     [["run", "a", "b", "--agent-command", "x", "--gate", "g"], "run takes one task"],
-    [["run", "task", "--gate", "g"], "run needs --agent or --agent-command"],
     [["run", "task", "--agent-command", " ", "--gate", "g"], "--agent-command takes a command, not an empty one"],
     [
       ["run", "task", "--agent", "claude-code", "--agent-command", "x", "--gate", "g"],
@@ -126,13 +128,60 @@ describe("usage errors of the commands", () => {
       ["run", "task", "--agent", "codex", "--agent-timeout", "35792", "--gate", "g"],
       '--agent-timeout takes a whole number of minutes, 1 to 35791: "35792"',
     ],
-    [["run", "task", "--agent-command", "x", "--gate", "g"], "run needs --coverage <report>"],
     [["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", " "], "run needs --coverage <report>"],
     [
       ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", "a", "--coverage", "b"],
       "run takes one --coverage",
     ],
     [["run", "task", "--agent-command", "x", "--coverage", "c", "--gate", "g", "--gate", ""], "--gate takes a command"],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", "reports/*.xml"],
+      '--junit "reports/*.xml": takes one file, not a glob',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", "/tmp/junit.xml"],
+      '--junit "/tmp/junit.xml": takes a path relative to the repository root, not an absolute one',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", " "],
+      "--junit takes a file, not an empty one",
+    ],
+    [
+      [
+        "run",
+        "task",
+        "--agent-command",
+        "x",
+        "--coverage",
+        "c",
+        ...Array.from({ length: 17 }, (_, index) => ["--junit", `r${index}.xml`]).flat(),
+      ],
+      "run takes at most 16 --junit",
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--model", " "],
+      "--model takes a model, not an empty one",
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--allowed-path", ""],
+      "--allowed-path takes a path, not an empty one",
+    ],
+    [
+      [
+        "run",
+        "task",
+        "--agent-command",
+        "x",
+        "--coverage",
+        "c",
+        ...Array.from({ length: 65 }, (_, index) => ["--protected-path", `p${index}`]).flat(),
+      ],
+      "run takes at most 64 --protected-path",
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--setup", "a", "--setup", "b"],
+      "run takes at most one --setup",
+    ],
     [
       ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", "/tmp/lcov.info"],
       '--coverage "/tmp/lcov.info": takes a path relative to the repository root, not an absolute one',
@@ -194,34 +243,18 @@ describe("usage errors of the commands", () => {
       ],
       "run takes at most 16 --gate",
     ],
+    [["status", "--agent", "x"], "--agent is an option of run, not of status"],
+    [["status", "--junit", "j.xml", "--model", "m"], "--junit and --model are options of run, not of status"],
     [
-      ["status", "--agent", "x"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of status",
+      ["clean", "--allowed-path", "a", "--protected-path", "p", "--gate", "g"],
+      "--gate, --allowed-path and --protected-path are options of run, not of clean",
     ],
-    [
-      ["status", "--agent-command", "x"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of status",
-    ],
-    [
-      ["status", "--agent-timeout", "1"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of status",
-    ],
-    [
-      ["resume", "--gate", "g"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of resume",
-    ],
-    [
-      ["clean", "--setup", "s"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of clean",
-    ],
-    [
-      ["resume", "--gate-floor", "5"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of resume",
-    ],
-    [
-      ["resume", "--max-iter", "5"],
-      "--agent, --agent-command, --agent-timeout, --coverage, --gate, --gate-timeout, --gate-floor, --max-iter and --setup are options of run, not of resume",
-    ],
+    [["status", "--agent-command", "x"], "--agent-command is an option of run, not of status"],
+    [["status", "--agent-timeout", "1"], "--agent-timeout is an option of run, not of status"],
+    [["resume", "--gate", "g"], "--gate is an option of run, not of resume"],
+    [["clean", "--setup", "s"], "--setup is an option of run, not of clean"],
+    [["resume", "--gate-floor", "5"], "--gate-floor is an option of run, not of resume"],
+    [["resume", "--max-iter", "5"], "--max-iter is an option of run, not of resume"],
     ...["0", "-1", "1.5", "x", "", "03", "101", "1000", " 3"].map((value): [string[], string] => [
       ["run", "task", "--agent", "codex", `--max-iter=${value}`, "--coverage", "c"],
       `--max-iter takes a whole number of agent turns, 1 to 100: ${JSON.stringify(value)}`,

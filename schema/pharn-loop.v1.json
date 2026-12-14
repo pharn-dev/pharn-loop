@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json",
+  "title": "pharn-loop configuration",
+  "description": "The file .pharn/loop.json, read from the commit a run starts from. Every key has a command-line option of `pharn-loop run`, named in its description, and the option wins over the file. A key not listed here is an error. No key holds a secret: tokens and API keys come from the environment only.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "This schema's URL, for editors. The loop does not read it.",
+      "type": "string"
+    },
+    "agent": {
+      "description": "The agent each turn starts, headless: claude-code (Claude Code) or codex (Codex CLI). --agent. Set it or agentCommand, not both.",
+      "type": "string",
+      "enum": ["claude-code", "codex"]
+    },
+    "agentCommand": {
+      "description": "Any other headless agent, run with sh -c: {prompt_file} stands for the file that holds the prompt and {cwd} for the run's worktree. --agent-command. Set it or agent, not both.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "agentTimeout": {
+      "description": "The time limit of one agent turn, in minutes. --agent-timeout. Default 60.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 35791
+    },
+    "gate": {
+      "description": "The gate commands, each run with sh -c in the run's worktree. --gate, once per command. Without it, a Node project's commands are taken from package.json.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "type": "string", "pattern": "\\S" }
+    },
+    "coverage": {
+      "description": "The lcov or Cobertura report the gate commands write, a file relative to the repository root. pharn-ci reads it. --coverage.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "junit": {
+      "description": "The JUnit XML files the gate commands write, each a file relative to the repository root. pharn-ci reports them in its flaky section. --junit, once per file.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "type": "string", "pattern": "\\S" }
+    },
+    "gateTimeout": {
+      "description": "The time limit of each gate command on the starting commit, before its duration is measured, in minutes. --gate-timeout. Default 30.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 35791
+    },
+    "gateFloor": {
+      "description": "The shortest time limit of a gate command after the starting commit, in minutes. --gate-floor. Default 2.",
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 35791
+    },
+    "maxIter": {
+      "description": "The iteration cap: at most this many agent turns per run. --max-iter. Default 3.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "setup": {
+      "description": "A command run once in the run's new worktree before the gate, to install what the gate needs. --setup.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "model": {
+      "description": "Planned: accepted, not used yet. The model the agent uses. --model.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "allowedPaths": {
+      "description": "Planned: accepted, not used yet. The paths a run may change. --allowed-path, once per path.",
+      "type": "array",
+      "maxItems": 64,
+      "items": { "type": "string", "pattern": "\\S" }
+    },
+    "protectedPaths": {
+      "description": "Planned: accepted, not used yet. The paths a run may not change without a person. --protected-path, once per path.",
+      "type": "array",
+      "maxItems": 64,
+      "items": { "type": "string", "pattern": "\\S" }
+    }
+  }
+}
