@@ -22,7 +22,7 @@
 | A fix loop that gives the agent only what is red, with an iteration cap         | built ([test](./test/driver/fix-loop.test.ts)) |
 | A closed list of stops and causes, shown by `pharn-loop status`                 | built ([test](./test/unit/stops.test.ts)) |
 | One configuration file with a schema, and a command-line form for every key     | built ([test](./test/unit/config.test.ts)) |
-| Tasks from an argument, a file or standard input                                | planned |
+| Tasks from an argument, a file or standard input, with their acceptance criteria | built ([test](./test/driver/task-input.test.ts)) |
 
 ## Agents
 

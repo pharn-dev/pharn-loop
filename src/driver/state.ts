@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 7;
+export const STATE_VERSION = 8;
 
 /**
  * The longest time limit of one agent turn, in milliseconds: the longest delay a timer of the runtime waits. Past it
@@ -134,6 +134,11 @@ export interface RunState {
   version: typeof STATE_VERSION;
   id: string;
   task: string;
+  /**
+   * The task's acceptance criteria, in order: the text of its checklist items, as the command line read them. Empty when
+   * it has none. The prompt states them under the task.
+   */
+  criteria: string[];
   /** The commit the run started from. */
   base: string;
   /** The tree the work tree held when the run started. */
@@ -231,6 +236,8 @@ export function validateState(value: unknown): RunState {
     text(path, `junit[${index}]`);
     if (isAbsolute(path)) throw new StateError(`junit[${index}] is not a relative path`);
   }
+  if (!Array.isArray(state.criteria)) throw new StateError("criteria is not a list");
+  for (const [index, criterion] of state.criteria.entries()) text(criterion, `criteria[${index}]`);
   textOrNull(state.setup, "setup");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);

@@ -110,9 +110,10 @@
   outside the group: it is killed at the time limit while it still has its parent, and
   not when the command exits by itself.
 - **The prompt's byte budget is set from the templates' size, not from runs.** A template's own
-  words, without the task, the commands and what was red, stay within 1,024 bytes; the largest
-  [measured](../measurements/prompt-size.md) 934. No agent run has shown yet whether more or fewer
-  words do better. The text of the task and of the commands has no limit of its own.
+  words, without the task, its criteria, the commands and what was red, stay within 1,024 bytes;
+  the largest [measured](../measurements/prompt-size.md) 952. No agent run has shown yet whether
+  more or fewer words do better. The text of the commands has no limit of its own; a task has one
+  (below).
 - **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
   found in `package.json`, is in the prompt as it is written, with the pharn-ci command and so the
   base commit and the path of the coverage report. They reach the agent and its provider on every
@@ -259,6 +260,24 @@
   check it.
 - **A run takes at most 16 `--gate` commands**, so the prompt of a build or a
   fix turn stays within its budget.
+- **The task is the argument, a file (`--task-file`) or standard input (`-`), read the same way.**
+  One byte order mark at its start and the line breaks at its end are dropped, and nothing else is
+  changed. It must be UTF-8 text with no NUL character, at most 65,536 bytes: a longer one is
+  refused, and no more of it is read, so `--task-file /dev/zero` or an endless pipe stops too. An
+  argument that starts with `-` goes after `--`. Standard input is read only for `-`, never because
+  no task was given. `--task-file` has no key in `.pharn/loop.json`, and its path is relative to the
+  directory `pharn-loop` runs in. The task is kept in the run's state and written into prompts; it is
+  never a process's argument and never in a commit message. A task file committed at the base is in
+  the run's worktree like any other file of the base, and an agent may write the task into a file
+  itself: nothing looks for that.
+- **The acceptance criteria are the task's checklist items, one line each, at most 16.** An item is a
+  line with a bullet (`-`, `*`, `+`) or an ordered marker (`1.`, `1)`) at any indent, then `[ ]`,
+  `[x]` or `[X]`, then text; nested items are criteria of their own, in order, and a ticked one counts.
+  A line that continues an item is not part of it. No line of a fenced code block (three or more
+  backticks or tildes, at any indent) is a criterion; a fence that is not closed runs to the end of
+  the task. An item in a block quote, in an HTML comment, or in a code block indented with no fence is
+  not one either: the task is read line by line, not as Markdown. The prompt holds the task as it
+  is, the checklist included, then the criteria. A task with more than 16 is refused: split it.
 - **A run's state stays until `pharn-loop clean <id>`.** It holds the task text, the prompts, the
   agents' transcripts and the end of what red gate commands printed, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`

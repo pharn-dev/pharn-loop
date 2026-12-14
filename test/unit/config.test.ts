@@ -100,8 +100,12 @@ describe("every key has a command-line form", () => {
       expect(options[flag], flag).toEqual({ type: "string", multiple });
       if (properties[key]?.type === "array") expect(multiple, key).toBe(true);
     }
-    // And the parser takes nothing else but --help and --version.
-    expect(Object.keys(OPTIONS).sort()).toEqual(["help", "version", ...flags].sort());
+    // And the parser takes nothing else but --help, --version and --task-file. --task-file has no key on purpose: a task
+    // in the configuration would be a file of the repository holding it, and a run's task is never committed (PL1.10).
+    expect(Object.keys(OPTIONS).sort()).toEqual(["help", "version", "task-file", ...flags].sort());
+    expect(options["task-file"]).toEqual({ type: "string", multiple: true });
+    expect(Object.keys(properties)).not.toContain("taskFile");
+    expect(Object.keys(properties)).not.toContain("task");
   });
 
   test("the option is the key in kebab case", () => {

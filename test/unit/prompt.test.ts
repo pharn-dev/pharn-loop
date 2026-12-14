@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import {
   buildPrompt,
   fixPrompt,
+  MAX_CRITERIA,
   MAX_GATES,
   type PromptFacts,
   promptFor,
@@ -21,7 +22,7 @@ import { sampleState, sampleStep } from "../support/sample-state.js";
 /**
  * The most bytes of its own a template may hold: everything in a prompt but the text given from outside (the task, its
  * criteria, the commands, the coverage report's path, the red output and the fix objects). The largest template measured
- * 934 bytes (measurements/prompt-size.md), and 1,024 holds it.
+ * 952 bytes with as many criteria and gate commands as a run takes (measurements/prompt-size.md), and 1,024 holds it.
  */
 const BUDGET_BYTES = 1024;
 
@@ -176,7 +177,7 @@ function fixesState() {
 }
 
 describe("the byte budget of a template", () => {
-  const criteria = Array.from({ length: 10 }, (_, index) => `criterion ${index} holds`);
+  const criteria = Array.from({ length: MAX_CRITERIA }, (_, index) => `criterion ${index} holds`);
   const facts: PromptFacts = {
     task: TASK,
     criteria,
@@ -226,6 +227,26 @@ describe("the agent prompt", () => {
     expect(prompt).toContain(`\n- "lint"\n- "test \\"a b\\""\n- "e2e\\nsmoke"\n`);
     expect(prompt).toContain(`: ${JSON.stringify(`npx ${CHECK}`)}\n`);
     expect(prompt).not.toContain("PATH");
+  });
+
+  test("of a build turn states the run's acceptance criteria under the task as it is", () => {
+    // The checklist stays in the task: the criteria under it are what the command line read from it (PL1.10).
+    const task = "fix the login\n\n- [ ] 429 after five failures\n  - [x] a log line";
+    const criteria = ["429 after five failures", "a log line"];
+    const state = sampleState({ task, criteria, phase: "build", iteration: 1 });
+    const prompt = promptFor(state, NOTHING);
+    expect(prompt).toBe(expectedHead(state, 1));
+    expect(prompt.startsWith(`${task}\n\nAcceptance criteria:\n- 429 after five failures\n- a log line\n\n`)).toBe(
+      true,
+    );
+  });
+
+  test("of a fix turn states the run's acceptance criteria too", () => {
+    const steps = [sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 1 })];
+    const state = sampleState({ criteria: ["it holds"], phase: "fix", iteration: 2, steps });
+    expect(promptFor(state, NOTHING)).toBe(
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- "lint" exited 1\n`,
+    );
   });
 
   test("of a build turn starts with the task, with nothing added to it", () => {

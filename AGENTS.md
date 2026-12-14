@@ -11,9 +11,11 @@ its own worktree and branch, commits every agent turn and squashes a green run; 
 removes a stopped run. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
 command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
-base, then pharn-ci at a pinned version. Each agent turn gets one prompt: the task, the gate commands and the
-limits. After a red gate the next one also gets what was red, and only that, until the gate is green
-or the iteration cap is reached. A turn after which the run's commits hold the base's tree is red
+base, then pharn-ci at a pinned version. The task comes from an argument, a file (`--task-file`) or
+standard input (`-`), and its checklist items are its acceptance criteria. Each agent turn gets one
+prompt: the task, its acceptance criteria, the gate commands and the limits. After a red gate the
+next one also gets what was red, and only that, until the gate is green or the iteration cap is
+reached. A turn after which the run's commits hold the base's tree is red
 without the gate. One configuration file, `.pharn/loop.json`, read from the base commit and checked
 against `schema/pharn-loop.v1.json`, sets the same values as the command line; the command line
 wins.
@@ -26,7 +28,8 @@ wins.
   package. A breaking change gets a new file.
 - `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `config.ts` reads and
   validates the configuration file against the schema and holds the table of its keys and their
-  options, `text.ts` shows text from outside as text, `git.ts` reads git facts
+  options, `text.ts` shows text from outside as text, `task.ts` reads the task from an argument, a
+  file or standard input and finds its acceptance criteria, `git.ts` reads git facts
   and makes a run's git writes (worktree, commits, squash, clean), `branch.ts` names a run's branch,
   `worktree-path.ts` places its worktree, `process.ts` starts every process a run runs (held until
   its process id is recorded; an agent in a process group of its own, killed at its time limit),

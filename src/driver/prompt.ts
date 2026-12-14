@@ -16,7 +16,7 @@ import type { RunState, StepRecord } from "./state.js";
 /** What both templates state, read from the run's state. */
 export interface PromptFacts {
   task: string;
-  /** The task's acceptance criteria. Empty until a task carries them (PL1.10). */
+  /** The task's acceptance criteria, its checklist items; empty when it has none. */
   criteria: readonly string[];
   /** The gate commands, in the order the driver runs them. */
   gates: readonly string[];
@@ -75,6 +75,12 @@ function limitsText({ iteration, cap, timeoutMs }: PromptFacts): string {
 export const MAX_GATES = 16;
 
 /**
+ * The most acceptance criteria a run takes. A prompt has one line for each: the byte budget of the templates
+ * (test/unit/prompt.test.ts) is checked with this many, next to as many gate commands as a run takes, all red.
+ */
+export const MAX_CRITERIA = 16;
+
+/**
  * The most output a fix prompt holds, in bytes, shared equally by the red commands that printed something. What it holds
  * is measured in measurements/fix-prompt-limits.md: five failures of each tool there, with two red commands.
  */
@@ -98,7 +104,7 @@ export interface RedFiles {
 export function promptFor(state: RunState, files: RedFiles): string {
   const facts: PromptFacts = {
     task: state.task,
-    criteria: [],
+    criteria: state.criteria,
     gates: state.gates,
     path: state.gatePath,
     check: state.checker.command,
@@ -111,7 +117,7 @@ export function promptFor(state: RunState, files: RedFiles): string {
 
 /**
  * What was red in the round before the fix turn that `state` is about to run, one line or more for each red step.
- * Exported so the byte budget is checked with criteria next to a red result, which no run has until PL1.10.
+ * Exported so the byte budget is checked with the most criteria next to the largest red result.
  */
 export function redResult(state: RunState, files: RedFiles): string {
   const judged = state.iteration - 1;

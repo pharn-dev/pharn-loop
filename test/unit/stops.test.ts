@@ -91,9 +91,12 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 7/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 7/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 7/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 8/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 8/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 8/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 8/],
+    ["criteria that are not a list", { criteria: "it holds" }, /criteria is not a list/],
+    ["a criterion that is not a string", { criteria: ["it holds", 1] }, /criteria\[1\] is not a string/],
     ["junit that is not a list", { junit: "reports/junit.xml" }, /junit is not a list/],
     ["a junit entry that is not a string", { junit: [1] }, /junit\[0\] is not a string/],
     ["an absolute junit path", { junit: ["/tmp/junit.xml"] }, /junit\[0\] is not a relative path/],
@@ -209,6 +212,11 @@ describe("validateState", () => {
     ["counts without cache or cost", { ...USAGE, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null }],
   ])("accepts a step whose usage is %s", (_name, usage) => {
     const state = sampleState({ steps: [sampleStep({ kind: "build", iteration: 1, usage: usage as never })] });
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test("accepts a run with acceptance criteria", () => {
+    const state = sampleState({ criteria: ["429 after five failed logins", "a log line for each"] });
     expect(validateState(state)).toEqual(state);
   });
 
