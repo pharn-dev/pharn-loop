@@ -1,6 +1,6 @@
-// The check port with the real pinned pharn-ci, in a fixture repository: the version it answers, and the three exit
-// codes the driver decides from. Driver tests use a fake pharn-ci (test/support/fake-pharn-ci.mjs); this file proves the
-// fake answers as the real one does.
+// The check port with the real pinned pharn-gate, in a fixture repository: the version it answers, and the three exit
+// codes the driver decides from. Driver tests use a fake pharn-gate (test/support/fake-pharn-gate.mjs); this file proves
+// the fake answers as the real one does.
 import {
   existsSync,
   mkdirSync,
@@ -20,11 +20,11 @@ import {
   createCheckPort,
   failsForNoChangeOnly,
   installedVersion,
-  PHARN_CI_VERSION,
-  pharnCiArgv,
+  PHARN_GATE_VERSION,
+  pharnGateArgv,
   redFixes,
-} from "../../src/gate/pharn-ci.js";
-import { fakePharnCi } from "../support/fake-pharn-ci.js";
+} from "../../src/gate/pharn-gate.js";
+import { fakePharnGate } from "../support/fake-pharn-gate.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 /** A directory outside any repository, removed after the test: where a run would keep the report. */
@@ -52,7 +52,7 @@ function changedRepo(files: Record<string, string>, lcov: string): { repo: Fixtu
 async function check(
   repo: FixtureRepo,
   base: string,
-  argv: readonly [string, ...string[]] = pharnCiArgv(),
+  argv: readonly [string, ...string[]] = pharnGateArgv(),
   junit: readonly string[] = [],
 ) {
   const reportPath = join(scratchDir(), "report.json");
@@ -72,7 +72,7 @@ async function check(
   return { result, reportPath, output };
 }
 
-describe("the pinned pharn-ci", () => {
+describe("the pinned pharn-gate", () => {
   test("reports the JUnit files it is given in its flaky section, and only warns about one that is missing", async () => {
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     mkdirSync(join(repo.dir, "reports"));
@@ -80,19 +80,19 @@ describe("the pinned pharn-ci", () => {
       join(repo.dir, "reports", "junit.xml"),
       '<testsuite name="s" tests="2"><testcase classname="c" name="a"/><testcase classname="c" name="b"/></testsuite>',
     );
-    const found = await check(repo, base, pharnCiArgv(), ["reports/junit.xml"]);
+    const found = await check(repo, base, pharnGateArgv(), ["reports/junit.xml"]);
     expect(found.result).toMatchObject({ exitCode: 0 });
     const report = JSON.parse(readFileSync(found.reportPath, "utf8")) as { flaky: { testCount: number } };
     expect(report.flaky.testCount).toBe(2);
 
-    const missing = await check(repo, base, pharnCiArgv(), ["reports/missing.xml"]);
+    const missing = await check(repo, base, pharnGateArgv(), ["reports/missing.xml"]);
     expect(missing.result).toMatchObject({ exitCode: 0 });
     const warned = JSON.parse(readFileSync(missing.reportPath, "utf8")) as { messages: { code: string }[] };
     expect(warned.messages.map((message) => message.code)).toContain("JUNIT_NOT_FOUND");
   });
 
   test("answers the pinned version", () => {
-    expect(installedVersion(pharnCiArgv(), process.env)).toBe(PHARN_CI_VERSION);
+    expect(installedVersion(pharnGateArgv(), process.env)).toBe(PHARN_GATE_VERSION);
   });
 
   test("exits 0 on a covered change, and its JSON report goes to the report file only, readable by the user alone", async () => {
@@ -108,7 +108,7 @@ describe("the pinned pharn-ci", () => {
       needsPerson: null,
     });
     const report = JSON.parse(readFileSync(reportPath, "utf8")) as { tool: { name: string; version: string } };
-    expect(report.tool).toEqual({ name: "pharn-ci", version: PHARN_CI_VERSION });
+    expect(report.tool).toEqual({ name: "pharn-gate", version: PHARN_GATE_VERSION });
     expect(statSync(reportPath).mode & 0o777).toBe(0o600);
     expect(output).not.toContain('"schemaVersion"');
   });
@@ -132,7 +132,7 @@ describe("the pinned pharn-ci", () => {
     const { result, reportPath } = await check(repo, base);
     expect(result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false, needsPerson: null });
     const restore = { kind: "restore-test", hint: expect.stringContaining("Restore the deleted test file") };
-    // pharn-ci's add-test fix names no file: the port gives it the uncovered lines of the report.
+    // pharn-gate's add-test fix names no file: the port gives it the uncovered lines of the report.
     expect(result.fixes.map((line) => JSON.parse(line))).toEqual([
       restore,
       { ...restore, target: "test/a.test.js" },
@@ -196,12 +196,12 @@ describe("the pinned pharn-ci", () => {
 });
 
 describe("the check port", () => {
-  // pharn-ci only warns about a missing or empty report, and passes: the port does not leave that to it.
+  // pharn-gate only warns about a missing or empty report, and passes: the port does not leave that to it.
   test.each([
     ["empty", ""],
     ["missing", null],
-  ])("does not start pharn-ci when the coverage report is %s, and says so", async (_name, lcov) => {
-    const fake = fakePharnCi();
+  ])("does not start pharn-gate when the coverage report is %s, and says so", async (_name, lcov) => {
+    const fake = fakePharnGate();
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, lcov ?? "");
     if (lcov === null) rmSync(join(repo.dir, "lcov.info"));
@@ -219,7 +219,7 @@ describe("the check port", () => {
   });
 
   test("a directory where the coverage report should be is no report", async () => {
-    const fake = fakePharnCi();
+    const fake = fakePharnGate();
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     rmSync(join(repo.dir, "lcov.info"));
@@ -233,7 +233,7 @@ describe("the check port", () => {
     [2, 0],
   ])("reads the fixes of a report only when the check exits 1: exit %i gives %i", async (code, count) => {
     const messages = [{ level: "error", code: "X", text: "x", fix: { kind: "request-review", hint: "Ask." } }];
-    const fake = fakePharnCi({ exits: [code], reports: [{ verdict: "fail", messages }] });
+    const fake = fakePharnGate({ exits: [code], reports: [{ verdict: "fail", messages }] });
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     const { result } = await check(repo, base, fake.argv);
@@ -242,7 +242,7 @@ describe("the check port", () => {
   });
 
   test("kills a check past its time limit and says so", async () => {
-    const fake = fakePharnCi({ hang: true });
+    const fake = fakePharnGate({ hang: true });
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     const reportPath = join(scratchDir(), "report.json");
@@ -290,8 +290,8 @@ describe("the check port", () => {
     expect(existsSync(reportPath)).toBe(false);
   });
 
-  test("a coverage report that is a symbolic link is missing, and pharn-ci does not start", async () => {
-    const fake = fakePharnCi();
+  test("a coverage report that is a symbolic link is missing, and pharn-gate does not start", async () => {
+    const fake = fakePharnGate();
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     const target = join(scratchDir(), "outside.lcov");
@@ -305,7 +305,7 @@ describe("the check port", () => {
   });
 
   test("a report reached through a link out of the worktree is no report, and is not removed", async () => {
-    const fake = fakePharnCi();
+    const fake = fakePharnGate();
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     const outside = scratchDir();
@@ -347,7 +347,7 @@ describe("the check port", () => {
   });
 
   test("an absolute coverage path is no report and is not removed", async () => {
-    const fake = fakePharnCi();
+    const fake = fakePharnGate();
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     const outside = join(scratchDir(), "abs.lcov");

@@ -34,12 +34,12 @@
       "items": { "type": "string", "pattern": "\\S" }
     },
     "coverage": {
-      "description": "The lcov or Cobertura report the gate commands write, a file relative to the repository root. pharn-ci reads it. --coverage.",
+      "description": "The lcov or Cobertura report the gate commands write, a file relative to the repository root. pharn-gate reads it. --coverage.",
       "type": "string",
       "pattern": "\\S"
     },
     "junit": {
-      "description": "The JUnit XML files the gate commands write, each a file relative to the repository root. pharn-ci reports them in its flaky section. --junit, once per file.",
+      "description": "The JUnit XML files the gate commands write, each a file relative to the repository root. pharn-gate reports them in its flaky section. --junit, once per file.",
       "type": "array",
       "minItems": 1,
       "maxItems": 16,

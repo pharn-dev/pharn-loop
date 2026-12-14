@@ -1,7 +1,7 @@
-// Plays pharn-ci for driver tests, so a run's check needs no coverage report. Started as
-// `node fake-pharn-ci.mjs [<scenario.json>] <pharn-ci arguments>`. Without a scenario it is a green pharn-ci at the
-// pinned version that records nothing. A scenario is
-//   { "version": "0.13.0", "exits": [1, 0], "reports": [{...}], "calls": "/abs/calls.jsonl", "hang": false }
+// Plays pharn-gate for driver tests, so a run's check needs no coverage report. Started as
+// `node fake-pharn-gate.mjs [<scenario.json>] <pharn-gate arguments>`. Without a scenario it is a green pharn-gate at
+// the pinned version that records nothing. A scenario is
+//   { "version": "0.14.0", "exits": [1, 0], "reports": [{...}], "calls": "/abs/calls.jsonl", "hang": false }
 // `--version` prints `version` (default the pin). Every other call appends {args, cwd} as one JSON line to `calls`,
 // prints a JSON report, the next of `reports` (the last one repeats) or one that says nothing, and exits with the next of
 // `exits` (the last one repeats); `hang` sleeps instead of exiting.
@@ -9,7 +9,7 @@
 // to a pipe is asynchronous.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
-const PIN = "0.13.0";
+const PIN = "0.14.0";
 const argv = process.argv.slice(2);
 const scenarioPath = argv[0]?.endsWith(".json") ? argv.shift() : undefined;
 const scenario = scenarioPath === undefined ? {} : JSON.parse(readFileSync(scenarioPath, "utf8"));
@@ -32,7 +32,7 @@ function play() {
   const exits = scenario.exits ?? [0];
   const reports = scenario.reports ?? [{}];
   const report = reports[Math.min(call, reports.length - 1)];
-  const tool = { name: "pharn-ci", version: PIN };
+  const tool = { name: "pharn-gate", version: PIN };
   process.stdout.write(`${JSON.stringify({ ...report, tool, fake: true, call: call + 1 })}\n`);
   return exits[Math.min(call, exits.length - 1)];
 }

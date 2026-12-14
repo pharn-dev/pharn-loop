@@ -510,7 +510,7 @@ describe("pharn-loop resume, in process", () => {
     const status = await runCli(["status", id], repo);
     const where = whereLines(readRunState(repo, id));
     expect(status.stdout).toBe(
-      `run ${id}\nphase: gate\niteration: 1 of 3\ngate: pharn-ci 0.13.0\n${where}driver not running: pharn-loop resume ${id}\n`,
+      `run ${id}\nphase: gate\niteration: 1 of 3\ngate: pharn-gate 0.14.0\n${where}driver not running: pharn-loop resume ${id}\n`,
     );
     const resumed = await runCli(["resume", id], repo);
     expect(resumed).toEqual({
@@ -609,7 +609,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
 
     const where = whereLines(readRunState(repo, id));
     expect(pharnLoop(repo, "status", id).stdout).toBe(
-      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-ci 0.13.0\n${where}driver not running: pharn-loop resume ${id}\n`,
+      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-gate 0.14.0\n${where}driver not running: pharn-loop resume ${id}\n`,
     );
     const resumed = pharnLoop(repo, "resume", id);
     expect(resumed.status).toBe(EXIT_STOPPED);
@@ -647,7 +647,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const where = whereLines(readRunState(repo, id));
     const running = `the process of its step build (iteration 1) is still running: process ${stepPid}`;
     expect(pharnLoop(repo, "status", id).stdout).toBe(
-      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-ci 0.13.0\n${where}driver not running; ${running}\n`,
+      `run ${id}\nphase: build\niteration: 1 of 3\ngate: pharn-gate 0.14.0\n${where}driver not running; ${running}\n`,
     );
     const waiting = pharnLoop(repo, "resume", id);
     expect(waiting.status).toBe(EXIT_STOPPED);
@@ -719,7 +719,7 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const state = readRunState(repo, id);
     expect(resumed.stdout).toBe(`stop: green (gate-passed): gate (iteration 1)\n${whereLines(state)}`);
     const trace = stepTrace(readRunLog(repo, id)).map((line) => line.split(" ")[0]);
-    // The check is the real pinned pharn-ci, run by the built binary.
+    // The check is the real pinned pharn-gate, run by the built binary.
     expect(trace).toEqual(["entry", "entry", "check", "build", "gate", "gate", "check"]);
     expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe("");
     expect(repo.git("diff", "--name-status", state.base, state.branch)).toBe("A\tfeature.txt\n");
@@ -744,7 +744,7 @@ async function startAndKillBinary(repo: FixtureRepo, args: string[], marker: str
 
 /** Starts `pharn-loop run` as its own process group and waits for `marker` and for the step's process id in the state. */
 async function startBinary(repo: FixtureRepo, args: string[], marker: string) {
-  // The built binary calls the pinned pharn-ci itself, on the coverage report the gate commands write.
+  // The built binary calls the pinned pharn-gate itself, on the coverage report the gate commands write.
   const driver = spawn(process.execPath, [BIN, "run", "Remove the bug", "--coverage", TEST_COVERAGE, ...args], {
     cwd: repo.dir,
     env: repo.env,
