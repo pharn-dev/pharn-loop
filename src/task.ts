@@ -7,7 +7,9 @@ import { escapeControlCharacters, shown } from "./text.js";
 // acceptance criteria are its checklist items outside fenced code blocks and HTML comments (`criteriaOf`). The text is
 // data: the command line stores it in the run's state and the driver writes it into prompts. It is never run, never
 // written in a work tree or a commit message, and never an argument of a process: only the branch name git is given
-// holds a slug made from it, at most 32 lowercase ASCII letters, digits and dashes (`src/branch.ts`).
+// holds a slug made from it, at most 32 lowercase ASCII letters, digits and dashes (`src/branch.ts`). The answers a
+// person gives to a run's questions (`pharn-loop answer`) are read the same way, from the same three sources, with the
+// same limits: they are data too, kept in the run's state and written into prompts only.
 
 /** The longest task, in bytes, once one byte order mark at its start and the line breaks at its end are dropped. */
 export const MAX_TASK_BYTES = 65_536;
@@ -35,25 +37,55 @@ const STDIN = "standard input";
 export const NEEDS_TASK =
   "run needs a task: give it as an argument, with --task-file <file>, or as - to read standard input";
 
+/** What `answer` says when it has no answers, or answers with nothing in them. */
+export const NEEDS_ANSWERS =
+  "answer needs the answers: give them as an argument, with --answer-file <file>, or as - to read standard input";
+
+/** What is read: a run's task, or a person's answers to its questions. Each names itself and its file option. */
+export type Reading = "task" | "answers";
+
+const WORDS: Readonly<
+  Record<Reading, { the: string; holds: string; text: string; file: string; needs: string; none: string }>
+> = {
+  task: {
+    the: "the task",
+    holds: "holds",
+    text: "a task is text",
+    file: "--task-file",
+    needs: NEEDS_TASK,
+    none: "run needs a task",
+  },
+  answers: {
+    the: "the answers",
+    holds: "hold",
+    text: "answers are text",
+    file: "--answer-file",
+    needs: NEEDS_ANSWERS,
+    none: "answer needs the answers",
+  },
+};
 /** The task text, or why there is none. */
 export type TaskResult = { text: string } | { error: string };
 
 /**
  * The task from the raw bytes of a source, or why they are not a task: the one place the three sources meet. One byte
  * order mark at the start and every line break at the end are dropped, and nothing else is changed. `from` names the
- * source in an error.
+ * source in an error, and `reading` what is read: the task, or a person's answers, read the same way.
  */
-export function taskText(bytes: Uint8Array, from: string): TaskResult {
-  const tooLong = { error: `the task from ${from} is longer than ${MAX_TASK_BYTES} bytes` };
+export function taskText(bytes: Uint8Array, from: string, reading: Reading = "task"): TaskResult {
+  const words = WORDS[reading];
+  const tooLong = { error: `${words.the} from ${from} is longer than ${MAX_TASK_BYTES} bytes` };
   if (bytes.length > MAX_READ_BYTES) return tooLong;
   let text: string;
   try {
     // The decoder drops one byte order mark at the start, which an editor may write and an argument never has.
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    return { error: `the task from ${from} is not UTF-8 text` };
+    return { error: `${words.the} from ${from} is not UTF-8 text` };
   }
-  if (text.includes("\0")) return { error: `the task from ${from} holds a NUL character: a task is text` };
+  if (text.includes("\0")) {
+    return { error: `${words.the} from ${from} ${words.holds} a NUL character: ${words.text}` };
+  }
   let end = text.length;
   while (end > 0 && text[end - 1] === "\n") {
     end--;
@@ -61,14 +93,14 @@ export function taskText(bytes: Uint8Array, from: string): TaskResult {
   }
   text = text.slice(0, end);
   if (Buffer.byteLength(text, "utf8") > MAX_TASK_BYTES) return tooLong;
-  if (text.trim() === "") return { error: from === ARGUMENT ? NEEDS_TASK : `run needs a task: ${from} holds none` };
+  if (text.trim() === "") return { error: from === ARGUMENT ? words.needs : `${words.none}: ${from} holds none` };
   return { text };
 }
 
 /** How an error names `source`. */
-export function sourceName(source: TaskSource): string {
+export function sourceName(source: TaskSource, reading: Reading = "task"): string {
   if (source.kind === "argument") return ARGUMENT;
-  if (source.kind === "file") return `--task-file ${shown(source.path)}`;
+  if (source.kind === "file") return `${WORDS[reading].file} ${shown(source.path)}`;
   return STDIN;
 }
 
@@ -79,18 +111,19 @@ export function sourceName(source: TaskSource): string {
 export async function readTask(
   source: TaskSource,
   context: { cwd: string; stdin: AsyncIterable<Uint8Array> },
+  reading: Reading = "task",
 ): Promise<TaskResult> {
-  const from = sourceName(source);
+  const from = sourceName(source, reading);
   if (source.kind === "argument") {
     // Node decodes the command line before this runs: bytes of an argument that are not UTF-8 are already U+FFFD here,
     // which cannot be told from that character given on purpose. A string with a lone surrogate is refused, as bytes
     // that are not UTF-8 are from a file or standard input; encoding it would write U+FFFD in its place.
-    if (!source.text.isWellFormed()) return { error: `the task from ${from} is not UTF-8 text` };
-    return taskText(Buffer.from(source.text, "utf8"), from);
+    if (!source.text.isWellFormed()) return { error: `${WORDS[reading].the} from ${from} is not UTF-8 text` };
+    return taskText(Buffer.from(source.text, "utf8"), from, reading);
   }
   if (source.kind === "file") {
     try {
-      return taskText(readBounded(resolve(context.cwd, source.path)), from);
+      return taskText(readBounded(resolve(context.cwd, source.path)), from, reading);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       return { error: `${from}: cannot read it: ${escapeControlCharacters(reason)}` };
@@ -110,7 +143,7 @@ export async function readTask(
     return { error: `${from}: cannot read it: ${escapeControlCharacters(reason)}` };
   }
   // The chunks are joined before they are decoded, so a character split between two is read whole.
-  return taskText(Buffer.concat(chunks, Math.min(length, MAX_READ_BYTES + 1)), from);
+  return taskText(Buffer.concat(chunks, Math.min(length, MAX_READ_BYTES + 1)), from, reading);
 }
 
 /** The first MAX_READ_BYTES + 1 bytes of the file at `path`, or all of it when it is shorter. */

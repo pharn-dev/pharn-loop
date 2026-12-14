@@ -99,6 +99,14 @@ pharn-ci's report. So the gate commands, and what a red one prints, reach the ag
 do not write a secret in one, or let one print it. A run makes at most `--max-iter` agent turns,
 3 by default.
 
+When the task is too unclear to build, the build turn may change no file and make its whole final
+message a JSON object of 1 to 5 questions
+([`schema/pharn-loop-reply.v1.json`](./schema/pharn-loop-reply.v1.json)). The run then stops
+`needs-person (task-unclear)` and `status` prints the questions. `pharn-loop answer <id> "<answers>"`
+(or `--answer-file <file>`, or `-` for standard input) keeps the answers in the run's state, never
+in a commit, and runs the build turn again with them. A run takes one round of questions, and an
+agent started with `--agent-command` cannot ask: its output is not read.
+
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
 | `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk …`       | `dontAsk` denies anything that would ask      |

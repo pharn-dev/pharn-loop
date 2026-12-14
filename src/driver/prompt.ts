@@ -1,5 +1,5 @@
 import { duration, EMPTY_CHANGE, holdsBaseTree } from "./machine.js";
-import type { RunState, StepRecord } from "./state.js";
+import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
 // states the goal and the real limits: the task as it is, its acceptance criteria, the gate commands and the check the
@@ -10,8 +10,11 @@ import type { RunState, StepRecord } from "./state.js";
 // fix prompt ends with the red result of the round before it: the gate commands that were red with the end of their
 // output, or the check with the fix objects of its report, each with its exit code, that it timed out or that the
 // coverage report was not written; after a turn that left no change, which the gate does not run on, that the run's
-// commits hold none. Nothing a green command printed is in it, and nothing of an earlier round. The templates name no
-// step and no stage (CONSTITUTION.md, rules 4 and 5), and test/unit/prompt.test.ts holds their size.
+// commits hold none. Nothing a green command printed is in it, and nothing of an earlier round. The build prompt ends with
+// the one other outcome a build turn has: when the task is too unclear to build, it changes no file and makes its final
+// message only a JSON object of questions (schema/pharn-loop-reply.v1.json). Once a person answered them, both templates
+// hold the questions and the answers right under the task. The templates name no step and no stage (CONSTITUTION.md,
+// rules 4 and 5), and test/unit/prompt.test.ts holds their size.
 
 /** What both templates state, read from the run's state. */
 export interface PromptFacts {
@@ -27,15 +30,21 @@ export interface PromptFacts {
   iteration: number;
   cap: number;
   timeoutMs: number;
+  /** The questions a build turn asked and a person's answers to them, or null when there are none. */
+  answers: { questions: readonly string[]; text: string } | null;
 }
+
+/** The last line of the build prompt: what a build turn does instead of a change when the task is too unclear. */
+export const ASK_LINE = `If the task is too unclear to build, change no file and make your final message only {"questions":["..."]}, with 1 to ${MAX_QUESTIONS} questions.`;
 
 /** The prompt of a build turn. */
 export function buildPrompt(facts: PromptFacts): string {
   return `${facts.task}
 
-${criteriaText(facts)}${gateText(facts)}
+${answersText(facts)}${criteriaText(facts)}${gateText(facts)}
 
 ${limitsText(facts)}
+${ASK_LINE}
 `;
 }
 
@@ -43,11 +52,16 @@ ${limitsText(facts)}
 export function fixPrompt(facts: PromptFacts, red: string): string {
   return `${facts.task}
 
-${criteriaText(facts)}${gateText(facts)}
+${answersText(facts)}${criteriaText(facts)}${gateText(facts)}
 
 ${limitsText(facts)}
 
 ${red}`;
+}
+
+function answersText({ answers }: PromptFacts): string {
+  if (answers === null) return "";
+  return `Questions:\n${answers.questions.map((question) => `- ${question}\n`).join("")}Answers:\n${answers.text}\n\n`;
 }
 
 function criteriaText({ criteria }: PromptFacts): string {
@@ -111,6 +125,7 @@ export function promptFor(state: RunState, files: RedFiles): string {
     iteration: state.iteration,
     cap: state.cap,
     timeoutMs: state.agentTimeoutMs,
+    answers: state.answers,
   };
   return state.phase === "fix" ? fixPrompt(facts, redResult(state, files)) : buildPrompt(facts);
 }

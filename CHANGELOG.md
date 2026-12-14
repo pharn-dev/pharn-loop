@@ -8,6 +8,18 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- A build turn can answer with questions when the task is unclear. The build prompt ends with one
+  line that says how: change no file, and make the final message only a JSON object of 1 to 5
+  questions, valid against the new published schema `schema/pharn-loop-reply.v1.json`. Claude Code's
+  and Codex CLI's final message is read whole; `--agent-command`'s output is not read, so it cannot
+  ask. Such a turn is not committed, and the run stops `needs-person` with the new cause
+  `task-unclear`; `run` and `status` print the questions.
+  `pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)` reads the answers as `run` reads
+  a task, keeps them in the run's state, never in the work tree or a commit, and runs the build turn
+  again with the questions and the answers under the task in every later prompt. A run takes one
+  round of questions. The run state is version 9: a run from an older version is refused; remove it
+  with `pharn-loop clean <id>`.
+
 - `pharn-loop init [--agent <agent> ...] [--force | --check]` sets the loop up in a repository. It
   writes `.pharn/loop.json` once and never replaces it, even with `--force`; a value only you know
   is written as `FILL IN: ...`. In a Node project it pins this version exactly in `package.json`'s

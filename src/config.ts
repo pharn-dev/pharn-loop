@@ -81,6 +81,7 @@ export const SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
   "minItems",
   "maxItems",
   "minLength",
+  "maxLength",
   "pattern",
   "enum",
   "minimum",
@@ -145,6 +146,9 @@ export function validate(schema: Schema, value: unknown, path: string): string[]
   if (typeof value === "string") {
     const minLength = numberOf(schema.minLength);
     if (minLength !== null && value.length < minLength) fail(`is shorter than ${minLength} characters`);
+    // Counted in code points, as JSON Schema counts a string's length.
+    const maxLength = numberOf(schema.maxLength);
+    if (maxLength !== null && [...value].length > maxLength) fail(`is longer than ${maxLength} characters`);
     if (typeof schema.pattern === "string" && !new RegExp(schema.pattern, "u").test(value)) {
       fail(schema.pattern === "\\S" ? "is empty or blank" : `does not match ${shown(schema.pattern)}`);
     }

@@ -23,7 +23,7 @@ import {
   runCli,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
-import { expectedHead } from "../support/expected-prompt.js";
+import { expectedBuild, expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
@@ -170,7 +170,7 @@ describe("how each agent is started", () => {
       },
     });
     // The prompt is the standard input, never an argument, and the agent runs in the run's worktree.
-    expect(call?.stdin).toBe(expectedHead(state, 1));
+    expect(call?.stdin).toBe(expectedBuild(state));
     expect(call?.argv.join(" ")).not.toContain(TASK);
     expect(call?.cwd).toBe(realpathSync(state.root));
   });
@@ -196,7 +196,7 @@ describe("how each agent is started", () => {
       state.root,
       "-",
     ]);
-    expect(call?.stdin).toBe(expectedHead(state, 1));
+    expect(call?.stdin).toBe(expectedBuild(state));
     expect(call?.cwd).toBe(realpathSync(state.root));
   });
 
@@ -218,7 +218,7 @@ describe("how each agent is started", () => {
     expect(fake.calls()).toHaveLength(2);
     const [build, fix] = fake.calls();
     const state = readRunState(repo, printedRunId(ran.stdout));
-    expect(build?.stdin).toBe(expectedHead(state, 1));
+    expect(build?.stdin).toBe(expectedBuild(state));
     expect(fix?.stdin).toBe(
       `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- "${GATE}" exited 1\n`,
     );

@@ -10,6 +10,7 @@ import {
   next,
   type StepOutcome,
   stepName,
+  withAnswers,
 } from "../../src/driver/machine.js";
 import type { RunState } from "../../src/driver/state.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
@@ -24,6 +25,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     noChange: false,
     needsPerson: null,
     holdsBaseTree: false,
+    asked: false,
   };
 }
 
@@ -37,6 +39,7 @@ function killed(exitCode = 143): StepOutcome {
     noChange: false,
     needsPerson: null,
     holdsBaseTree: false,
+    asked: false,
   };
 }
 
@@ -49,6 +52,7 @@ const NO_CHANGE: StepOutcome = {
   noChange: true,
   needsPerson: null,
   holdsBaseTree: false,
+  asked: false,
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -60,6 +64,7 @@ const NO_REPORT: StepOutcome = {
   noChange: false,
   needsPerson: null,
   holdsBaseTree: false,
+  asked: false,
 };
 
 /** Applies the outcomes in order, from `state`; a number or null is a step that ended with that exit code. */
@@ -359,6 +364,68 @@ describe("agent turns", () => {
     expect(next(building, leftNoChange(ended(1))).stop?.cause).toBe("agent-failed");
     expect(next(fixing, leftNoChange(ended(127))).stop?.cause).toBe("agent-failed");
     expect(next({ ...fixing, steps: [timedOutBuild] }, leftNoChange(killed())).stop?.cause).toBe("agent-timeout");
+  });
+});
+
+describe("a build turn that asked questions (E13)", () => {
+  const building = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
+  const fixing = sampleState({ phase: "fix", iteration: 2, gateTimeoutsMs: MEASURED });
+  const asked = (outcome: StepOutcome): StepOutcome => ({ ...outcome, asked: true });
+
+  test("stops the run needs-person (task-unclear), naming the turn", () => {
+    expect(next(building, asked(ended(0)))).toMatchObject({
+      phase: "stopped",
+      iteration: 1,
+      stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+    });
+  });
+
+  test("comes before E12: a turn that asked left no change, and is not red for it", () => {
+    expect(next(building, { ...asked(ended(0)), holdsBaseTree: true }).stop?.cause).toBe("task-unclear");
+  });
+
+  test("a fix turn's questions are not read: it goes to the gate, or is red without it", () => {
+    expect(next(fixing, asked(ended(0)))).toMatchObject({ phase: "gate", iteration: 2, stop: null });
+    expect(next(fixing, { ...asked(ended(0)), holdsBaseTree: true })).toMatchObject({ phase: "fix", iteration: 3 });
+  });
+
+  test("E6 and E11 come first: a turn that failed or was killed is judged as such", () => {
+    expect(next(building, asked(ended(1))).stop?.cause).toBe("agent-failed");
+    const timedOut = sampleStep({ seq: 4, kind: "build", iteration: 1, exitCode: 143, timedOut: true });
+    expect(next({ ...building, steps: [timedOut] }, asked(killed())).stop?.cause).toBe("agent-timeout");
+  });
+});
+
+describe("withAnswers (A1)", () => {
+  const askingStep = sampleStep({ seq: 4, kind: "build", iteration: 1, questions: ["Which route?", "Per IP?"] });
+  const stopped = next(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED, steps: [askingStep] }), {
+    exitCode: 0,
+    timedOut: false,
+    durationMs: 1,
+    coverageMissing: false,
+    noChange: false,
+    needsPerson: null,
+    holdsBaseTree: true,
+    asked: true,
+  });
+
+  test("sends the run back to its build turn, at the same iteration, with the questions and the answers", () => {
+    expect(withAnswers(stopped, "Only /login, per IP")).toMatchObject({
+      phase: "build",
+      iteration: 1,
+      stop: null,
+      gateIndex: 0,
+      round: [],
+      answers: { questions: ["Which route?", "Per IP?"], text: "Only /login, per IP" },
+    });
+    expect(currentStep(withAnswers(stopped, "a"))).toMatchObject({ kind: "build", iteration: 1 });
+  });
+
+  test("takes only a run stopped on questions, once", () => {
+    const green = { ...stopped, stop: { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" } } as const;
+    expect(() => withAnswers(green, "a")).toThrow(/did not stop on questions/);
+    const answered = { ...stopped, answers: { questions: ["Which route?"], text: "a" } };
+    expect(() => withAnswers(answered, "b")).toThrow(/has its answers already/);
   });
 });
 

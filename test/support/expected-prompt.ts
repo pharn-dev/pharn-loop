@@ -8,7 +8,15 @@ export const SANDBOX_LINE =
   "Where you run them, a sandbox may refuse what they need, such as a local port or a pipe, and fail a command that passes in the driver's run.";
 
 /**
- * What a prompt of the run holds before its red result: the task, its acceptance criteria when it has some, the gate
+ * The last line of a build prompt: what a build turn does instead of a change when the task is too unclear (PL1.13,
+ * CORE-791). Written out here, never imported.
+ */
+export const ASK_LINE =
+  'If the task is too unclear to build, change no file and make your final message only {"questions":["..."]}, with 1 to 5 questions.';
+
+/**
+ * What a prompt of the run holds before its red result: the task, the questions it asked and their answers when a
+ * person gave some, its acceptance criteria when it has some, the gate
  * commands with their PATH, that a sandbox may fail one the driver's run passes, the check as npx runs it, and the limits. The words are written out here and never taken from src/driver/prompt.ts, so a test that
  * compares a prompt with them fails when a template changes. A build prompt is exactly this; a fix prompt goes on with a
  * blank line and the red result.
@@ -16,13 +24,19 @@ export const SANDBOX_LINE =
  * printed: an hour when the command line names none.
  */
 export function expectedHead(
-  state: Pick<RunState, "task" | "criteria" | "gates" | "gatePath" | "checker" | "cap">,
+  state: Pick<RunState, "task" | "criteria" | "gates" | "gatePath" | "checker" | "cap"> & {
+    answers?: RunState["answers"];
+  },
   iteration: number,
   limit = "1h0m0s",
 ): string {
+  const answers = state.answers ?? null;
   return [
     state.task,
     "",
+    ...(answers === null
+      ? []
+      : ["Questions:", ...answers.questions.map((question) => `- ${question}`), "Answers:", answers.text, ""]),
     ...(state.criteria.length === 0
       ? []
       : ["Acceptance criteria:", ...state.criteria.map((criterion) => `- ${criterion}`), ""]),
@@ -37,4 +51,9 @@ export function expectedHead(
     `This is iteration ${iteration} of ${state.cap}: ${state.cap - iteration} left after it. The turn is killed after ${limit}.`,
     "",
   ].join("\n");
+}
+
+/** A build prompt of the run: the head, then the line that says how to ask instead of building. */
+export function expectedBuild(state: Parameters<typeof expectedHead>[0], limit = "1h0m0s"): string {
+  return `${expectedHead(state, 1, limit)}${ASK_LINE}\n`;
 }

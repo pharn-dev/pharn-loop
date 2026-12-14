@@ -39,6 +39,12 @@ export type AgentResult = ProcessResult & {
   timedOut: boolean;
   /** The agent's final message, or null when its output did not hold one. */
   finalMessage: string | null;
+  /**
+   * The questions of a turn whose whole final message is a reply valid against `schema/pharn-loop-reply.v1.json`, as the
+   * port validated them; null when it is not one. The driver decides from this field alone, with git, and never parses
+   * the message.
+   */
+  questions: readonly string[] | null;
   usage: Usage;
   /** The transcript, or null when none was written. */
   transcriptPath: string | null;

@@ -128,8 +128,10 @@ Add a step kind only when a driver test needs it.
 
 ### The expected prompt
 
-`expectedHead(state, iteration, limit)` in `test/support/expected-prompt.ts` gives the text a build
-prompt is and a fix prompt starts with, so a driver test can compare a whole prompt. Its words are
+`expectedHead(state, iteration, limit)` in `test/support/expected-prompt.ts` gives the text a fix
+prompt starts with, and `expectedBuild(state, limit)` the whole build prompt: the same head and the
+line that says how to ask instead of building. A state with answers gets the questions and the
+answers under the task in both. A driver test can compare a whole prompt with them. Its words are
 written out there: do not build them from `src/driver/prompt.ts`, or the test would compare the
 templates with themselves.
 
@@ -138,7 +140,9 @@ templates with themselves.
 `fakeAgents(env, scenario)` in `test/support/fake-agents.ts` makes a directory with `claude` and
 `codex` executables and returns `env` with that directory first on `PATH`. Each plays the stub
 agent's scenario as a child process and prints its agent's documented output: Claude Code's
-stream-json events, or Codex's JSONL events, with a usage that `{ noUsage: true }` leaves out. Each
+stream-json events, or Codex's JSONL events, with a usage that `{ noUsage: true }` leaves out. The
+final message is `done: ` and what the stub printed; with `{ rawMessage: true }` it is what the stub
+printed, as it is, so a stub that prints `{"questions":[...]}` replies with questions. Each
 start appends what it was given, its arguments, its standard input and its working directory, to a
 file that `calls()` reads, so a test can check the flags and that the prompt never was an argument.
 They run no model. Pass the returned `env` to `runCli`, or build the agent port with

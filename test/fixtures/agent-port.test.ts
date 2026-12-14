@@ -343,6 +343,7 @@ describe("the agent port", () => {
       exitCode: 0,
       timedOut: false,
       finalMessage: null,
+      questions: null,
       usage: "unknown",
       transcriptPath: join(dir, "transcript.txt"),
     });
@@ -390,6 +391,7 @@ describe("the agent port", () => {
       spawnError: 'unknown agent adapter "aider"',
       timedOut: false,
       finalMessage: null,
+      questions: null,
       usage: "unknown",
       transcriptPath: null,
     });

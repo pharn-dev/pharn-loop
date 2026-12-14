@@ -25,8 +25,8 @@ and installs a skill per agent that starts `run` in the background and reads `st
 
 - `CONSTITUTION.md`: the rules the project does not trade away. Read it before a design change.
 - `ARCHITECTURE.md`: how one run works. `FEATURES.md`: what is planned and what is built.
-- `schema/`: the configuration file's JSON Schema, versioned by its file name and shipped in the
-  package. A breaking change gets a new file.
+- `schema/`: the JSON Schemas of the configuration file and of a build turn's reply with questions,
+  each versioned by its file name and shipped in the package. A breaking change gets a new file.
 - `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `config.ts` reads and
   validates the configuration file against the schema and holds the table of its keys and their
   options, `text.ts` shows text from outside as text, `task.ts` reads the task from an argument, a
@@ -45,8 +45,8 @@ and installs a skill per agent that starts `run` in the background and reads `st
   what init writes. It starts no process and reaches no network;
   `test/unit/init-boundary.test.ts` checks that.
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
-  `template.ts` say how each agent is started and read its final message and usage; `index.ts` is the
-  agent port. Each CLI flag is read from the agent's current documentation, never from memory.
+  `template.ts` say how each agent is started and read its final message and usage; `reply.ts` reads
+  a final message that is a reply with questions, against its schema; `index.ts` is the agent port. Each CLI flag is read from the agent's current documentation, never from memory.
 - `src/gate/`: the gate's parts outside the driver core. `pharn-ci.ts` starts pharn-ci, a dependency
   pinned to one exact version, through its package's bin, never imported; `discover.ts` finds the
   gate commands in a Node project's `package.json`.

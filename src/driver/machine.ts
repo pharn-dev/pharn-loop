@@ -15,6 +15,8 @@ import { type Cause, stopReason } from "./stops.js";
 //   E4  entry or gate                       cannot-start           terminal (gate-error)
 //   E11 build or fix                        killed at time limit,  terminal (agent-timeout)
 //                                           the run's second
+//   E13 build                               0, asked questions     needs-person (task-unclear)
+//                                           and changed no file
 //   E12 build or fix                        0, or killed at time   fix, iteration + 1, or cap (iteration-cap) at
 //                                           limit the run's first, the cap: the gate does not run
 //                                           and the run's commits
@@ -36,13 +38,20 @@ import { type Cause, stopReason } from "./stops.js";
 //   C2  check                               1, iteration = cap     cap (iteration-cap)
 //   C2m check                               no coverage report     as C2: red
 //   C3  check, entry check                  any other, killed      terminal (check-error)
+//   A1  stopped (task-unclear), no answers  a person's answers     build, same iteration, the answers kept
 //
 // E11 is checked first, whatever the turn's exit code: the port says it killed the turn. The first turn of a run killed
 // at its time limit goes to the gate, which judges what it left as it judges any other turn. The second, in a row or
 // not, stops the run. E12 comes before the gate: a turn after which the run's commits hold the base's tree left no
 // change, and a run with no change is never green, whatever the gate and the check would say. The driver decides it
 // from git, the tree it records once the turn is committed against the one the run started from, never from the check,
-// whose tool may only warn about an empty change (CORE-804). A gate command killed at its time limit is unmeasured: it
+// whose tool may only warn about an empty change (CORE-804). E13 comes before E12: a build turn that exited 0 and replied
+// with questions instead of a change, and left the work tree as the last step did, asks a person about the task. The
+// driver knows it from one validated field of the agent port and from git, never from the message; it does not commit
+// that turn. A fix turn's questions are not read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun`
+// applies it to a run stopped on E13, once, and the build turn runs again with the answers in its prompt.
+// The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
+// answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
 // command runs under the run's entry limit; E2 sets the limit of each one for the rest of the run from its duration
 // there (gate-timeout.ts). The check runs only after a green round: it reads the coverage report the gate commands
@@ -72,6 +81,11 @@ export interface StepOutcome {
   needsPerson: PersonFix | null;
   /** True when the step was an agent turn and, once it was committed, the run's commits held the base's tree. */
   holdsBaseTree: boolean;
+  /**
+   * True when the step was an agent turn that exited 0, was not killed, replied with questions the agent port validated,
+   * and left HEAD and the work tree as the last step did. It was not committed.
+   */
+  asked: boolean;
 }
 
 /** The exit code of a check that ran and found the change red. */
@@ -128,6 +142,7 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
   if (step.kind === "build" || step.kind === "fix") {
     if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
     if (!timedOut && exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
+    if (step.kind === "build" && outcome.asked) return stopRun(state, "task-unclear", stepName(step)); // E13
     if (outcome.holdsBaseTree) return redGate(state, `${stepName(step)}: ${EMPTY_CHANGE}`); // E12
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5, E11
   }
@@ -171,6 +186,27 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
   }
   if (failed.length === 0) return { ...state, phase: "check", gateIndex: 0, round: [] }; // E8
   return redGate(state, `gate (iteration ${state.iteration}): ${failed.join(", ")}`); // E9, E10
+}
+
+/**
+ * The state after a person answered the questions of a run stopped on them (A1): the build turn again, at the same
+ * iteration, with `text` and the questions of the turn that asked kept for every later prompt. It takes only a run
+ * stopped needs-person (task-unclear) that has no answers yet.
+ */
+export function withAnswers(state: RunState, text: string): RunState {
+  const asked = state.steps.at(-1)?.questions ?? null;
+  if (state.stop?.cause !== "task-unclear" || asked === null) {
+    throw new Error(`run ${state.id} did not stop on questions: it takes no answers`);
+  }
+  if (state.answers !== null) throw new Error(`run ${state.id} has its answers already`);
+  return {
+    ...state,
+    phase: "build",
+    stop: null,
+    gateIndex: 0,
+    round: [],
+    answers: { questions: [...asked], text },
+  };
 }
 
 /** True when an agent turn of the run was already killed at its time limit. */

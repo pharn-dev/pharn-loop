@@ -164,6 +164,18 @@
   and with no other agent turn; a resume does not go on with it. How often pharn-ci asks for a review
   of an honest change is not measured. A `request-review` that is only a warning leaves the check at
   exit 0, so the run ends green and the report is the only place that says it.
+- **A build turn may ask instead of building, once per run.** The build prompt ends with one line:
+  when the task is too unclear to build, change no file and make the final message only a JSON
+  object of 1 to 5 questions (`schema/pharn-loop-reply.v1.json`). The agent adapter reads that
+  message whole: a reply in a code fence, with a sentence around it, or questions in prose is not
+  read, and the turn is judged as any other. So is a reply from a turn that also changed a file,
+  exited non-zero or was killed, and from a fix turn. A turn that asked is not committed, and the
+  run stops `needs-person (task-unclear)`; `status` shows the questions. `pharn-loop answer` keeps
+  the answers in the run's state and runs the build turn again; a turn that asks again stops the
+  run for good. `--agent-command`'s output is not read, so such an agent cannot ask. Whether agents
+  ask when they should, and only then, is not measured (PL3.2): the line stays only if that
+  measurement shows it pays. A run that no person watches is not handled yet: it may stop on
+  questions that nobody answers (PL2.5).
 - **A run works in its own worktree, on its own branch.** It starts from the commit HEAD points to:
   changes in your checkout that are not committed are not part of it, and your checkout is not
   touched. The worktree is `$XDG_STATE_HOME/pharn-loop/worktrees/<repository>-<key>/<run id>`, or

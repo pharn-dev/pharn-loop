@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { NAMED_ADAPTERS } from "../../src/agents/index.js";
+import { loadReplySchema, REPLY_SCHEMA_URL } from "../../src/agents/reply.js";
 import {
   GATE_FLOOR_MINUTES,
   MAX_AGENT_TIMEOUT_MINUTES,
@@ -22,6 +23,7 @@ import {
   validate,
 } from "../../src/config.js";
 import { MAX_GATES } from "../../src/driver/prompt.js";
+import { MAX_QUESTION_CHARS, MAX_QUESTIONS } from "../../src/driver/state.js";
 
 const schema = loadSchema();
 const properties = schema.properties as Record<string, Schema>;
@@ -102,10 +104,13 @@ describe("every key has a command-line form", () => {
       expect(options[flag], flag).toEqual({ type: "string", multiple: flag === "agent" ? true : multiple });
       if (properties[key]?.type === "array") expect(multiple, key).toBe(true);
     }
-    // And the parser takes nothing else but --help, --version, --task-file and init's --force and --check. --task-file
-    // has no key on purpose: a task in the configuration would be a file of the repository holding it, and a run's task
-    // is never committed (PL1.10).
-    expect(Object.keys(OPTIONS).sort()).toEqual(["help", "version", "task-file", "force", "check", ...flags].sort());
+    // And the parser takes nothing else but --help, --version, --task-file, init's --force and --check, and answer's
+    // --answer-file. --task-file has no key on purpose: a task in the configuration would be a file of the repository
+    // holding it, and a run's task is never committed (PL1.10). Nor has --answer-file: answers belong to one run.
+    expect(Object.keys(OPTIONS).sort()).toEqual(
+      ["help", "version", "task-file", "force", "check", "answer-file", ...flags].sort(),
+    );
+    expect(options["answer-file"]).toEqual({ type: "string", multiple: true });
     expect(options.force).toEqual({ type: "boolean" });
     expect(options.check).toEqual({ type: "boolean" });
     expect(options["task-file"]).toEqual({ type: "string", multiple: true });
@@ -182,6 +187,39 @@ describe("validate", () => {
     expect(validate({ type: "object", properties: { inner: small } }, { inner: { count: -1 } }, "")).toEqual([
       "inner.count: takes at least 0, not -1",
     ]);
+  });
+
+  test("maxLength counts code points, as JSON Schema does", () => {
+    const short = { type: "string", maxLength: 3 };
+    expect(validate(short, "abc", "")).toEqual([]);
+    // Each of these is one code point and two UTF-16 units.
+    expect(validate(short, "😀😀😀", "")).toEqual([]);
+    expect(validate(short, "abcd", "q")).toEqual(["q: is longer than 3 characters"]);
+    expect(validate(short, "😀😀😀😀", "")).toEqual(["is longer than 3 characters"]);
+  });
+});
+
+describe("the reply schema", () => {
+  const reply = loadReplySchema();
+
+  test("uses only the keywords the validator reads", () => {
+    expect(keywords(reply).filter((keyword) => !SCHEMA_KEYWORDS.has(keyword))).toEqual([]);
+  });
+
+  test("is versioned: its name and its $id carry the version, and it sits next to the configuration's", () => {
+    expect(REPLY_SCHEMA_URL.pathname).toMatch(/\/schema\/pharn-loop-reply\.v1\.json$/);
+    expect(reply.$id).toBe(
+      "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop-reply.v1.json",
+    );
+    expect(new URL(".", REPLY_SCHEMA_URL).href).toBe(new URL(".", SCHEMA_URL).href);
+  });
+
+  test("takes 1 to MAX_QUESTIONS questions of at most MAX_QUESTION_CHARS characters, and no other key", () => {
+    expect(reply.additionalProperties).toBe(false);
+    expect(reply.required).toBeUndefined();
+    const questions = (reply.properties as Record<string, Schema>).questions as Schema;
+    expect(questions).toMatchObject({ type: "array", minItems: 1, maxItems: MAX_QUESTIONS });
+    expect(questions.items).toEqual({ type: "string", pattern: "\\S", maxLength: MAX_QUESTION_CHARS });
   });
 });
 

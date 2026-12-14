@@ -4,10 +4,12 @@ import { runProcess } from "../process.js";
 import { type Adapter, type AgentOutput, jsonObject } from "./adapter.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
+import { questionsOf } from "./reply.js";
 import { template } from "./template.js";
 
 // The agent port: it starts the adapter the run names, in a process group of its own, with the prompt file as standard
-// input, the time limit of the turn and its output kept as the transcript.
+// input, the time limit of the turn and its output kept as the transcript. It reads the agent's final message as a reply
+// with questions (`reply.ts`) and returns them validated: the driver never parses the message.
 
 /** The adapters `--agent` names. */
 export const NAMED_ADAPTERS = { "claude-code": claudeCode, codex } as const satisfies Record<string, Adapter>;
@@ -69,6 +71,7 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
         exitCode: outcome.exitCode,
         timedOut: outcome.timedOut,
         finalMessage,
+        questions: questionsOf(finalMessage),
         usage,
         transcriptPath: outcome.transcript,
       };
@@ -80,5 +83,5 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
 const NOTHING_READ: AgentOutput = { finalMessage: null, usage: "unknown" };
 
 function failed(spawnError: string): AgentResult {
-  return { spawnError, timedOut: false, ...NOTHING_READ, transcriptPath: null };
+  return { spawnError, timedOut: false, ...NOTHING_READ, questions: null, transcriptPath: null };
 }

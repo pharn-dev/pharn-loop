@@ -13,7 +13,9 @@
 > to the iteration cap. The prompts of the build and the fix turn are built, with the task's
 > acceptance criteria: its checklist items. The task comes from an argument, a file or standard
 > input, and is kept in the run's state. `pharn-loop init` is built: the configuration, the pinned
-> version and a skill per agent. Every other part is not built yet. A part is described as
+> version and a skill per agent. Questions on an unclear task are built for a run a person starts and
+> answers: the build turn may reply with questions, and `pharn-loop answer` goes on with the run.
+> Every other part is not built yet. A part is described as
 > built only after its code and tests are on `main`.
 
 ## One run
@@ -58,10 +60,15 @@ other three do not run by default.
   without a test turn. The tests are not pinned: the build turn may edit them, and pharn-gate still
   fails a deleted, skipped or loosened test. It costs one more agent session per task.
 
-- **Questions on an unclear task.** The build turn may return a short list of questions and build
-  nothing. The run stops for a person with the cause `task-unclear` and continues after
-  `pharn-loop answer`. An unattended run does not ask: the agent states its assumptions, and they go
-  into the pull request description.
+- **Questions on an unclear task.** The build turn may change no file and make its whole final
+  message a JSON object of 1 to 5 questions, valid against `schema/pharn-loop-reply.v1.json`. The
+  agent adapter reads and validates it; the driver decides from the validated questions and git
+  alone, never from the message. Such a turn is not committed, and the run stops for a person with
+  the cause `task-unclear`. `pharn-loop answer` keeps the answers in the run's state and runs the
+  build turn again, as iteration 1, with the questions and the answers under the task in every
+  later prompt. A run takes one round of questions. A clear task costs no extra session: the build
+  prompt only says how to ask. Planned: an unattended run does not ask; the agent states its
+  assumptions, and they go into the pull request description (PL2.5).
 - **A plan for a large task.** `pharn-loop plan "<task>"` splits a task into smaller ones and puts
   them in the queue. A person runs it. The driver only suggests it, after a run hits its iteration
   cap or its diff is too large. The plan is never written to the work tree.
@@ -92,7 +99,8 @@ interface, and a test checks the import boundary.
   is not touched. Every agent turn is one commit; on `green` the turns are squashed into one commit
   and kept under `refs/pharn-loop/runs/<id>/iterations` until `pharn-loop clean`.
 - **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`.
-- **The task text:** in the run's state. It is never committed.
+- **The task text:** in the run's state. It is never committed. Nor are a person's answers to the
+  run's questions, kept in the same state.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and
   checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value also
   has a command-line form, and the command line wins. Its keys for the allowed and protected paths
