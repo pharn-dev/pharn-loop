@@ -19,10 +19,10 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > with a time limit per turn. The gate runs your project's commands, each with a time limit measured
 > on the base commit, then `pharn-ci check` at a pinned version, on the base too before any agent
 > turn. The commands come from `--gate`, or from the base commit's `package.json` scripts of a Node
-> project, until the configuration file exists. No agent
-> has done a real run through the loop yet, so none is listed as supported. Nothing is
-> released. This page describes the design. It makes no claim about results, because nothing has
-> been measured.
+> project, until the configuration file exists. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
+> one real task through the loop to a green branch, so they are listed as supported
+> ([record](./measurements/real-run-2026-12-14.md)). Nothing is released. This page describes the
+> design. Two runs show what happened. They give no rate, so this page claims none.
 
 ## What it will do
 
@@ -95,6 +95,10 @@ do not write a secret in one, or let one print it. A run makes at most `--max-it
 
 The flags were read from each agent's documentation on 2026-12-11 and checked against Claude Code
 2.1.341 and codex-cli 0.170.0.
+
+Supported, each after one real run that ended green
+([record](./measurements/real-run-2026-12-14.md)): Claude Code 2.1.341 and Codex CLI 0.170.0. The
+command template is not an agent and is not listed.
 
 ### What each agent can reach
 
