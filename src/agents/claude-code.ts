@@ -40,10 +40,10 @@ import {
 // - Where an organization deploys a `managed-mcp.json` that Claude Code can read and parse, Claude Code exits at
 //   startup when given `--strict-mcp-config`, and the file alone decides: the servers of `.mcp.json`, of
 //   `~/.claude.json` and of plugins do not start, those the file names do (https://code.claude.com/docs/en/managed-mcp,
-//   read on 2026-12-14). There the adapter leaves the flag out. It counts the file as deployed only when it reads as a
-//   JSON object whose `mcpServers` is an object, so that Claude Code deploys it too: a file Claude Code would not take
-//   keeps the flag, and the session fails at startup instead of starting a repository's servers. This case follows the
-//   page and was not run.
+//   read on 2026-12-14; measured on Linux with 2.1.341 in measurements/claude-code-mcp.md). There the adapter leaves
+//   the flag out. It counts the file as deployed only when it reads as a JSON object whose `mcpServers` is an object,
+//   so that Claude Code deploys it too: a file Claude Code would not take keeps the flag, and the session fails at
+//   startup instead of starting a repository's servers.
 // - These settings need Claude Code 2.1.314 or later: the settings page gives that version for
 //   `permissions.blockWritesOutsideWorkingDirectories`. What an older version does with them was not tested, and the
 //   adapter does not check the version.
