@@ -1,5 +1,5 @@
-import { realpathSync, rmSync } from "node:fs";
-import { isAbsolute, normalize, posix, relative, resolve, sep } from "node:path";
+import { existsSync, realpathSync, rmSync } from "node:fs";
+import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS } from "./agents/index.js";
 import { branchName } from "./branch.js";
@@ -24,6 +24,20 @@ import {
   pharnCiArgv,
 } from "./gate/pharn-ci.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
+import { FILL_IN } from "./init/config-file.js";
+import {
+  type Action,
+  applyInit,
+  checkInit,
+  installedAgents,
+  installedPaths,
+  MANIFEST,
+  planInit,
+  readUnder,
+  unsafePath,
+} from "./init/index.js";
+import { PACKAGE } from "./init/pin.js";
+import { AGENT_SKILLS } from "./init/skill.js";
 import { acquireLock, lockPath } from "./lock.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { escapeControlCharacters, shown } from "./text.js";
@@ -98,6 +112,9 @@ Usage:
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
       Prints the run id, the branch, the worktree and the gate's pharn-ci version first.
       Every option but --task-file can be set in .pharn/loop.json instead.
+  pharn-loop init [--agent <agent> ...] [--force | --check]
+      Set the loop up in this repository: the configuration file, the pinned version and a skill
+      for each agent that starts a run.
   pharn-loop status [<id>]
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
@@ -165,14 +182,37 @@ the schema does not have is an error. An option on the command line wins over th
 given on the command line replaces the file's. The file holds no secret: tokens and API keys come
 from the environment.
 
+init writes ${CONFIG_PATH} once, with each value only you know marked FILL IN, which run refuses
+until it is filled in; it never replaces that file. In a Node project it pins this version in
+package.json's devDependencies; run your package manager's install after. For each --agent it
+installs a skill: claude-code gets .claude/skills/pharn-loop/SKILL.md, typed as /pharn-loop <task>,
+and codex .agents/skills/pharn-loop/SKILL.md, typed as $pharn-loop <task>. The skill starts run in
+the background with the task as standard input, and reads status. Without --agent, init updates the
+skills installed already. Unless --force, it keeps a skill changed by hand, a skill or a pin that a
+newer pharn-loop wrote, and a .claude/commands/pharn-loop.md that is /pharn-loop already. init
+writes only inside the repository, through no symbolic link, and makes no network or model request.
+--check writes nothing and exits 1 when a file differs from what this version writes, or a value is
+still to fill in. Commit the files: a run reads the configuration from the commit it starts from.
+
 The run's state is kept under the git directory, never in the work tree.
 Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error or a
-configuration file that is not valid.
+configuration file that is not valid. init exits 1 when it kept a file that is not as this version
+writes it, could not write one, or --check found a difference.
 
 https://github.com/pharn-dev/pharn-loop
 `;
 
-const COMMANDS: ReadonlySet<string> = new Set(["run", "status", "resume", "clean"]);
+/**
+ * The commands, each with the options it takes besides --help and --version. An option given to a command that does
+ * not take it is a usage error that names the command that does: the first one listed here.
+ */
+const COMMAND_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
+  run: new Set(["task-file", ...CONFIG_KEYS.map(({ flag }) => flag)]),
+  init: new Set(["agent", "force", "check"]),
+  status: new Set(),
+  resume: new Set(),
+  clean: new Set(),
+};
 
 /** Runs the command line and returns the exit code. Writes only through io. */
 export async function main(
@@ -189,7 +229,7 @@ export async function main(
     return usageError(io, escapeControlCharacters(message));
   }
   const [command, ...rest] = parsed.positionals;
-  if (command !== undefined && !COMMANDS.has(command)) {
+  if (command !== undefined && !Object.hasOwn(COMMAND_OPTIONS, command)) {
     // An unknown command is an error even next to --help or --version.
     // Shown as a JSON string. JSON.stringify escapes only C0 controls, so DEL and C1 controls are escaped after it.
     return usageError(io, `unknown command ${escapeControlCharacters(JSON.stringify(command))}`);
@@ -203,18 +243,20 @@ export async function main(
     return EXIT_OK;
   }
   if (command === undefined) return usageError(io, "no command given");
+  const misplaced = misplacedOptions(command, parsed.values);
+  if (misplaced !== null) return usageError(io, misplaced);
+  const given = parsed.values as Record<string, unknown>;
+  const agents = listOf(given.agent);
   const values = runValues(parsed.values);
-  const taskFiles = listOf((parsed.values as Record<string, unknown>)["task-file"]);
-  const runOnly = [
-    ...(taskFiles.length > 0 ? ["--task-file"] : []),
-    ...CONFIG_KEYS.filter(({ flag }) => values[flag] !== undefined).map(({ flag }) => `--${flag}`),
-  ];
-  if (command !== "run" && runOnly.length > 0) {
-    const named = runOnly.length === 1 ? `${runOnly[0]} is an option` : `${and(runOnly)} are options`;
-    return usageError(io, `${named} of run, not of ${command}`);
-  }
+  const taskFiles = listOf(given["task-file"]);
   try {
-    if (command === "run") return await run(rest, taskFiles, values, io, context);
+    if (command === "run") {
+      if (agents.length > 1) return usageError(io, "run takes one --agent");
+      return await run(rest, taskFiles, values, io, context);
+    }
+    if (command === "init") {
+      return init(rest, agents, { force: given.force === true, check: given.check === true }, io, context);
+    }
     if (command === "status") return status(rest, io, context);
     if (command === "clean") return clean(rest, io, context);
     return await resume(rest, io, context);
@@ -227,29 +269,62 @@ export async function main(
 export { escapeControlCharacters } from "./text.js";
 
 /**
- * The parser's options: --help, --version, --task-file, and one option of `run` for each key of the configuration file.
- * --task-file has no key: a task in the configuration would be a file of the repository holding it. It is a list, so
- * that giving it twice is an error rather than the last one winning.
+ * The parser's options: --help, --version, --task-file, one option of `run` for each key of the configuration file,
+ * and init's --force and --check. --task-file has no key: a task in the configuration would be a file of the repository
+ * holding it. It is a list, so that giving it twice is an error rather than the last one winning. --agent is a list
+ * too: init takes it once per agent, and run refuses a second one.
  */
 export const OPTIONS = {
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
   "task-file": { type: "string", multiple: true },
   ...Object.fromEntries(CONFIG_KEYS.map(({ flag, multiple }) => [flag, { type: "string", multiple }])),
+  agent: { type: "string", multiple: true },
+  force: { type: "boolean" },
+  check: { type: "boolean" },
 } as const satisfies NonNullable<Parameters<typeof parseArgs>[0]>["options"];
 
 function parse(argv: readonly string[]) {
   return parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
 }
 
-/** The values of `run`'s options among those the parser gave: each a string, or a list for a `multiple` option. */
+/**
+ * The values of `run`'s options among those the parser gave: each a string, or a list for a `multiple` option. --agent,
+ * which the parser takes as a list for init, is its first item: `run` refuses a second one before it reads this.
+ */
 function runValues(parsed: Record<string, unknown>): RunValues {
   const values: Record<string, string | string[]> = {};
-  for (const { flag } of CONFIG_KEYS) {
+  for (const { flag, multiple } of CONFIG_KEYS) {
     const value = parsed[flag];
-    if (typeof value === "string" || Array.isArray(value)) values[flag] = value as string | string[];
+    if (typeof value === "string") values[flag] = value;
+    else if (Array.isArray(value)) {
+      const items = value as string[];
+      if (multiple) values[flag] = items;
+      else if (items[0] !== undefined) values[flag] = items[0];
+    }
   }
   return values as RunValues;
+}
+
+/**
+ * Why the options given do not suit `command`, or null when they do: each option that belongs to another command is
+ * named, with the command it belongs to.
+ */
+function misplacedOptions(command: string, given: Record<string, unknown>): string | null {
+  const own = COMMAND_OPTIONS[command] ?? new Set<string>();
+  const byOwner = new Map<string, string[]>();
+  for (const option of Object.keys(OPTIONS)) {
+    if (option === "help" || option === "version" || own.has(option) || given[option] === undefined) continue;
+    const owner = Object.keys(COMMAND_OPTIONS).find((name) => COMMAND_OPTIONS[name]?.has(option)) ?? "run";
+    byOwner.set(owner, [...(byOwner.get(owner) ?? []), `--${option}`]);
+  }
+  if (byOwner.size === 0) return null;
+  return [...byOwner]
+    .map(([owner, options]) => {
+      const named = options.length === 1 ? `${options[0]} is an option` : `${and(options)} are options`;
+      return `${named} of ${owner}, not of ${command}`;
+    })
+    .join("; ");
 }
 
 /** The strings the parser gave for an option it takes as a list, none when it gave none. */
@@ -485,6 +560,9 @@ function valueProblem(values: RunValues, label: (flag: RunFlag) => string): stri
     const value = values[flag];
     const items = typeof value === "string" ? [value] : (value ?? []);
     if (items.some((item) => item.includes("\0"))) return `${label(flag)} holds a NUL character`;
+    if (items.some((item) => item.startsWith(FILL_IN))) {
+      return `${label(flag)} still holds the mark pharn-loop init left: fill it in`;
+    }
   }
   const { agent, "agent-command": command } = values;
   if (agent !== undefined && command !== undefined) return "run takes --agent or --agent-command, not both";
@@ -585,6 +663,92 @@ function agentOf(values: RunValues): { adapter: string; agent: string } | null {
 /** `items` joined as a sentence lists them: `a, b and c`. */
 function and(items: readonly string[]): string {
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/**
+ * `init`: writes the configuration file, pins this version in a Node project's package.json, and installs each agent's
+ * skill, in the work tree of the repository this directory is in. With --check, writes nothing and says what differs.
+ */
+function init(
+  rest: readonly string[],
+  given: readonly string[],
+  flags: { force: boolean; check: boolean },
+  io: Io,
+  context: Context,
+): number {
+  if (rest.length > 0) return usageError(io, "init takes no argument");
+  if (flags.force && flags.check) return usageError(io, "init takes --force or --check, not both");
+  const names = Object.keys(AGENT_SKILLS);
+  const unknown = given.find((agent) => !Object.hasOwn(AGENT_SKILLS, agent));
+  if (unknown !== undefined) return usageError(io, `--agent takes one of ${names.join(", ")}, not ${shown(unknown)}`);
+  let root: string;
+  try {
+    root = realpathSync(createGit(context.env).toplevel(context.cwd));
+  } catch {
+    return refuse(io, "not inside a git work tree");
+  }
+  // Without --agent, the agents whose skill is installed already, found through no symbolic link.
+  const agents = [...new Set(given)];
+  if (agents.length === 0) agents.push(...installedAgents(root));
+  if (agents.length === 0) return usageError(io, `init needs ${names.map((name) => `--agent ${name}`).join(" or ")}`);
+  // Every file init reads or writes is checked before any is: no path of it may go through a symbolic link.
+  const unsafe = unsafePath(root, installedPaths(agents, true));
+  if (unsafe !== null) return refuse(io, unsafe);
+  const request = {
+    agents,
+    version,
+    read: (path: string) => readUnder(root, path),
+    exists: (path: string) => existsSync(join(root, path)),
+  };
+  if (flags.check) {
+    const differences = checkInit(request);
+    for (const line of differences) io.stdout(`${line}\n`);
+    if (differences.length > 0) return EXIT_STOPPED;
+    io.stdout(`init --check: the files are as pharn-loop ${version} writes them\n`);
+    return EXIT_OK;
+  }
+  const plan = planInit({ ...request, force: flags.force });
+  if ("error" in plan) return refuse(io, plan.error);
+  let conflict = false;
+  // Each file is named as soon as it is written, so a write that fails leaves no file changed without a word.
+  for (const action of plan.actions) {
+    try {
+      applyInit(root, [action]);
+    } catch (error) {
+      return refuse(io, `cannot write ${action.path}: ${escapeControlCharacters(messageOf(error))}`);
+    }
+    if (action.action === "kept") conflict ||= action.conflict;
+    io.stdout(`${actionLine(action)}\n`);
+  }
+  if (plan.scripts.length > 0) {
+    io.stdout(`gate: the scripts ${plan.scripts.join(", ")} of ${MANIFEST}, at the commit a run starts from\n`);
+  }
+  if (plan.fillIn.length > 0) io.stdout(`fill in: ${plan.fillIn.join(" and ")} in ${CONFIG_PATH}\n`);
+  if (plan.actions.some((action) => action.action !== "unchanged" && action.action !== "kept")) {
+    io.stdout(`commit these files: a run reads ${CONFIG_PATH} from the commit it starts from\n`);
+  }
+  for (const agent of agents) {
+    io.stdout(`${agent}: type ${AGENT_SKILLS[agent]?.invoke} <task>\n`);
+  }
+  return conflict ? EXIT_STOPPED : EXIT_OK;
+}
+
+/** The line init prints for what it did with one file. */
+function actionLine(action: Action): string {
+  switch (action.action) {
+    case "write":
+      return `wrote ${action.path}`;
+    case "update":
+      return `updated ${action.path}`;
+    case "replace":
+      return `replaced ${action.path}`;
+    case "pinned":
+      return `pinned ${PACKAGE} ${version} in ${action.path}: run your package manager's install`;
+    case "unchanged":
+      return `unchanged ${action.path}`;
+    case "kept":
+      return `kept ${action.path}: ${action.note}`;
+  }
 }
 
 function status(rest: readonly string[], io: Io, context: Context): number {

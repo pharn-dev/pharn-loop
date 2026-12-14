@@ -27,6 +27,7 @@ test("pharn-loop --help prints the usage and exits 0", () => {
   const result = pharnLoop("--help");
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("Usage:");
+  expect(result.stdout).toContain("pharn-loop init [--agent <agent> ...] [--force | --check]");
   expect(result.stderr).toBe("");
 });
 

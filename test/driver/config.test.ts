@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { type Context, EXIT_OK, EXIT_STOPPED, EXIT_USAGE, type Io, main } from "../../src/cli.js";
 import { CONFIG_PATH } from "../../src/config.js";
+import { FILL_IN } from "../../src/init/config-file.js";
 import {
   type CliResult,
   driverRepo,
@@ -231,6 +232,20 @@ describe("a file that is not valid", () => {
     const ran = await cli(["run", TASK], repo);
     expect(ran.code).toBe(EXIT_USAGE);
     expect(ran.stderr).toBe(`pharn-loop: ${CONFIG_PATH} at ${base}: ${key} holds a NUL character\n`);
+    expectNothingMade(repo);
+  });
+
+  test.each([
+    ["coverage", { coverage: `${FILL_IN}the lcov report` }],
+    ["gate", { gate: ["true", `${FILL_IN}your test command`] }],
+  ])("a %s still marked FILL IN by init is an error before anything is made", async (key, extra) => {
+    const repo = repoWith(fullConfig(TWO_TURNS, extra));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toBe(
+      `pharn-loop: ${CONFIG_PATH} at ${base}: ${key} still holds the mark pharn-loop init left: fill it in\n`,
+    );
     expectNothingMade(repo);
   });
 

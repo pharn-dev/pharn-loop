@@ -8,6 +8,29 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- `pharn-loop init [--agent <agent> ...] [--force | --check]` sets the loop up in a repository. It
+  writes `.pharn/loop.json` once and never replaces it, even with `--force`; a value only you know
+  is written as `FILL IN: ...`. In a Node project it pins this version exactly in `package.json`'s
+  `devDependencies` (it does not run the package manager), and the gate stays the scripts of
+  `package.json`. For each `--agent` it installs a skill from one body: Claude Code's
+  `.claude/skills/pharn-loop/SKILL.md`, typed as `/pharn-loop <task>`, and Codex CLI's
+  `.agents/skills/pharn-loop/SKILL.md`, typed as `$pharn-loop <task>`, with an
+  `agents/openai.yaml` that keeps Codex from starting it on its own. The skill starts
+  `run -` in the background with the task as standard input and reads `status`. A second `init`
+  changes no file; a skill changed by hand is kept and named, and `init` exits 1, unless `--force`.
+  The same holds for a skill or a pin that a newer pharn-loop wrote, so an older one does not move
+  the project back, and for a `.claude/commands/pharn-loop.md` that is `/pharn-loop` already, which
+  the skill would be started in place of. A checkout that turns line breaks into CRLF changes no
+  skill, and the pin keeps the line breaks, the indent and a byte-order mark of `package.json`. A
+  project with pharn-loop in its `dependencies` is left as it is, and is pinned when that holds
+  this version. The skill tells the agent to use other marker lines for a task that holds its
+  marker line, which would otherwise end the task early and run the rest as commands.
+  Without `--agent`, `init` updates the skills installed already, found through no symbolic link.
+  Each file is named as it is written, and a file that cannot be written is named. `--check` writes nothing and exits
+  1 when a file differs, a value is still to fill in or the pin is not this version. `init` writes
+  only inside the repository and through no symbolic link, and makes no network or model request
+  ([CORE-790](https://linear.app/pharn-dev/issue/CORE-790)).
+
 - A release is published to npm by the `release` workflow, which a maintainer runs by hand on
   `main`, with npm Trusted Publishing and a provenance attestation, and no npm token is stored. Only
   the publishing job can request the id-token; it runs in an environment a person approves, installs
@@ -180,6 +203,9 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
+- `run` refuses a second `--agent`: before, the last one won. `run` refuses a value of the
+  configuration file or the command line that still starts with `FILL IN: `, the mark `init` leaves,
+  before anything is made for the run.
 - An option of `run` given to another command names that option alone: `--gate is an option of run,
   not of resume`.
 - The run state is version 7: it holds the run's JUnit files. A run started by an earlier build

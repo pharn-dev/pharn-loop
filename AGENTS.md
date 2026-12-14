@@ -18,7 +18,8 @@ next one also gets what was red, and only that, until the gate is green or the i
 reached. A turn after which the run's commits hold the base's tree is red
 without the gate. One configuration file, `.pharn/loop.json`, read from the base commit and checked
 against `schema/pharn-loop.v1.json`, sets the same values as the command line; the command line
-wins.
+wins. `pharn-loop init` writes that file once, pins the version in a Node project's `package.json`,
+and installs a skill per agent that starts `run` in the background and reads `status`.
 
 ## Layout
 
@@ -37,6 +38,12 @@ wins.
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
   `lock.ts` lets one process at
   a time act on a run.
+- `src/init/`: `pharn-loop init`. `skill.ts` holds the one skill body and the table of each agent's
+  files, with the paths read from each agent's current documentation; `pin.ts` pins the version in
+  `package.json`; `semver.ts` tells a newer version from an older one; `config-file.ts` writes the
+  configuration file; `index.ts` plans, applies and checks
+  what init writes. It starts no process and reaches no network;
+  `test/unit/init-boundary.test.ts` checks that.
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
   `template.ts` say how each agent is started and read its final message and usage; `index.ts` is the
   agent port. Each CLI flag is read from the agent's current documentation, never from memory.
