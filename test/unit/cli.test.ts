@@ -146,6 +146,19 @@ describe("usage errors of the commands", () => {
       ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", " "],
       "--junit takes a file, not an empty one",
     ],
+    // What pharn-ci 0.13.0 refuses as a JUnit pattern, which would end the run terminal at its first check.
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", "reports\\junit.xml"],
+      '--junit "reports\\\\junit.xml": takes / as the separator, not \\',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", "!junit.xml"],
+      '--junit "!junit.xml": takes a path that does not start with !',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", `${"r".repeat(1021)}.xml`],
+      `--junit "${"r".repeat(1021)}.xml": takes a path of at most 1024 characters`,
+    ],
     [
       [
         "run",

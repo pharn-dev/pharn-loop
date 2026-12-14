@@ -15,9 +15,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   per reason, naming the key. Every key has the `run` option of the same name (`maxIter` is
   `--max-iter`), and an option on the command line wins over the file; a list on the command line
   replaces the file's. `run` prints `config: .pharn/loop.json at <base>` when it read one. A run
-  with no file works as before. The file holds no secret.
+  with no file works as before. The file holds no secret. A value with a NUL character, which no
+  process takes as an argument, is an error too.
 - `--junit <report>` (or `junit` in the file), once per JUnit XML file the gate commands write, at
-  most 16: each is passed to `pharn-ci check` as `--junit`, which reports it in its flaky section.
+  most 16: each is passed to `pharn-ci check` as `--junit`, normalized (`reports//junit.xml` is
+  `reports/junit.xml`), and pharn-ci reports it in its flaky section. A path pharn-ci would refuse
+  (with `\`, starting with `!`, over 1,024 characters) is a usage error before the run starts.
 - `--model`, `--allowed-path` and `--protected-path` (`model`, `allowedPaths`, `protectedPaths`) are
   accepted and not used yet: they are planned, and `run` prints a line for each one it is given.
 

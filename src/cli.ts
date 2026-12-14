@@ -1,5 +1,5 @@
 import { realpathSync, rmSync } from "node:fs";
-import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
+import { isAbsolute, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS } from "./agents/index.js";
 import { branchName } from "./branch.js";
@@ -59,6 +59,9 @@ export const MAX_MAX_ITER = 100;
 
 /** The most --junit files a run takes. */
 export const MAX_JUNIT = 16;
+
+/** The longest --junit path pharn-ci takes, in characters (its limit of a pattern, in pharn-ci 0.13.0). */
+export const MAX_JUNIT_CHARS = 1024;
 
 /** The most --allowed-path, and the most --protected-path, a run takes. */
 export const MAX_PATHS = 64;
@@ -282,7 +285,8 @@ async function run(rest: readonly string[], cli: RunValues, io: Io, context: Con
   const floorMinutes = values["gate-floor"] ?? String(GATE_FLOOR_MINUTES);
   const maxIter = values["max-iter"] ?? String(DEFAULT_MAX_ITER);
   const [setup = null] = values.setup ?? [];
-  const junit = values.junit ?? [];
+  // pharn-ci refuses a JUnit pattern with "//" in it, so each path is passed on as normalize writes it.
+  const junit = (values.junit ?? []).map((path) => posix.normalize(path));
   let gates = values.gate ?? [];
   let discovered: string[] = [];
   if (gates.length === 0) {
@@ -383,6 +387,18 @@ function pharnCiMismatch(context: Context): string | null {
   return `the gate's ${PHARN_CI_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_CI_VERSION}`;
 }
 
+/**
+ * Why pharn-ci 0.13.0 would refuse `path`, which passed `reportProblem`, as a JUnit pattern and end the run
+ * terminal, or null when it takes it. It refuses a few more patterns than a coverage path: `normalize` is not enough.
+ */
+function junitProblem(path: string): string | null {
+  if (path.includes("\\")) return "takes / as the separator, not \\";
+  const normalized = posix.normalize(path);
+  if (normalized.startsWith("!")) return "takes a path that does not start with !";
+  if (normalized.length > MAX_JUNIT_CHARS) return `takes a path of at most ${MAX_JUNIT_CHARS} characters`;
+  return null;
+}
+
 /** True for a whole number of minutes from 1 to the longest a timer waits. */
 function isMinutes(text: string): boolean {
   return /^[1-9][0-9]{0,5}$/.test(text) && Number(text) <= MAX_AGENT_TIMEOUT_MINUTES;
@@ -393,6 +409,13 @@ function isMinutes(text: string): boolean {
  * may come from the configuration file, or have a default. `label` names the option or the key that gave each value.
  */
 function valueProblem(values: RunValues, label: (flag: RunFlag) => string): string | null {
+  // A command line cannot hold a NUL character, but a JSON string can, and no process takes one as an argument: the
+  // run would fail only once it had started.
+  for (const { flag } of CONFIG_KEYS) {
+    const value = values[flag];
+    const items = typeof value === "string" ? [value] : (value ?? []);
+    if (items.some((item) => item.includes("\0"))) return `${label(flag)} holds a NUL character`;
+  }
   const { agent, "agent-command": command } = values;
   if (agent !== undefined && command !== undefined) return "run takes --agent or --agent-command, not both";
   if (command !== undefined && command.trim() === "") {
@@ -438,7 +461,7 @@ function valueProblem(values: RunValues, label: (flag: RunFlag) => string): stri
   if (junit.length > MAX_JUNIT) return `run takes at most ${MAX_JUNIT} --junit`;
   for (const path of junit) {
     if (path.trim() === "") return `${label("junit")} takes a file, not an empty one`;
-    const problem = reportProblem(path);
+    const problem = reportProblem(path) ?? junitProblem(path);
     if (problem !== null) return `${label("junit")} ${shown(path)}: ${problem}`;
   }
   if (values.model !== undefined && values.model.trim() === "") {

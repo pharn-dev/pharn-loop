@@ -221,6 +221,19 @@ describe("a file that is not valid", () => {
     expectNothingMade(repo);
   });
 
+  test.each([
+    ["setup", { setup: "true\u0000" }],
+    ["gate", { gate: ["true", "printf x\u0000"] }],
+    ["agentCommand", { agentCommand: "agent\u0000 --headless" }],
+  ])("a NUL character in %s is an error before anything is made: no process takes one", async (key, extra) => {
+    const repo = repoWith(fullConfig(TWO_TURNS, extra));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toBe(`pharn-loop: ${CONFIG_PATH} at ${base}: ${key} holds a NUL character\n`);
+    expectNothingMade(repo);
+  });
+
   test("a JUnit glob is named as the file's key", async () => {
     const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports/*.xml"] }));
     const ran = await cli(["run", TASK], repo);
@@ -244,6 +257,16 @@ describe("JUnit files", () => {
     for (const call of checks) {
       expect(call.args.slice(-4)).toEqual(["--junit", "reports/junit.xml", "--junit", "reports/e2e.xml"]);
     }
+  });
+
+  test("each path is passed on normalized: pharn-ci refuses a pattern with // in it", async () => {
+    const fake = fakePharnCi();
+    onTestFinished(fake.cleanup);
+    const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports//junit.xml", "./out/./e2e.xml"] }));
+    const ran = await cli(["run", TASK], repo, fake.argv);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(readRunState(repo, printedRunId(ran.stdout)).junit).toEqual(["reports/junit.xml", "out/e2e.xml"]);
+    expect(fake.calls().at(-1)?.args.slice(-4)).toEqual(["--junit", "reports/junit.xml", "--junit", "out/e2e.xml"]);
   });
 
   test("--junit on the command line replaces the file's", async () => {
