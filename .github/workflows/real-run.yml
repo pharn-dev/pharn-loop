@@ -7,7 +7,8 @@ name: Real run
 # The target repository may be private, and this repository's logs and artifacts are public. So nothing from the
 # target reaches the log, the job summary or a plain artifact:
 # - The task text is the environment secret REAL_RUN_TASK_B64 (base64), never an input: a step's `env:` values are
-#   printed in the log, a secret's are masked. Only its sha256 is printed.
+#   printed in the log, a secret's are masked. Only its sha256 is printed. It is written to a file only the runner's
+#   user can read, which the driver reads with `--task-file`, so it is in no log and in no process's arguments.
 # - The driver's stdout (the branch, whose slug comes from the task) and stderr (the agent's and the gate's output) go
 #   to files, never to the log.
 # - The plain artifact is the record JSON alone, written field by field from an allowlist by real-run.mjs, which
@@ -172,8 +173,9 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "agent: $version"
 
-      # The task is written to a file and to no log. Each of its lines is masked too, so a tool that prints it by
-      # mistake prints ***. Only its sha256 is shown, so the owner can compare it with the text they chose.
+      # The task is written to a file that only the runner's user can read, and to no log; the driver reads it with
+      # `--task-file`, so it is in no process's arguments either. Each of its lines is masked too, so a tool that prints
+      # it by mistake prints ***. Only its sha256 is shown, so the owner can compare it with the text they chose.
       - name: Decode the task
         id: task
         env:
@@ -205,7 +207,6 @@ jobs:
         run: |
           # Under -p an API key or auth token would win over the subscription token.
           unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY CODEX_API_KEY
-          task="$(cat "$RUNNER_TEMP/task.txt")"
           if [[ "$AGENT" == rehearsal ]]; then
             agent_args=(--agent-command true --max-iter 1)
           else
@@ -213,7 +214,7 @@ jobs:
           fi
           set +e
           strace -qq -o "$RUNNER_TEMP/driver-connect.txt" -e trace=connect \
-            node "$GITHUB_WORKSPACE/loop/dist/bin.js" run "$task" "${agent_args[@]}" \
+            node "$GITHUB_WORKSPACE/loop/dist/bin.js" run --task-file "$RUNNER_TEMP/task.txt" "${agent_args[@]}" \
             --coverage "$COVERAGE" --setup "$SETUP" \
             > "$RUNNER_TEMP/driver.stdout" 2> "$RUNNER_TEMP/driver.stderr"
           code=$?
