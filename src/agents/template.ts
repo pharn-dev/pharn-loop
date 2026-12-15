@@ -41,11 +41,14 @@ function scan(template: string): { expanded: string; names: Set<Placeholder> } {
   const names = new Set<Placeholder>();
   const contexts: Context[] = [];
   let index = 0;
+  // Where the last escaped character ends: an escaped space or `;` is part of a word, so a `#` after it starts none.
+  let escapedEnd = -1;
   while (index < template.length) {
     const top = contexts.at(-1);
     const char = template.charAt(index);
     const quoted = top === "'" || top === '"';
-    if (char === "#" && !quoted && (index === 0 || BEFORE_A_WORD.includes(template.charAt(index - 1)))) {
+    const wordStart = index === 0 || (escapedEnd !== index && BEFORE_A_WORD.includes(template.charAt(index - 1)));
+    if (char === "#" && !quoted && wordStart) {
       // A comment: an apostrophe in it opens no quote, and a placeholder in it is not a path to pass.
       const end = commentEnd(template, index, top === "`");
       expanded += template.slice(index, end);
@@ -65,6 +68,7 @@ function scan(template: string): { expanded: string; names: Set<Placeholder> } {
       if (char === "'") contexts.pop();
     } else if (char === "\\") {
       length = 2; // An escaped character is taken as it is.
+      escapedEnd = index + 2;
     } else if (template.startsWith("$(", index)) {
       contexts.push("$(");
       length = 2;

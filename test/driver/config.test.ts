@@ -228,6 +228,7 @@ describe("a file that is not valid", () => {
     ["setup", { setup: "true\u0000" }],
     ["gate", { gate: ["true", "printf x\u0000"] }],
     ["agentCommand", { agentCommand: "agent\u0000 --headless" }],
+    ["model", { model: "a\u0000b" }],
   ])("a NUL character in %s is an error before anything is made: no process takes one", async (key, extra) => {
     const repo = repoWith(fullConfig(TWO_TURNS, extra));
     const base = repo.git("rev-parse", "HEAD").trim();

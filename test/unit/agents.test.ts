@@ -370,11 +370,19 @@ describe("the command template", () => {
     expect(expandTemplate("agent # reads {prompt_file}\n")).toBe("agent # reads {prompt_file}\n");
   });
 
+  test("takes a # after an escaped space for part of a word, as sh does, and replaces the placeholder after it", () => {
+    expect(expandTemplate("agent label\\ #tag {prompt_file}")).toBe('agent label\\ #tag "${1}"');
+  });
+
   test("tells whether the template names a placeholder where the shell gets it", () => {
     expect(namesPlaceholder("agent {model}", "{model}")).toBe(true);
     expect(namesPlaceholder("agent '{model}'", "{model}")).toBe(true);
     expect(namesPlaceholder('agent "$(echo {model})"', "{model}")).toBe(true);
     expect(namesPlaceholder("agent # uses {model}\n", "{model}")).toBe(false);
+    // An escaped space or `;` is part of a word, as sh reads it: the `#` after it starts no comment.
+    expect(namesPlaceholder("printf '%s\\n' label\\ #tag {model}", "{model}")).toBe(true);
+    expect(namesPlaceholder("agent a\\;#b {model}", "{model}")).toBe(true);
+    expect(namesPlaceholder("printf '%s\\n' label #tag {model}", "{model}")).toBe(false);
     expect(namesPlaceholder("agent {MODEL} {models}", "{model}")).toBe(false);
     expect(namesPlaceholder("agent {prompt_file}", "{model}")).toBe(false);
     expect(namesPlaceholder("agent {prompt_file}", "{prompt_file}")).toBe(true);

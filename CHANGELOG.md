@@ -261,6 +261,9 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- A command template's `#` after an escaped space or operator (`label\ #tag`, `a\;#b`) is part of
+  a word, as `sh` reads it, not the start of a comment: a placeholder after it is replaced.
+
 - `--agent claude-code` starts no MCP server: it passes `--strict-mcp-config` and no `--mcp-config`.
   Before, `claude -p` started the servers of the target repository's `.mcp.json` with no question,
   outside the Bash sandbox and its network limit, so a repository could run any command it named on
