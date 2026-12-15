@@ -9,6 +9,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -293,6 +294,26 @@ describe("removeWorktree and deleteRefs", () => {
     git.removeWorktree(repo.dir, path);
     expect(existsSync(path)).toBe(false);
     expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+  });
+
+  test("tree sees a same-size edit made in the second the index was written, as git status does", () => {
+    // The racy case: a file whose recorded stat is as new as the index itself may have changed since, and git hashes
+    // it again. With ctime not trusted and the mtime put back, only that check can see the edit.
+    const repo = createFixtureRepo({ "x.cfg": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    repo.git("config", "core.trustctime", "false");
+    const second = new Date(1_700_000_000_000);
+    const file = join(repo.dir, "x.cfg");
+    utimesSync(file, second, second);
+    repo.git("update-index", "--refresh");
+    utimesSync(join(repo.dir, ".git", "index"), second, second);
+    const before = git.tree(repo.dir);
+    writeFileSync(file, "b\n");
+    utimesSync(file, second, second);
+    expect(git.tree(repo.dir)).not.toBe(before);
+    // git itself sees it from the index, which `tree` leaves as it was.
+    expect(repo.git("diff-files", "--name-only")).toBe("x.cfg\n");
   });
 
   test("treeWithout is the tree with one relative path absent, and the file stays", () => {

@@ -1,6 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  utimesSync,
+} from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SquashRequest } from "./driver/ports.js";
@@ -204,7 +214,13 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     const dir = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
     try {
       const copy = join(dir, "index");
-      if (existsSync(index)) copyFileSync(index, copy);
+      if (existsSync(index)) {
+        copyFileSync(index, copy);
+        // git hashes a file again when its recorded stat is as new as the index: a same-size edit in that second
+        // looks clean otherwise. The copy keeps the index's time, so that check holds for it too.
+        const { atime, mtime } = statSync(index);
+        utimesSync(copy, atime, mtime);
+      }
       const scoped = { ...env, GIT_INDEX_FILE: copy };
       stageAll(cwd, scoped);
       const run = (args: string[]): string =>

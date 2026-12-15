@@ -307,6 +307,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- The work tree's id sees a file edited in the second the run's index was written, even when its size
+  did not change. The id is read from a copy of the index, which now keeps the index's time, so
+  git hashes such a file again, as it does for the index itself. Before, a setup or entry command
+  that rewrote a gate file that fast could be blamed on the next agent turn, and `resume` could take
+  such an edit for no change.
+
 - A command template's `#` after an escaped space or operator (`label\ #tag`, `a\;#b`) is part of
   a word, as `sh` reads it, not the start of a comment: a placeholder after it is replaced.
 
