@@ -28,9 +28,13 @@ function changes(repo: FixtureRepo, base: string): readonly string[] {
   return createGateChangesPort(git)({ root: repo.dir, base, tree: git.tree(repo.dir), watch: WATCH, ignored: null });
 }
 
-/** Runs git in the submodule at `path` of `repo`. */
+/**
+ * Runs git in the submodule at `path` of `repo`, with an identity of its own: the clone `submodule add` makes does not
+ * have the fixture's, and the isolated environment reads no global one.
+ */
 function inSubmodule(repo: FixtureRepo, path: string, ...args: string[]): void {
-  execFileSync("git", args, { cwd: join(repo.dir, path), env: repo.env, stdio: "ignore" });
+  const identity = ["-c", "user.name=pharn-loop fixture", "-c", "user.email=fixture@example.invalid"];
+  execFileSync("git", [...identity, ...args], { cwd: join(repo.dir, path), env: repo.env, stdio: "pipe" });
 }
 
 describe("a gate file inside a checked-out submodule", () => {
