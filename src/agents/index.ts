@@ -1,7 +1,17 @@
 import { closeSync, openSync } from "node:fs";
 import type { AgentPort, AgentResult } from "../driver/ports.js";
 import { runProcess } from "../process.js";
-import { type Adapter, type AgentOutput, jsonObject } from "./adapter.js";
+import {
+  type Adapter,
+  type AgentOutput,
+  jsonObject,
+  VERSION_LINE_CHARS,
+  VERSION_LINES,
+  VERSION_TIMEOUT_MS,
+  type VersionRead,
+  type VersionRequirement,
+  versionProblem,
+} from "./adapter.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
 import { loadReplySchema, questionsOf } from "./reply.js";
@@ -9,7 +19,10 @@ import { namesPlaceholder, template } from "./template.js";
 
 // The agent port: it starts the adapter the run names, in a process group of its own, with the prompt file as standard
 // input, the time limit of the turn and its output kept as the transcript. It reads the agent's final message as a reply
-// with questions (`reply.ts`) and returns them validated: the driver never parses the message.
+// with questions (`reply.ts`) and returns them validated: the driver never parses the message. An adapter with a
+// minimum version has its agent's version read by `unsupported`, which refuses an older agent, or one whose version
+// cannot be read. The driver asks it before a run's first step and before a resume or an answer goes on; a turn reads
+// no version, so a read that fails once mid-run cannot end a run whose agent passed.
 
 /** The adapters `--agent` names. */
 export const NAMED_ADAPTERS = { "claude-code": claudeCode, codex } as const satisfies Record<string, Adapter>;
@@ -39,9 +52,14 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
   // Read when the port is made, before any turn runs: a package without the file fails there, not after an agent's turn.
   const replySchema = loadReplySchema();
   return {
+    unsupported: async ({ adapter: name, cwd, output }) => {
+      const adapter = adapterFor(name);
+      if (adapter === null) return unknownAdapter(name);
+      return versionRefusal(adapter, env, cwd, output);
+    },
     run: async (request) => {
       const adapter = adapterFor(request.adapter);
-      if (adapter === null) return failed(`unknown agent adapter ${JSON.stringify(request.adapter)}`);
+      if (adapter === null) return failed(unknownAdapter(request.adapter));
       // The command line refuses these; a run's state changed since is refused here, outside the driver, which does not
       // read the model's text. An agent's option parser would take a model that starts with - for an option.
       if (request.model !== null && (request.model.trim() === "" || request.model.startsWith("-"))) {
@@ -106,6 +124,55 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
       };
     },
   };
+}
+
+function unknownAdapter(name: string): string {
+  return `unknown agent adapter ${JSON.stringify(name)}`;
+}
+
+/** Why the agent `adapter` starts is not one it starts, or null when it is, or when the adapter has no minimum. */
+async function versionRefusal(
+  adapter: Adapter,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  output: (chunk: string) => void,
+): Promise<string | null> {
+  if (adapter.version === null) return null;
+  return versionProblem(adapter.version, await readVersion(adapter.version, env, cwd, output));
+}
+
+/**
+ * Runs the version command in a process group of its own, with no standard input and a time limit, and keeps the first
+ * `VERSION_LINES` lines it printed. Its standard error goes to the run's output. It is no step: its process id is not
+ * recorded.
+ */
+async function readVersion(
+  requirement: VersionRequirement,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  output: (chunk: string) => void,
+): Promise<VersionRead> {
+  const lines: (string | null)[] = [];
+  const outcome = await runProcess({
+    argv: requirement.argv,
+    cwd,
+    env,
+    stdin: "ignore",
+    output,
+    echoStdout: false,
+    onStart: () => {},
+    onStdoutLine: (printed) => {
+      if (lines.length < VERSION_LINES) lines.push(printed);
+    },
+    // A line too long to keep still counts toward VERSION_LINES: a version past the tenth line is not read.
+    onStdoutLineDropped: () => {
+      if (lines.length < VERSION_LINES) lines.push(null);
+    },
+    maxLineChars: VERSION_LINE_CHARS,
+    timeoutMs: VERSION_TIMEOUT_MS,
+    ownGroup: true,
+  });
+  return { outcome, lines };
 }
 
 /** What a turn says when its output is not read, or it never ran: no final message, and a usage that is not known. */

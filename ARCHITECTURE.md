@@ -28,7 +28,10 @@ entry ──> build ──> gate ──> green
 ```
 
 1. **Entry.** The driver records the base commit, creates a git worktree and a branch for the run,
-   runs the setup command once in it when there is one (to install what the gate needs), and runs
+   and asks the agent port whether it starts the run's agent: one it does not, such as a Claude
+   Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
+   ask again before they go on, and refuse, changing nothing. The driver then
+   runs the setup command once in the worktree when there is one (to install what the gate needs), and runs
    the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
@@ -84,7 +87,7 @@ also decides whether it stays on by default.
 | Part          | What it does                                                                        |
 | ------------- | ----------------------------------------------------------------------------------- |
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
-| Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. |
+| Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port refuses an agent older than the version its limits need, or whose version it cannot read. |
 | Gate          | Runs the project's commands, then pharn-gate. Returns green, red or error.          |
 | Run state     | One directory per run under the git directory. Never in the work tree.              |
 | Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |

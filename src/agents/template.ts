@@ -114,4 +114,5 @@ export const template: Adapter = {
   ],
   reader: null,
   transcriptStderr: true,
+  version: null,
 };

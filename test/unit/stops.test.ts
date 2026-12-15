@@ -36,6 +36,17 @@ describe("the closed lists", () => {
     expect(stopReason("task-unclear", "build (iteration 1)").stop).toBe("needs-person");
   });
 
+  test("blocked-at-entry has a cause for each thing that stops a run before any agent turn", () => {
+    const causes = Object.entries(CAUSES).filter(([, stop]) => stop === "blocked-at-entry");
+    expect(causes.map(([cause]) => cause)).toEqual([
+      "base-red",
+      "base-unmeasured",
+      "coverage-missing",
+      "setup-failed",
+      "agent-unsupported",
+    ]);
+  });
+
   test("a stop reason takes its stop from the cause", () => {
     expect(stopReason("base-red", "entry gate")).toEqual({
       stop: "blocked-at-entry",
@@ -75,6 +86,19 @@ describe("validateState", () => {
     expect(validateState(stopped)).toEqual(stopped);
   });
 
+  test("accepts a run stopped at entry because its agent is not supported, with no step", () => {
+    const unsupported = sampleState({
+      phase: "stopped",
+      steps: [],
+      stop: {
+        stop: "blocked-at-entry",
+        cause: "agent-unsupported",
+        step: 'agent "claude-code": Claude Code 2.1.313 is older than 2.1.314',
+      },
+    });
+    expect(validateState(unsupported)).toEqual(unsupported);
+  });
+
   test.each([
     ["a stop that is not in the list", { stop: "done", cause: "gate-passed", step: "s" }, /stop\.stop "done"/],
     [
@@ -95,12 +119,17 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 10/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 10/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 10/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 10/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 10/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 10/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 11/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 11/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 11/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 11/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 11/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 11/],
+    [
+      "version 10, from before a run could stop on an agent it does not start",
+      { version: 10 },
+      /version is 10, not 11/,
+    ],
     ["a model that is not text", { model: 3 }, /model is not a string/],
     ["an empty model", { model: "" }, /model is empty/],
     ["answers that are not an object", { answers: "yes" }, /answers is not an object/],

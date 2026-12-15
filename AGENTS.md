@@ -45,7 +45,8 @@ and installs a skill per agent that starts `run` in the background and reads `st
   what init writes. It starts no process and reaches no network;
   `test/unit/init-boundary.test.ts` checks that.
 - `src/agents/`: the agent adapters, outside the driver core. `claude-code.ts`, `codex.ts` and
-  `template.ts` say how each agent is started and read its final message and usage; `reply.ts` reads
+  `template.ts` say how each agent is started and read its final message and usage, and
+  `claude-code.ts` holds the oldest Claude Code the adapter starts; `reply.ts` reads
   a final message that is a reply with questions, against its schema; `index.ts` is the agent port.
   Each CLI flag is read from the agent's current documentation, never from memory.
 - `src/gate/`: the gate's parts outside the driver core. `pharn-gate.ts` starts pharn-gate, a dependency

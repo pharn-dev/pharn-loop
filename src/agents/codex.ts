@@ -36,6 +36,7 @@ export const codex: Adapter = {
   ],
   reader: codexReader,
   transcriptStderr: false,
+  version: null,
 };
 
 /**

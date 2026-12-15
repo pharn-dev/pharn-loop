@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
+import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
+import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive, processStart } from "../../src/command-ports.js";
 import { resumeRun, startRun } from "../../src/driver/driver.js";
@@ -34,6 +36,7 @@ import {
   whereLines,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
+import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { shellQuote, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
@@ -441,6 +444,63 @@ describe("resume refuses", () => {
     expect(await resumeRun(id, fixturePorts(repo))).toEqual({
       kind: "refused",
       reason: `the process of its step gate ${JSON.stringify(NO_BUG)} (iteration 1) is still running: process ${sleeper.pid}`,
+    });
+  });
+
+  describe("an older Claude Code on the PATH, and changes nothing", () => {
+    const OLDER = "2.1.313";
+    const why =
+      `agent "claude-code": Claude Code ${OLDER} is older than ${CLAUDE_CODE_MIN_VERSION}, the oldest version this ` +
+      "pharn-loop starts: update it with claude update";
+
+    /** A repository, a Claude Code run of RED_THEN_FIXED, and `claude` played at the default version and at OLDER. */
+    function claudeRun(setup: string | null = null) {
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      const stub = writeScenario(RED_THEN_FIXED);
+      onTestFinished(stub.cleanup);
+      const current = fakeAgents(repo.env, stub.path);
+      onTestFinished(current.cleanup);
+      const older = fakeAgents(repo.env, stub.path, { version: `${OLDER} (Claude Code)` });
+      onTestFinished(older.cleanup);
+      const run = fixtureRun(repo, { adapter: "claude-code", agent: "claude-code", gates: [NO_BUG], setup });
+      return { repo, run, current, older };
+    }
+
+    test("a run killed before its build turn: once Claude Code is updated, resume goes on to green", async () => {
+      const { repo, run, current, older } = claudeRun();
+      const ports = fixturePorts(repo, { agent: createAgentPort(current.env) });
+      // Entry and its check ran; the driver died before the build turn (step 3) was in flight.
+      await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 3, "before-step") })).rejects.toThrow(
+        Killed,
+      );
+      const before = readFileSync(statePath(repo, run.id), "utf8");
+
+      expect(await resumeRun(run.id, fixturePorts(repo, { agent: createAgentPort(older.env) }))).toEqual({
+        kind: "refused",
+        reason: why,
+      });
+      expect(readFileSync(statePath(repo, run.id), "utf8")).toBe(before);
+      expect(older.calls()).toEqual([]);
+
+      const resumed = await resumeRun(run.id, fixturePorts(repo, { agent: createAgentPort(current.env) }));
+      expect(resumed).toMatchObject({ kind: "stopped", state: { stop: uninterruptedStop } });
+      expect(current.calls()).toHaveLength(2);
+    });
+
+    test("a run whose driver died during the version read at entry: no setup command runs", async () => {
+      const { repo, run, older } = claudeRun("touch setup-ran");
+      const dying = { ...createAgentPort(older.env), unsupported: () => Promise.reject(new Killed("killed")) };
+      await expect(startRun(run, fixturePorts(repo, { agent: dying }))).rejects.toThrow(Killed);
+      const before = readFileSync(statePath(repo, run.id), "utf8");
+
+      expect(await resumeRun(run.id, fixturePorts(repo, { agent: createAgentPort(older.env) }))).toEqual({
+        kind: "refused",
+        reason: why,
+      });
+      expect(readFileSync(statePath(repo, run.id), "utf8")).toBe(before);
+      expect(existsSync(join(run.root, "setup-ran"))).toBe(false);
+      expect(older.calls()).toEqual([]);
     });
   });
 

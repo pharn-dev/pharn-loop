@@ -1,14 +1,23 @@
 // What each adapter reads from an agent's output: the final message and the usage. Usage the output does not report is
 // "unknown", never 0. The shapes follow the agents' documentation, read on 2026-12-11.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { jsonLines } from "../../src/agents/adapter.js";
 import {
+  jsonLines,
+  VERSION_LINE_CHARS,
+  VERSION_TIMEOUT_MS,
+  type VersionRead,
+  versionProblem,
+} from "../../src/agents/adapter.js";
+import {
+  CLAUDE_CODE_MIN_VERSION,
   CLAUDE_CODE_SETTINGS,
+  CLAUDE_CODE_VERSION,
   claudeArgs,
   claudeCode,
+  claudeVersion,
   MANAGED_MCP_PATHS,
   managedMcpDeployed,
   parseClaudeStream,
@@ -16,6 +25,7 @@ import {
 import { codex, parseCodexEvents } from "../../src/agents/codex.js";
 import { isAdapterName, NAMED_ADAPTERS } from "../../src/agents/index.js";
 import { expandTemplate, namesPlaceholder, template } from "../../src/agents/template.js";
+import { EXACT } from "../../src/init/semver.js";
 
 const lines = (...events: unknown[]): string => events.map((event) => `${JSON.stringify(event)}\n`).join("");
 
@@ -432,5 +442,126 @@ describe("the named adapters", () => {
     const base = ["codex", "-a", "never", "exec", "--json", "--sandbox", "workspace-write"];
     expect(codex.argv({ ...request, model: null })).toEqual([...base, "--cd", "/w", "-"]);
     expect(codex.argv({ ...request, model: "gpt-6.2" })).toEqual([...base, "--model", "gpt-6.2", "--cd", "/w", "-"]);
+  });
+});
+
+describe("the Claude Code version", () => {
+  const printed = (...lines: (string | null)[]): VersionRead => ({
+    outcome: { exitCode: 0, timedOut: false, transcript: null },
+    lines,
+  });
+
+  test.each([
+    ["2.1.346 (Claude Code)", "2.1.346"],
+    ["2.1.346", "2.1.346"],
+    ["  2.1.346 (Claude Code)  ", "2.1.346"],
+    ["2.1.346 (Claude Code)\r", "2.1.346"],
+    ["2.1.314-beta.1 (Claude Code)", "2.1.314-beta.1"],
+    // A changed suffix in brackets still gives the version.
+    ["2.1.346 (Claude Code, native)", "2.1.346"],
+    ["2.1.346 (Claude Code) extra", "2.1.346"],
+    ["2.1.346 (Something)", "2.1.346"],
+  ])("reads %j as %s", (line, version) => {
+    expect(claudeVersion(line)).toBe(version);
+  });
+
+  // Prose after the version is not a version line: a notice of a newer version must not stand for the one installed.
+  test.each([[""], ["Claude Code"], ["2.1"], ["v2.1.346"], ["2.2.0 is available"], ["2.1.346 [native]"], ["2.1.346,"]])(
+    "reads no version in %j",
+    (line) => {
+      expect(claudeVersion(line)).toBeNull();
+    },
+  );
+
+  test("the minimum is one exact version, and the adapter's", () => {
+    expect(EXACT.test(CLAUDE_CODE_MIN_VERSION)).toBe(true);
+    expect(claudeCode.version).toBe(CLAUDE_CODE_VERSION);
+    expect(CLAUDE_CODE_VERSION.minimum).toBe(CLAUDE_CODE_MIN_VERSION);
+    expect(CLAUDE_CODE_VERSION.argv).toEqual(["claude", "--version"]);
+  });
+
+  test("Codex CLI and a command template have no minimum", () => {
+    expect(codex.version).toBeNull();
+    expect(template.version).toBeNull();
+  });
+
+  test.each([["2.1.313"], ["2.1.99"], ["2.0.999"], ["1.9.400"], ["2.1.314-beta.1"]])(
+    "refuses %s, below the minimum",
+    (version) => {
+      expect(versionProblem(CLAUDE_CODE_VERSION, printed(`${version} (Claude Code)`))).toBe(
+        `Claude Code ${version} is older than ${CLAUDE_CODE_MIN_VERSION}, the oldest version this pharn-loop starts: ` +
+          "update it with claude update",
+      );
+    },
+  );
+
+  test("takes the minimum itself", () => {
+    expect(versionProblem(CLAUDE_CODE_VERSION, printed(`${CLAUDE_CODE_MIN_VERSION} (Claude Code)`))).toBeNull();
+  });
+
+  test.each([["2.1.315"], ["2.1.1000"], ["2.2.0"], ["3.0.0"], ["2.1.346"]])(
+    "takes %s, above the minimum",
+    (version) => {
+      expect(versionProblem(CLAUDE_CODE_VERSION, printed(`${version} (Claude Code)`))).toBeNull();
+    },
+  );
+
+  test("takes the version from a later line, after a notice", () => {
+    expect(versionProblem(CLAUDE_CODE_VERSION, printed("A notice.", "", "2.1.346 (Claude Code)"))).toBeNull();
+    expect(versionProblem(CLAUDE_CODE_VERSION, printed(null, "2.1.346 (Claude Code)"))).toBeNull();
+  });
+
+  test("a notice that names a newer version does not hide an older one", () => {
+    expect(
+      versionProblem(CLAUDE_CODE_VERSION, printed("2.1.400 is available: run claude update", "2.1.300 (Claude Code)")),
+    ).toBe(
+      `Claude Code 2.1.300 is older than ${CLAUDE_CODE_MIN_VERSION}, the oldest version this pharn-loop starts: ` +
+        "update it with claude update",
+    );
+  });
+
+  const unreadable = "cannot read Claude Code's version: ";
+  test.each<[string, VersionRead, string]>([
+    [
+      "a command that cannot start",
+      { outcome: { spawnError: "spawn sh ENOENT", timedOut: false, transcript: null }, lines: [] },
+      "spawn sh ENOENT",
+    ],
+    [
+      "a command killed at its limit",
+      { outcome: { exitCode: 143, timedOut: true, transcript: null }, lines: [] },
+      `"claude --version" was killed at its limit of ${VERSION_TIMEOUT_MS / 1000}s`,
+    ],
+    [
+      "a command that exits 1",
+      { outcome: { exitCode: 1, timedOut: false, transcript: null }, lines: ["2.1.346 (Claude Code)"] },
+      '"claude --version" exited 1',
+    ],
+    [
+      "a command not found",
+      { outcome: { exitCode: 127, timedOut: false, transcript: null }, lines: [] },
+      '"claude --version" exited 127: claude, or a program it starts, was not found',
+    ],
+    [
+      "a command that cannot be run",
+      { outcome: { exitCode: 126, timedOut: false, transcript: null }, lines: [] },
+      '"claude --version" exited 126: claude was found and cannot be run',
+    ],
+    ["no output", printed(), '"claude --version" printed nothing'],
+    ["lines none of which is a version", printed("garbage", "more"), '"claude --version" printed "garbage"'],
+    ["output that is not a version", printed("garbage"), '"claude --version" printed "garbage"'],
+    ["a long line", printed("x".repeat(500)), `"claude --version" printed "${"x".repeat(100)}"`],
+    [
+      "a first line too long to keep",
+      printed(null, "garbage"),
+      `"claude --version" printed a first line of more than ${VERSION_LINE_CHARS} characters`,
+    ],
+  ])("cannot read the version from %s", (_what, read, why) => {
+    expect(versionProblem(CLAUDE_CODE_VERSION, read)).toBe(`${unreadable}${why}`);
+  });
+
+  test.each([["README.md"], ["docs/LIMITS.md"], ["FEATURES.md"]])("%s names the minimum", (path) => {
+    const text = readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replace(/\s+/g, " ");
+    expect(text).toContain(`Claude Code ${CLAUDE_CODE_MIN_VERSION} or later`);
   });
 });

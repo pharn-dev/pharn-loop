@@ -23,7 +23,7 @@ export interface FakeAgentCall {
 export function fakeAgents(
   env: NodeJS.ProcessEnv,
   scenario: string,
-  options: { noUsage?: boolean; rawMessage?: boolean } = {},
+  options: { noUsage?: boolean; rawMessage?: boolean; version?: string; versionExit?: number } = {},
 ): { env: NodeJS.ProcessEnv; calls: () => FakeAgentCall[]; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-agents-"));
   for (const name of ["claude", "codex"]) {
@@ -41,6 +41,8 @@ export function fakeAgents(
       FAKE_AGENT_RECORD: record,
       ...(options.noUsage === true && { FAKE_AGENT_NO_USAGE: "1" }),
       ...(options.rawMessage === true && { FAKE_AGENT_RAW_MESSAGE: "1" }),
+      ...(options.version !== undefined && { FAKE_AGENT_VERSION: options.version }),
+      ...(options.versionExit !== undefined && { FAKE_AGENT_VERSION_EXIT: String(options.versionExit) }),
     },
     calls: () =>
       existsSync(record)
