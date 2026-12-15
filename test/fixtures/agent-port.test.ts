@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { VERSION_LINE_CHARS, VERSION_LINES } from "../../src/agents/adapter.js";
 import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
 import { COMMAND_ADAPTER, createAgentPort } from "../../src/agents/index.js";
 import { isAlive } from "../../src/command-ports.js";
@@ -249,6 +250,23 @@ describe("the process runner", () => {
     test("a line of several megabytes arrives whole", async () => {
       const lines = await linesOf(`process.stdout.write("x".repeat(3_000_000) + "\\nend\\n")`);
       expect(lines.map((line) => line.length)).toEqual([3_000_000, 3]);
+    });
+
+    test("a dropped line is reported in its place among the lines", async () => {
+      const dir = scratch();
+      const seen: string[] = [];
+      await runProcess({
+        argv: [process.execPath, "-e", `process.stdout.write("a\\n" + "x".repeat(50) + "\\nb\\n" + "y".repeat(50))`],
+        cwd: dir,
+        env: isolatedGitEnv(),
+        stdin: "ignore",
+        output: () => {},
+        onStart: () => {},
+        onStdoutLine: (line) => seen.push(line),
+        maxLineChars: 10,
+        onStdoutLineDropped: () => seen.push("<dropped>"),
+      });
+      expect(seen).toEqual(["a", "<dropped>", "b", "<dropped>"]);
     });
 
     test("a line past the limit is dropped whole, and the lines after it still arrive", async () => {
@@ -509,6 +527,15 @@ describe("the agent's version", () => {
 
   test("a version printed after a notice line is taken", async () => {
     expect(await unsupported(fake({ version: "A notice.\n2.1.346 (Claude Code)" }).env, "claude-code")).toBeNull();
+  });
+
+  test("a line too long to keep counts toward the lines read: a version on the eleventh line is not read", async () => {
+    const long = "x".repeat(VERSION_LINE_CHARS + 1);
+    expect(await unsupported(fake({ version: `${long}\n2.1.346 (Claude Code)` }).env, "claude-code")).toBeNull();
+    const tenLong = Array.from({ length: VERSION_LINES }, () => long).join("\n");
+    expect(await unsupported(fake({ version: `${tenLong}\n2.1.346 (Claude Code)` }).env, "claude-code")).toBe(
+      `cannot read Claude Code's version: "claude --version" printed a first line of more than ${VERSION_LINE_CHARS} characters`,
+    );
   });
 
   // The driver asks `unsupported` at entry and before a resume or an answer goes on. A turn reads no version, so a read

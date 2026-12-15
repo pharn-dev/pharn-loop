@@ -4,7 +4,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { jsonLines, VERSION_TIMEOUT_MS, type VersionRead, versionProblem } from "../../src/agents/adapter.js";
+import {
+  jsonLines,
+  VERSION_LINE_CHARS,
+  VERSION_TIMEOUT_MS,
+  type VersionRead,
+  versionProblem,
+} from "../../src/agents/adapter.js";
 import {
   CLAUDE_CODE_MIN_VERSION,
   CLAUDE_CODE_SETTINGS,
@@ -440,7 +446,7 @@ describe("the named adapters", () => {
 });
 
 describe("the Claude Code version", () => {
-  const printed = (...lines: string[]): VersionRead => ({
+  const printed = (...lines: (string | null)[]): VersionRead => ({
     outcome: { exitCode: 0, timedOut: false, transcript: null },
     lines,
   });
@@ -502,6 +508,7 @@ describe("the Claude Code version", () => {
 
   test("takes the version from a later line, after a notice", () => {
     expect(versionProblem(CLAUDE_CODE_VERSION, printed("A notice.", "", "2.1.346 (Claude Code)"))).toBeNull();
+    expect(versionProblem(CLAUDE_CODE_VERSION, printed(null, "2.1.346 (Claude Code)"))).toBeNull();
   });
 
   test("a notice that names a newer version does not hide an older one", () => {
@@ -544,6 +551,11 @@ describe("the Claude Code version", () => {
     ["lines none of which is a version", printed("garbage", "more"), '"claude --version" printed "garbage"'],
     ["output that is not a version", printed("garbage"), '"claude --version" printed "garbage"'],
     ["a long line", printed("x".repeat(500)), `"claude --version" printed "${"x".repeat(100)}"`],
+    [
+      "a first line too long to keep",
+      printed(null, "garbage"),
+      `"claude --version" printed a first line of more than ${VERSION_LINE_CHARS} characters`,
+    ],
   ])("cannot read the version from %s", (_what, read, why) => {
     expect(versionProblem(CLAUDE_CODE_VERSION, read)).toBe(`${unreadable}${why}`);
   });

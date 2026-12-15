@@ -61,10 +61,16 @@ export const VERSION_TIMEOUT_MS = 30_000;
 /** How many lines of the version command's standard output are read: the version may follow a notice. */
 export const VERSION_LINES = 10;
 
-/** How the version command ended, and the first `VERSION_LINES` lines of its standard output. */
+/** The longest line of the version command's standard output that is read, in characters. */
+export const VERSION_LINE_CHARS = 1024;
+
+/**
+ * How the version command ended, and the first `VERSION_LINES` lines of its standard output: null for a line longer
+ * than `VERSION_LINE_CHARS`, which is not kept but counts.
+ */
 export interface VersionRead {
   outcome: ProcessOutcome;
-  lines: readonly string[];
+  lines: readonly (string | null)[];
 }
 
 /** The most characters of a line that is not a version that a refusal quotes. */
@@ -89,8 +95,16 @@ export function versionProblem(requirement: VersionRequirement, read: VersionRea
   const [first] = read.lines;
   if (first === undefined) return `${unreadable}${command} printed nothing`;
   // The first line that gives a version: a notice printed before it is passed over.
-  const version = read.lines.map(requirement.parse).find((parsed) => parsed !== null) ?? null;
-  if (version === null) return `${unreadable}${command} printed ${JSON.stringify(first.slice(0, QUOTED_CHARS))}`;
+  const version =
+    read.lines.map((line) => (line === null ? null : requirement.parse(line))).find((parsed) => parsed !== null) ??
+    null;
+  if (version === null) {
+    const quoted =
+      first === null
+        ? `a first line of more than ${VERSION_LINE_CHARS} characters`
+        : JSON.stringify(first.slice(0, QUOTED_CHARS));
+    return `${unreadable}${command} printed ${quoted}`;
+  }
   if (isNewer(requirement.minimum, version)) {
     return (
       `${requirement.name} ${version} is older than ${requirement.minimum}, the oldest version this pharn-loop starts: ` +

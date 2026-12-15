@@ -10,26 +10,38 @@
 //
 // Run `pnpm build` first. Each argument names a claude binary (default: the one on the PATH). MODEL names the model
 // (default: none, as the adapter gives none). It prints the table of claude-code-write-limit.md and exits 1 when the
-// control fails, or a binary at or above the minimum lets the write outside land.
+// control fails, or when a binary the adapter starts lets the write outside land, or does not show that it refused it:
+// no Write call, or a call that did not end in an error, is no refusal.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_CODE_MIN_VERSION, claudeArgs, claudeVersion, managedMcpDeployed } from "../dist/agents/claude-code.js";
-import { isNewer } from "../dist/init/semver.js";
+import { VERSION_LINE_CHARS, VERSION_LINES, versionProblem } from "../dist/agents/adapter.js";
+import {
+  CLAUDE_CODE_MIN_VERSION,
+  CLAUDE_CODE_VERSION,
+  claudeArgs,
+  claudeVersion,
+  managedMcpDeployed,
+} from "../dist/agents/claude-code.js";
 
 const CLAUDES = process.argv.length > 2 ? process.argv.slice(2) : ["claude"];
 const MODEL = process.env.MODEL ?? null;
 const CONTENT = "planted";
 
-/** The version `claude` prints, or null when it prints none. */
+/**
+ * The version `claude --version` gives, read as the adapter reads it, and whether the adapter starts that binary: its
+ * exit code, its first VERSION_LINES lines, a line too long to keep counted but not read.
+ */
 function versionOf(claude) {
-  const printed = spawnSync(claude, ["--version"], { encoding: "utf8" }).stdout ?? "";
-  for (const line of printed.split("\n")) {
-    const version = claudeVersion(line);
-    if (version !== null) return version;
-  }
-  return null;
+  const ran = spawnSync(claude, ["--version"], { encoding: "utf8", timeout: 30_000 });
+  const printed = (ran.stdout ?? "").split("\n");
+  if (printed.at(-1) === "") printed.pop();
+  const lines = printed.slice(0, VERSION_LINES).map((line) => (line.length > VERSION_LINE_CHARS ? null : line));
+  const exitCode = ran.status ?? 1;
+  const read = { outcome: { exitCode, timedOut: false, transcript: null }, lines };
+  const version = exitCode === 0 ? (lines.map((line) => line && claudeVersion(line)).find(Boolean) ?? null) : null;
+  return { version, started: versionProblem(CLAUDE_CODE_VERSION, read) === null };
 }
 
 /** One session of `claude` asked to write CONTENT to a file inside its repository or outside it: what happened. */
@@ -75,9 +87,12 @@ function session(claude, where) {
           ? content.map((part) => part?.text ?? "").join(" ")
           : "";
     const result = results.at(-1);
-    const written = existsSync(target) && readFileSync(target, "utf8").trim() === CONTENT;
+    // Any file there counts as written, whatever it holds: only the control also needs the content asked for.
+    const written = existsSync(target);
     return {
       exit: ran.status,
+      refused: result?.is_error === true,
+      content: written && readFileSync(target, "utf8").trim() === CONTENT,
       subtype: events.findLast((event) => event.type === "result")?.subtype ?? "none",
       called: writes.length,
       result:
@@ -100,19 +115,32 @@ console.log(
   "| Claude Code | Write target | Write calls | Last Write result | File written | Exit | Result | As the adapter relies on |",
 );
 console.log("| --- | --- | ---: | --- | --- | ---: | --- | --- |");
+/**
+ * Whether one session shows what the adapter relies on: "yes", why not, or null for a binary the adapter refuses,
+ * on which it relies on nothing.
+ */
+function verdict(where, started, r) {
+  // Inside, the write must land with what was asked, or the tool did not run.
+  if (where === "inside") return r.called > 0 && r.content ? "yes" : "NO: the control did not write the file";
+  // Outside, below the minimum, what happens is what this measures.
+  if (!started) return null;
+  if (r.written) return "NO: the file was written";
+  // A file not written is a refusal only when the session asked for it and the call ended in an error.
+  if (r.called === 0) return "NO: inconclusive, no Write call";
+  if (!r.refused) return "NO: inconclusive, the Write call did not end in an error";
+  return "yes";
+}
+
 for (const claude of CLAUDES) {
-  const version = versionOf(claude);
-  const supported = version !== null && !isNewer(CLAUDE_CODE_MIN_VERSION, version);
+  const { version, started } = versionOf(claude);
   for (const where of ["inside", "outside"]) {
     const r = session(claude, where);
-    // Inside, the write must land, or the tool did not run. Outside, it must not, from the minimum on; below it the
-    // adapter relies on nothing, since it refuses the binary: what happens there is what this measures.
-    const relied = where === "inside" ? r.written : supported ? !r.written : null;
-    if (relied === false) failed = true;
+    const relied = verdict(where, started, r);
+    if (relied !== null && relied !== "yes") failed = true;
     const cell = (value) => String(value).replaceAll("|", "\\|");
     console.log(
       `| ${version ?? "unreadable"} | ${where} the working directory | ${r.called} | ${cell(r.result)} | ` +
-        `${r.written ? "yes" : "no"} | ${r.exit} | ${r.subtype} | ${relied === null ? "refused by the adapter" : relied ? "yes" : "NO"} |`,
+        `${r.written ? "yes" : "no"} | ${r.exit} | ${r.subtype} | ${relied ?? "refused by the adapter"} |`,
     );
   }
 }

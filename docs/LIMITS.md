@@ -244,11 +244,11 @@
   `resume` and `answer` read it again before they go on, and refuse, changing nothing. Within one
   driver it is not read again before each turn: a Claude Code replaced by an older one during a
   run is not seen. The version is the first of the first 10 lines `claude --version` prints that
-  starts with one, alone or followed by a part in brackets. Codex CLI and a command template are
-  not checked. A command template is
-  run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the agent as
-  its standard input or as a file, never as an argument. Run a real agent only in a container or a
-  CI job.
+  starts with one, alone or followed by a part in brackets; a line of more than 1024 characters
+  counts among the 10 and is not read. Codex CLI and a command template are not checked. A command
+  template is run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the
+  agent as its standard input or as a file, never as an argument. Run a real agent only in a
+  container or a CI job.
 - **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
   `{model}` are each one word where they stand bare, in double quotes, in single quotes, in
   `$(...)`, in a backquoted command or in `(...)`, and a `#` comment is left as it is. Two things

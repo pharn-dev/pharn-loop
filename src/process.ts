@@ -56,6 +56,8 @@ export interface ProcessSpec {
   onStdoutLine?: ((line: string) => void) | null;
   /** The longest line `onStdoutLine` receives, in characters. */
   maxLineChars?: number;
+  /** Called for each line dropped past `maxLineChars`, where `onStdoutLine` would have received it. */
+  onStdoutLineDropped?: (() => void) | null;
   /**
    * Kills the process group past this time, and the processes it started outside the group; null for no limit. Only for a
    * process in its own group.
@@ -111,7 +113,9 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     hold.on("error", () => {});
 
     const lines =
-      spec.onStdoutLine == null ? null : lineSplitter(spec.onStdoutLine, spec.maxLineChars ?? MAX_LINE_CHARS);
+      spec.onStdoutLine == null
+        ? null
+        : lineSplitter(spec.onStdoutLine, spec.maxLineChars ?? MAX_LINE_CHARS, spec.onStdoutLineDropped ?? (() => {}));
     let unrecorded: unknown;
     let timedOut = false;
     let exit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
@@ -269,9 +273,14 @@ function noOutput(): { timedOut: false; transcript: null } {
 
 /**
  * Splits text that arrives in chunks into lines and hands each to `onLine`. Only the line that has not ended yet is
- * held. A line longer than `max` characters is dropped whole, up to its newline, so no output can grow without limit.
+ * held. A line longer than `max` characters is dropped whole, up to its newline, so no output can grow without limit:
+ * `onDrop` is called in its place.
  */
-function lineSplitter(onLine: (line: string) => void, max: number): { push: (chunk: string) => void; end: () => void } {
+function lineSplitter(
+  onLine: (line: string) => void,
+  max: number,
+  onDrop: () => void,
+): { push: (chunk: string) => void; end: () => void } {
   let pending = "";
   let dropping = false;
   return {
@@ -279,6 +288,7 @@ function lineSplitter(onLine: (line: string) => void, max: number): { push: (chu
       let from = 0;
       for (let at = chunk.indexOf("\n"); at !== -1; at = chunk.indexOf("\n", from)) {
         if (!dropping && pending.length + at - from <= max) onLine(pending + chunk.slice(from, at));
+        else onDrop();
         pending = "";
         dropping = false;
         from = at + 1;
@@ -293,7 +303,8 @@ function lineSplitter(onLine: (line: string) => void, max: number): { push: (chu
     },
     end: () => {
       // A last line with no newline is a line too.
-      if (!dropping && pending !== "") onLine(pending);
+      if (dropping) onDrop();
+      else if (pending !== "") onLine(pending);
       pending = "";
     },
   };

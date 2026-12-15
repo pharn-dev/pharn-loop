@@ -5,6 +5,7 @@ import {
   type Adapter,
   type AgentOutput,
   jsonObject,
+  VERSION_LINE_CHARS,
   VERSION_LINES,
   VERSION_TIMEOUT_MS,
   type VersionRead,
@@ -151,7 +152,7 @@ async function readVersion(
   cwd: string,
   output: (chunk: string) => void,
 ): Promise<VersionRead> {
-  const lines: string[] = [];
+  const lines: (string | null)[] = [];
   const outcome = await runProcess({
     argv: requirement.argv,
     cwd,
@@ -163,7 +164,11 @@ async function readVersion(
     onStdoutLine: (printed) => {
       if (lines.length < VERSION_LINES) lines.push(printed);
     },
-    maxLineChars: 1024,
+    // A line too long to keep still counts toward VERSION_LINES: a version past the tenth line is not read.
+    onStdoutLineDropped: () => {
+      if (lines.length < VERSION_LINES) lines.push(null);
+    },
+    maxLineChars: VERSION_LINE_CHARS,
     timeoutMs: VERSION_TIMEOUT_MS,
     ownGroup: true,
   });

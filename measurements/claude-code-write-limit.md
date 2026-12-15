@@ -39,7 +39,10 @@ node measurements/claude-code-write-limit.mjs /tmp/cc-2.1.312/node_modules/.bin/
 ```
 
 Each binary must be signed in: every session is a real model call (`MODEL` names one; by default
-the binary picks its own, as the adapter does). The script exits 1 when the write inside fails, or
-when a version at or above the minimum lets the write outside land. It runs by hand only, not in
-CI: it needs a signed-in Claude Code, and the `real-run` environment that holds a token deploys
-from `main` only. It was run three times on this machine, with the same result each time.
+the binary picks its own, as the adapter does). It reads each binary's version as the adapter does:
+its exit code and its first 10 lines. It exits 1 when the write inside does not land with what was
+asked, or when a binary the adapter starts lets the write outside create the file, whatever it
+holds, or does not show a refusal: a session with no Write call, or whose call did not end in an
+error, is inconclusive, not a refusal. It runs by hand only, not in CI: it needs a signed-in Claude
+Code, and the `real-run` environment that holds a token deploys from `main` only. It was run four
+times on this machine, the last with the script as it is here, with the same result each time.
