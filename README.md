@@ -20,9 +20,9 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > on the base commit, then `pharn-gate check` at a pinned version, on the base too before any agent
 > turn. The commands come from `--gate`, from the [configuration file](#configuration), or from the
 > base commit's `package.json` scripts of a Node project. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
-> one real task through the loop to a green branch, so they are listed as supported
-> ([record](./measurements/real-run-2026-12-14.md)). Nothing is released. This page describes the
-> design. Two runs show what happened. They give no rate, so this page claims none.
+> one real task through the loop to a green branch, from a commit on `main` with pharn-gate 0.14.0, so
+> they are listed as supported ([record](./measurements/real-run-2026-12-15.md)). Nothing is
+> released. This page describes the design. Two runs show what happened. They give no rate, so this page claims none.
 
 ## What it will do
 
@@ -92,8 +92,8 @@ The transcript stays in the run's state under the git directory.
 The prompt is the same for every agent: the task, the gate commands and the pharn-gate check the
 driver will run, written so the agent can run them too, the iteration with how many are left, and
 the turn's time limit. It also says that a sandbox the agent runs them in may refuse what they
-need and fail a command that passes in the driver's run: in both
-[real runs](./measurements/real-run-2026-12-14.md#what-else-the-transcripts-show) the agent's
+need and fail a command that passes in the driver's run: in the first two
+[real runs](./measurements/real-run-2026-12-15.md#what-changed-in-the-loop-since-the-first-record) the agent's
 sandbox failed the test command that the gate then passed. Only the driver's run decides. After a red gate it also holds what was red: each failed command with the end of its output, or the fix objects of
 pharn-gate's report. So the gate commands, and what a red one prints, reach the agent and its provider:
 do not write a secret in one, or let one print it. A run makes at most `--max-iter` agent turns,
@@ -123,7 +123,7 @@ not read when the command line names the agent, and not used when the file's `ag
 no `{model}`; `run` says so.
 
 Supported, each after one real run that ended green
-([record](./measurements/real-run-2026-12-14.md)): Claude Code 2.1.341 and Codex CLI 0.170.0. The
+([record](./measurements/real-run-2026-12-15.md)): Claude Code 2.1.341 and Codex CLI 0.170.0. The
 command template is not an agent and is not listed.
 
 ### What each agent can reach

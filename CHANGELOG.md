@@ -115,7 +115,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   used yet: they are planned, and `run` prints a line for each one it is given.
 
 - Claude Code 2.1.341 and Codex CLI 0.170.0 are listed as supported. Each ran one real task through
-  the loop to a green branch ([record](./measurements/real-run-2026-12-14.md)).
+  the loop to a green branch ([record](./measurements/real-run-2026-12-15.md)).
 
 - The prompt of every agent turn states the task, the gate commands and the check the driver will
   run, written so the agent can run them too (with the `PATH` directory of commands found in

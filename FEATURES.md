@@ -11,7 +11,7 @@
 | ------------------------------------------------------------------------------- | ------- |
 | `pharn-loop --version` and `--help`                                             | built ([test](./test/cli/bin.test.ts)) |
 | `pharn-loop init`: configuration, a pinned version, a thin command per agent    | built ([test](./test/fixtures/init.test.ts)) |
-| `pharn-loop run "<task>"`: one task to a green branch                           | built ([record](./measurements/real-run-2026-12-14.md)) |
+| `pharn-loop run "<task>"`: one task to a green branch                           | built ([record](./measurements/real-run-2026-12-15.md)) |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | built ([test](./test/driver/worktree.test.ts)) |
 | `pharn-loop clean [<id>]`: stopped runs' worktrees, refs and state; `--dry-run` | built ([test](./test/driver/worktree.test.ts)) |
 | A setup command run once in the run's worktree before the entry gate            | built ([test](./test/driver/worktree.test.ts)) |
