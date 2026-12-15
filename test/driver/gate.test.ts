@@ -1,7 +1,7 @@
-// The gate run by the real driver against fixture repositories. It covers the entry run on the base commit, pharn-gate
-// included, the time limits that run measures, and pharn-gate after a green round of gate commands. pharn-gate is played
-// by a fake that records its arguments (test/support/fake-pharn-gate.mjs), whose first call is the one at entry;
-// test/fixtures/pharn-gate.test.ts shows that the real one answers the same way. The command line and the driver run in
+// The gate run by the real driver against fixture repositories. It covers the entry run on the base commit, pharn-guard
+// included, the time limits that run measures, and pharn-guard after a green round of gate commands. pharn-guard is played
+// by a fake that records its arguments (test/support/fake-pharn-guard.mjs), whose first call is the one at entry;
+// test/fixtures/pharn-guard.test.ts shows that the real one answers the same way. The command line and the driver run in
 // the test process, so coverage sees them.
 import {
   chmodSync,
@@ -20,7 +20,7 @@ import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { startRun } from "../../src/driver/driver.js";
 import type { AgentPort, GatePort } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
-import { checkArgs, createCheckPort, PHARN_GATE_VERSION, pharnGateArgv } from "../../src/gate/pharn-gate.js";
+import { checkArgs, createCheckPort, PHARN_GUARD_VERSION, pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import {
   driverRepo,
   fixturePorts,
@@ -37,7 +37,7 @@ import {
   WRITES_FEATURE,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
-import { type FakePharnGate, fakePharnGate } from "../support/fake-pharn-gate.js";
+import { type FakePharnGuard, fakePharnGuard } from "../support/fake-pharn-guard.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
@@ -49,8 +49,8 @@ function newRepo(files: Record<string, string> = { "code.txt": "ok\n" }): Fixtur
   return repo;
 }
 
-function newFake(scenario: Parameters<typeof fakePharnGate>[0] = {}): FakePharnGate {
-  const fake = fakePharnGate(scenario);
+function newFake(scenario: Parameters<typeof fakePharnGuard>[0] = {}): FakePharnGuard {
+  const fake = fakePharnGuard(scenario);
   onTestFinished(fake.cleanup);
   return fake;
 }
@@ -83,11 +83,11 @@ interface Ran {
   sessions: number;
 }
 
-/** Runs TASK through the command line with the stub agent playing `scenario` and `fake` as pharn-gate. */
+/** Runs TASK through the command line with the stub agent playing `scenario` and `fake` as pharn-guard. */
 async function runTask(
   scenario: Scenario,
   gates: string[],
-  fake: FakePharnGate,
+  fake: FakePharnGuard,
   extra: string[] = [],
   files?: Record<string, string>,
 ): Promise<Ran> {
@@ -122,15 +122,15 @@ describe("the entry run on the base commit", () => {
     expect(state.gateTimeoutsMs).toBeNull();
   });
 
-  test("a base whose .pharn/ci.yml sets a coverage threshold passes the entry check, with the pinned pharn-gate", async () => {
-    // At entry the work tree is the base: pharn-gate finds no change to measure, an error under a threshold, and
+  test("a base whose .pharn/ci.yml sets a coverage threshold passes the entry check, with the pinned pharn-guard", async () => {
+    // At entry the work tree is the base: pharn-guard finds no change to measure, an error under a threshold, and
     // exits 1.
     const repo = newRepo({ "code.txt": "ok\n", ".pharn/ci.yml": "coverage:\n  threshold: 80\n" });
     const agent = stub({ steps: [{ write: "code.txt", content: "changed\n" }] });
     const ports = fixturePorts(repo);
     const run = fixtureRun(repo, { task: TASK, agent: agent.command, gates: ["true"] });
 
-    const state = await startRun(run, { ...ports, check: createCheckPort(repo.env, pharnGateArgv()) });
+    const state = await startRun(run, { ...ports, check: createCheckPort(repo.env, pharnGuardArgv()) });
 
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
     const checks = state.steps.filter((step) => step.kind === "check");
@@ -144,27 +144,30 @@ describe("the entry run on the base commit", () => {
   test.each([
     ["sets no coverage threshold", {}],
     ["sets a coverage threshold", { ".pharn/ci.yml": "coverage:\n  threshold: 80\n" }],
-  ])("a turn that changes nothing is never green with the pinned pharn-gate when the base %s", async (_name, files) => {
-    // CORE-804: pharn-gate only warns about an empty change when the base sets no threshold, and exits 0 after the
-    // turn's commit when it sets one. The driver finds the empty change in git, before the gate, whatever pharn-gate
-    // would say.
-    const repo = newRepo({ "code.txt": "ok\n", ...files });
-    const agent = stub({ steps: [] });
-    const ports = fixturePorts(repo);
-    const run = fixtureRun(repo, { task: TASK, agent: agent.command, gates: ["true"], cap: 1 });
+  ])(
+    "a turn that changes nothing is never green with the pinned pharn-guard when the base %s",
+    async (_name, files) => {
+      // CORE-804: pharn-guard only warns about an empty change when the base sets no threshold, and exits 0 after the
+      // turn's commit when it sets one. The driver finds the empty change in git, before the gate, whatever pharn-guard
+      // would say.
+      const repo = newRepo({ "code.txt": "ok\n", ...files });
+      const agent = stub({ steps: [] });
+      const ports = fixturePorts(repo);
+      const run = fixtureRun(repo, { task: TASK, agent: agent.command, gates: ["true"], cap: 1 });
 
-    const state = await startRun(run, { ...ports, check: createCheckPort(repo.env, pharnGateArgv()) });
+      const state = await startRun(run, { ...ports, check: createCheckPort(repo.env, pharnGuardArgv()) });
 
-    expect(state.stop).toEqual({
-      stop: "cap",
-      cause: "iteration-cap",
-      step: "build (iteration 1): the run's commits hold no change from the base",
-    });
-    expect(state.squash).toBeNull();
-    expect(state.steps.map((step) => `${step.kind} ${step.iteration}`)).toEqual(["entry 0", "check 0", "build 1"]);
-    expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("");
-    expect(agent.sessions()).toBe(1);
-  });
+      expect(state.stop).toEqual({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: "build (iteration 1): the run's commits hold no change from the base",
+      });
+      expect(state.squash).toBeNull();
+      expect(state.steps.map((step) => `${step.kind} ${step.iteration}`)).toEqual(["entry 0", "check 0", "build 1"]);
+      expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("");
+      expect(agent.sessions()).toBe(1);
+    },
+  );
 
   test("AC2: a command killed at the entry limit is unmeasured, never green: the run stops before any session", async () => {
     const repo = newRepo();
@@ -334,7 +337,7 @@ describe("a gate command past its measured limit", () => {
     });
     expect(state.squash).toBeNull();
     expect(state.steps.at(-1)).toMatchObject({ kind: "gate", timedOut: true, exitCode: 143, timeoutMs: 120_000 });
-    // A red round never reaches pharn-gate: its one call is the one at entry.
+    // A red round never reaches pharn-guard: its one call is the one at entry.
     expect(fake.calls()).toHaveLength(1);
   });
 
@@ -362,12 +365,12 @@ describe("a gate command past its measured limit", () => {
   });
 });
 
-describe("pharn-gate after a green round", () => {
+describe("pharn-guard after a green round", () => {
   test.each([
     ["80, and the turn lowers it to 0: the base's threshold judges the turn", "80", "cap"],
     ["0: the same turn passes, so the threshold is what judged it", "0", "green"],
   ])(
-    "with the pinned pharn-gate, a base whose .pharn/ci.yml sets the threshold at %s",
+    "with the pinned pharn-guard, a base whose .pharn/ci.yml sets the threshold at %s",
     async (_name, threshold, stop) => {
       // The tests cover none of the changed line, so a threshold above 0 finds the change red.
       const uncovered = "TN:\nSF:code.txt\nDA:1,0\nLF:1\nLH:0\nend_of_record\n";
@@ -383,7 +386,7 @@ describe("pharn-gate after a green round", () => {
         ],
       });
       const argv = ["run", TASK, "--agent-command", agent.command, "--gate", WRITES_COVERAGE, "--max-iter", "1"];
-      const result = await runCli(argv, repo, repo.env, pharnGateArgv());
+      const result = await runCli(argv, repo, repo.env, pharnGuardArgv());
       const state = readRunState(repo, printedRunId(result.stdout));
       const check = state.steps.at(-1);
       expect(check?.kind).toBe("check");
@@ -400,11 +403,11 @@ describe("pharn-gate after a green round", () => {
       }
       // The turn changed the file and the run says so; it is not stopped for it.
       expect(result.stdout).toContain(
-        `the run changed .pharn/ci.yml: not read; pharn-gate read the copy at ${state.base}\n`,
+        `the run changed .pharn/ci.yml: not read; pharn-guard read the copy at ${state.base}\n`,
       );
       const status = await runCli(["status", state.id], repo);
       expect(status.stdout).toContain(
-        `the run changed .pharn/ci.yml: not read; pharn-gate read the copy at ${state.base}\n`,
+        `the run changed .pharn/ci.yml: not read; pharn-guard read the copy at ${state.base}\n`,
       );
     },
   );
@@ -457,11 +460,11 @@ describe("pharn-gate after a green round", () => {
       `run ${ran.state.id}`,
       `branch: ${ran.state.branch}`,
       `worktree: ${ran.state.root}`,
-      `gate: pharn-gate ${PHARN_GATE_VERSION}`,
+      `gate: pharn-guard ${PHARN_GUARD_VERSION}`,
     ]);
     expect(ran.state.checker).toEqual({
-      version: PHARN_GATE_VERSION,
-      command: `pharn-gate@${PHARN_GATE_VERSION} check --base ${ran.state.base} --format json --coverage ${TEST_COVERAGE}`,
+      version: PHARN_GUARD_VERSION,
+      command: `pharn-guard@${PHARN_GUARD_VERSION} check --base ${ran.state.base} --format json --coverage ${TEST_COVERAGE}`,
     });
     const checks = readRunLog(ran.repo, ran.state.id).filter((step) => step.kind === "check");
     // The check at entry and the one after the build.
@@ -471,7 +474,7 @@ describe("pharn-gate after a green round", () => {
   test.each([
     ["another version", { version: "0.12.0" }, 'is version "0.12.0"'],
     ["an empty version", { version: "" }, 'is version ""'],
-  ])("AC4: a pharn-gate that answers %s is refused before the run starts", async (_name, scenario, answer) => {
+  ])("AC4: a pharn-guard that answers %s is refused before the run starts", async (_name, scenario, answer) => {
     const repo = newRepo();
     const fake = newFake(scenario);
     const result = await runCli(
@@ -483,12 +486,12 @@ describe("pharn-gate after a green round", () => {
     expect(result).toEqual({
       code: EXIT_STOPPED,
       stdout: "",
-      stderr: `pharn-loop: the gate's pharn-gate ${answer}: this pharn-loop pins ${PHARN_GATE_VERSION}\n`,
+      stderr: `pharn-loop: the gate's pharn-guard ${answer}: this pharn-loop pins ${PHARN_GUARD_VERSION}\n`,
     });
     expect(existsSync(fixtureRunsDir(repo))).toBe(false);
   });
 
-  test("a pharn-gate that fails on --version is refused before the run starts", async () => {
+  test("a pharn-guard that fails on --version is refused before the run starts", async () => {
     const repo = newRepo();
     const result = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo, repo.env, [
       "/bin/sh",
@@ -498,7 +501,7 @@ describe("pharn-gate after a green round", () => {
     ]);
     expect(result.code).toBe(EXIT_STOPPED);
     expect(result.stderr).toBe(
-      `pharn-loop: the gate's pharn-gate does not answer --version: this pharn-loop pins ${PHARN_GATE_VERSION}\n`,
+      `pharn-loop: the gate's pharn-guard does not answer --version: this pharn-loop pins ${PHARN_GUARD_VERSION}\n`,
     );
   });
 
@@ -562,7 +565,7 @@ describe("pharn-gate after a green round", () => {
       step: `check (iteration 3): the coverage report ${JSON.stringify(TEST_COVERAGE)} is missing or empty`,
     });
     expect(ran.state.squash).toBeNull();
-    // pharn-gate ran on the base only: with no report it is not started.
+    // pharn-guard ran on the base only: with no report it is not started.
     expect(fake.calls()).toHaveLength(1);
     const checks = ran.state.steps.filter((step) => step.kind === "check" && step.iteration > 0);
     expect(checks.map((step) => [step.coverageMissing, step.exitCode, step.report])).toEqual([
@@ -605,7 +608,7 @@ describe("pharn-gate after a green round", () => {
 });
 
 describe("resume", () => {
-  test("refuses a run that has not stopped and started with another pharn-gate: one version judges a run", async () => {
+  test("refuses a run that has not stopped and started with another pharn-guard: one version judges a run", async () => {
     const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, [], newFake());
     const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
     const planted = {
@@ -625,8 +628,8 @@ describe("resume", () => {
       code: EXIT_STOPPED,
       stdout: "",
       stderr:
-        `pharn-loop: cannot resume run ${ran.state.id}: it started with pharn-gate 0.12.0, and this pharn-loop calls ` +
-        `${PHARN_GATE_VERSION}: a run is judged by one version; pharn-loop clean ${ran.state.id} removes it\n`,
+        `pharn-loop: cannot resume run ${ran.state.id}: it started with pharn-guard 0.12.0, and this pharn-loop calls ` +
+        `${PHARN_GUARD_VERSION}: a run is judged by one version; pharn-loop clean ${ran.state.id} removes it\n`,
     });
     expect(fake.calls()).toEqual([]);
     expect(readRunState(ran.repo, ran.state.id)).toEqual(planted);
@@ -638,7 +641,7 @@ describe("resume", () => {
     expect(stopped.stdout).toContain(`run ${ran.state.id} had already stopped\n`);
   });
 
-  test("clean removes a run that has not stopped and started with another pharn-gate: no resume goes on with it", async () => {
+  test("clean removes a run that has not stopped and started with another pharn-guard: no resume goes on with it", async () => {
     const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, [], newFake());
     const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
     writeFileSync(
@@ -656,13 +659,71 @@ describe("resume", () => {
     const cleaned = await runCli(["clean", ran.state.id], ran.repo, ran.repo.env);
     expect(cleaned.code).toBe(EXIT_OK);
     expect(cleaned.stdout).toContain(
-      `run ${ran.state.id} had not stopped and cannot be resumed by this pharn-loop: it started with pharn-gate 0.12.0, ` +
-        `and this pharn-loop calls ${PHARN_GATE_VERSION}\n`,
+      `run ${ran.state.id} had not stopped and cannot be resumed by this pharn-loop: it started with pharn-guard 0.12.0, ` +
+        `and this pharn-loop calls ${PHARN_GUARD_VERSION}\n`,
     );
     expect(existsSync(join(fixtureRunsDir(ran.repo), ran.state.id))).toBe(false);
   });
 
-  test("refuses a run that has not stopped when the pharn-gate it would call answers another version", async () => {
+  // CORE-1211: the gate's package was pharn-gate up to 0.14.0. A run an earlier pharn-loop started with it keeps that
+  // package in its check command, and status, resume and clean name it, not the package this pharn-loop pins.
+  test("a run that pharn-gate 0.14.0 started and that has not stopped: status names pharn-gate, resume refuses it, clean removes it", async () => {
+    const ran = await runTask(
+      {
+        steps: [
+          { write: "a.txt", content: "a\n" },
+          { write: ".pharn/ci.yml", content: "coverage:\n  threshold: 0\n" },
+        ],
+      },
+      [],
+      newFake(),
+    );
+    const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
+    const planted = {
+      ...ran.state,
+      phase: "check",
+      stop: null,
+      squash: null,
+      driverPid: process.pid,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+      checker: {
+        version: "0.14.0",
+        command:
+          "pharn-gate@0.14.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info",
+      },
+    };
+    writeFileSync(path, JSON.stringify(planted));
+
+    const status = await runCli(["status", ran.state.id], ran.repo, ran.repo.env);
+    expect(status.code).toBe(EXIT_OK);
+    expect(status.stdout).toContain("\ngate: pharn-gate 0.14.0\n");
+    // The configuration line names the gate that read the base's copy, pharn-gate here, not the pinned one.
+    expect(status.stdout).toContain(
+      `the run added .pharn/ci.yml: not read; there is none at ${ran.state.base}: pharn-gate read none\n`,
+    );
+
+    const fake = newFake();
+    const resumed = await runCli(["resume", ran.state.id], ran.repo, ran.repo.env, fake.argv);
+    expect(resumed).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        `pharn-loop: cannot resume run ${ran.state.id}: it started with pharn-gate 0.14.0, and this pharn-loop calls ` +
+        `${PHARN_GUARD_VERSION}: a run is judged by one version; pharn-loop clean ${ran.state.id} removes it\n`,
+    });
+    expect(fake.calls()).toEqual([]);
+    expect(readRunState(ran.repo, ran.state.id)).toEqual(planted);
+
+    const cleaned = await runCli(["clean", ran.state.id], ran.repo, ran.repo.env);
+    expect(cleaned.code).toBe(EXIT_OK);
+    expect(cleaned.stdout).toContain(
+      `run ${ran.state.id} had not stopped and cannot be resumed by this pharn-loop: it started with pharn-gate 0.14.0, ` +
+        `and this pharn-loop calls ${PHARN_GUARD_VERSION}\n`,
+    );
+    expect(existsSync(join(fixtureRunsDir(ran.repo), ran.state.id))).toBe(false);
+  });
+
+  test("refuses a run that has not stopped when the pharn-guard it would call answers another version", async () => {
     const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, [], newFake());
     const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
     const planted = {
@@ -680,8 +741,8 @@ describe("resume", () => {
       code: EXIT_STOPPED,
       stdout: "",
       stderr:
-        `pharn-loop: cannot resume run ${ran.state.id}: the gate's pharn-gate is version "0.12.0": this pharn-loop ` +
-        `pins ${PHARN_GATE_VERSION}\n`,
+        `pharn-loop: cannot resume run ${ran.state.id}: the gate's pharn-guard is version "0.12.0": this pharn-loop ` +
+        `pins ${PHARN_GUARD_VERSION}\n`,
     });
     expect(other.calls()).toEqual([]);
     expect(readRunState(ran.repo, ran.state.id)).toEqual(planted);

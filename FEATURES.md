@@ -41,7 +41,7 @@
 
 | Feature                                                                   | Status  |
 | ------------------------------------------------------------------------- | ------- |
-| pharn-gate at a pinned version after the project's commands, with the base | built ([test](./test/driver/gate.test.ts)) |
+| pharn-guard at a pinned version after the project's commands, with the base | built ([test](./test/driver/gate.test.ts)) |
 | The gate's and the loop's configuration read from the base commit         | built ([test](./test/driver/config.test.ts)) |
 | Test integrity in block mode: a deleted, skipped or loosened test is red  | planned |
 | Swap check: the run's new tests must fail on the base code                | planned |

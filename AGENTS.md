@@ -11,7 +11,7 @@ its own worktree and branch, commits every agent turn and squashes a green run; 
 removes stopped runs. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
 command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
-base, then pharn-gate at a pinned version. The task comes from an argument, a file (`--task-file`) or
+base, then pharn-guard at a pinned version. The task comes from an argument, a file (`--task-file`) or
 standard input (`-`), and its checklist items are its acceptance criteria. Each agent turn gets one
 prompt: the task, its acceptance criteria, the gate commands and the limits. After a red gate the
 next one also gets what was red, and only that, until the gate is green or the iteration cap is
@@ -49,7 +49,7 @@ and installs a skill per agent that starts `run` in the background and reads `st
   `claude-code.ts` holds the oldest Claude Code the adapter starts; `reply.ts` reads
   a final message that is a reply with questions, against its schema; `index.ts` is the agent port.
   Each CLI flag is read from the agent's current documentation, never from memory.
-- `src/gate/`: the gate's parts outside the driver core. `pharn-gate.ts` starts pharn-gate, a dependency
+- `src/gate/`: the gate's parts outside the driver core. `pharn-guard.ts` starts pharn-guard, a dependency
   pinned to one exact version, through its package's bin, never imported; `discover.ts` finds the
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
   keys and gate files a run compares with its base after each step, and builds the port that compares
@@ -69,7 +69,7 @@ and installs a skill per agent that starts `run` in the background and reads `st
 - `scripts/check-release.mjs`: checks a published version against the npm registry: `npx` from an
   empty directory, the provenance, the published file.
 - `scripts/check.mjs`: `pnpm check`, the checks CI runs, in its order. It leaves out `pnpm audit`,
-  pharn-gate and the GitHub Apps.
+  pharn-guard and the GitHub Apps.
 - `measurements/`: what was measured, each with the script that measures it.
 - `docs/`: threat model, limits and release process.
 - `.github/`: workflows, rulesets as code, issue and pull request templates. `release.yml` publishes
@@ -111,7 +111,7 @@ pnpm format:check    # biome: format only
 pnpm lint            # biome: format and lint
 pnpm typecheck
 pnpm test            # builds, then runs every test layer
-pnpm test:coverage   # the same, with coverage/lcov.info for pharn-gate
+pnpm test:coverage   # the same, with coverage/lcov.info for pharn-guard
 pnpm check:pack      # the packed tarball runs from an empty directory
 node scripts/check-action-pins.mjs
 ```

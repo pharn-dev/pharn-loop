@@ -1,7 +1,7 @@
 // A step that changes how the gate runs stops the run before any later command reads the change: a package script a
 // gate command runs, at any depth of scripts that call scripts by name, a package.json key of the gate's tools, a gate
 // file, or a gate file git ignores. The command line and the driver run in the test process, against fixture
-// repositories, with the stub agent and a fake pharn-gate.
+// repositories, with the stub agent and a fake pharn-guard.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { startRun } from "../../src/driver/driver.js";
 import type { RunState } from "../../src/driver/state.js";
-import { createCheckPort } from "../../src/gate/pharn-gate.js";
+import { createCheckPort } from "../../src/gate/pharn-guard.js";
 import { DEFAULT_GATE_FILES } from "../../src/gate/watch.js";
 import {
   driverRepo,
@@ -21,7 +21,7 @@ import {
   runCli,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
-import { type FakePharnGate, fakePharnGate } from "../support/fake-pharn-gate.js";
+import { type FakePharnGuard, fakePharnGuard } from "../support/fake-pharn-guard.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 
@@ -49,8 +49,8 @@ function newRepo(files: Record<string, string> = {}): FixtureRepo {
   return repo;
 }
 
-function newFake(scenario: Parameters<typeof fakePharnGate>[0] = {}): FakePharnGate {
-  const fake = fakePharnGate(scenario);
+function newFake(scenario: Parameters<typeof fakePharnGuard>[0] = {}): FakePharnGuard {
+  const fake = fakePharnGuard(scenario);
   onTestFinished(fake.cleanup);
   return fake;
 }
@@ -68,7 +68,7 @@ interface Ran {
   state: RunState;
 }
 
-/** Runs TASK in `repo` with `agentCommand` and `extra` options, and `fake` as pharn-gate. */
+/** Runs TASK in `repo` with `agentCommand` and `extra` options, and `fake` as pharn-guard. */
 async function run(repo: FixtureRepo, agentCommand: string, extra: string[] = [], fake = newFake()): Promise<Ran> {
   const result = await runCli(["run", TASK, "--agent-command", agentCommand, ...extra], repo, repo.env, fake.argv);
   return { ...result, state: readRunState(repo, printedRunId(result.stdout)) };
@@ -104,7 +104,7 @@ describe("a test script the turn edits to always pass", () => {
     );
     expectStoppedAfterBuild(ran, 'package.json script "test"');
     expect(ran.state.steps.map((step) => step.kind)).toEqual(["entry", "entry", "check", "build"]);
-    // Only the check at entry ran: the turn's change never reached pharn-gate.
+    // Only the check at entry ran: the turn's change never reached pharn-guard.
     expect(fake.calls()).toHaveLength(1);
     expect(ran.stdout).toContain(
       `gate scripts compared with the base: lint, postlint, posttest, prelint, pretest, test\n`,

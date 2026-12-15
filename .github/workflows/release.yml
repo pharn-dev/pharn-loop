@@ -4,7 +4,7 @@ name: release
 # from a checked commit on main. A maintainer runs it by hand on main (docs/RELEASING.md). `dry_run` is true by default,
 # so a run checks and packs and publishes nothing unless it is unticked.
 #
-# Four jobs, and the split by permission is the point (the same split as pharn-cli's publish.yml and pharn-gate's
+# Four jobs, and the split by permission is the point (the same split as pharn-cli's publish.yml and pharn-guard's
 # release.yml):
 #   - `build` has no id-token and no write permission. It refuses anything but main, a strict X.Y.Z equal to the version
 #     in package.json, a version already tagged, a HEAD that is not the release PR's merge commit and a changelog whose
@@ -80,7 +80,7 @@ jobs:
           cache: pnpm
 
       # Before the install: git and Node built-ins only. The release PR is the last change merged before the run, so
-      # the tag never lands on a later change that its notes do not list (pharn-gate v0.2.0 was tagged four PRs late).
+      # the tag never lands on a later change that its notes do not list (pharn-guard v0.2.0 was tagged four PRs late).
       - name: Check the version, the tag, the release commit and the notes
         run: |
           set -euo pipefail

@@ -8,9 +8,9 @@ importers:
 
   .:
     dependencies:
-      pharn-gate:
-        specifier: 0.14.0
-        version: 0.14.0
+      pharn-guard:
+        specifier: 0.15.0
+        version: 0.15.0
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.10
@@ -537,8 +537,8 @@ packages:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
 
-  pharn-gate@0.14.0:
-    resolution: {integrity: sha512-+KCNmZ02CEUnIXYdMpHSi5WbH9Aae0EMJgm2wv91p1f9KqsRFUTZfh7rbpd0ppOzyr4RdPWI7w/zcKNyaHJLdA==}
+  pharn-guard@0.15.0:
+    resolution: {integrity: sha512-b49QWiwstiqHnbHdjhtDM27Nz2IJ2aAPnP973skEzn4Imi6SlBdXNfkdd5EMPBrxq7NJJhVSAtfRow5Ox8SCcw==}
     engines: {node: '>=24'}
     hasBin: true
 
@@ -998,7 +998,7 @@ snapshots:
 
   obug@3.0.0: {}
 
-  pharn-gate@0.14.0: {}
+  pharn-guard@0.15.0: {}
 
   picocolors@1.1.1: {}
 
