@@ -51,8 +51,9 @@ and installs a skill per agent that starts `run` in the background and reads `st
   Each CLI flag is read from the agent's current documentation, never from memory.
 - `src/gate/`: the gate's parts outside the driver core. `pharn-gate.ts` starts pharn-gate, a dependency
   pinned to one exact version, through its package's bin, never imported; `discover.ts` finds the
-  gate commands in a Node project's `package.json`; `watch.ts` says which package scripts and gate
-  files a run compares with its base after each turn, and builds the port that compares them.
+  gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
+  keys and gate files a run compares with its base after each step, and builds the port that compares
+  them.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
   budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no

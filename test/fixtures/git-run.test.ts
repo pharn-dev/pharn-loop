@@ -344,12 +344,51 @@ describe("removeWorktree and deleteRefs", () => {
     expect(git.showFile(repo.dir, base, "package.json")).toBe('{"name":"p"}\n');
     expect(git.showFile(repo.dir, base, "missing.json")).toBeNull();
     expect(git.showFile(repo.dir, base, "dir")).toBeNull();
+    // A tree id reads the same; a commit git cannot read throws, rather than read as a file that is absent.
+    expect(git.showFile(repo.dir, git.tree(repo.dir), "package.json")).toBe('{"name":"dirty"}\n');
+    expect(() => git.showFile(repo.dir, "0".repeat(40), "package.json")).toThrow();
+    expect(() => git.showFile(repo.dir, "no-such-ref", "package.json")).toThrow();
   });
 
   test("deleteRefs takes only a prefix that ends with a slash", () => {
     const { repo, git } = withWorktree();
     expect(() => git.deleteRefs(repo.dir, "refs/pharn-loop/runs/2026")).toThrow("not a ref prefix");
     expect(git.deleteRefs(repo.dir, "refs/pharn-loop/runs/none/")).toEqual([]);
+  });
+});
+
+describe("ignoredPaths", () => {
+  test("lists the ignored files that match, by name or under a directory git reads, and none inside an ignored one", () => {
+    const repo = createFixtureRepo({
+      ".gitignore": "vitest.config.ts\nnode_modules/\nbuild/\n*.local.json\n",
+      "src/x.ts": "x\n",
+    });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    writeFileSync(join(repo.dir, "vitest.config.ts"), "ignored by name\n");
+    mkdirSync(join(repo.dir, "node_modules/x"), { recursive: true });
+    writeFileSync(join(repo.dir, "node_modules/x/tsconfig.json"), "{}\n");
+    mkdirSync(join(repo.dir, "build"));
+    writeFileSync(join(repo.dir, "build/jest.config.js"), "x\n");
+    mkdirSync(join(repo.dir, "pkg"));
+    writeFileSync(join(repo.dir, "pkg/tsconfig.local.json"), "{}\n");
+    // Excluded through the common git directory's info/exclude, which no commit holds.
+    writeFileSync(join(repo.dir, "jest.config.js"), "x\n");
+    writeFileSync(join(repo.dir, ".git/info/exclude"), "jest.config.js\n");
+    // Not ignored, so not listed: the tree holds it.
+    writeFileSync(join(repo.dir, "eslint.config.js"), "x\n");
+    const specs = [
+      ":(top,glob,icase)**/vitest.config.*",
+      ":(top,glob,icase)**/tsconfig*.json",
+      ":(top,glob,icase)**/jest.config.*",
+      ":(top,glob,icase)**/eslint.config.*",
+    ];
+    expect(git.ignoredPaths(join(repo.dir, "src"), specs).sort()).toEqual([
+      "jest.config.js",
+      "pkg/tsconfig.local.json",
+      "vitest.config.ts",
+    ]);
+    expect(git.ignoredPaths(repo.dir, [])).toEqual([]);
   });
 });
 

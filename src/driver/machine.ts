@@ -7,12 +7,23 @@ import { type Cause, stopReason } from "./stops.js";
 //
 //   S1  setup                               0                      entry, command 1
 //   S2  setup                               not 0, cannot-start    blocked-at-entry (setup-failed)
+//   S3  setup                               0, and the work tree   blocked-at-entry (gate-changed-at-entry)
+//                                           changes a watched
+//                                           script, key or file
 //   E1  entry or gate, more commands left   any but cannot-start   same phase, next command (not after a kill
 //                                                                  at entry: that ends the entry round)
 //   E2  entry, round done                   all 0                  entry check, gate timeouts measured
 //   E3  entry, round done                   any not 0              blocked-at-entry (base-red)
 //   E3u entry, round done                   none red, any killed   blocked-at-entry (base-unmeasured)
 //   E4  entry or gate                       cannot-start           terminal (gate-error)
+//   E15 entry                               any other, and the     blocked-at-entry (gate-changed-at-entry)
+//                                           work tree changes a
+//                                           watched script, key
+//                                           or file
+//   E16 gate                                any other, and the     needs-person (gate-command-changed)
+//                                           work tree changes a
+//                                           watched script, key
+//                                           or file
 //   E11 build or fix                        killed at time limit,  terminal (agent-timeout)
 //                                           the run's second
 //   E13 build                               0, asked questions     needs-person (task-unclear)
@@ -21,7 +32,7 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           limit the run's first,
 //                                           and the run's commits
 //                                           change a watched
-//                                           script or a gate file
+//                                           script, key or file
 //   E12 build or fix                        0, or killed at time   fix, iteration + 1, or cap (iteration-cap) at
 //                                           limit the run's first, the cap: the gate does not run
 //                                           and the run's commits
@@ -56,9 +67,13 @@ import { type Cause, stopReason } from "./stops.js";
 // that turn. A fix turn's questions are not read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun`
 // applies it to a run stopped on E13, once, and the build turn runs again with the answers in its prompt.
 // E14 comes after E13, since a turn that asked committed nothing, and before E12 and the gate: a turn that changed how
-// the gate runs, a package script a gate command calls or a gate file, is not judged by the gate it changed. A person
-// decides. The driver decides it from the list the `gateChanges` port returns for the turn's commit, read with git, and
-// never from the entries' text: it only counts them.
+// the gate runs, a package script a gate command calls, a package.json key of the gate's tools or a gate file, is not
+// judged by the gate it changed. A person decides. S3, E15 and E16 hold every other step but the check to the same
+// rule, after the work tree it leaves, so no later command reads a change: a command that rewrites a gate file in a
+// round that would end green stops the run all the same. S3 and E15 run on the base, before any agent turn, so the
+// project's own commands changed the gate: the run is blocked at entry. They come after S2 and E4, which say the
+// command did not run as it should. The driver decides each from the list the `gateChanges` port returns for the
+// work tree, read with git, and never from the entries' text: it only counts them.
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
@@ -98,8 +113,9 @@ export interface StepOutcome {
    */
   asked: boolean;
   /**
-   * For an agent turn that was committed, what the run's commits then changed of the gate's definition from the base,
-   * as the `gateChanges` port named it; empty for any other step and when nothing changed. Only counted, never read.
+   * For any step but the check, and an agent turn only once it is committed, what the work tree then changed of the
+   * gate's definition from the base, as the `gateChanges` port named it; empty for the check and when nothing changed.
+   * Only counted, never read.
    */
   gateChanges: readonly string[];
 }
@@ -156,6 +172,9 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
   const { exitCode, timedOut } = outcome;
   if (step.kind === "setup") {
     if (exitCode !== 0) return stopRun(state, "setup-failed", stepName(step)); // S2
+    if (outcome.gateChanges.length > 0) {
+      return stopRun(state, "gate-changed-at-entry", gateChangesStep(step, outcome.gateChanges)); // S3
+    }
     return { ...state, phase: "entry", gateIndex: 0, round: [] }; // S1
   }
   if (step.kind === "build" || step.kind === "fix") {
@@ -192,6 +211,10 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
     return stopRun(state, "check-error", stepName(step)); // C3
   }
   if (exitCode === null || (!timedOut && cannotStart(exitCode))) return stopRun(state, "gate-error", stepName(step)); // E4
+  if (outcome.gateChanges.length > 0) {
+    const cause = step.kind === "entry" ? "gate-changed-at-entry" : "gate-command-changed";
+    return stopRun(state, cause, gateChangesStep(step, outcome.gateChanges)); // E15, E16
+  }
   const round = [...state.round, { exitCode, timedOut, durationMs: outcome.durationMs }];
   // At entry a command killed at its limit ends the round: the run is blocked whatever the others do, and each of them
   // could take the whole entry limit too.
@@ -232,8 +255,8 @@ export function withAnswers(state: RunState, text: string): RunState {
 }
 
 /**
- * How a stop on E14 names its step: `build (iteration 1): package.json script "test", file "vitest.config.ts" changed
- * from the base`, with at most MAX_NAMED_CHANGES entries named and the rest counted.
+ * How a stop on S3, E14, E15 or E16 names its step: `build (iteration 1): package.json script "test", file
+ * "vitest.config.ts" changed from the base`, with at most MAX_NAMED_CHANGES entries named and the rest counted.
  */
 function gateChangesStep(step: Step, changes: readonly string[]): string {
   const more = changes.length - MAX_NAMED_CHANGES;

@@ -80,7 +80,11 @@ export interface Git {
    * or one that is not there, leaves the id unchanged.
    */
   treeWithout: (cwd: string, path: string) => string;
-  /** The text of the file at `path` in `commit`, or null when the commit has no file there. */
+  /**
+   * The text of the file at `path`, relative to the root, in `commit`, which may be any commit or tree id, or null when
+   * it has no file there. Throws when git cannot read `commit` itself: a read that fails is never taken for a file that
+   * is absent.
+   */
   showFile: (cwd: string, commit: string, path: string) => string | null;
   /**
    * The paths, relative to the repository root, that differ between commits `from` and `to` and match one of
@@ -88,6 +92,12 @@ export interface Git {
    * listed. None when `pathspecs` is empty. Throws when git cannot compare the two commits.
    */
   changedPaths: (cwd: string, from: string, to: string, pathspecs: readonly string[]) => string[];
+  /**
+   * The paths, relative to the repository root, of the files in the work tree at `cwd` that git ignores and that match
+   * one of `pathspecs`. A directory git ignores as a whole is not listed, nor are the files in it, so `node_modules/`
+   * is never read. None when `pathspecs` is empty.
+   */
+  ignoredPaths: (cwd: string, pathspecs: readonly string[]) => string[];
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
@@ -247,6 +257,8 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     tree: (cwd) => tree(cwd),
     treeWithout: (cwd, path) => tree(cwd, path),
     showFile: (cwd, commit, path) => {
+      // A commit or tree git cannot read throws here, so the null below means only that the path is absent.
+      git(cwd, "rev-parse", "--verify", "--quiet", `${commit}^{tree}`);
       const object = `${commit}:${path}`;
       const type = spawnSync("git", ["cat-file", "-t", object], {
         cwd,
@@ -287,6 +299,29 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
       );
       return out.split("\0").filter((path) => path !== "");
+    },
+    ignoredPaths: (cwd, pathspecs) => {
+      if (pathspecs.length === 0) return [];
+      const pathspecEnv = { ...env };
+      for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
+      // `--directory` lists a directory ignored as a whole as one entry ending in "/", without reading what it holds.
+      const out = execFileSync(
+        "git",
+        [
+          "ls-files",
+          "--others",
+          "--ignored",
+          "--exclude-standard",
+          "--directory",
+          "--no-empty-directory",
+          "--full-name",
+          "-z",
+          "--",
+          ...pathspecs,
+        ],
+        { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+      );
+      return out.split("\0").filter((path) => path !== "" && !path.endsWith("/"));
     },
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {

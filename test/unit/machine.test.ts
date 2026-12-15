@@ -456,6 +456,57 @@ describe("a turn that changed the gate's definition (E14)", () => {
   });
 });
 
+describe("a setup, entry or gate command that changed the gate's definition (S3, E15, E16)", () => {
+  const changed = (outcome: StepOutcome): StepOutcome => ({ ...outcome, gateChanges: ['file "tsconfig.json"'] });
+  const settingUp = sampleState({ phase: "setup", setup: "pnpm install" });
+  const entering = sampleState({ phase: "entry", iteration: 0, gateIndex: 0, round: [] });
+  const gating = sampleState({
+    phase: "gate",
+    iteration: 1,
+    gateIndex: 1,
+    round: [{ exitCode: 0, timedOut: false, durationMs: 5 }],
+    gateTimeoutsMs: MEASURED,
+  });
+
+  test("S3: a setup command that exits 0 and changed the gate stops the run blocked at entry", () => {
+    expect(next(settingUp, changed(ended(0))).stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-at-entry",
+      step: 'setup "pnpm install": file "tsconfig.json" changed from the base',
+    });
+  });
+
+  test("S3 comes after S2: a setup command that failed is setup-failed", () => {
+    expect(next(settingUp, changed(ended(1))).stop?.cause).toBe("setup-failed");
+  });
+
+  test.each([[0], [1], [143]])(
+    "E15: an entry command that ends with %s and changed the gate stops the run blocked at entry",
+    (code) => {
+      expect(next(entering, changed(ended(code))).stop).toEqual({
+        stop: "blocked-at-entry",
+        cause: "gate-changed-at-entry",
+        step: 'entry gate "lint": file "tsconfig.json" changed from the base',
+      });
+    },
+  );
+
+  test("E16: a gate command in a round that would end green, which changed the gate, stops the run needs-person", () => {
+    expect(next(gating, ended(0))).toMatchObject({ phase: "check", stop: null });
+    expect(next(gating, changed(ended(0))).stop).toEqual({
+      stop: "needs-person",
+      cause: "gate-command-changed",
+      step: 'gate "test" (iteration 1): file "tsconfig.json" changed from the base',
+    });
+    expect(next(gating, changed(killed())).stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("E15 and E16 come after E4: a command that cannot start is a gate error", () => {
+    expect(next(entering, changed(ended(127))).stop?.cause).toBe("gate-error");
+    expect(next(gating, changed(ended(null))).stop?.cause).toBe("gate-error");
+  });
+});
+
 describe("withAnswers (A1)", () => {
   const askingStep = sampleStep({ seq: 4, kind: "build", iteration: 1, questions: ["Which route?", "Per IP?"] });
   const stopped = next(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED, steps: [askingStep] }), {

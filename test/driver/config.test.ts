@@ -328,6 +328,21 @@ describe("the configuration a run reads, and the run's own edits to it", () => {
     const status = await cli(["status", id], repo);
     expect(status.code).toBe(EXIT_OK);
     expect(status.stdout).toMatch(/\nconfig edits: cannot be read: .+\n/);
+    // The line that says where the configuration came from stays.
+    expect(status.stdout).toContain(`config: .pharn/loop.json at ${state.base}\n`);
+  });
+
+  test("a summary whose git cannot read the base says so, and still compares the edits", async () => {
+    const repo = repoWith(fullConfig({ steps: [FIXED] }));
+    const ran = await cli(["run", TASK], repo);
+    const id = printedRunId(ran.stdout);
+    const state = readRunState(repo, id);
+    const path = join(fixtureRunsDir(repo), id, "state.json");
+    writeFileSync(path, JSON.stringify({ ...state, base: "0".repeat(40) }));
+    const status = await cli(["status", id], repo);
+    expect(status.code).toBe(EXIT_OK);
+    expect(status.stdout).toMatch(new RegExp(`\nconfig: cannot be read at ${"0".repeat(40)}: .+\n`));
+    expect(status.stdout).not.toContain("config: none at");
   });
 });
 

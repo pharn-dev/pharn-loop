@@ -132,10 +132,13 @@ interface, and a test checks the import boundary.
 
 - pharn-gate is always called with the base commit, so it reads its configuration from there.
 - The loop reads its own configuration from the base commit too.
-- A gate command whose definition differs between the base and the head stops the run for a person:
-  the package scripts a gate command runs, followed by name through the scripts they call to any
-  depth, and the gate files, a default list of runners' and tools' settings plus the project's own
-  (`gateFiles`). A file nothing lists is not compared ([LIMITS](./docs/LIMITS.md#the-driver-today)).
+- A gate whose definition differs between the base and the work tree stops the run, after every step
+  but the check and before any later command reads it: the package scripts a gate command runs,
+  followed by name through the scripts they call to any depth, the `package.json` keys of the gate's
+  tools, and the gate files, a default list of runners' and tools' settings plus the project's own
+  (`gateFiles`), with those git ignores held against a record taken before the first agent turn. An
+  agent turn or a gate command stops it for a person; the setup command or an entry command blocks
+  it at entry. A file nothing lists is not compared ([LIMITS](./docs/LIMITS.md#the-driver-today)).
 - After a green gate, the tests the run added or changed are run against the base code. If all of
   them pass there, they do not detect the change, and the run is not green. A run with a test turn
   already has this proof: the driver saw the tests fail before the build, so the check is not run

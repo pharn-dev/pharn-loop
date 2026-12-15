@@ -108,11 +108,15 @@ in a commit, and runs the build turn again with them. A run takes one round of q
 agent started with `--agent-command` cannot ask: its output is not read, so its prompt does not say
 how. `answer` runs the rest of the run, as `run` does: start it in the background.
 
-A turn that changes how the gate runs stops the run `needs-person (gate-command-changed)` before the
-gate runs: a package script a gate command runs, a script one of those calls by name, or a gate
-file, a default list of test runners', build tools', linters' and type checkers' settings plus the
-patterns of `gateFiles` (`--gate-file`). The stop names what changed. A file nothing lists is not
-compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list and what is left out.
+A step that changes how the gate runs stops the run before any later command reads the change: a
+package script a gate command runs, a script one of those calls by name, a `package.json` key of a
+test, coverage, lint or format tool, or a gate file, a default list of test runners', build tools',
+linters' and type checkers' settings and ignore files plus the patterns of `gateFiles`
+(`--gate-file`), whether git ignores it or not. An agent turn or a gate command that does stops the
+run `needs-person (gate-command-changed)`; the setup command or an entry command, which run on the
+base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. A file
+nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list
+and what is left out.
 
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |

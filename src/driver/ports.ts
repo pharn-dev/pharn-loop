@@ -181,12 +181,24 @@ export interface Ports {
    */
   treeWithout: (root: string, path: string) => string;
   /**
-   * What the run's commits changed of the gate's definition between `base` and `commit`, in the repository at `root`:
-   * each entry names a package script of `watch.scripts` whose text differs, or a file that matches `watch.files`.
-   * Empty when nothing did. Throws when git cannot read it. The driver never reads the entries: it stops the run when
-   * there is one, and records them.
+   * What the work tree at `root` changed of the gate's definition from `base`, read from `tree`, the id `tree` gave
+   * after the step: each entry names a package script of `watch.scripts` or a key of `watch.keys` whose value differs, a
+   * file that matches `watch.files`, or, when `ignored` is not null, a file git ignores that matches them and differs
+   * from `ignored`. Empty when nothing did. Throws when git cannot read it. The driver never reads the entries: it stops
+   * the run when there is one, and records them.
    */
-  gateChanges: (request: { root: string; base: string; commit: string; watch: GateWatch }) => readonly string[];
+  gateChanges: (request: {
+    root: string;
+    base: string;
+    tree: string;
+    watch: GateWatch;
+    ignored: Record<string, string> | null;
+  }) => readonly string[];
+  /**
+   * The gate files git ignores in the work tree at `root`, each with a hash of its content: what `gateChanges` holds
+   * the work tree against from the run's first agent turn on. Throws when git cannot read it.
+   */
+  ignoredGateFiles: (request: { root: string; watch: GateWatch }) => Record<string, string>;
   /** The current time as an ISO string. */
   now: () => string;
   /** A monotonic clock in milliseconds, for durations. */

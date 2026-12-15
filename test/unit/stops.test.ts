@@ -48,6 +48,7 @@ describe("the closed lists", () => {
       "base-unmeasured",
       "coverage-missing",
       "setup-failed",
+      "gate-changed-at-entry",
       "agent-unsupported",
     ]);
   });
@@ -141,10 +142,39 @@ describe("validateState", () => {
       /version is 11, not 12/,
     ],
     ["no watch", { watch: undefined }, /watch is not an object/],
-    ["watched scripts that are not a list", { watch: { scripts: "test", files: [] } }, /watch\.scripts is not a list/],
-    ["watched files that are not a list", { watch: { scripts: [], files: null } }, /watch\.files is not a list/],
-    ["an empty watched script", { watch: { scripts: [""], files: [] } }, /watch\.scripts\[0\] is not a non-empty/],
-    ["a watched file with a NUL", { watch: { scripts: [], files: ["a\0b"] } }, /watch\.files\[0\] is not a non-empty/],
+    [
+      "watched scripts that are not a list",
+      { watch: { scripts: "test", keys: [], files: [] } },
+      /watch\.scripts is not a list/,
+    ],
+    ["no watched keys", { watch: { scripts: [], files: [] } }, /watch\.keys is not a list/],
+    [
+      "watched files that are not a list",
+      { watch: { scripts: [], keys: [], files: null } },
+      /watch\.files is not a list/,
+    ],
+    [
+      "an empty watched script",
+      { watch: { scripts: [""], keys: [], files: [] } },
+      /watch\.scripts\[0\] is not a non-empty/,
+    ],
+    ["an empty watched key", { watch: { scripts: [], keys: [""], files: [] } }, /watch\.keys\[0\] is not a non-empty/],
+    [
+      "a watched file with a NUL",
+      { watch: { scripts: [], keys: [], files: ["a\0b"] } },
+      /watch\.files\[0\] is not a non-empty/,
+    ],
+    ["ignored gate files that are a list", { ignoredGateFiles: [] }, /ignoredGateFiles is not an object/],
+    ["an ignored gate file with no hash", { ignoredGateFiles: { "a.json": "" } }, /ignoredGateFiles has an entry/],
+    [
+      "a stop at entry on a changed gate whose last step is an agent turn",
+      {
+        phase: "stopped",
+        steps: [sampleStep({ kind: "build", iteration: 1, gateChanges: ['file "a"'] })],
+        stop: { stop: "blocked-at-entry", cause: "gate-changed-at-entry", step: "build (iteration 1): x changed" },
+      },
+      /the run stopped gate-changed-at-entry, and its last step is not the setup command or an entry command that/,
+    ],
     [
       "a stop on a changed gate with no step",
       {
@@ -152,7 +182,7 @@ describe("validateState", () => {
         steps: [],
         stop: { stop: "needs-person", cause: "gate-command-changed", step: "build (iteration 1): x changed" },
       },
-      /the run stopped gate-command-changed, and its last step is not an agent turn that changed the gate/,
+      /the run stopped gate-command-changed, and its last step is not an agent turn or a gate command that changed the gate/,
     ],
     [
       "a stop on a changed gate whose last turn changed nothing",
@@ -161,7 +191,7 @@ describe("validateState", () => {
         steps: [sampleStep({ kind: "build", iteration: 1, gateChanges: [] })],
         stop: { stop: "needs-person", cause: "gate-command-changed", step: "build (iteration 1): x changed" },
       },
-      /the run stopped gate-command-changed, and its last step is not an agent turn that changed the gate/,
+      /the run stopped gate-command-changed, and its last step is not an agent turn or a gate command that changed the gate/,
     ],
     ["a model that is not text", { model: 3 }, /model is not a string/],
     ["an empty model", { model: "" }, /model is empty/],
@@ -337,7 +367,11 @@ describe("validateState", () => {
       { kind: "fix", iteration: 2, questions: ["q"] },
       /steps\[0\]\.questions is set, and the step is not a build/,
     ],
-    ["gate changes on a gate step", { gateChanges: ['file "a"'] }, /steps\[0\]\.gateChanges is set, and the step/],
+    [
+      "gate changes on the check",
+      { kind: "check", gateChanges: ['file "a"'] },
+      /steps\[0\]\.gateChanges is set, and the step is the check/,
+    ],
     ["gate changes that are not a list", { kind: "build", gateChanges: "file" }, /steps\[0\]\.gateChanges is not null/],
     [
       "a gate change that is not text",
@@ -374,11 +408,26 @@ describe("validateState", () => {
     const turn = sampleStep({ kind: "fix", iteration: 2, gateChanges: ['package.json script "test"'] });
     const stopped = sampleState({
       phase: "stopped",
-      watch: { scripts: ["posttest", "pretest", "test"], files: ["vitest.config.*"] },
+      watch: { scripts: ["posttest", "pretest", "test"], keys: ["jest"], files: ["vitest.config.*"] },
+      ignoredGateFiles: { "vitest.config.local.ts": "ab12" },
       steps: [sampleStep({ kind: "build", iteration: 1, gateChanges: [] }), { ...turn, seq: 2 }],
       stop: { stop: "needs-person", cause: "gate-command-changed", step: "fix (iteration 2): x changed from the base" },
     });
     expect(validateState(stopped)).toEqual(stopped);
+  });
+
+  test.each([
+    ["a gate command", "gate", "needs-person", "gate-command-changed"],
+    ["the setup command", "setup", "blocked-at-entry", "gate-changed-at-entry"],
+    ["an entry command", "entry", "blocked-at-entry", "gate-changed-at-entry"],
+  ] as const)("accepts a run stopped on %s that changed the gate", (_name, kind, stop, cause) => {
+    const step = sampleStep({ kind, iteration: kind === "gate" ? 1 : 0, gateChanges: ['file "tsconfig.json"'] });
+    const state = sampleState({
+      phase: "stopped",
+      steps: [step],
+      stop: { stop, cause, step: "x changed from the base" },
+    });
+    expect(validateState(state)).toEqual(state);
   });
 
   test("accepts a run with acceptance criteria", () => {

@@ -1,22 +1,31 @@
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { join } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
 import type { Git } from "../git.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
 // its commands, but a command can call a package script by name (`npm run test:unit`) or read a file (a test runner's
-// config), and those come from the work tree, which the agent edits. After each committed agent turn the driver asks
-// the port this module builds what differs from the base; any difference stops the run for a person.
+// config), and those come from the work tree, which the agent edits. After every step but the check the driver asks
+// the port this module builds what differs from the base; any difference stops the run.
 //
 // What is compared, with a fixed depth and no model:
 // - the watched package scripts: their exact text in the root package.json, a script that is absent counting as a
 //   value. They are the discovered scripts and the scripts a gate command names, then every script one of those names,
-//   and so on, each with its `pre` and `post` scripts. A name is a word of a command's text, the part of a word after
-//   `npm:`, `pnpm:`, `yarn:` or `bun:`, `test` for npm's aliases `t` and `tst`, or every script a word with `*`
-//   matches, `*` matching any characters; only names the base's package.json defines are followed.
+//   and so on, each with its `pre` and `post` scripts. A name is a word of a command's text (split at blanks, quotes,
+//   `=` and the shell's operators), the part of a word after a runner's prefix (RUNNER_PREFIXES), `test` for npm's
+//   commands that run it (TEST_ALIASES), or every script a word with `*` matches, `*` matching any characters; only
+//   names the base's package.json defines are followed.
+// - the settings test runners, coverage tools, linters and formatters read from the root package.json (MANIFEST_KEYS),
+//   by their JSON value.
 // - the gate files: the paths that match DEFAULT_GATE_FILES or the run's own patterns and were added, removed, changed
-//   or renamed in or out.
-// What is not followed: a file a command executes or reads that no pattern lists, a file git ignores (node_modules
-// among them), a workspace's own package.json, a script the base does not define, and configuration from outside the
+//   or renamed in or out, in the tree the work tree holds after the step.
+// - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
+//   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
+//   node_modules among them, is not read.
+// What is not followed: a file a command executes or reads that no pattern lists, a file inside a directory git ignores
+// as a whole, a workspace's own package.json, a script the base does not define, and configuration from outside the
 // repository. docs/LIMITS.md says so.
 
 /**
@@ -39,7 +48,6 @@ export const DEFAULT_GATE_FILES: readonly string[] = [
   ".c8rc*",
   ".coveragerc",
   "pytest.ini",
-  "conftest.py",
   "tox.ini",
   "noxfile.py",
   "Makefile",
@@ -51,23 +59,72 @@ export const DEFAULT_GATE_FILES: readonly string[] = [
   ".npmrc",
   ".yarnrc",
   ".yarnrc.yml",
+  ".pnp.cjs",
+  ".pnp.loader.mjs",
+  "bunfig.toml",
+  "deno.json",
+  "deno.jsonc",
   "biome.json",
   "biome.jsonc",
   "eslint.config.*",
   ".eslintrc*",
+  ".eslintignore",
   ".prettierrc*",
   "prettier.config.*",
+  ".prettierignore",
+  ".stylelintrc*",
+  "stylelint.config.*",
+  ".stylelintignore",
+  ".gitignore",
   "tsconfig*.json",
+  "jsconfig*.json",
+  "ruff.toml",
+  ".ruff.toml",
+  "mypy.ini",
+  ".mypy.ini",
+  ".flake8",
+  "pyrightconfig.json",
+  ".pylintrc",
+  "pylintrc",
 ];
 
-/** The prefixes of a word that runs a script by name, as `concurrently "npm:lint"` takes it. */
-const RUNNER_PREFIXES = ["npm:", "pnpm:", "yarn:", "bun:"] as const;
+/**
+ * The keys of the root package.json whose value configures a tool a gate runs: Jest, AVA, Mocha, nyc and c8, ESLint's
+ * legacy configuration and ignore list, Prettier and Stylelint. docs/LIMITS.md lists them, and a test holds the two
+ * equal.
+ */
+export const MANIFEST_KEYS: readonly string[] = [
+  "jest",
+  "ava",
+  "mocha",
+  "nyc",
+  "c8",
+  "eslintConfig",
+  "eslintIgnore",
+  "prettier",
+  "stylelint",
+];
 
-/** npm's aliases of `npm test`. */
-const TEST_ALIASES: ReadonlySet<string> = new Set(["t", "tst"]);
+/** The prefixes of a word that runs a script by name, as `concurrently "npm:lint"` and `"node:lint"` take it. */
+const RUNNER_PREFIXES = ["npm:", "pnpm:", "yarn:", "bun:", "node:", "deno:"] as const;
 
-/** What separates the words of a command's text: blanks, quotes and the shell's operators. */
-const WORD_SEPARATORS = /[\s'"`;&|()<>]+/u;
+/** npm's commands that run the test script: its aliases `t` and `tst`, and the install commands that test after. */
+const TEST_ALIASES: ReadonlySet<string> = new Set([
+  "t",
+  "tst",
+  "it",
+  "install-test",
+  "cit",
+  "sit",
+  "install-ci-test",
+  "clean-install-test",
+]);
+
+/**
+ * What separates the words of a command's text: blanks, quotes, `=` (so `node --run=test` and `--target=test` give
+ * their name) and the shell's operators.
+ */
+const WORD_SEPARATORS = /[\s'"`;&|()<>=]+/u;
 
 /**
  * The package scripts the gate depends on: the closure of `discovered` and of the scripts the `commands` name, through
@@ -111,49 +168,111 @@ export function gateFilePathspecs(patterns: readonly string[]): string[] {
 }
 
 /**
- * The watched scripts whose text differs between the package.json texts `base` and `head`, each as
- * `package.json script "<name>"`. A file that is absent or is not JSON, or a script that is absent, counts as a value
- * of its own.
+ * What differs between the package.json texts `base` and `head`: the watched scripts by their text, each as
+ * `package.json script "<name>"`, then the keys of MANIFEST_KEYS that `keys` holds by their JSON value, each as
+ * `package.json key "<key>"`. A file that is absent or is not JSON, or a script or key that is absent, counts as a
+ * value of its own.
  */
-export function scriptChanges(base: string | null, head: string | null, scripts: readonly string[]): string[] {
-  const before = scriptsOf(base) ?? {};
-  const after = scriptsOf(head) ?? {};
-  const scriptText = (table: Record<string, unknown>, name: string): string =>
+export function manifestChanges(
+  base: string | null,
+  head: string | null,
+  scripts: readonly string[],
+  keys: readonly string[],
+): string[] {
+  const value = (table: Record<string, unknown>, name: string): string =>
     JSON.stringify(Object.hasOwn(table, name) ? table[name] : null);
-  return scripts
-    .filter((name) => scriptText(before, name) !== scriptText(after, name))
-    .map((name) => `package.json script ${JSON.stringify(name)}`);
-}
-
-/**
- * The driver's `gateChanges` port: what differs between the base and a turn's commit of the watched scripts in the
- * root package.json and of the gate files, scripts first. Throws when git cannot read it.
- */
-export function createGateChangesPort(git: Pick<Git, "showFile" | "changedPaths">): Ports["gateChanges"] {
-  return ({ root, base, commit, watch }) => [
-    ...scriptChanges(
-      git.showFile(root, base, "package.json"),
-      git.showFile(root, commit, "package.json"),
-      watch.scripts,
-    ),
-    ...git
-      .changedPaths(root, base, commit, gateFilePathspecs(watch.files))
-      .map((path) => `file ${JSON.stringify(path)}`),
+  const differ = (before: Record<string, unknown>, after: Record<string, unknown>, name: string): boolean =>
+    value(before, name) !== value(after, name);
+  const beforeScripts = scriptsOf(base) ?? {};
+  const afterScripts = scriptsOf(head) ?? {};
+  const beforeTop = objectOf(base) ?? {};
+  const afterTop = objectOf(head) ?? {};
+  return [
+    ...scripts
+      .filter((name) => differ(beforeScripts, afterScripts, name))
+      .map((name) => `package.json script ${JSON.stringify(name)}`),
+    ...keys.filter((key) => differ(beforeTop, afterTop, key)).map((key) => `package.json key ${JSON.stringify(key)}`),
   ];
 }
 
-/** The whole watch of a run: the scripts it compares and the default gate files with the run's own patterns. */
+/**
+ * The files of the work tree at `root` that git ignores and that match the gate file patterns of `watch`, each with a
+ * hash of its content (or, for a symbolic link, of its target). The run keeps it from before its first agent turn.
+ */
+export function ignoredGateFiles(
+  git: Pick<Git, "ignoredPaths">,
+  root: string,
+  watch: Pick<GateWatch, "files">,
+): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const path of git.ignoredPaths(root, gateFilePathspecs(watch.files)).sort()) {
+    const full = join(root, path);
+    const stat = lstatSync(full, { throwIfNoEntry: false });
+    if (stat === undefined) continue;
+    const hash = createHash("sha256");
+    if (stat.isSymbolicLink()) hash.update(`link\0${readlinkSync(full)}`);
+    else if (stat.isFile()) hash.update("file\0").update(readFileSync(full));
+    else hash.update("other");
+    files[path] = hash.digest("hex");
+  }
+  return files;
+}
+
+/** The ignored gate files added, removed or changed from `before` to `after`, each as `ignored file "<path>"`. */
+export function ignoredChanges(before: Record<string, string>, after: Record<string, string>): string[] {
+  const paths = new Set([...Object.keys(before), ...Object.keys(after)]);
+  return [...paths]
+    .filter(
+      (path) =>
+        (Object.hasOwn(before, path) ? before[path] : null) !== (Object.hasOwn(after, path) ? after[path] : null),
+    )
+    .sort()
+    .map((path) => `ignored file ${JSON.stringify(path)}`);
+}
+
+/**
+ * The driver's `gateChanges` port: what differs between the base and the tree the work tree holds after a step: the
+ * root package.json's watched scripts and keys, the gate files, and, when the run holds them, the ignored gate files
+ * against that record, in this order. Throws when git cannot read it.
+ */
+export function createGateChangesPort(
+  git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths">,
+): Ports["gateChanges"] {
+  return ({ root, base, tree, watch, ignored }) => {
+    // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it.
+    const [id = tree] = tree.split("+");
+    return [
+      ...manifestChanges(
+        git.showFile(root, base, "package.json"),
+        git.showFile(root, id, "package.json"),
+        watch.scripts,
+        watch.keys,
+      ),
+      ...git.changedPaths(root, base, id, gateFilePathspecs(watch.files)).map((path) => `file ${JSON.stringify(path)}`),
+      ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
+    ];
+  };
+}
+
+/**
+ * The whole watch of a run: the scripts it compares, the package.json keys, and the default gate files with the run's
+ * own patterns.
+ */
 export function gateWatch(
   manifest: string | null,
   discovered: readonly string[],
   commands: readonly string[],
   patterns: readonly string[],
 ): GateWatch {
-  return { scripts: watchedScripts(manifest, discovered, commands), files: [...DEFAULT_GATE_FILES, ...patterns] };
+  return {
+    scripts: watchedScripts(manifest, discovered, commands),
+    keys: [...MANIFEST_KEYS],
+    files: [...DEFAULT_GATE_FILES, ...patterns],
+  };
 }
 
-/** The `scripts` object of a package.json text, or null when it is absent, is not JSON or has none. */
-function scriptsOf(manifest: string | null): Record<string, unknown> | null {
+/** The top-level object of a package.json text, or null when it is absent, is not JSON or is not an object. */
+function objectOf(manifest: string | null): Record<string, unknown> | null {
   if (manifest === null) return null;
   let parsed: unknown;
   try {
@@ -161,7 +280,14 @@ function scriptsOf(manifest: string | null): Record<string, unknown> | null {
   } catch {
     return null;
   }
-  const scripts = typeof parsed === "object" && parsed !== null ? (parsed as { scripts?: unknown }).scripts : undefined;
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+}
+
+/** The `scripts` object of a package.json text, or null when it is absent, is not JSON or has none. */
+function scriptsOf(manifest: string | null): Record<string, unknown> | null {
+  const scripts = objectOf(manifest)?.scripts;
   if (typeof scripts !== "object" || scripts === null || Array.isArray(scripts)) return null;
   return scripts as Record<string, unknown>;
 }

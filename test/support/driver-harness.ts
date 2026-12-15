@@ -12,7 +12,7 @@ import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
 import { checkCommand, createCheckPort, PHARN_GATE_CONFIG, PHARN_GATE_VERSION } from "../../src/gate/pharn-gate.js";
-import { createGateChangesPort, gateWatch } from "../../src/gate/watch.js";
+import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
 import { worktreePath } from "../../src/worktree-path.js";
 import { GREEN_PHARN_GATE } from "./fake-pharn-gate.js";
@@ -150,6 +150,7 @@ export function fixturePorts(
     tree: (root) => git.tree(root),
     treeWithout: (root, path) => git.treeWithout(root, path),
     gateChanges: createGateChangesPort(git),
+    ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
@@ -228,10 +229,15 @@ export function whereLines(state: RunState): string {
 export function configLines(state: RunState): string {
   const git = createGit(isolatedGitEnv());
   const base = state.base;
-  let lines =
-    git.showFile(state.root, base, CONFIG_PATH) === null
-      ? `config: none at ${base}: the command line's options only\n`
-      : `config: ${CONFIG_PATH} at ${base}\n`;
+  let lines: string;
+  try {
+    lines =
+      git.showFile(state.root, base, CONFIG_PATH) === null
+        ? `config: none at ${base}: the command line's options only\n`
+        : `config: ${CONFIG_PATH} at ${base}\n`;
+  } catch (error) {
+    lines = `config: cannot be read at ${base}: ${error instanceof Error ? error.message : String(error)}\n`;
+  }
   const tip = state.squash ?? state.steps.at(-1)?.commit ?? null;
   if (tip === null) return lines;
   const changed = git.changedPaths(state.root, base, tip, [CONFIG_PATH, PHARN_GATE_CONFIG]);

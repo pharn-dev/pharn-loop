@@ -20,7 +20,8 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     gates: ["lint", "test"],
     gatePath: [],
     coverage: "coverage/lcov.info",
-    watch: { scripts: [], files: [] },
+    watch: { scripts: [], keys: [], files: [] },
+    ignoredGateFiles: null,
     junit: [],
     checker: {
       version: "0.14.0",

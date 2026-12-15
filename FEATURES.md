@@ -46,7 +46,7 @@
 | Test integrity in block mode: a deleted, skipped or loosened test is red  | planned |
 | Swap check: the run's new tests must fail on the base code                | planned |
 | Test-first: a test turn whose tests the driver sees fail before the build | planned |
-| A changed gate command, a package script it calls, or a gate file stops the run for a person | built ([test](./test/driver/gate-definition.test.ts)) |
+| A changed gate command, a package script it calls, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts)) |
 | A protected path stops the run for a person                               | planned |
 | A cheat fixture set that runs in CI                                       | planned |
 | End-to-end tests and screenshots as a gate for UI changes                 | planned |

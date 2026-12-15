@@ -15,6 +15,7 @@ export const CAUSES = {
   "base-unmeasured": "blocked-at-entry",
   "coverage-missing": "blocked-at-entry",
   "setup-failed": "blocked-at-entry",
+  "gate-changed-at-entry": "blocked-at-entry",
   "agent-unsupported": "blocked-at-entry",
   "agent-failed": "terminal",
   "agent-timeout": "terminal",

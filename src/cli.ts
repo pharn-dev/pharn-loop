@@ -25,7 +25,7 @@ import {
   PHARN_GATE_VERSION,
   pharnGateArgv,
 } from "./gate/pharn-gate.js";
-import { createGateChangesPort, gateWatch } from "./gate/watch.js";
+import { createGateChangesPort, gateWatch, ignoredGateFiles } from "./gate/watch.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
@@ -171,14 +171,18 @@ Each command's limit after that is 4 times the time it took there, and at least 
 (default ${GATE_FLOOR_MINUTES} minutes), which only lengthens it. A command killed at its limit is unmeasured, never
 passed. pharn-gate exit 2 ends the run terminal.
 
-A turn that changes a gate command's script in package.json, a script it calls by name, or a gate
-file stops the run needs-person (gate-command-changed), before the gate runs: each turn's commit is
-compared with the starting commit. The gate files are a default list of test runners', coverage
-tools', build tools', package managers', linters', formatters' and type checkers' settings
-(docs/LIMITS.md), and each --gate-file pattern: one without / matches the file name at any depth,
-one with / is relative to the repository root, and * matches within a name. A file the gate reads
-that no pattern lists is not compared. pharn-gate reads .pharn/ci.yml from the starting commit;
-a run that changes it, or ${CONFIG_PATH}, is not stopped, and its summary says so.
+A step that changes a gate command's script in package.json, a script it calls by name, a
+package.json key of a test, coverage, lint or format tool, or a gate file stops the run before any
+later command reads it: after each step but the check, the work tree is compared with the starting
+commit. An agent turn or a gate command stops it needs-person (gate-command-changed); the setup
+command or an entry command, which run on the starting commit, stop it blocked-at-entry
+(gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too. The gate
+files are a default list of test runners', coverage tools', build tools', package managers',
+linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), and each
+--gate-file pattern: one without / matches the file name at any depth, one with / is relative to the
+repository root, and * matches within a name. A file the gate reads that no pattern lists is not
+compared. pharn-gate reads .pharn/ci.yml from the starting commit; a run that changes it, or
+${CONFIG_PATH}, is not stopped, and its summary says so.
 
 Each agent turn's prompt holds the task, its acceptance criteria, the gate commands, the iteration
 and the time limit. After a red gate it also holds what was red: the commands that failed with the
@@ -1287,6 +1291,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     tree: (root) => git.tree(root),
     treeWithout: (root, path) => git.treeWithout(root, path),
     gateChanges: createGateChangesPort(git),
+    ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
@@ -1338,27 +1343,26 @@ const BASE_CONFIGS = [
 /**
  * The lines of a run's summary about its configuration: where it came from, and each configuration file the run's
  * commits changed, which was not read: the base's copy was. Git runs in the repository at `root`, since the run's
- * worktree may be gone. When git cannot say, a line says so.
+ * worktree may be gone. When git cannot say either, a line says so in its place: one never hides the other.
  */
 function configLines(state: RunState, git: Git, root: string): string {
+  let lines: string;
   try {
-    let lines = configLine(git.showFile(root, state.base, CONFIG_PATH) !== null, state.base);
+    lines = configLine(git.showFile(root, state.base, CONFIG_PATH) !== null, state.base);
+  } catch (error) {
+    lines = `config: cannot be read at ${state.base}: ${escapeControlCharacters(messageOf(error))}\n`;
+  }
+  try {
     const tip = state.squash ?? state.steps.at(-1)?.commit ?? null;
     if (tip === null) return lines;
-    const changed = new Set(
-      git.changedPaths(
-        root,
-        state.base,
-        tip,
-        BASE_CONFIGS.map(({ path }) => path),
-      ),
-    );
+    const paths = BASE_CONFIGS.map(({ path }) => path);
+    const changed = new Set(git.changedPaths(root, state.base, tip, paths));
     for (const { path, reader } of BASE_CONFIGS) {
       if (changed.has(path)) lines += `the run changed ${path}: not read; ${reader.replace("<base>", state.base)}\n`;
     }
     return lines;
   } catch (error) {
-    return `config edits: cannot be read: ${escapeControlCharacters(messageOf(error))}\n`;
+    return `${lines}config edits: cannot be read: ${escapeControlCharacters(messageOf(error))}\n`;
   }
 }
 

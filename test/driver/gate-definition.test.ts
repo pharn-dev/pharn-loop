@@ -1,7 +1,8 @@
-// A turn that changes how the gate runs stops the run for a person before the gate runs: a package script a gate
-// command runs, at any depth of scripts that call scripts by name, or a gate file. The command line and the driver run
-// in the test process, against fixture repositories, with the stub agent and a fake pharn-gate.
-import { mkdtempSync, rmSync } from "node:fs";
+// A step that changes how the gate runs stops the run before any later command reads the change: a package script a
+// gate command runs, at any depth of scripts that call scripts by name, a package.json key of the gate's tools, a gate
+// file, or a gate file git ignores. The command line and the driver run in the test process, against fixture
+// repositories, with the stub agent and a fake pharn-gate.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -232,13 +233,101 @@ describe("a gate file", () => {
     expect(ran.stdout).toContain("gate files: the default list and 1 from --gate-file\n");
   });
 
-  test("rewritten by the setup command stops the run's first turn", async () => {
+  test("rewritten by the setup command stops the run blocked at entry, before any gate command", async () => {
     const repo = newRepo({ "vitest.config.ts": "a\n" });
     const ran = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), [
       "--setup",
       "printf 'b\\n' > vitest.config.ts",
     ]);
-    expectStoppedAfterBuild(ran, 'file "vitest.config.ts"');
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-at-entry",
+      step: `setup ${JSON.stringify("printf 'b\\n' > vitest.config.ts")}: file "vitest.config.ts" changed from the base`,
+    });
+    expect(ran.state.steps.map((step) => step.kind)).toEqual(["setup"]);
+  });
+
+  test("rewritten by an entry command stops the run blocked at entry", async () => {
+    const ran = await run(newRepo({ "tsconfig.json": "{}\n" }), agent({ steps: [] }), [
+      "--gate",
+      WRITES_COVERAGE,
+      "--gate",
+      "printf '{ }' > tsconfig.json",
+    ]);
+    expect(ran.state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-at-entry",
+      step: `entry gate "printf '{ }' > tsconfig.json": file "tsconfig.json" changed from the base`,
+    });
+    expect(ran.state.steps.map((step) => step.kind)).toEqual(["entry", "entry"]);
+  });
+
+  test("rewritten by a gate command in a round that would end green stops the run, naming that command", async () => {
+    const rewrite = "if [ -f marker ]; then printf '{ }' > tsconfig.json; fi";
+    const ran = await run(
+      newRepo({ "tsconfig.json": "{}\n" }),
+      agent({ steps: [{ write: "marker", content: "x\n" }] }),
+      ["--gate", WRITES_COVERAGE, "--gate", rewrite],
+      newFake({ exits: [0, 0] }),
+    );
+    expect(ran.state.stop).toEqual({
+      ...NEEDS_PERSON,
+      step: `gate ${JSON.stringify(rewrite)} (iteration 1): file "tsconfig.json" changed from the base`,
+    });
+    expect(ran.state.steps.map((step) => step.kind)).toEqual(["entry", "entry", "check", "build", "gate", "gate"]);
+  });
+
+  test.each([
+    [".prettierignore", "src/\n"],
+    [".gitignore", "coverage/\nsrc/\n"],
+    ["bunfig.toml", "[test]\n"],
+  ])("%s, an ignore or runner file on the default list, stops the run", async (file, content) => {
+    const ran = await run(newRepo(), agent({ steps: [{ write: file, content }] }));
+    expectStoppedAfterBuild(ran, `file ${JSON.stringify(file)}`);
+  });
+});
+
+describe("a gate file git ignores", () => {
+  test.each([
+    ["the base's .gitignore", (repo: FixtureRepo) => repo],
+    [
+      "the repository's info/exclude, which no commit holds",
+      (repo: FixtureRepo) => {
+        writeFileSync(join(repo.dir, ".git", "info", "exclude"), "vitest.config.ts\n");
+        return repo;
+      },
+    ],
+  ])("added by the turn, ignored through %s, stops the run", async (how, prepare) => {
+    const ignore = how === "the base's .gitignore" ? { ".gitignore": "coverage/\nvitest.config.ts\n" } : {};
+    const repo = prepare(newRepo(ignore));
+    const ran = await run(
+      repo,
+      agent({ steps: [{ write: "vitest.config.ts", content: "export default { test: { include: [] } }\n" }] }),
+    );
+    expectStoppedAfterBuild(ran, 'ignored file "vitest.config.ts"');
+    expect(ran.state.ignoredGateFiles).toEqual({});
+  });
+
+  test("already in the work tree before the first turn and left as it is, does not stop the run", async () => {
+    const repo = newRepo({ ".gitignore": "coverage/\njest.config.local.js\n" });
+    const ran = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), [
+      "--setup",
+      "printf 'x' > jest.config.local.js",
+    ]);
+    expect(ran.state.stop?.stop).toBe("green");
+    expect(Object.keys(ran.state.ignoredGateFiles ?? {})).toEqual(["jest.config.local.js"]);
+  });
+});
+
+describe("a package.json key of the gate's tools", () => {
+  test("loosened by the turn stops the run, named after the scripts", async () => {
+    const base = { name: "p", private: true, scripts: SCRIPTS, jest: { coverageThreshold: { global: { lines: 90 } } } };
+    const repo = newRepo({ "package.json": `${JSON.stringify(base, null, 2)}\n` });
+    const loosened = { ...base, jest: { coverageThreshold: { global: { lines: 0 } } } };
+    const ran = await run(repo, agent({ steps: [{ write: "package.json", content: JSON.stringify(loosened) }] }));
+    expectStoppedAfterBuild(ran, 'package.json key "jest"');
+    expect(ran.state.watch.keys).toContain("jest");
   });
 });
 
@@ -257,9 +346,13 @@ describe("what the comparison leaves alone", () => {
     );
     expect(ran.code).toBe(EXIT_OK);
     expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
-    expect(ran.state.steps.find((step) => step.kind === "build")?.gateChanges).toEqual([]);
-    // Only agent turns record what they changed of the gate.
-    for (const step of ran.state.steps.filter((step) => step.kind !== "build")) expect(step.gateChanges).toBeNull();
+    // Every step but the check records what it changed of the gate.
+    for (const step of ran.state.steps) expect(step.gateChanges).toEqual(step.kind === "check" ? null : []);
+  });
+
+  test("a conftest.py the turn adds with its tests goes on to the gate and ends green", async () => {
+    const ran = await run(newRepo(), agent({ steps: [{ write: "tests/conftest.py", content: "import pytest\n" }] }));
+    expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
   });
 
   test("resume after the stop changes nothing", async () => {
@@ -289,7 +382,7 @@ describe("the driver", () => {
       agent: command,
       agentTimeoutMs: 1_500,
       gates: [WRITES_COVERAGE],
-      watch: { scripts: ["test"], files: [] },
+      watch: { scripts: ["test"], keys: [], files: [] },
     });
     const state = await startRun(options, fixturePorts(repo));
     expect(state.stop).toEqual(stoppedOn('package.json script "test"'));
@@ -302,9 +395,11 @@ describe("the driver", () => {
 
   test("stops the run terminal (git-error) when the comparison cannot be read, and says why", async () => {
     const repo = newRepo();
+    // The comparisons at entry pass; the first after the ignored files are recorded, the build turn's, fails.
     const ports = fixturePorts(repo, {
-      gateChanges: () => {
-        throw new Error("bad object");
+      gateChanges: ({ ignored }) => {
+        if (ignored !== null) throw new Error("bad object");
+        return [];
       },
     });
     const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] });
@@ -317,11 +412,11 @@ describe("the driver", () => {
     expect(readRunLog(repo, options.id).at(-1)?.gateChanges).toBeNull();
   });
 
-  test("passes the run's watch, base and the turn's commit to the port", async () => {
+  test("asks the port after every step but the check, with the work tree's tree, and the ignored files from the build", async () => {
     const repo = newRepo();
-    const asked: unknown[] = [];
+    const asked: { tree: string; ignored: Record<string, string> | null }[] = [];
     const ports = fixturePorts(repo);
-    const watch = { scripts: ["test"], files: ["x.cfg"] };
+    const watch = { scripts: ["test"], keys: ["jest"], files: ["x.cfg"] };
     const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE], watch });
     const state = await startRun(options, {
       ...ports,
@@ -332,7 +427,17 @@ describe("the driver", () => {
       },
     });
     expect(state.stop?.stop).toBe("green");
-    const build = state.steps.find((step) => step.kind === "build");
-    expect(asked).toEqual([{ root: options.root, base: options.base, commit: build?.commit, watch }]);
+    expect(state.ignoredGateFiles).toEqual({});
+    const compared = state.steps.filter((step) => step.kind !== "check");
+    expect(compared.map((step) => step.kind)).toEqual(["entry", "build", "gate"]);
+    expect(asked).toEqual(
+      compared.map((step) => ({
+        root: options.root,
+        base: options.base,
+        tree: step.tree,
+        watch,
+        ignored: step.kind === "entry" ? null : {},
+      })),
+    );
   });
 });

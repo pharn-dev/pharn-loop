@@ -8,18 +8,22 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
-- A turn that changes how the gate runs stops the run `needs-person` with the new cause
-  `gate-command-changed`, before the gate runs ([CORE-683](https://linear.app/pharn-dev/issue/CORE-683)).
-  After each committed turn the driver compares the turn's commit with the base: the package scripts
-  a gate command runs, and every script they call by name to any depth, with their `pre` and `post`
-  scripts, by their text in the root `package.json`; and the gate files, a default list of test
+- A step that changes how the gate runs stops the run before any later command reads the change
+  ([CORE-683](https://linear.app/pharn-dev/issue/CORE-683)): an agent turn or a gate command with the
+  new cause `needs-person (gate-command-changed)`, the setup command or an entry command with the new
+  cause `blocked-at-entry (gate-changed-at-entry)`. After every step but the check the driver
+  compares the work tree with the base: the package scripts a gate command runs, and every script
+  they call by name to any depth, with their `pre` and `post` scripts, by their text in the root
+  `package.json`; the root `package.json`'s `jest`, `ava`, `mocha`, `nyc`, `c8`, `eslintConfig`,
+  `eslintIgnore`, `prettier` and `stylelint` keys; and the gate files, a default list of test
   runners', coverage tools', build tools', package managers', linters', formatters' and type
-  checkers' settings ([`docs/LIMITS.md`](./docs/LIMITS.md) has it, and what is not compared) plus
-  the new key `gateFiles` (`--gate-file`, once per pattern). The stop names each script and file
-  that changed. `run` names the scripts it compares, and every summary says where the configuration
+  checkers' settings and ignore files, `.gitignore` among them ([`docs/LIMITS.md`](./docs/LIMITS.md)
+  has it, and what is not compared), plus the new key `gateFiles` (`--gate-file`, once per pattern).
+  A gate file git ignores is held against a record taken before the first agent turn. The stop
+  names each script, key and file that changed. `run` names the scripts it compares, and every summary says where the configuration
   came from (`config: none at <base>: the command line's options only` when the base has no
   `.pharn/loop.json`) and whether the run's commits changed `.pharn/loop.json` or `.pharn/ci.yml`,
-  which the run did not read. The prompt does not change. The run state is version 12: a run started
+  which the run did not read; a line git cannot write says so in its place. The prompt does not change. The run state is version 12: a run started
   by an earlier version is refused; remove it by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 
 - `--agent claude-code` reads `claude --version` before the run's first step
