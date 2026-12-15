@@ -69,6 +69,7 @@ function countingAgent(inner: AgentPort): AgentPort & { sessions: () => number }
       sessions++;
       return inner.run(request);
     },
+    unsupported: (request) => inner.unsupported(request),
     sessions: () => sessions,
   };
 }

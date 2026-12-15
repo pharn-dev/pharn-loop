@@ -55,6 +55,11 @@ export type AgentResult = ProcessResult & {
 /** Starts one agent turn and returns its result. */
 export interface AgentPort {
   run: (request: AgentRequest) => Promise<AgentResult>;
+  /**
+   * Why the agent `adapter` names cannot take a turn, or null when it can: the port knows what each adapter needs of its
+   * agent, such as its oldest version. It starts no agent session. The driver asks once, before a run's first step.
+   */
+  unsupported: (request: Pick<AgentRequest, "adapter" | "cwd" | "output">) => Promise<string | null>;
 }
 
 /** What a squash needs: the run's branch, its base, the last commit of its iterations and the ref that keeps them. */

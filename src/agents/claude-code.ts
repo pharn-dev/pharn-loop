@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { EXACT } from "../init/semver.js";
 import {
   type Adapter,
   type AgentOutput,
@@ -9,6 +10,7 @@ import {
   readAll,
   sum,
   tokenCount,
+  type VersionRequirement,
 } from "./adapter.js";
 
 // Claude Code in print mode. Flags read on 2026-12-11 from https://code.claude.com/docs/en/headless,
@@ -49,15 +51,39 @@ import {
 //   replaced at startup, with a warning, and the session runs on the default model. Read on
 //   2026-12-15 from https://code.claude.com/docs/en/cli-reference and https://code.claude.com/docs/en/model-config, and
 //   checked against `claude --help` of 2.1.346. Without a model the flag is left out and Claude Code picks its own.
-// - These settings need Claude Code 2.1.314 or later: the settings page gives that version for
-//   `permissions.blockWritesOutsideWorkingDirectories`. What an older version does with them was not tested, and the
-//   adapter does not check the version.
+// - These settings need Claude Code `CLAUDE_CODE_MIN_VERSION` or later. The settings page
+//   (https://code.claude.com/docs/en/settings, read on 2026-12-15) gives that version in its "Exceptions to managed
+//   settings precedence" table, on the row for `permissions.blockWritesOutsideWorkingDirectories`: "Requires Claude
+//   Code v2.1.314 or later". It gives no version for the sandbox keys. An older version may ignore the write limit and
+//   say nothing, so the adapter reads `claude --version` and refuses one: at a run's entry the run stops
+//   blocked-at-entry (agent-unsupported) before any step, and a turn refused later ends it terminal (agent-failed).
+//   `--version` "Output the version number" (https://code.claude.com/docs/en/cli-reference, read on 2026-12-15); the
+//   page does not say in what form, and 2.1.346 prints `2.1.346 (Claude Code)`. `claude update` "Update to latest
+//   version", on the same page.
 export const CLAUDE_CODE_SETTINGS = {
   permissions: { blockWritesOutsideWorkingDirectories: true },
   sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true },
 } as const;
 
 export const CLAUDE_CODE_TOOLS = "Read,Edit,Write,Glob,Grep,Bash";
+
+/** The oldest Claude Code the adapter starts: the oldest one whose settings honour the write limit. */
+export const CLAUDE_CODE_MIN_VERSION = "2.1.314";
+
+/** The exact version in a line `claude --version` printed: the version alone, or followed by ` (Claude Code)`. */
+export function claudeVersion(line: string): string | null {
+  const trimmed = line.trim();
+  const version = trimmed.endsWith(" (Claude Code)") ? trimmed.slice(0, -" (Claude Code)".length) : trimmed;
+  return EXACT.test(version) ? version : null;
+}
+
+export const CLAUDE_CODE_VERSION: VersionRequirement = {
+  name: "Claude Code",
+  argv: ["claude", "--version"],
+  parse: claudeVersion,
+  minimum: CLAUDE_CODE_MIN_VERSION,
+  update: "claude update",
+};
 
 /** Where Claude Code looks for an organization's `managed-mcp.json` on each platform the loop runs on. */
 export const MANAGED_MCP_PATHS: Partial<Record<NodeJS.Platform, string>> = {
@@ -102,6 +128,7 @@ export const claudeCode: Adapter = {
   argv: ({ model }) => ["claude", ...claudeArgs(managedMcpDeployed(), model)],
   reader: claudeReader,
   transcriptStderr: false,
+  version: CLAUDE_CODE_VERSION,
 };
 
 /** Reads a Claude Code stream: it keeps the last `result` event and nothing else. */

@@ -36,6 +36,17 @@ describe("the closed lists", () => {
     expect(stopReason("task-unclear", "build (iteration 1)").stop).toBe("needs-person");
   });
 
+  test("blocked-at-entry has a cause for each thing that stops a run before any agent turn", () => {
+    const causes = Object.entries(CAUSES).filter(([, stop]) => stop === "blocked-at-entry");
+    expect(causes.map(([cause]) => cause)).toEqual([
+      "base-red",
+      "base-unmeasured",
+      "coverage-missing",
+      "setup-failed",
+      "agent-unsupported",
+    ]);
+  });
+
   test("a stop reason takes its stop from the cause", () => {
     expect(stopReason("base-red", "entry gate")).toEqual({
       stop: "blocked-at-entry",
@@ -73,6 +84,19 @@ describe("validateState", () => {
       },
     });
     expect(validateState(stopped)).toEqual(stopped);
+  });
+
+  test("accepts a run stopped at entry because its agent is not supported, with no step", () => {
+    const unsupported = sampleState({
+      phase: "stopped",
+      steps: [],
+      stop: {
+        stop: "blocked-at-entry",
+        cause: "agent-unsupported",
+        step: 'agent "claude-code": Claude Code 2.1.313 is older than 2.1.314',
+      },
+    });
+    expect(validateState(unsupported)).toEqual(unsupported);
   });
 
   test.each([

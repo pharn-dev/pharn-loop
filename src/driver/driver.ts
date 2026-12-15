@@ -36,7 +36,9 @@ import { tailText } from "./tail.js";
 // run. The squash is recorded after the green stop, and a resume finishes one that did not happen. A build turn that
 // exited 0 with questions the agent port validated, and left HEAD and the work tree as the last step did, is not
 // committed: the run stops needs-person (task-unclear), with the questions in the step's record. `answerRun` takes a
-// person's answers to them into the run's state, once, and drives the build turn again.
+// person's answers to them into the run's state, once, and drives the build turn again. Before a run's first step the
+// agent port says whether it starts the run's agent: when it does not, the run stops blocked-at-entry
+// (agent-unsupported) with no step run. `resumeRun` and `answerRun` do not ask: the port refuses each turn itself.
 
 export interface RunOptions {
   id: string;
@@ -98,6 +100,13 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     startedAt: ports.now(),
   };
   ports.store.create(state);
+  // Asked after the state is written, so that a driver killed meanwhile leaves a run that status, resume and clean find.
+  const unsupported = await ports.agent.unsupported({ adapter: state.adapter, cwd: state.root, output: ports.output });
+  if (unsupported !== null) {
+    const stopped = stopRun(state, "agent-unsupported", `agent ${JSON.stringify(state.agent)}: ${unsupported}`);
+    ports.store.write(stopped);
+    return stopped;
+  }
   return drive(state, ports);
 }
 

@@ -8,6 +8,15 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- `--agent claude-code` reads `claude --version` before the run's first step
+  ([CORE-1189](https://linear.app/pharn-dev/issue/CORE-1189)): a Claude Code older than 2.1.314,
+  the first version that honours the setting keeping its file tools in the worktree, or one whose
+  version cannot be read, stops the run `blocked-at-entry` with the new cause `agent-unsupported`.
+  No setup command, gate command or agent turn runs. The version is read again before each turn: a
+  `resume` or `answer` with an older Claude Code ends the run `terminal (agent-failed)`, with why as
+  the turn's spawn error. Codex CLI and a command template are not checked. The run state is still
+  version 10.
+
 - `--model` (`model` in the file) now reaches the agent
   ([CORE-1190](https://linear.app/pharn-dev/issue/CORE-1190)): Claude Code and Codex CLI get it as
   their own `--model` option, and a command template as the new `{model}` placeholder, the shell's

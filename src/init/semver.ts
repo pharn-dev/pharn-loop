@@ -1,6 +1,7 @@
 // Exact versions, as init pins and compares them: `major.minor.patch` with an optional pre-release and build, ordered
 // as Semantic Versioning 2.0.0 orders them (https://semver.org/#spec-item-11). An older pharn-loop's init must not
-// move a project back, so it has to tell a newer version from an older one.
+// move a project back, so it has to tell a newer version from an older one. The Claude Code adapter compares the
+// version of the agent it starts with its oldest one the same way.
 
 /** An exact version, as `npm install --save-exact` writes it: no range, no tag, no path. */
 export const EXACT = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;

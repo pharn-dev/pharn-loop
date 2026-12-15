@@ -1,4 +1,6 @@
 import type { Usage } from "../driver/state.js";
+import { isNewer } from "../init/semver.js";
+import type { ProcessOutcome } from "../process.js";
 
 // What an adapter is: how to start one headless session of an agent, and how to read its result from what it printed.
 
@@ -35,6 +37,54 @@ export interface Adapter {
   reader: (() => OutputReader) | null;
   /** True when standard error goes to the transcript too: an agent whose standard output is not a structured stream. */
   transcriptStderr: boolean;
+  /** The oldest version of the agent the adapter starts, and how to read it; null when the adapter does not check. */
+  version: VersionRequirement | null;
+}
+
+/** What an adapter needs of its agent's version: the oldest one whose flags and settings it was checked against. */
+export interface VersionRequirement {
+  /** The agent as messages name it. */
+  name: string;
+  /** The command that prints the version. It starts no session and calls no model. */
+  argv: readonly [string, ...string[]];
+  /** The exact version in the first line the command printed, or null when the line holds none. */
+  parse: (line: string) => string | null;
+  /** The oldest version the adapter starts: an exact version. */
+  minimum: string;
+  /** The command that updates the agent, named when its version is too old. */
+  update: string;
+}
+
+/** How long the version command may take. */
+export const VERSION_TIMEOUT_MS = 30_000;
+
+/** How the version command ended, and the first line of its standard output, or null when it printed none. */
+export interface VersionRead {
+  outcome: ProcessOutcome;
+  line: string | null;
+}
+
+/** The most characters of a line that is not a version that a refusal quotes. */
+const QUOTED_CHARS = 100;
+
+/** Why `read` is not a version of the agent the adapter starts, or null when it is: at or above the minimum. */
+export function versionProblem(requirement: VersionRequirement, read: VersionRead): string | null {
+  const command = JSON.stringify(requirement.argv.join(" "));
+  const unreadable = `cannot read ${requirement.name}'s version: `;
+  const { outcome } = read;
+  if ("spawnError" in outcome) return `${unreadable}${outcome.spawnError}`;
+  if (outcome.timedOut) return `${unreadable}${command} was killed at its limit of ${VERSION_TIMEOUT_MS / 1000}s`;
+  if (outcome.exitCode !== 0) return `${unreadable}${command} exited ${outcome.exitCode}`;
+  if (read.line === null) return `${unreadable}${command} printed nothing`;
+  const version = requirement.parse(read.line);
+  if (version === null) return `${unreadable}${command} printed ${JSON.stringify(read.line.slice(0, QUOTED_CHARS))}`;
+  if (isNewer(requirement.minimum, version)) {
+    return (
+      `${requirement.name} ${version} is older than ${requirement.minimum}, the oldest version this pharn-loop starts: ` +
+      `update it with ${requirement.update}`
+    );
+  }
+  return null;
 }
 
 /** `line` as a JSON object, or null when it is not one. */

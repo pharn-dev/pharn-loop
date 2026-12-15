@@ -1,14 +1,17 @@
 // The process runner and the agent port, with real processes: a turn past its time limit is killed with its children
 // and grandchildren, what a turn leaves running is killed when it exits, the prompt reaches the agent as a file or its
-// standard input and never as an argument, and the transcript is private to the user.
+// standard input and never as an argument, and the transcript is private to the user. The Claude Code adapter reads
+// the agent's version with the fake `claude` (test/support/fake-agent.mjs) and refuses one that is older or unreadable.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
 import { COMMAND_ADAPTER, createAgentPort } from "../../src/agents/index.js";
 import { isAlive } from "../../src/command-ports.js";
 import type { AgentRequest } from "../../src/driver/ports.js";
 import { runProcess } from "../../src/process.js";
+import { fakeAgents } from "../support/fake-agents.js";
 import { isolatedGitEnv } from "../support/fixture-repo.js";
 import { waitFor } from "../support/wait.js";
 
@@ -446,5 +449,92 @@ describe("the agent port", () => {
       timedOut: true,
       usage: "unknown",
     });
+  });
+});
+
+describe("the agent's version", () => {
+  /** The fake `claude` and `codex`, whose `--version` prints `version` and exits `versionExit`. */
+  function fake(options: { version?: string; versionExit?: number }) {
+    const agents = fakeAgents(isolatedGitEnv(), "", options);
+    onTestFinished(agents.cleanup);
+    return agents;
+  }
+
+  function unsupported(env: NodeJS.ProcessEnv, adapter: string, out: string[] = []): Promise<string | null> {
+    return createAgentPort(env).unsupported({ adapter, cwd: scratch(), output: (chunk) => out.push(chunk) });
+  }
+
+  test("Claude Code older than the minimum is refused, naming both versions", async () => {
+    const { env, calls } = fake({ version: "2.1.313 (Claude Code)" });
+    expect(await unsupported(env, "claude-code")).toBe(
+      `Claude Code 2.1.313 is older than ${CLAUDE_CODE_MIN_VERSION}, the oldest version this pharn-loop starts: ` +
+        "update it with claude update",
+    );
+    expect(calls()).toEqual([]);
+  });
+
+  test.each([[`${CLAUDE_CODE_MIN_VERSION} (Claude Code)`], ["2.1.346 (Claude Code)"], ["3.0.0"]])(
+    "Claude Code %s is taken",
+    async (version) => {
+      expect(await unsupported(fake({ version }).env, "claude-code")).toBeNull();
+    },
+  );
+
+  test("a version command that fails, or prints no version, is refused", async () => {
+    expect(await unsupported(fake({ versionExit: 1 }).env, "claude-code")).toBe(
+      `cannot read Claude Code's version: "claude --version" exited 1`,
+    );
+    expect(await unsupported(fake({ version: "not a version" }).env, "claude-code")).toBe(
+      `cannot read Claude Code's version: "claude --version" printed "not a version"`,
+    );
+  });
+
+  test("a claude that is not on the PATH is refused", async () => {
+    const out: string[] = [];
+    const env = { ...isolatedGitEnv(), PATH: `${scratch()}:/bin` };
+    expect(await unsupported(env, "claude-code", out)).toBe(
+      `cannot read Claude Code's version: "claude --version" exited 127`,
+    );
+    // The shell's own complaint goes to the run's output.
+    expect(out.join("")).toContain("claude");
+  });
+
+  test("an unknown adapter is refused as a turn would be", async () => {
+    expect(await unsupported(isolatedGitEnv(), "aider")).toBe('unknown agent adapter "aider"');
+  });
+
+  test.each([["codex"], [COMMAND_ADAPTER]])("%s has no minimum: no version is read", async (adapter) => {
+    expect(await unsupported(fake({ versionExit: 1 }).env, adapter)).toBeNull();
+  });
+
+  test("a turn of an older Claude Code is a spawn error: the agent never starts and reads no prompt", async () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "prompt.txt"), "the task\n");
+    const { env, calls } = fake({ version: "2.1.313 (Claude Code)" });
+    let started = false;
+    const result = await createAgentPort(env).run({
+      adapter: "claude-code",
+      model: null,
+      command: "claude-code",
+      cwd: dir,
+      promptPath: join(dir, "prompt.txt"),
+      transcriptPath: join(dir, "transcript.jsonl"),
+      timeoutMs: 60_000,
+      output: () => {},
+      onStart: () => {
+        started = true;
+      },
+    });
+    expect(result).toEqual({
+      spawnError: expect.stringContaining("Claude Code 2.1.313 is older than"),
+      timedOut: false,
+      finalMessage: null,
+      questions: null,
+      usage: "unknown",
+      transcriptPath: null,
+    });
+    expect(started).toBe(false);
+    expect(calls()).toEqual([]);
+    expect(existsSync(join(dir, "transcript.jsonl"))).toBe(false);
   });
 });

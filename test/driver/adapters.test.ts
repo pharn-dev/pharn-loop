@@ -1,15 +1,21 @@
 // The agent adapters: the same stub task goes through Claude Code, Codex CLI and a command template, a hung agent is
 // killed at its time limit, and usage is recorded when the agent reports it and is "unknown" otherwise. The acceptance
 // criteria of PL1.4 (CORE-678). `claude` and `codex` are played by test/support/fake-agent.mjs, which prints each
-// agent's documented output and records the arguments and the standard input it was given.
+// agent's documented output and records the arguments and the standard input it was given. A Claude Code older than
+// the adapter's minimum, or whose version cannot be read, stops the run at entry (PL1.18, CORE-1189).
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { CLAUDE_CODE_SETTINGS, CLAUDE_CODE_TOOLS, managedMcpDeployed } from "../../src/agents/claude-code.js";
+import {
+  CLAUDE_CODE_MIN_VERSION,
+  CLAUDE_CODE_SETTINGS,
+  CLAUDE_CODE_TOOLS,
+  managedMcpDeployed,
+} from "../../src/agents/claude-code.js";
 import { createAgentPort } from "../../src/agents/index.js";
-import { EXIT_OK } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
 import { startRun } from "../../src/driver/driver.js";
@@ -20,6 +26,7 @@ import {
   fixtureRun,
   fixtureRunsDir,
   printedRunId,
+  readRunLog,
   readRunState,
   runCli,
   WRITES_COVERAGE,
@@ -47,7 +54,11 @@ function scenario(value: Scenario): string {
   return stub.path;
 }
 
-function agents(repo: FixtureRepo, scenarioPath: string, options: { noUsage?: boolean } = {}) {
+function agents(
+  repo: FixtureRepo,
+  scenarioPath: string,
+  options: { noUsage?: boolean; version?: string; versionExit?: number } = {},
+) {
   const fake = fakeAgents(repo.env, scenarioPath, options);
   onTestFinished(fake.cleanup);
   return fake;
@@ -404,4 +415,88 @@ describe("a hung agent", () => {
       await waitFor(() => !isAlive(stubPid), "the hung stub to be gone");
     },
   );
+});
+
+describe("the Claude Code version", () => {
+  test.each([
+    ["older than the minimum", { version: "2.1.313 (Claude Code)" }, "Claude Code 2.1.313 is older than"],
+    ["unreadable", { version: "Claude Code" }, `"claude --version" printed "Claude Code"`],
+    ["a version command that fails", { versionExit: 1 }, `"claude --version" exited 1`],
+  ])(
+    "%s: stops the run at entry, before the setup command, the gate and any agent turn",
+    async (_what, options, why) => {
+      const repo = newRepo();
+      const fake = agents(repo, scenario(BUILD), options);
+      const ran = await runCli(
+        [
+          "run",
+          TASK,
+          "--agent",
+          "claude-code",
+          "--setup",
+          "touch setup-ran",
+          "--gate",
+          GATE,
+          "--gate",
+          WRITES_COVERAGE,
+        ],
+        repo,
+        fake.env,
+      );
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stdout).toContain('stop: blocked-at-entry (agent-unsupported): agent "claude-code": ');
+      expect(ran.stdout).toContain(why);
+      const id = printedRunId(ran.stdout);
+      const state = readRunState(repo, id);
+      expect(state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "agent-unsupported" });
+      expect(state.stop?.step).toContain(why);
+      expect(state.steps).toEqual([]);
+      expect(readRunLog(repo, id)).toEqual([]);
+      expect(fake.calls()).toEqual([]);
+      expect(existsSync(join(state.root, "setup-ran"))).toBe(false);
+    },
+  );
+
+  test.each([[`${CLAUDE_CODE_MIN_VERSION} (Claude Code)`], ["2.2.0 (Claude Code)"]])(
+    "Claude Code %s: the run goes green",
+    async (version) => {
+      const repo = newRepo();
+      const fake = agents(repo, scenario(BUILD), { version });
+      const ran = await runCli(
+        ["run", TASK, "--agent", "claude-code", "--gate", GATE, "--gate", WRITES_COVERAGE],
+        repo,
+        fake.env,
+      );
+      expect(ran.code).toBe(EXIT_OK);
+      expect(readRunState(repo, printedRunId(ran.stdout)).stop?.stop).toBe("green");
+      expect(fake.calls()).toHaveLength(1);
+    },
+  );
+
+  test("an older Claude Code after entry, as a resume would find it: the turn is refused and the run ends terminal", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD), { version: "2.1.313 (Claude Code)" });
+    const run = fixtureRun(repo, { adapter: "claude-code", agent: "claude-code", gates: [GATE, WRITES_COVERAGE] });
+    // The entry check passes, as it did for a run started with a newer Claude Code on the PATH.
+    const ports = fixturePorts(repo, { agent: { ...createAgentPort(fake.env), unsupported: async () => null } });
+    const state = await startRun(run, ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "agent-failed", step: "build (iteration 1)" });
+    expect(buildStep(state)).toMatchObject({
+      exitCode: null,
+      spawnError: expect.stringContaining("Claude Code 2.1.313 is older than"),
+    });
+    expect(fake.calls()).toEqual([]);
+  });
+
+  test("Codex CLI is not checked: a version command that fails does not stop the run", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD), { versionExit: 1 });
+    const ran = await runCli(
+      ["run", TASK, "--agent", "codex", "--gate", GATE, "--gate", WRITES_COVERAGE],
+      repo,
+      fake.env,
+    );
+    expect(ran.code).toBe(EXIT_OK);
+    expect(readRunState(repo, printedRunId(ran.stdout)).stop?.stop).toBe("green");
+  });
 });

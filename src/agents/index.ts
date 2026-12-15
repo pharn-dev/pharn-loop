@@ -1,7 +1,15 @@
 import { closeSync, openSync } from "node:fs";
 import type { AgentPort, AgentResult } from "../driver/ports.js";
 import { runProcess } from "../process.js";
-import { type Adapter, type AgentOutput, jsonObject } from "./adapter.js";
+import {
+  type Adapter,
+  type AgentOutput,
+  jsonObject,
+  VERSION_TIMEOUT_MS,
+  type VersionRead,
+  type VersionRequirement,
+  versionProblem,
+} from "./adapter.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
 import { loadReplySchema, questionsOf } from "./reply.js";
@@ -9,7 +17,9 @@ import { namesPlaceholder, template } from "./template.js";
 
 // The agent port: it starts the adapter the run names, in a process group of its own, with the prompt file as standard
 // input, the time limit of the turn and its output kept as the transcript. It reads the agent's final message as a reply
-// with questions (`reply.ts`) and returns them validated: the driver never parses the message.
+// with questions (`reply.ts`) and returns them validated: the driver never parses the message. An adapter with a
+// minimum version has its agent's version read before each turn, and a turn of an older agent, or of one whose version
+// cannot be read, is refused before the agent starts; `unsupported` says the same before a run's first step.
 
 /** The adapters `--agent` names. */
 export const NAMED_ADAPTERS = { "claude-code": claudeCode, codex } as const satisfies Record<string, Adapter>;
@@ -39,9 +49,14 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
   // Read when the port is made, before any turn runs: a package without the file fails there, not after an agent's turn.
   const replySchema = loadReplySchema();
   return {
+    unsupported: async ({ adapter: name, cwd, output }) => {
+      const adapter = adapterFor(name);
+      if (adapter === null) return unknownAdapter(name);
+      return versionRefusal(adapter, env, cwd, output);
+    },
     run: async (request) => {
       const adapter = adapterFor(request.adapter);
-      if (adapter === null) return failed(`unknown agent adapter ${JSON.stringify(request.adapter)}`);
+      if (adapter === null) return failed(unknownAdapter(request.adapter));
       // The command line refuses these; a run's state changed since is refused here, outside the driver, which does not
       // read the model's text. An agent's option parser would take a model that starts with - for an option.
       if (request.model !== null && (request.model.trim() === "" || request.model.startsWith("-"))) {
@@ -55,6 +70,9 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
             : "the run has a model, and the command template has no {model}",
         );
       }
+      // Read again before each turn: a resume or an answer may run with another PATH, and so another agent.
+      const refused = await versionRefusal(adapter, env, request.cwd, request.output);
+      if (refused !== null) return failed(refused);
       let stdin: number;
       try {
         stdin = openSync(request.promptPath, "r");
@@ -106,6 +124,50 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
       };
     },
   };
+}
+
+function unknownAdapter(name: string): string {
+  return `unknown agent adapter ${JSON.stringify(name)}`;
+}
+
+/** Why the agent `adapter` starts is not one it starts, or null when it is, or when the adapter has no minimum. */
+async function versionRefusal(
+  adapter: Adapter,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  output: (chunk: string) => void,
+): Promise<string | null> {
+  if (adapter.version === null) return null;
+  return versionProblem(adapter.version, await readVersion(adapter.version, env, cwd, output));
+}
+
+/**
+ * Runs the version command in a process group of its own, with no standard input and a time limit, and keeps the first
+ * line it printed. Its standard error goes to the run's output. Its process id is not the turn's: it is not recorded.
+ */
+async function readVersion(
+  requirement: VersionRequirement,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  output: (chunk: string) => void,
+): Promise<VersionRead> {
+  let line: string | null = null;
+  const outcome = await runProcess({
+    argv: requirement.argv,
+    cwd,
+    env,
+    stdin: "ignore",
+    output,
+    echoStdout: false,
+    onStart: () => {},
+    onStdoutLine: (printed) => {
+      line ??= printed;
+    },
+    maxLineChars: 1024,
+    timeoutMs: VERSION_TIMEOUT_MS,
+    ownGroup: true,
+  });
+  return { outcome, line };
 }
 
 /** What a turn says when its output is not read, or it never ran: no final message, and a usage that is not known. */
