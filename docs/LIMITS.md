@@ -236,13 +236,16 @@
   `--agent-command "<command>"` for any other headless agent. Each named adapter starts its agent in
   the mode that asks no question and limits it as far as that agent can; the README's
   [Agents](../README.md#agents) section says what each one can still reach. The limits of
-  `--agent claude-code` need Claude Code 2.1.314 or later. Before the run's first step the adapter
-  reads `claude --version`: an older one, or one whose version cannot be read, stops the run
-  `blocked-at-entry (agent-unsupported)` before the setup command, the gate and any agent turn. It
-  reads the version again before each turn, and a turn it refuses ends the run
-  `terminal (agent-failed)`: a run whose driver was killed during the read at entry, then resumed,
-  is not stopped at entry but at its first turn, after the setup command and the entry gate have
-  run. Codex CLI and a command template are not checked. A command template is
+  `--agent claude-code` need Claude Code 2.1.314 or later: with them, 2.1.312 let its Write tool
+  create a file outside the working directory, [measured](../measurements/claude-code-write-limit.md)
+  on macOS only, by hand, since it needs a signed-in Claude Code. Before the run's first step the
+  adapter reads `claude --version`: an older one, or one whose version cannot be read, stops the
+  run `blocked-at-entry (agent-unsupported)` before the setup command, the gate and any agent turn.
+  `resume` and `answer` read it again before they go on, and refuse, changing nothing. Within one
+  driver it is not read again before each turn: a Claude Code replaced by an older one during a
+  run is not seen. The version is the first of the first 10 lines `claude --version` prints that
+  starts with one, alone or followed by a part in brackets. Codex CLI and a command template are
+  not checked. A command template is
   run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the agent as
   its standard input or as a file, never as an argument. Run a real agent only in a container or a
   CI job.

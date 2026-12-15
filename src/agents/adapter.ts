@@ -47,7 +47,7 @@ export interface VersionRequirement {
   name: string;
   /** The command that prints the version. It starts no session and calls no model. */
   argv: readonly [string, ...string[]];
-  /** The exact version in the first line the command printed, or null when the line holds none. */
+  /** The exact version one line the command printed gives, or null when the line gives none. */
   parse: (line: string) => string | null;
   /** The oldest version the adapter starts: an exact version. */
   minimum: string;
@@ -58,10 +58,13 @@ export interface VersionRequirement {
 /** How long the version command may take. */
 export const VERSION_TIMEOUT_MS = 30_000;
 
-/** How the version command ended, and the first line of its standard output, or null when it printed none. */
+/** How many lines of the version command's standard output are read: the version may follow a notice. */
+export const VERSION_LINES = 10;
+
+/** How the version command ended, and the first `VERSION_LINES` lines of its standard output. */
 export interface VersionRead {
   outcome: ProcessOutcome;
-  line: string | null;
+  lines: readonly string[];
 }
 
 /** The most characters of a line that is not a version that a refusal quotes. */
@@ -74,10 +77,20 @@ export function versionProblem(requirement: VersionRequirement, read: VersionRea
   const { outcome } = read;
   if ("spawnError" in outcome) return `${unreadable}${outcome.spawnError}`;
   if (outcome.timedOut) return `${unreadable}${command} was killed at its limit of ${VERSION_TIMEOUT_MS / 1000}s`;
+  // A shell exits 127 for a program it cannot find, 126 for one it found and cannot run. The agent's own launcher may
+  // exit 127 for a program it starts, such as node, so the first message names both.
+  if (outcome.exitCode === 127) {
+    return `${unreadable}${command} exited 127: ${requirement.argv[0]}, or a program it starts, was not found`;
+  }
+  if (outcome.exitCode === 126) {
+    return `${unreadable}${command} exited 126: ${requirement.argv[0]} was found and cannot be run`;
+  }
   if (outcome.exitCode !== 0) return `${unreadable}${command} exited ${outcome.exitCode}`;
-  if (read.line === null) return `${unreadable}${command} printed nothing`;
-  const version = requirement.parse(read.line);
-  if (version === null) return `${unreadable}${command} printed ${JSON.stringify(read.line.slice(0, QUOTED_CHARS))}`;
+  const [first] = read.lines;
+  if (first === undefined) return `${unreadable}${command} printed nothing`;
+  // The first line that gives a version: a notice printed before it is passed over.
+  const version = read.lines.map(requirement.parse).find((parsed) => parsed !== null) ?? null;
+  if (version === null) return `${unreadable}${command} printed ${JSON.stringify(first.slice(0, QUOTED_CHARS))}`;
   if (isNewer(requirement.minimum, version)) {
     return (
       `${requirement.name} ${version} is older than ${requirement.minimum}, the oldest version this pharn-loop starts: ` +

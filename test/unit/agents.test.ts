@@ -440,9 +440,9 @@ describe("the named adapters", () => {
 });
 
 describe("the Claude Code version", () => {
-  const printed = (line: string | null): VersionRead => ({
+  const printed = (...lines: string[]): VersionRead => ({
     outcome: { exitCode: 0, timedOut: false, transcript: null },
-    line,
+    lines,
   });
 
   test.each([
@@ -451,11 +451,16 @@ describe("the Claude Code version", () => {
     ["  2.1.346 (Claude Code)  ", "2.1.346"],
     ["2.1.346 (Claude Code)\r", "2.1.346"],
     ["2.1.314-beta.1 (Claude Code)", "2.1.314-beta.1"],
+    // A changed suffix in brackets still gives the version.
+    ["2.1.346 (Claude Code, native)", "2.1.346"],
+    ["2.1.346 (Claude Code) extra", "2.1.346"],
+    ["2.1.346 (Something)", "2.1.346"],
   ])("reads %j as %s", (line, version) => {
     expect(claudeVersion(line)).toBe(version);
   });
 
-  test.each([[""], ["Claude Code"], ["2.1"], ["v2.1.346"], ["2.1.346 (Something)"], ["2.1.346 (Claude Code) extra"]])(
+  // Prose after the version is not a version line: a notice of a newer version must not stand for the one installed.
+  test.each([[""], ["Claude Code"], ["2.1"], ["v2.1.346"], ["2.2.0 is available"], ["2.1.346 [native]"], ["2.1.346,"]])(
     "reads no version in %j",
     (line) => {
       expect(claudeVersion(line)).toBeNull();
@@ -495,36 +500,55 @@ describe("the Claude Code version", () => {
     },
   );
 
+  test("takes the version from a later line, after a notice", () => {
+    expect(versionProblem(CLAUDE_CODE_VERSION, printed("A notice.", "", "2.1.346 (Claude Code)"))).toBeNull();
+  });
+
+  test("a notice that names a newer version does not hide an older one", () => {
+    expect(
+      versionProblem(CLAUDE_CODE_VERSION, printed("2.1.400 is available: run claude update", "2.1.300 (Claude Code)")),
+    ).toBe(
+      `Claude Code 2.1.300 is older than ${CLAUDE_CODE_MIN_VERSION}, the oldest version this pharn-loop starts: ` +
+        "update it with claude update",
+    );
+  });
+
   const unreadable = "cannot read Claude Code's version: ";
   test.each<[string, VersionRead, string]>([
     [
       "a command that cannot start",
-      { outcome: { spawnError: "spawn sh ENOENT", timedOut: false, transcript: null }, line: null },
+      { outcome: { spawnError: "spawn sh ENOENT", timedOut: false, transcript: null }, lines: [] },
       "spawn sh ENOENT",
     ],
     [
       "a command killed at its limit",
-      { outcome: { exitCode: 143, timedOut: true, transcript: null }, line: null },
+      { outcome: { exitCode: 143, timedOut: true, transcript: null }, lines: [] },
       `"claude --version" was killed at its limit of ${VERSION_TIMEOUT_MS / 1000}s`,
     ],
     [
       "a command that exits 1",
-      { outcome: { exitCode: 1, timedOut: false, transcript: null }, line: "2.1.346 (Claude Code)" },
+      { outcome: { exitCode: 1, timedOut: false, transcript: null }, lines: ["2.1.346 (Claude Code)"] },
       '"claude --version" exited 1',
     ],
     [
       "a command not found",
-      { outcome: { exitCode: 127, timedOut: false, transcript: null }, line: null },
-      '"claude --version" exited 127',
+      { outcome: { exitCode: 127, timedOut: false, transcript: null }, lines: [] },
+      '"claude --version" exited 127: claude, or a program it starts, was not found',
     ],
-    ["no output", printed(null), '"claude --version" printed nothing'],
+    [
+      "a command that cannot be run",
+      { outcome: { exitCode: 126, timedOut: false, transcript: null }, lines: [] },
+      '"claude --version" exited 126: claude was found and cannot be run',
+    ],
+    ["no output", printed(), '"claude --version" printed nothing'],
+    ["lines none of which is a version", printed("garbage", "more"), '"claude --version" printed "garbage"'],
     ["output that is not a version", printed("garbage"), '"claude --version" printed "garbage"'],
     ["a long line", printed("x".repeat(500)), `"claude --version" printed "${"x".repeat(100)}"`],
   ])("cannot read the version from %s", (_what, read, why) => {
     expect(versionProblem(CLAUDE_CODE_VERSION, read)).toBe(`${unreadable}${why}`);
   });
 
-  test.each([["README.md"], ["docs/LIMITS.md"]])("%s names the minimum", (path) => {
+  test.each([["README.md"], ["docs/LIMITS.md"], ["FEATURES.md"]])("%s names the minimum", (path) => {
     const text = readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replace(/\s+/g, " ");
     expect(text).toContain(`Claude Code ${CLAUDE_CODE_MIN_VERSION} or later`);
   });

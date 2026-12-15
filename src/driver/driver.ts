@@ -38,7 +38,9 @@ import { tailText } from "./tail.js";
 // committed: the run stops needs-person (task-unclear), with the questions in the step's record. `answerRun` takes a
 // person's answers to them into the run's state, once, and drives the build turn again. Before a run's first step the
 // agent port says whether it starts the run's agent: when it does not, the run stops blocked-at-entry
-// (agent-unsupported) with no step run. `resumeRun` and `answerRun` do not ask: the port refuses each turn itself.
+// (agent-unsupported) with no step run. `resumeRun` and `answerRun` ask again before they go on, since they may run with
+// another PATH, and so another agent: when it does not, they refuse and change nothing, so the run can go on once the
+// agent is updated. Within one driver the port is not asked again before each turn.
 
 export interface RunOptions {
   id: string;
@@ -101,9 +103,9 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
   };
   ports.store.create(state);
   // Asked after the state is written, so that a driver killed meanwhile leaves a run that status, resume and clean find.
-  const unsupported = await ports.agent.unsupported({ adapter: state.adapter, cwd: state.root, output: ports.output });
+  const unsupported = await agentRefusal(state, ports);
   if (unsupported !== null) {
-    const stopped = stopRun(state, "agent-unsupported", `agent ${JSON.stringify(state.agent)}: ${unsupported}`);
+    const stopped = stopRun(state, "agent-unsupported", unsupported);
     ports.store.write(stopped);
     return stopped;
   }
@@ -158,6 +160,9 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     return { kind: "stopped", state, ran: true };
   }
 
+  // Asked before anything is written: a refused resume leaves the run as it was, to go on once the agent is updated.
+  const unsupported = await agentRefusal(state, ports);
+  if (unsupported !== null) return { kind: "refused", reason: unsupported };
   completeLog(state, ports);
   // Keep `workTree` until `drive` writes the next step in flight: a report already removed before the previous crash
   // stays accounted for if this resumed driver dies before `drive` writes its own `inFlight`.
@@ -200,6 +205,9 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
   if (refused !== null) return { kind: "refused", reason: refused };
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
+  // Asked before the answers are taken: a refused answer leaves the run stopped on its questions, to answer again.
+  const unsupported = await agentRefusal(state, ports);
+  if (unsupported !== null) return { kind: "refused", reason: unsupported };
   completeLog(state, ports);
   state = {
     ...withAnswers(state, text),
@@ -208,6 +216,12 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
   };
   ports.store.write(state);
   return { kind: "stopped", state: await drive(state, ports), ran: true };
+}
+
+/** Why the agent port does not start the run's agent, as the run's stop or a refusal names it, or null when it does. */
+async function agentRefusal(state: RunState, ports: Ports): Promise<string | null> {
+  const why = await ports.agent.unsupported({ adapter: state.adapter, cwd: state.root, output: ports.output });
+  return why === null ? null : `agent ${JSON.stringify(state.agent)}: ${why}`;
 }
 
 /**

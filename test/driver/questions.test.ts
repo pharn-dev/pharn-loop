@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
@@ -335,6 +336,30 @@ describe("answer refuses", () => {
     expect(refused.stderr).toContain(`pharn-loop: cannot answer run ${id}: its work tree ${state.root} changed`);
     expect(stateText(repo, id)).toBe(before);
     expect(fake.calls()).toHaveLength(1);
+  });
+
+  test("an older Claude Code on the PATH: nothing changes, and the answers are taken once it is updated", async () => {
+    const repo = newRepo();
+    const path = scenario({ turns: [ASK, BUILD] });
+    const fake = agents(repo, path);
+    const older = fakeAgents(repo.env, path, { rawMessage: true, version: "2.1.313 (Claude Code)" });
+    onTestFinished(older.cleanup);
+    const { id } = await start(repo, fake.env);
+    const before = stateText(repo, id);
+    const refused = await runCli(["answer", id, ANSWERS], repo, older.env);
+    expect(refused.code).toBe(EXIT_STOPPED);
+    expect(refused.stderr).toBe(
+      `pharn-loop: cannot answer run ${id}: agent "claude-code": Claude Code 2.1.313 is older than ` +
+        `${CLAUDE_CODE_MIN_VERSION}, the oldest version this pharn-loop starts: update it with claude update\n`,
+    );
+    expect(stateText(repo, id)).toBe(before);
+    expect(readRunState(repo, id).answers).toBeNull();
+    expect(older.calls()).toEqual([]);
+
+    const answered = await runCli(["answer", id, ANSWERS], repo, fake.env);
+    expect(answered.code).toBe(EXIT_OK);
+    expect(readRunState(repo, id)).toMatchObject({ answers: { text: ANSWERS }, stop: { stop: "green" } });
+    expect(fake.calls()).toHaveLength(2);
   });
 
   test("a run that did not stop on questions, and one that is not there", async () => {

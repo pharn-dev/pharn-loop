@@ -57,7 +57,8 @@ export interface AgentPort {
   run: (request: AgentRequest) => Promise<AgentResult>;
   /**
    * Why the agent `adapter` names cannot take a turn, or null when it can: the port knows what each adapter needs of its
-   * agent, such as its oldest version. It starts no agent session. The driver asks once, before a run's first step.
+   * agent, such as its oldest version. It starts no agent session. The driver asks before a run's first step, and before
+   * a resume or an answer goes on.
    */
   unsupported: (request: Pick<AgentRequest, "adapter" | "cwd" | "output">) => Promise<string | null>;
 }

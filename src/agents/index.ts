@@ -5,6 +5,7 @@ import {
   type Adapter,
   type AgentOutput,
   jsonObject,
+  VERSION_LINES,
   VERSION_TIMEOUT_MS,
   type VersionRead,
   type VersionRequirement,
@@ -18,8 +19,9 @@ import { namesPlaceholder, template } from "./template.js";
 // The agent port: it starts the adapter the run names, in a process group of its own, with the prompt file as standard
 // input, the time limit of the turn and its output kept as the transcript. It reads the agent's final message as a reply
 // with questions (`reply.ts`) and returns them validated: the driver never parses the message. An adapter with a
-// minimum version has its agent's version read before each turn, and a turn of an older agent, or of one whose version
-// cannot be read, is refused before the agent starts; `unsupported` says the same before a run's first step.
+// minimum version has its agent's version read by `unsupported`, which refuses an older agent, or one whose version
+// cannot be read. The driver asks it before a run's first step and before a resume or an answer goes on; a turn reads
+// no version, so a read that fails once mid-run cannot end a run whose agent passed.
 
 /** The adapters `--agent` names. */
 export const NAMED_ADAPTERS = { "claude-code": claudeCode, codex } as const satisfies Record<string, Adapter>;
@@ -70,9 +72,6 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
             : "the run has a model, and the command template has no {model}",
         );
       }
-      // Read again before each turn: a resume or an answer may run with another PATH, and so another agent.
-      const refused = await versionRefusal(adapter, env, request.cwd, request.output);
-      if (refused !== null) return failed(refused);
       let stdin: number;
       try {
         stdin = openSync(request.promptPath, "r");
@@ -143,7 +142,8 @@ async function versionRefusal(
 
 /**
  * Runs the version command in a process group of its own, with no standard input and a time limit, and keeps the first
- * line it printed. Its standard error goes to the run's output. Its process id is not the turn's: it is not recorded.
+ * `VERSION_LINES` lines it printed. Its standard error goes to the run's output. It is no step: its process id is not
+ * recorded.
  */
 async function readVersion(
   requirement: VersionRequirement,
@@ -151,7 +151,7 @@ async function readVersion(
   cwd: string,
   output: (chunk: string) => void,
 ): Promise<VersionRead> {
-  let line: string | null = null;
+  const lines: string[] = [];
   const outcome = await runProcess({
     argv: requirement.argv,
     cwd,
@@ -161,13 +161,13 @@ async function readVersion(
     echoStdout: false,
     onStart: () => {},
     onStdoutLine: (printed) => {
-      line ??= printed;
+      if (lines.length < VERSION_LINES) lines.push(printed);
     },
     maxLineChars: 1024,
     timeoutMs: VERSION_TIMEOUT_MS,
     ownGroup: true,
   });
-  return { outcome, line };
+  return { outcome, lines };
 }
 
 /** What a turn says when its output is not read, or it never ran: no final message, and a usage that is not known. */

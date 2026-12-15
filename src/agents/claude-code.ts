@@ -56,10 +56,12 @@ import {
 //   settings precedence" table, on the row for `permissions.blockWritesOutsideWorkingDirectories`: "Requires Claude
 //   Code v2.1.314 or later". It gives no version for the sandbox keys. An older version may ignore the write limit and
 //   say nothing, so the adapter reads `claude --version` and refuses one: at a run's entry the run stops
-//   blocked-at-entry (agent-unsupported) before any step, and a turn refused later ends it terminal (agent-failed).
-//   `--version` "Output the version number" (https://code.claude.com/docs/en/cli-reference, read on 2026-12-15); the
-//   page does not say in what form, and 2.1.346 prints `2.1.346 (Claude Code)`. `claude update` "Update to latest
-//   version", on the same page.
+//   blocked-at-entry (agent-unsupported) before any step, and a resume or an answer is refused, changing nothing.
+//   measurements/claude-code-write-limit.md measured it on macOS: with these settings, 2.1.312 (the last version
+//   published before 2.1.314) let the Write tool create a file outside the working directory, and 2.1.314 and 2.1.346
+//   refused it. `--version` "Output the version number" (https://code.claude.com/docs/en/cli-reference, read on
+//   2026-12-15); the page does not say in what form, and 2.1.346 prints `2.1.346 (Claude Code)`, so the adapter takes
+//   the first of its lines that starts with a version. `claude update` "Update to latest version", on the same page.
 export const CLAUDE_CODE_SETTINGS = {
   permissions: { blockWritesOutsideWorkingDirectories: true },
   sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true },
@@ -70,11 +72,16 @@ export const CLAUDE_CODE_TOOLS = "Read,Edit,Write,Glob,Grep,Bash";
 /** The oldest Claude Code the adapter starts: the oldest one whose settings honour the write limit. */
 export const CLAUDE_CODE_MIN_VERSION = "2.1.314";
 
-/** The exact version in a line `claude --version` printed: the version alone, or followed by ` (Claude Code)`. */
+/**
+ * The exact version a line `claude --version` printed gives: the version alone, or followed by a part in brackets, such
+ * as ` (Claude Code)` in 2.1.346. Whatever follows the bracket is not read, so a changed suffix still gives the version.
+ * A line where prose follows the version, such as a notice that a newer one is out, gives none: a newer number in it
+ * must not stand for the version installed.
+ */
 export function claudeVersion(line: string): string | null {
-  const trimmed = line.trim();
-  const version = trimmed.endsWith(" (Claude Code)") ? trimmed.slice(0, -" (Claude Code)".length) : trimmed;
-  return EXACT.test(version) ? version : null;
+  const match = /^(\S+)(?:$|\s+\()/.exec(line.trim());
+  const version = match?.[1] ?? null;
+  return version !== null && EXACT.test(version) ? version : null;
 }
 
 export const CLAUDE_CODE_VERSION: VersionRequirement = {

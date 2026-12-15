@@ -473,19 +473,15 @@ describe("the Claude Code version", () => {
     },
   );
 
-  test("an older Claude Code after entry, as a resume would find it: the turn is refused and the run ends terminal", async () => {
+  test("a version command that fails after entry does not end the run: its turns read no version", async () => {
     const repo = newRepo();
-    const fake = agents(repo, scenario(BUILD), { version: "2.1.313 (Claude Code)" });
+    const fake = agents(repo, scenario(BUILD), { versionExit: 1 });
     const run = fixtureRun(repo, { adapter: "claude-code", agent: "claude-code", gates: [GATE, WRITES_COVERAGE] });
-    // The entry check passes, as it did for a run started with a newer Claude Code on the PATH.
+    // The entry check passed, as for a run whose version read fails only later, on a busy machine or mid-update.
     const ports = fixturePorts(repo, { agent: { ...createAgentPort(fake.env), unsupported: async () => null } });
     const state = await startRun(run, ports);
-    expect(state.stop).toEqual({ stop: "terminal", cause: "agent-failed", step: "build (iteration 1)" });
-    expect(buildStep(state)).toMatchObject({
-      exitCode: null,
-      spawnError: expect.stringContaining("Claude Code 2.1.313 is older than"),
-    });
-    expect(fake.calls()).toEqual([]);
+    expect(state.stop?.stop).toBe("green");
+    expect(fake.calls()).toHaveLength(1);
   });
 
   test("Codex CLI is not checked: a version command that fails does not stop the run", async () => {

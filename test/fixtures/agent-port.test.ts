@@ -493,7 +493,7 @@ describe("the agent's version", () => {
     const out: string[] = [];
     const env = { ...isolatedGitEnv(), PATH: `${scratch()}:/bin` };
     expect(await unsupported(env, "claude-code", out)).toBe(
-      `cannot read Claude Code's version: "claude --version" exited 127`,
+      `cannot read Claude Code's version: "claude --version" exited 127: claude, or a program it starts, was not found`,
     );
     // The shell's own complaint goes to the run's output.
     expect(out.join("")).toContain("claude");
@@ -507,10 +507,16 @@ describe("the agent's version", () => {
     expect(await unsupported(fake({ versionExit: 1 }).env, adapter)).toBeNull();
   });
 
-  test("a turn of an older Claude Code is a spawn error: the agent never starts and reads no prompt", async () => {
+  test("a version printed after a notice line is taken", async () => {
+    expect(await unsupported(fake({ version: "A notice.\n2.1.346 (Claude Code)" }).env, "claude-code")).toBeNull();
+  });
+
+  // The driver asks `unsupported` at entry and before a resume or an answer goes on. A turn reads no version, so a read
+  // that fails once mid-run cannot end a run whose agent passed.
+  test("a turn reads no version: a failing version command does not keep the agent from starting", async () => {
     const dir = scratch();
     writeFileSync(join(dir, "prompt.txt"), "the task\n");
-    const { env, calls } = fake({ version: "2.1.313 (Claude Code)" });
+    const { env, calls } = fake({ versionExit: 1 });
     let started = false;
     const result = await createAgentPort(env).run({
       adapter: "claude-code",
@@ -525,16 +531,10 @@ describe("the agent's version", () => {
         started = true;
       },
     });
-    expect(result).toEqual({
-      spawnError: expect.stringContaining("Claude Code 2.1.313 is older than"),
-      timedOut: false,
-      finalMessage: null,
-      questions: null,
-      usage: "unknown",
-      transcriptPath: null,
-    });
-    expect(started).toBe(false);
-    expect(calls()).toEqual([]);
-    expect(existsSync(join(dir, "transcript.jsonl"))).toBe(false);
+    expect(result).not.toHaveProperty("spawnError");
+    expect(started).toBe(true);
+    expect(calls()).toHaveLength(1);
+    expect(calls()[0]?.stdin).toBe("the task\n");
+    expect(existsSync(join(dir, "transcript.jsonl"))).toBe(true);
   });
 });

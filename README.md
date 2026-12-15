@@ -146,11 +146,13 @@ below keeps an agent from reading your files or your credentials.
   your organization deploys a `managed-mcp.json`, that file decides which servers start: the adapter
   then leaves out the flag that keeps them all out, on which Claude Code would exit. To give the
   agent MCP servers, start Claude Code with `--agent-command`. These limits need Claude Code
-  2.1.314 or later, the first version with the setting that keeps the file tools in the worktree.
+  2.1.314 or later, the first version with the setting that keeps the file tools in the worktree:
+  with them, 2.1.312 [let its Write tool create a file outside it](./measurements/claude-code-write-limit.md).
   Before the run's first step the adapter reads `claude --version`: an older Claude Code, or one
   whose version cannot be read, stops the run `blocked-at-entry (agent-unsupported)` before the
-  setup command, the gate and any agent turn. It reads the version again before each turn, and a
-  turn it refuses ends the run `terminal (agent-failed)`. What it does not limit: reads, the commands and hosts your user and managed
+  setup command, the gate and any agent turn. `resume` and `answer` read it again before they go
+  on, and refuse an older one, changing nothing: update Claude Code and run them again. What it
+  does not limit: reads, the commands and hosts your user and managed
   settings let out of the sandbox, and the hooks of your user, project and organization settings,
   which `claude -p` runs even in a folder you never trusted. Its Read tool reads any file your user
   can, your credentials included. Only a sandboxed Bash command is kept from the common credential

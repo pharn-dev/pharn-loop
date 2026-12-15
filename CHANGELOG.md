@@ -12,10 +12,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1189](https://linear.app/pharn-dev/issue/CORE-1189)): a Claude Code older than 2.1.314,
   the first version that honours the setting keeping its file tools in the worktree, or one whose
   version cannot be read, stops the run `blocked-at-entry` with the new cause `agent-unsupported`.
-  No setup command, gate command or agent turn runs. The version is read again before each turn: a
-  `resume` or `answer` with an older Claude Code ends the run `terminal (agent-failed)`, with why as
-  the turn's spawn error. Codex CLI and a command template are not checked. The run state is still
-  version 10.
+  No setup command, gate command or agent turn runs. `resume` and `answer` read the version again
+  before they go on, and refuse an older Claude Code, changing nothing, so the run goes on once it
+  is updated; a turn reads no version. The version is the first of the first 10 lines the command
+  prints that starts with one, alone or followed by a part in brackets. That 2.1.312 lets the Write
+  tool create a file outside the worktree, and 2.1.314 does not, is
+  [measured](./measurements/claude-code-write-limit.md). Codex CLI and a command template are not
+  checked. The run state is version 11: a run started by an earlier version is refused; remove it
+  by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 
 - `--model` (`model` in the file) now reaches the agent
   ([CORE-1190](https://linear.app/pharn-dev/issue/CORE-1190)): Claude Code and Codex CLI get it as
