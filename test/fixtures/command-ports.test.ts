@@ -1,6 +1,6 @@
 // The gate port: a command run with `sh -c`, reported by its exit code and the end of its output, under its time
 // limit. The agent port is tested
-// in agent-port.test.ts, the check port in pharn-gate.test.ts.
+// in agent-port.test.ts, the check port in pharn-guard.test.ts.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -330,7 +330,7 @@ describe("a step that cannot be spawned", () => {
         coverage: "coverage.info",
         junit: [],
         watch: { scripts: [], keys: [], files: [] },
-        checker: { version: "0.14.0", command: "pharn-gate@0.14.0 check" },
+        checker: { version: "0.15.0", command: "pharn-guard@0.15.0 check" },
         entryTimeoutMs: 60_000,
         gateFloorMs: 120_000,
         cap: 3,

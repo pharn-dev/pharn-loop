@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Absolute path of the fake pharn-gate script. */
-export const FAKE_PHARN_GATE = fileURLToPath(new URL("./fake-pharn-gate.mjs", import.meta.url));
+/** Absolute path of the fake pharn-guard script. */
+export const FAKE_PHARN_GUARD = fileURLToPath(new URL("./fake-pharn-guard.mjs", import.meta.url));
 
-/** A pharn-gate at the pinned version that passes every check and records nothing. */
-export const GREEN_PHARN_GATE: readonly [string, ...string[]] = [process.execPath, FAKE_PHARN_GATE];
+/** A pharn-guard at the pinned version that passes every check and records nothing. */
+export const GREEN_PHARN_GUARD: readonly [string, ...string[]] = [process.execPath, FAKE_PHARN_GUARD];
 
-export interface FakePharnGateScenario {
+export interface FakePharnGuardScenario {
   /** What `--version` prints; the pin when absent. */
   version?: string;
   /** The exit code of each check, in order; the last one repeats. */
@@ -20,22 +20,22 @@ export interface FakePharnGateScenario {
   hang?: boolean;
 }
 
-export interface FakePharnGate {
-  /** The program and arguments that start it, for `Context.pharnGate` or `createCheckPort`. */
+export interface FakePharnGuard {
+  /** The program and arguments that start it, for `Context.pharnGuard` or `createCheckPort`. */
   argv: readonly [string, ...string[]];
   /** The checks it ran, in order: their arguments and working directory. */
   calls: () => { args: string[]; cwd: string }[];
   cleanup: () => void;
 }
 
-/** A fake pharn-gate playing `scenario`, its files outside any fixture repository. */
-export function fakePharnGate(scenario: FakePharnGateScenario = {}): FakePharnGate {
-  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-pharn-gate-"));
+/** A fake pharn-guard playing `scenario`, its files outside any fixture repository. */
+export function fakePharnGuard(scenario: FakePharnGuardScenario = {}): FakePharnGuard {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-pharn-guard-"));
   const calls = join(dir, "calls.jsonl");
   const path = join(dir, "scenario.json");
   writeFileSync(path, JSON.stringify({ ...scenario, calls }));
   return {
-    argv: [process.execPath, FAKE_PHARN_GATE, path],
+    argv: [process.execPath, FAKE_PHARN_GUARD, path],
     calls: () =>
       existsSync(calls)
         ? readFileSync(calls, "utf8")

@@ -20,11 +20,11 @@ Run `pnpm check` before you push. It runs what CI runs, in the same order, and s
 failure: an install from the lockfile, the format check, lint, typecheck, the tests with coverage
 (which build first), a clean build with the pack check, and the action pins check. It fails on a Node
 major version other than the one in `.nvmrc`, which is the one CI uses. It does not run
-`pnpm audit`, pharn-gate or the GitHub Apps.
+`pnpm audit`, pharn-guard or the GitHub Apps.
 
 | Check                                  | What it runs                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------- |
-| `CI (Linux)`                           | `pnpm audit --prod --audit-level=moderate`, `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`, `pnpm check:pack`, pharn-gate |
+| `CI (Linux)`                           | `pnpm audit --prod --audit-level=moderate`, `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`, `pnpm check:pack`, pharn-guard |
 | `Tests (macOS)`                        | `pnpm test`, `pnpm check:pack`                                                  |
 | `Action pins`                          | `node scripts/check-action-pins.mjs`                                            |
 | `gitleaks`                             | Secret scan of the full git history                                             |
@@ -34,18 +34,18 @@ major version other than the one in `.nvmrc`, which is the one CI uses. It does 
 The `release` workflow (`.github/workflows/release.yml`) is not a check and never runs on a pull
 request: a maintainer runs it by hand on `main` ([`docs/RELEASING.md`](./docs/RELEASING.md)).
 
-pharn-gate, the gate this project ships, runs on every PR with `test-integrity: block` and an 80% diff
+pharn-guard, the gate this project ships, runs on every PR with `test-integrity: block` and an 80% diff
 coverage threshold. Diff coverage below the threshold fails the PR, and so does a block-level
 test-integrity finding, such as a deleted test, a skip of an existing test, a test left with no
 assertion, a `.only`, or a loosened test script, runner setting or coverage scope. Some findings only
 warn, even in block mode: a weaker matcher, fewer assertions, an added `process.exit` in a test file,
-a mocked module under test. Read the warnings too. pharn-gate's
-[test-integrity reference](https://github.com/pharn-dev/pharn-gate/blob/v0.14.0/docs/checks/test-integrity.md)
+a mocked module under test. Read the warnings too. pharn-guard's
+[test-integrity reference](https://github.com/pharn-dev/pharn-guard/blob/v0.15.0/docs/checks/test-integrity.md)
 lists the severity of each finding.
 
 If a blocking finding is wrong, a reviewer who is not the PR author applies the `pharn/accepted`
 label; the author does not. Applying the label starts a new CI run, which reads it. The label does
-not carry over to later commits: after a push, pharn-gate removes it, and a reviewer applies it again
+not carry over to later commits: after a push, pharn-guard removes it, and a reviewer applies it again
 for the new commits.
 
 ## Tests
@@ -62,7 +62,7 @@ Write a new test in the lowest layer that can show the behaviour.
 
 Driver tests run the command line (`main` from `src/cli.ts`) or `startRun` and `resumeRun` in the
 test process, with `runCli()` and `fixturePorts()` from `test/support/driver-harness.ts`. Coverage
-counts only code that runs in the test process, and pharn-gate fails a pull request whose new lines are
+counts only code that runs in the test process, and pharn-guard fails a pull request whose new lines are
 less than 80% covered, so a test that starts `dist/bin.js` as a process covers nothing. Start the
 built binary only for what needs a real process, such as killing the driver and resuming the run
 (`test/driver/resume.test.ts`).
@@ -148,9 +148,9 @@ file that `calls()` reads, so a test can check the flags and that the prompt nev
 They run no model. Pass the returned `env` to `runCli`, or build the agent port with
 `createAgentPort(env)`.
 
-### The fake pharn-gate
+### The fake pharn-guard
 
-`fakePharnGate(scenario)` in `test/support/fake-pharn-gate.ts` plays pharn-gate for driver tests. Its
+`fakePharnGuard(scenario)` in `test/support/fake-pharn-guard.ts` plays pharn-guard for driver tests. Its
 `--version` prints the pinned version, or the scenario's `version`. Each check exits with the next of
 the scenario's `exits` (the last one repeats), prints a report with the fields of the next of its
 `reports` (the last one repeats, and none when left out), or hangs with `hang`, and appends its arguments and
@@ -162,13 +162,13 @@ for the report at `TEST_COVERAGE` and a small report to copy, and a gate command
 `fixturePorts` does that after each gate command (`writesCoverage: false` turns it off); a run from
 the command line needs a `--gate WRITES_COVERAGE`. Pass its
 `argv` to `runCli` as the fourth argument, or to `createCheckPort(env, argv)` for `fixturePorts`.
-Without one, `runCli` and `fixturePorts` use a fake that passes every check. The real pinned pharn-gate
-runs in `test/fixtures/pharn-gate.test.ts`.
+Without one, `runCli` and `fixturePorts` use a fake that passes every check. The real pinned pharn-guard
+runs in `test/fixtures/pharn-guard.test.ts`.
 
 ### Reports
 
-`pnpm test:coverage` writes `coverage/lcov.info`, the coverage pharn-gate reads. Every test run writes
-`reports/junit.xml`, which pharn-gate reads for flaky tests and the loop's swap check will read.
+`pnpm test:coverage` writes `coverage/lcov.info`, the coverage pharn-guard reads. Every test run writes
+`reports/junit.xml`, which pharn-guard reads for flaky tests and the loop's swap check will read.
 
 ## Commits and pull requests
 

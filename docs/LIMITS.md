@@ -8,7 +8,7 @@
 ## What a green run is meant to guarantee
 
 - The project's own gate commands passed on the run's commits.
-- pharn-gate passed on the diff against the base commit: the share of new lines run by tests is at
+- pharn-guard passed on the diff against the base commit: the share of new lines run by tests is at
   or above the threshold the project set, and no test was deleted, skipped or loosened to get there.
 - The gate was configured by the base commit, not by the run.
 - The gate commands are the ones the base commit defined.
@@ -37,35 +37,35 @@
 
 `pharn-loop run` works, with interim parts that later tasks replace:
 
-- **Green means every gate command exited 0, and then `pharn-gate check` exited 0.** pharn-gate 0.14.0
+- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.15.0
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
   other; `run` prints the version, and every check in the run's log names it. A run that has not
-  stopped is resumed only by a pharn-loop that pins the version it started with. pharn-gate is called
+  stopped is resumed only by a pharn-loop that pins the version it started with. pharn-guard is called
   with `--base <base commit> --format json --coverage <report>`, in the run's worktree, after every
   gate command exited 0. It runs on the base too, before any agent turn: there exit 1 stops the run
-  `blocked-at-entry (base-red)`, so a base pharn-gate fails is never handed to an agent. On the base
-  there is no change to measure, which pharn-gate reports as `DIFF_UNAVAILABLE`: an error, and exit 1,
+  `blocked-at-entry (base-red)`, so a base pharn-guard fails is never handed to an agent. On the base
+  there is no change to measure, which pharn-guard reports as `DIFF_UNAVAILABLE`: an error, and exit 1,
   when `.pharn/ci.yml` sets a coverage threshold or test integrity in `block` mode. A check on the
   base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
-  turn the same result stays red. pharn-gate does not decide alone whether a run changed anything:
+  turn the same result stays red. pharn-guard does not decide alone whether a run changed anything:
   without a threshold it only warns about an empty change, and with one it exits 0 after the turn's
   commit. So after each agent turn the driver compares the tree it committed with the base's: when
   they are the same, the turn is red without the gate, and the next turn's prompt says that the
   run's commits hold no change; at the cap the run stops `cap (iteration-cap)`. A run never ends
-  green on an empty change, whatever `.pharn/ci.yml` sets. pharn-gate reads
+  green on an empty change, whatever `.pharn/ci.yml` sets. pharn-guard reads
   `.pharn/ci.yml` from the base commit, so a threshold the run's commits add or loosen does not
   count. Its report is kept in the run's state directory; the driver does not read it, and the check
   port reads only its verdict, the codes of its errors, and the fix objects of its errors and of its
   findings of severity `block`. After an
   agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
   or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the base too.
-- **pharn-gate passes what it can only warn about.** Test integrity runs in its default `warn` mode: a
+- **pharn-guard passes what it can only warn about.** Test integrity runs in its default `warn` mode: a
   deleted, skipped or loosened test is reported, and the round stays green. A base `.pharn/ci.yml`
   setting of `test_integrity.mode` to `block` is supported and can make the round fail with exit 1.
   Diff coverage is red only below a threshold set in `.pharn/ci.yml` on the base. Without one, an
   uncovered change is a warning.
-- **The coverage report must be there, and not empty, before each check.** pharn-gate only warns about
-  a missing report, so pharn-loop checks it first and does not start pharn-gate without one. On the
+- **The coverage report must be there, and not empty, before each check.** pharn-guard only warns about
+  a missing report, so pharn-loop checks it first and does not start pharn-guard without one. On the
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
   turn is told the report was not written. `--coverage` is one file, relative to the repository and
   inside it. pharn-loop removes the report before the first command of every round, so only one that
@@ -153,12 +153,12 @@
   cannot change it for its own later turns. Its values are checked against the schema before the run
   starts. An option on the command line wins over the file. `run` prints where the configuration
   came from: `config: .pharn/loop.json at <base>`, or `config: none at <base>: the command line's
-  options only`. pharn-gate reads `.pharn/ci.yml`, the only configuration file pharn-gate 0.14.0
+  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.15.0
   names, from the same commit, since every call names the base. A run that changes either file is
   reported, not stopped: the summary of `run`, `resume`, `answer` and `status` says
   `the run changed .pharn/loop.json: not read; the copy at <base> configured the run`, or the same
   of `.pharn/ci.yml`; for a file the base does not have, `the run added .pharn/loop.json: not read;
-  there is none at <base>: the command line's options configured the run`, or `pharn-gate read
+  there is none at <base>: the command line's options configured the run`, or `pharn-guard read
   none` for `.pharn/ci.yml`. The edits are read up to the run's last commit; when its last step
   recorded none, the summary also says `config edits: read up to <commit>: the last step recorded
   none`. When git cannot say, the summary says `config: cannot be read at <base>: <reason>` or
@@ -179,7 +179,7 @@
   model, with only a warning. Codex's wins over the `model` of its `config.toml`. pharn-loop does
   not read which model the agent used, and no real run with `--model` is recorded yet. Without a
   model, the agent picks its own.
-- **JUnit files are passed to pharn-gate, not checked.** Each `--junit` file is given to `pharn-gate
+- **JUnit files are passed to pharn-guard, not checked.** Each `--junit` file is given to `pharn-guard
   check` as `--junit`, which reports it in its flaky section and only warns when it is missing. The
   driver does not remove the files before a round, as it does the coverage report, so a file an
   earlier round or the base left can be read again. Today that changes only what the flaky section
@@ -203,13 +203,13 @@
   more or fewer words do better. The text of the commands has no limit of its own; a task has one
   (below).
 - **The gate commands leave the machine with every prompt.** Each `--gate` command, or each script
-  found in `package.json`, is in the prompt as it is written, with the pharn-gate command and so the
+  found in `package.json`, is in the prompt as it is written, with the pharn-guard command and so the
   base commit and the path of the coverage report. They reach the agent and its provider on every
   turn, green or red. A secret written in a gate command is sent there: name an environment variable
   instead, in single quotes so that your shell does not put its value in the command.
 - **The agent runs the check through npx, the driver does not.** The prompt names the check as
-  `npx pharn-gate@<version> check ...`, with the run's base and coverage report, so the agent can run
-  the same check. The driver starts the pharn-gate that pharn-loop pins, from its own dependency; the
+  `npx pharn-guard@<version> check ...`, with the run's base and coverage report, so the agent can run
+  the same check. The driver starts the pharn-guard that pharn-loop pins, from its own dependency; the
   agent's `npx` takes it from the project, or else downloads that version from the npm registry, and
   needs the network for it. For gate commands found in `package.json` the prompt says the driver puts
   `node_modules/.bin` first on their `PATH`: the agent's shell may not, so it has to as well.
@@ -233,10 +233,10 @@
   when the list is cut. How many failures both limits hold is
   [measured](../measurements/fix-prompt-limits.md); whether an agent does better with more is not. Only a fix object that belongs to an
   error, or to a finding of severity `block`, counts: a report also holds fixes of notes and
-  warnings, which did not make the check fail. One that does not have the shape pharn-gate documents is
+  warnings, which did not make the check fail. One that does not have the shape pharn-guard documents is
   left out, so a fix turn may get the red check alone. A target that makes its line longer than 2,048
   bytes is left out too. The prompt does not hold the report. For a change below the coverage
-  threshold, pharn-gate's fix only points to it, so pharn-loop names the uncovered lines in the fix's
+  threshold, pharn-guard's fix only points to it, so pharn-loop names the uncovered lines in the fix's
   `target`, one fix per file and at most 20 ranges of lines in each. Nothing a green command printed is
   stored or sent. The output is passed on as printed, its escape sequences included.
 - **What a red gate command prints leaves the machine with the prompt.** Its end is kept in the run's
@@ -249,7 +249,7 @@
 - **A fix that only a person can make stops the run.** When a fix object that counts is of the kind
   `request-review` or `split-pr`, whatever its other fields hold, the run stops `needs-person (review-requested)` or
   `needs-person (split-requested)`, the first when the report has both, before the cap is looked at
-  and with no other agent turn; a resume does not go on with it. How often pharn-gate asks for a review
+  and with no other agent turn; a resume does not go on with it. How often pharn-guard asks for a review
   of an honest change is not measured. A `request-review` that is only a warning leaves the check at
   exit 0, so the run ends green and the report is the only place that says it.
 - **A build turn may ask instead of building, once per run.** The build prompt ends with one line:

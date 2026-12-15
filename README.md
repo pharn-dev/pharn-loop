@@ -17,7 +17,7 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > own, commits every agent turn, squashes a green run into one commit, and keeps its state under the
 > git directory. It starts Claude Code, Codex CLI or any other headless agent through an adapter,
 > with a time limit per turn. The gate runs your project's commands, each with a time limit measured
-> on the base commit, then `pharn-gate check` at a pinned version, on the base too before any agent
+> on the base commit, then `pharn-guard check` at a pinned version, on the base too before any agent
 > turn. The commands come from `--gate`, from the [configuration file](#configuration), or from the
 > base commit's `package.json` scripts of a Node project. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
 > one real task through the loop to a green branch, from a commit on `main` with pharn-gate 0.14.0, so
@@ -30,7 +30,7 @@ You give it a task. A driver written in code starts the coding agent you chose, 
 own checks and the gate on the result, and repeats until the gate is green or a limit is reached.
 Your repository receives the code change and nothing else.
 
-The gate is [pharn-gate](https://github.com/pharn-dev/pharn-gate).
+The gate is [pharn-guard](https://github.com/pharn-dev/pharn-guard).
 
 Nothing is published yet. Once it is:
 
@@ -89,13 +89,13 @@ judges what the first such turn of a run left, and the second stops the run
 `terminal (agent-timeout)`. Usage the agent does not report is recorded as `unknown`, never as 0.
 The transcript stays in the run's state under the git directory.
 
-The prompt is the same for every agent: the task, the gate commands and the pharn-gate check the
+The prompt is the same for every agent: the task, the gate commands and the pharn-guard check the
 driver will run, written so the agent can run them too, the iteration with how many are left, and
 the turn's time limit. It also says that a sandbox the agent runs them in may refuse what they
 need and fail a command that passes in the driver's run: in the first two
 [real runs](./measurements/real-run-2026-12-15.md#what-changed-in-the-loop-since-the-first-record) the agent's
 sandbox failed the test command that the gate then passed. Only the driver's run decides. After a red gate it also holds what was red: each failed command with the end of its output, or the fix objects of
-pharn-gate's report. So the gate commands, and what a red one prints, reach the agent and its provider:
+pharn-guard's report. So the gate commands, and what a red one prints, reach the agent and its provider:
 do not write a secret in one, or let one print it. A run makes at most `--max-iter` agent turns,
 3 by default.
 
@@ -230,7 +230,7 @@ key does.
 
 `run` prints where the configuration came from, `config: .pharn/loop.json at <base>` or
 `config: none at <base>: the command line's options only`. When the run's commits change
-`.pharn/loop.json` or pharn-gate's `.pharn/ci.yml`, the summary says so: the run was judged with the
+`.pharn/loop.json` or pharn-guard's `.pharn/ci.yml`, the summary says so: the run was judged with the
 base's copy.
 
 ## What you will need
