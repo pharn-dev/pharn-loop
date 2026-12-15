@@ -15,6 +15,7 @@ import {
   ignoredGateFiles,
   MANIFEST_KEYS,
   manifestChanges,
+  submodulePathspecs,
   watchedScripts,
 } from "../../src/gate/watch.js";
 
@@ -149,6 +150,14 @@ describe("watchedScripts", () => {
     ).toEqual(["posttest", "pretest", "test"]);
   });
 
+  test.each([
+    ["has no scripts", JSON.stringify({ name: "p", private: true })],
+    ["is not there", null],
+  ])("a base whose package.json %s still watches the scripts npm ci runs unnamed", (_how, base) => {
+    expect(watchedScripts(base, [], ["npm ci"])).toContain("prepare");
+    expect(watchedScripts(base, [], ["make check"])).toEqual([]);
+  });
+
   test("the following scripts an install names reaches what they call", () => {
     const table = { prepare: "npm run build", build: "tsc", test: "x" };
     expect(watchedScripts(manifest(table), [], ["npm ci && npm test"])).toEqual(
@@ -207,6 +216,18 @@ describe("watchedScripts", () => {
     ["scripts that are a list", JSON.stringify({ scripts: ["test"] })],
   ])("%s gives none", (_name, text) => {
     expect(watchedScripts(text, [], ["npm test"])).toEqual([]);
+  });
+});
+
+describe("submodulePathspecs", () => {
+  test("keeps a name at any depth, and a path from the root only inside the submodule it reaches into", () => {
+    const patterns = ["vitest.config.*", "tools/config/ci/*.sh", "t*/Config/run.sh", "other/run.sh", "tools/config"];
+    expect(submodulePathspecs(patterns, "tools/config")).toEqual([
+      ":(top,glob,icase)**/vitest.config.*",
+      ":(top,glob,icase)ci/*.sh",
+      ":(top,glob,icase)run.sh",
+    ]);
+    expect(submodulePathspecs(patterns, "vendor")).toEqual([":(top,glob,icase)**/vitest.config.*"]);
   });
 });
 
@@ -331,6 +352,8 @@ describe("createGateChangesPort", () => {
         return ["vitest.config.ts", "a b\nc.json"];
       },
       ignoredPaths: () => [],
+      gitlinks: () => [],
+      tree: () => "t",
     });
     const changes = port({
       root: "/w",
@@ -353,6 +376,8 @@ describe("createGateChangesPort", () => {
       },
       changedPaths: () => [],
       ignoredPaths: () => [],
+      gitlinks: () => [],
+      tree: () => "t",
     });
     expect(() =>
       port({ root: "/w", base: "b", tree: "t", watch: { scripts: ["test"], keys: [], files: [] }, ignored: null }),
@@ -381,6 +406,20 @@ describe("ignored gate files", () => {
     expect(asked).toEqual([{ cwd: dir, pathspecs: [":(top,glob,icase)**/vitest.config.*"] }]);
     writeFileSync(join(dir, "vitest.config.ts"), "b\n");
     expect(ignoredGateFiles(git, dir, { files: [] })["vitest.config.ts"]).not.toBe(files["vitest.config.ts"]);
+  });
+
+  test("keeps a file named __proto__, and names it when it changes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-ignored-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "__proto__"), "a\n");
+    const git = { ignoredPaths: () => ["__proto__"] };
+    const before = ignoredGateFiles(git, dir, { files: ["__proto__"] });
+    expect(Object.keys(before)).toEqual(["__proto__"]);
+    // Kept through the run state's JSON as well.
+    expect(Object.keys(JSON.parse(JSON.stringify(before)))).toEqual(["__proto__"]);
+    writeFileSync(join(dir, "__proto__"), "b\n");
+    const after = ignoredGateFiles(git, dir, { files: ["__proto__"] });
+    expect(ignoredChanges(JSON.parse(JSON.stringify(before)), after)).toEqual(['ignored file "__proto__"']);
   });
 
   test("names each file added, removed or changed, sorted", () => {

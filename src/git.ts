@@ -1,6 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  utimesSync,
+} from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SquashRequest } from "./driver/ports.js";
@@ -89,15 +99,21 @@ export interface Git {
   /**
    * The paths, relative to the repository root, that differ between commits `from` and `to` and match one of
    * `pathspecs`: added, removed or changed. A rename is both its paths, so a file moved into or out of a pathspec is
-   * listed. None when `pathspecs` is empty. Throws when git cannot compare the two commits.
+   * listed. `from` null is the empty tree: every matching path of `to` is added. None when `pathspecs` is empty.
+   * Throws when git cannot compare the two commits.
    */
-  changedPaths: (cwd: string, from: string, to: string, pathspecs: readonly string[]) => string[];
+  changedPaths: (cwd: string, from: string | null, to: string, pathspecs: readonly string[]) => string[];
   /**
    * The paths, relative to the repository root, of the files in the work tree at `cwd` that git ignores and that match
    * one of `pathspecs`. A directory git ignores as a whole is not listed, nor are the files in it, so `node_modules/`
    * is never read. None when `pathspecs` is empty.
    */
   ignoredPaths: (cwd: string, pathspecs: readonly string[]) => string[];
+  /**
+   * The submodules `treeish`, a commit or tree id, records: each one's path relative to the repository root and the
+   * commit it points to. Throws when git cannot read `treeish`.
+   */
+  gitlinks: (cwd: string, treeish: string) => { path: string; commit: string }[];
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
@@ -198,7 +214,13 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     const dir = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
     try {
       const copy = join(dir, "index");
-      if (existsSync(index)) copyFileSync(index, copy);
+      if (existsSync(index)) {
+        copyFileSync(index, copy);
+        // git hashes a file again when its recorded stat is as new as the index: a same-size edit in that second
+        // looks clean otherwise. The copy keeps the index's time, so that check holds for it too.
+        const { atime, mtime } = statSync(index);
+        utimesSync(copy, atime, mtime);
+      }
       const scoped = { ...env, GIT_INDEX_FILE: copy };
       stageAll(cwd, scoped);
       const run = (args: string[]): string =>
@@ -276,6 +298,8 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     },
     changedPaths: (cwd, from, to, pathspecs) => {
       if (pathspecs.length === 0) return [];
+      // The empty tree's id depends on the repository's object format, so git computes it.
+      const start = from ?? git(cwd, "hash-object", "-t", "tree", devNull);
       // The pathspecs mean what they say whatever the environment sets: GIT_LITERAL_PATHSPECS would turn their magic off.
       const pathspecEnv = { ...env };
       for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
@@ -291,7 +315,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           "--no-renames",
           "--name-only",
           "-z",
-          from,
+          start,
           to,
           "--",
           ...pathspecs,
@@ -322,6 +346,23 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
       );
       return out.split("\0").filter((path) => path !== "" && !path.endsWith("/"));
+    },
+    gitlinks: (cwd, treeish) => {
+      const out = execFileSync("git", ["ls-tree", "-r", "-z", "--full-tree", treeish], {
+        cwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      // Each entry is "<mode> <type> <object>\t<path>"; a submodule is mode 160000, type commit.
+      return out
+        .split("\0")
+        .filter((entry) => entry.startsWith("160000 commit "))
+        .map((entry) => {
+          const tab = entry.indexOf("\t");
+          return { path: entry.slice(tab + 1), commit: entry.slice("160000 commit ".length, tab) };
+        });
     },
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {

@@ -112,7 +112,8 @@ A step that changes how the gate runs stops the run before any later command rea
 package script a gate command runs, a script one of those calls by name, a `package.json` key of a
 test, coverage, lint or format tool, or a gate file, a default list of test runners', build tools',
 linters' and type checkers' settings and ignore files plus the patterns of `gateFiles`
-(`--gate-file`), whether git ignores it or not. An agent turn or a gate command that does stops the
+(`--gate-file`), in the repository or a checked-out submodule, and from the run's first agent turn
+on also one git ignores. An agent turn or a gate command that does stops the
 run `needs-person (gate-command-changed)`; the setup command or an entry command, which run on the
 base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. A file
 nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list

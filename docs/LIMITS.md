@@ -129,19 +129,25 @@
     says what git ignores below. `pyproject.toml`, `setup.cfg` and `Cargo.toml` are not on it: they
     hold the dependencies too, and listing them would stop honest runs. Nor is pytest's
     `conftest.py`: a task that adds tests often adds or edits one. A project whose runner reads its
-    settings from one of them lists it in `gateFiles`.
+    settings from one of them lists it in `gateFiles`. A pattern with no `/` matches the file name
+    at any depth; one with `/` is relative to the repository root; `*` matches within a name, and
+    case is ignored. A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
+    `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused.
+  - **The gate files inside each checked-out submodule**, against the commit the base records for
+    it, whether the change is committed in the submodule or not, and every one a submodule the base
+    does not record holds. Each is named by its path from the repository root, which a pattern with
+    `/` matches as it would a file of the repository.
   - **The gate files git ignores**: just before the run's first agent turn, the driver records each
     file that matches the same patterns and that git ignores, by `.gitignore` or by the repository's
     `info/exclude`, with a hash of its content. After each later step, a file added, removed or
-    changed against that record is a difference, named `ignored file`. A pattern with no `/` matches the file name at any depth; one with `/` is
-    relative to the repository root; `*` matches within a name, and case is ignored. A pattern that
-    is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`, `[`, `]`, `{` or `}`, or starts
-    with `:` or `!`, is refused.
+    changed against that record is a difference, named `ignored file`. Before that turn there is no
+    record: a gate file git ignores that the setup command writes, and an entry command reads, is
+    not compared.
 
   **A file the gate executes or reads that no one listed is not covered.** Nor is: a file a command
   runs by path (`./scripts/test.sh`) or a runner's config not on the list, unless `gateFiles` names
-  it; a file inside a directory git ignores as a whole, `node_modules/` among them, which is not
-  read, though the gate runs `node_modules/.bin`, which a turn can rewrite; a workspace's own
+  it; a file inside a directory git ignores as a whole, `node_modules/` among them, or a file git
+  ignores inside a submodule, which is not read, though the gate runs `node_modules/.bin`, which a turn can rewrite; a workspace's own
   `package.json` (`pnpm -r test`, `--filter`, `--workspace`), since only the root one is compared;
   a setting in a key of the root `package.json` not listed above; a script the base does not
   define, run with `npm run x --if-present`, which a turn can add; and configuration a tool reads

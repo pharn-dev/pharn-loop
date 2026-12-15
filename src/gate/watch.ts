@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
@@ -21,7 +21,8 @@ import type { Git } from "../git.js";
 // - the settings test runners, coverage tools, linters and formatters read from the root package.json (MANIFEST_KEYS),
 //   by their JSON value.
 // - the gate files: the paths that match DEFAULT_GATE_FILES or the run's own patterns and were added, removed, changed
-//   or renamed in or out, in the tree the work tree holds after the step.
+//   or renamed in or out, in the tree the work tree holds after the step, and inside each checked-out submodule, in
+//   its own work tree against the commit the base records for it.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
 //   node_modules among them, is not read.
@@ -173,8 +174,8 @@ export function watchedScripts(
   discovered: readonly string[],
   commands: readonly string[],
 ): string[] {
-  const table = scriptsOf(manifest);
-  if (table === null) return [];
+  // A base with no scripts still has the ones a package manager's command runs unnamed: adding one changes the gate.
+  const table = scriptsOf(manifest) ?? {};
   const reached = new Set<string>();
   const queue: string[] = [];
   const reach = (name: string): void => {
@@ -241,7 +242,8 @@ export function ignoredGateFiles(
   root: string,
   watch: Pick<GateWatch, "files">,
 ): Record<string, string> {
-  const files: Record<string, string> = {};
+  // No prototype, so a file named `__proto__` is kept like any other.
+  const files: Record<string, string> = Object.create(null);
   for (const path of git.ignoredPaths(root, gateFilePathspecs(watch.files)).sort()) {
     const full = join(root, path);
     const stat = lstatSync(full, { throwIfNoEntry: false });
@@ -268,15 +270,63 @@ export function ignoredChanges(before: Record<string, string>, after: Record<str
 }
 
 /**
+ * The pathspecs, relative to the root of a submodule at `prefix` (its path from the repository root), of the gate file
+ * `patterns`: one with no `/` matches the file name at any depth there too; one with `/` only when its first parts
+ * match the parts of `prefix`, which it then drops, case ignored.
+ */
+export function submodulePathspecs(patterns: readonly string[], prefix: string): string[] {
+  const dirs = prefix.toLowerCase().split("/");
+  const specs: string[] = [];
+  for (const pattern of patterns) {
+    if (!pattern.includes("/")) {
+      specs.push(`:(top,glob,icase)**/${pattern}`);
+      continue;
+    }
+    const parts = pattern.split("/");
+    if (parts.length <= dirs.length) continue;
+    if (dirs.every((dir, index) => globMatches((parts[index] ?? "").toLowerCase(), dir))) {
+      specs.push(`:(top,glob,icase)${parts.slice(dirs.length).join("/")}`);
+    }
+  }
+  return specs;
+}
+
+/**
  * The driver's `gateChanges` port: what differs between the base and the tree the work tree holds after a step: the
- * root package.json's watched scripts and keys, the gate files, and, when the run holds them, the ignored gate files
- * against that record, in this order. Throws when git cannot read it.
+ * root package.json's watched scripts and keys, the gate files, the gate files inside each checked-out submodule
+ * against the commit the base records for it (all of them when the base records none), and, when the run holds them,
+ * the ignored gate files against that record, in this order. Throws when git cannot read it.
  */
 export function createGateChangesPort(
-  git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths">,
+  git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths" | "gitlinks" | "tree">,
 ): Ports["gateChanges"] {
+  /**
+   * The gate files that changed inside the submodules checked out in the repository at `dir`, whose tree is `tree` as
+   * `tree` gives it, from those `base` records (none when it is null), each named by its path from the run's root,
+   * through `prefix`. A tree with no "+" has no checked-out submodule, and nothing more is read.
+   */
+  const inSubmodules = (dir: string, prefix: string, base: string | null, tree: string, files: readonly string[]) => {
+    const [id = tree, checkedOut] = tree.split("+");
+    if (checkedOut === undefined) return [];
+    const before = new Map((base === null ? [] : git.gitlinks(dir, base)).map(({ path, commit }) => [path, commit]));
+    const changes: string[] = [];
+    for (const { path } of git.gitlinks(dir, id)) {
+      const subdir = join(dir, path);
+      if (!existsSync(join(subdir, ".git"))) continue;
+      const full = `${prefix}${path}`;
+      const from = before.get(path) ?? null;
+      // The submodule's work tree as it is, edits not committed in it included; its own submodules follow a "+".
+      const subtree = git.tree(subdir);
+      const specs = submodulePathspecs(files, full);
+      const changed = git.changedPaths(subdir, from, subtree.split("+")[0] ?? subtree, specs);
+      changes.push(...changed.map((file) => `file ${JSON.stringify(`${full}/${file}`)}`));
+      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files));
+    }
+    return changes;
+  };
   return ({ root, base, tree, watch, ignored }) => {
-    // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it.
+    // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
+    // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
     return [
       ...manifestChanges(
@@ -286,6 +336,7 @@ export function createGateChangesPort(
         watch.keys,
       ),
       ...git.changedPaths(root, base, id, gateFilePathspecs(watch.files)).map((path) => `file ${JSON.stringify(path)}`),
+      ...inSubmodules(root, "", base, tree, watch.files),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
   };
