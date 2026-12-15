@@ -77,7 +77,8 @@ async function expectStop(ran: Ran, stop: StopReason): Promise<void> {
   const state = readRunState(ran.repo, ran.id);
   const where = whereLines(state);
   expect(ran.stdout).toBe(
-    `run ${ran.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-gate 0.14.0\n${line}${where}`,
+    `run ${ran.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-gate 0.14.0\n` +
+      `config: none at ${state.base}: the command line's options only\n${line}${where}`,
   );
   expect(state.stop).toEqual(stop);
   expect(state.phase).toBe("stopped");

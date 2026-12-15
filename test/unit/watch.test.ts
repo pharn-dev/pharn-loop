@@ -1,0 +1,418 @@
+// What a run compares with its base after each step but the check: the package scripts the gate depends on, found to a
+// fixed depth, the package.json keys of the gate's tools, the gate files and the gate files git ignores. The port itself
+// runs against real commits in test/driver/gate-definition.test.ts.
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import {
+  createGateChangesPort,
+  DEFAULT_GATE_FILES,
+  gateFilePathspecs,
+  gateWatch,
+  globMatches,
+  ignoredChanges,
+  ignoredGateFiles,
+  MANIFEST_KEYS,
+  manifestChanges,
+  watchedScripts,
+} from "../../src/gate/watch.js";
+
+/** A package.json with `scripts`. */
+function manifest(scripts: Record<string, unknown>): string {
+  return JSON.stringify({ name: "p", private: true, scripts });
+}
+
+describe("watchedScripts", () => {
+  test("a discovered script is watched with its pre and post scripts, whether the base has them or not", () => {
+    expect(watchedScripts(manifest({ test: "vitest run" }), ["test"], ["vitest run"])).toEqual([
+      "posttest",
+      "pretest",
+      "test",
+    ]);
+  });
+
+  test.each([
+    ["npm run", "npm run test:unit"],
+    ["npm run with options after", "npm run test:unit -- --coverage"],
+    ["pnpm", "pnpm test:unit"],
+    ["pnpm run", "pnpm run test:unit"],
+    ["yarn", "yarn test:unit"],
+    ["bun run", "bun run test:unit"],
+    ["node --run", "node --run test:unit"],
+    ["a quoted name", "npm run 'test:unit'"],
+    ["a name after &&", "true&&npm run test:unit"],
+  ])("follows a script that calls another by name: %s", (_how, text) => {
+    const scripts = watchedScripts(manifest({ test: text, "test:unit": "vitest run" }), ["test"], [text]);
+    expect(scripts).toEqual(["posttest", "posttest:unit", "pretest", "pretest:unit", "test", "test:unit"]);
+  });
+
+  test("follows a chain to any depth, through pre and post scripts too", () => {
+    const table = {
+      test: "npm run test:unit",
+      "test:unit": "npm run compile && vitest run",
+      compile: "tsc",
+      posttest: "npm run report",
+      report: "echo done",
+    };
+    expect(watchedScripts(manifest(table), ["test"], [table.test])).toEqual([
+      "compile",
+      "postcompile",
+      "postreport",
+      "posttest",
+      "posttest:unit",
+      "precompile",
+      "prereport",
+      "pretest",
+      "pretest:unit",
+      "report",
+      "test",
+      "test:unit",
+    ]);
+  });
+
+  test("a word with * reaches every script it matches, as npm-run-all and run-s take it", () => {
+    const table = { test: "run-s test:*", "test:a": "a", "test:b": "b", lint: "biome check" };
+    expect(watchedScripts(manifest(table), ["test"], [table.test])).toEqual([
+      "posttest",
+      "posttest:a",
+      "posttest:b",
+      "pretest",
+      "pretest:a",
+      "pretest:b",
+      "test",
+      "test:a",
+      "test:b",
+    ]);
+  });
+
+  test("the npm: form of concurrently names a script", () => {
+    const table = { test: 'concurrently "npm:a" "pnpm:b"', a: "x", b: "y" };
+    expect(watchedScripts(manifest(table), ["test"], [table.test])).toEqual(
+      ["a", "b", "posta", "postb", "posttest", "prea", "preb", "pretest", "test"].sort(),
+    );
+  });
+
+  test.each(["t", "tst"])("npm %s names the test script", (command) => {
+    expect(watchedScripts(manifest({ test: "x" }), [], [`npm ${command}`])).toEqual(["posttest", "pretest", "test"]);
+  });
+
+  const INSTALL = [
+    "dependencies",
+    "install",
+    "postdependencies",
+    "postinstall",
+    "postprepare",
+    "postprepublish",
+    "predependencies",
+    "preinstall",
+    "prepare",
+    "preprepare",
+    "preprepublish",
+    "prepublish",
+  ];
+
+  test.each(["install", "i", "ci", "clean-install", "rebuild", "update"])(
+    "npm %s names the scripts an install runs, prepare among them, whether the base defines them or not",
+    (command) => {
+      const watched = watchedScripts(manifest({ prepare: "node build.js", test: "x" }), [], [`npm ${command}`]);
+      expect(watched).toEqual(INSTALL);
+    },
+  );
+
+  test.each(["it", "install-test", "cit", "sit", "install-ci-test", "clean-install-test"])(
+    "npm %s names the install scripts and the test script",
+    (command) => {
+      const watched = watchedScripts(manifest({ test: "x" }), [], [`npm ${command}`]);
+      expect(watched).toEqual([...INSTALL, "posttest", "pretest", "test"].sort());
+    },
+  );
+
+  test("npm pack, publish and restart name the scripts they run; rm, ln and add name none", () => {
+    expect(watchedScripts(manifest({}), [], ["npm publish"])).toEqual([
+      "pack",
+      "postpack",
+      "postprepare",
+      "postpublish",
+      "postpublishOnly",
+      "prepack",
+      "prepare",
+      "preprepare",
+      "prepublish",
+      "prepublishOnly",
+      "publish",
+      "publishOnly",
+    ]);
+    expect(watchedScripts(manifest({}), [], ["npm restart"])).toContain("prestop");
+    expect(
+      watchedScripts(manifest({ test: "x" }), [], ["rm -rf coverage && ln -s a b && git add . && npm test"]),
+    ).toEqual(["posttest", "pretest", "test"]);
+  });
+
+  test("the following scripts an install names reaches what they call", () => {
+    const table = { prepare: "npm run build", build: "tsc", test: "x" };
+    expect(watchedScripts(manifest(table), [], ["npm ci && npm test"])).toEqual(
+      expect.arrayContaining(["build", "postbuild", "prebuild", "prepare"]),
+    );
+  });
+
+  test.each([
+    ["node --run=", "node --run=test:unit"],
+    ["--target=", "nx run-many --target=test:unit"],
+    ["concurrently's node: shortcut", 'concurrently "node:test:unit"'],
+    ["concurrently's deno: shortcut", 'concurrently "deno:test:unit"'],
+  ])("follows a name given with %s", (_how, text) => {
+    expect(watchedScripts(manifest({ "test:unit": "vitest run" }), [], [text])).toEqual([
+      "posttest:unit",
+      "pretest:unit",
+      "test:unit",
+    ]);
+  });
+
+  test("a cycle ends", () => {
+    const table = { a: "npm run b", b: "npm run a" };
+    expect(watchedScripts(manifest(table), ["a"], [])).toEqual(["a", "b", "posta", "postb", "prea", "preb"]);
+  });
+
+  test("a word that is no script of the base is not watched", () => {
+    expect(watchedScripts(manifest({ test: "vitest run --reporter dot" }), ["test"], [])).toEqual([
+      "posttest",
+      "pretest",
+      "test",
+    ]);
+  });
+
+  test("a --gate command seeds the scripts it names; one that names none seeds nothing", () => {
+    const table = { test: "vitest run", lint: "biome check" };
+    expect(watchedScripts(manifest(table), [], ["npm test"])).toEqual(["posttest", "pretest", "test"]);
+    expect(watchedScripts(manifest(table), [], ["make check", "./scripts/ci.sh"])).toEqual([]);
+  });
+
+  test("a script whose value is not a string is watched, and names nothing", () => {
+    expect(watchedScripts(manifest({ test: 3 }), ["test"], [])).toEqual(["posttest", "pretest", "test"]);
+  });
+
+  test("a script named like a member of Object.prototype is followed only when the file has it", () => {
+    expect(watchedScripts(manifest({ test: "npm run constructor" }), ["test"], [])).toEqual([
+      "posttest",
+      "pretest",
+      "test",
+    ]);
+  });
+
+  test.each([
+    ["no package.json", null],
+    ["a package.json that is not JSON", "{"],
+    ["a package.json with no scripts", JSON.stringify({ name: "p" })],
+    ["scripts that are a list", JSON.stringify({ scripts: ["test"] })],
+  ])("%s gives none", (_name, text) => {
+    expect(watchedScripts(text, [], ["npm test"])).toEqual([]);
+  });
+});
+
+describe("globMatches", () => {
+  test.each([
+    ["test:*", "test:unit", true],
+    ["test:*", "test:", true],
+    ["test:*", "lint", false],
+    ["*:unit", "test:unit", true],
+    ["a*b*c", "aXbYc", true],
+    ["a*b*c", "aXbY", false],
+    ["*", "", true],
+    ["", "", true],
+    ["", "a", false],
+    ["a.b", "aXb", false],
+    ["a.b", "a.b", true],
+    ["(x)*", "(x)y", true],
+    ["\u{1F600}*", "\u{1F600}z", true],
+  ])("%j against %j is %j", (pattern, name, expected) => {
+    expect(globMatches(pattern, name)).toBe(expected);
+  });
+
+  test("takes a bounded time on a pattern that would backtrack, a command's word against every script", () => {
+    const started = performance.now();
+    expect(globMatches(`${"a*".repeat(12)}b`, `${"a".repeat(48)}c`)).toBe(false);
+    const table = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`${"a".repeat(200)}${index}`, "x"]));
+    expect(watchedScripts(manifest(table), [], [`run-s ${"a*".repeat(40)}b`])).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("manifestChanges", () => {
+  const base = manifest({ test: "vitest run", pretest: "tsc" });
+  const watched = ["posttest", "pretest", "test"];
+
+  test("nothing when the watched scripts are as the base has them, whatever else changed", () => {
+    const head = JSON.stringify({ name: "renamed", version: "2.0.0", scripts: { test: "vitest run", pretest: "tsc" } });
+    expect(manifestChanges(base, head, watched, [])).toEqual([]);
+    expect(manifestChanges(base, manifest({ test: "vitest run", pretest: "tsc", build: "x" }), watched, [])).toEqual(
+      [],
+    );
+  });
+
+  test("names an edited, a removed and an added script", () => {
+    expect(manifestChanges(base, manifest({ test: "exit 0", pretest: "tsc" }), watched, [])).toEqual([
+      'package.json script "test"',
+    ]);
+    expect(manifestChanges(base, manifest({ test: "vitest run" }), watched, [])).toEqual([
+      'package.json script "pretest"',
+    ]);
+    expect(manifestChanges(base, manifest({ test: "vitest run", pretest: "tsc", posttest: "x" }), watched, [])).toEqual(
+      ['package.json script "posttest"'],
+    );
+  });
+
+  test("a head that is not JSON, or has no package.json, changed every watched script the base has", () => {
+    expect(manifestChanges(base, "{", watched, [])).toEqual([
+      'package.json script "pretest"',
+      'package.json script "test"',
+    ]);
+    expect(manifestChanges(base, null, watched, [])).toEqual([
+      'package.json script "pretest"',
+      'package.json script "test"',
+    ]);
+  });
+
+  test("names each key of the gate's tools whose value changed, after the scripts, whatever its formatting", () => {
+    const before = JSON.stringify({
+      scripts: { test: "jest" },
+      jest: { coverageThreshold: { global: { lines: 80 } } },
+    });
+    const loosened = JSON.stringify({ scripts: { test: "x" }, jest: { testPathIgnorePatterns: ["feature"] } });
+    expect(manifestChanges(before, loosened, ["test"], MANIFEST_KEYS)).toEqual([
+      'package.json script "test"',
+      'package.json key "jest"',
+    ]);
+    const reformatted = JSON.stringify(JSON.parse(before), null, 4);
+    expect(manifestChanges(before, reformatted, ["test"], MANIFEST_KEYS)).toEqual([]);
+    expect(
+      manifestChanges(before, JSON.stringify({ ...JSON.parse(before), nyc: { all: false } }), [], ["nyc"]),
+    ).toEqual(['package.json key "nyc"']);
+    // A key the run does not watch, such as the dependencies, is not compared.
+    expect(
+      manifestChanges(before, JSON.stringify({ ...JSON.parse(before), dependencies: { x: "1" } }), [], MANIFEST_KEYS),
+    ).toEqual([]);
+  });
+
+  test("a value that is not a string is compared as it is", () => {
+    expect(manifestChanges(manifest({ test: 1 }), manifest({ test: "1" }), ["test"], [])).toEqual([
+      'package.json script "test"',
+    ]);
+    expect(manifestChanges(manifest({ test: ["a"] }), manifest({ test: ["a"] }), ["test"], [])).toEqual([]);
+  });
+});
+
+describe("gateFilePathspecs", () => {
+  test("a pattern without / matches at any depth, one with / from the root, case ignored", () => {
+    expect(gateFilePathspecs(["vitest.config.*", "scripts/*.sh"])).toEqual([
+      ":(top,glob,icase)**/vitest.config.*",
+      ":(top,glob,icase)scripts/*.sh",
+    ]);
+  });
+});
+
+describe("gateWatch", () => {
+  test("adds the run's own patterns after the default list", () => {
+    expect(gateWatch(null, [], ["make"], ["scripts/check.sh"])).toEqual({
+      scripts: [],
+      keys: MANIFEST_KEYS,
+      files: [...DEFAULT_GATE_FILES, "scripts/check.sh"],
+    });
+  });
+});
+
+describe("createGateChangesPort", () => {
+  test("names the scripts first, then the files, and asks git for the files with the pathspecs", () => {
+    const asked: unknown[] = [];
+    const port = createGateChangesPort({
+      showFile: (_cwd, commit) => manifest({ test: commit === "base" ? "vitest run" : "exit 0" }),
+      changedPaths: (cwd, from, to, pathspecs) => {
+        asked.push({ cwd, from, to, pathspecs });
+        return ["vitest.config.ts", "a b\nc.json"];
+      },
+      ignoredPaths: () => [],
+    });
+    const changes = port({
+      root: "/w",
+      base: "base",
+      // A tree id with the hash of submodules' work trees after a "+": git reads the part before it.
+      tree: "head+0123",
+      watch: { scripts: ["test"], keys: [], files: ["vitest.config.*"] },
+      ignored: null,
+    });
+    expect(changes).toEqual(['package.json script "test"', 'file "vitest.config.ts"', 'file "a b\\nc.json"']);
+    expect(asked).toEqual([
+      { cwd: "/w", from: "base", to: "head", pathspecs: [":(top,glob,icase)**/vitest.config.*"] },
+    ]);
+  });
+
+  test("throws when git cannot read package.json, rather than naming every script", () => {
+    const port = createGateChangesPort({
+      showFile: () => {
+        throw new Error("bad object");
+      },
+      changedPaths: () => [],
+      ignoredPaths: () => [],
+    });
+    expect(() =>
+      port({ root: "/w", base: "b", tree: "t", watch: { scripts: ["test"], keys: [], files: [] }, ignored: null }),
+    ).toThrow("bad object");
+  });
+});
+
+describe("ignored gate files", () => {
+  test("hashes each file git lists by its content, and a link by its target", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-ignored-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "vitest.config.ts"), "a\n");
+    writeFileSync(join(dir, "jest.config.js"), "a\n");
+    symlinkSync("elsewhere", join(dir, ".npmrc"));
+    const asked: unknown[] = [];
+    const git = {
+      ignoredPaths: (cwd: string, pathspecs: readonly string[]) => {
+        asked.push({ cwd, pathspecs });
+        return ["vitest.config.ts", "jest.config.js", ".npmrc", "gone.json"];
+      },
+    };
+    const files = ignoredGateFiles(git, dir, { files: ["vitest.config.*"] });
+    expect(Object.keys(files).sort()).toEqual([".npmrc", "jest.config.js", "vitest.config.ts"]);
+    expect(files["vitest.config.ts"]).toBe(files["jest.config.js"]);
+    expect(files[".npmrc"]).not.toBe(files["vitest.config.ts"]);
+    expect(asked).toEqual([{ cwd: dir, pathspecs: [":(top,glob,icase)**/vitest.config.*"] }]);
+    writeFileSync(join(dir, "vitest.config.ts"), "b\n");
+    expect(ignoredGateFiles(git, dir, { files: [] })["vitest.config.ts"]).not.toBe(files["vitest.config.ts"]);
+  });
+
+  test("names each file added, removed or changed, sorted", () => {
+    expect(ignoredChanges({ a: "1", b: "2", c: "3" }, { b: "2", c: "4", d: "5" })).toEqual([
+      'ignored file "a"',
+      'ignored file "c"',
+      'ignored file "d"',
+    ]);
+    expect(ignoredChanges({ a: "1" }, { a: "1" })).toEqual([]);
+  });
+});
+
+describe("the default gate files", () => {
+  const limits = readFileSync(new URL("../../docs/LIMITS.md", import.meta.url), "utf8");
+
+  test.each(DEFAULT_GATE_FILES)("docs/LIMITS.md lists %s", (pattern) => {
+    expect(limits).toContain(`\`${pattern}\``);
+  });
+
+  test.each(MANIFEST_KEYS)("docs/LIMITS.md lists the package.json key %s", (key) => {
+    expect(limits).toContain(`\`${key}\``);
+  });
+
+  test("hold the ignore files of the formatters and linters, and not conftest.py, which tests edit", () => {
+    for (const pattern of [".gitignore", ".prettierignore", ".eslintignore", ".stylelintignore"]) {
+      expect(DEFAULT_GATE_FILES).toContain(pattern);
+    }
+    expect(DEFAULT_GATE_FILES).not.toContain("conftest.py");
+  });
+
+  test("are patterns with no /, each once", () => {
+    expect(DEFAULT_GATE_FILES.filter((pattern) => pattern.includes("/"))).toEqual([]);
+    expect(new Set(DEFAULT_GATE_FILES).size).toBe(DEFAULT_GATE_FILES.length);
+  });
+});

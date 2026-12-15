@@ -15,6 +15,7 @@ export const CAUSES = {
   "base-unmeasured": "blocked-at-entry",
   "coverage-missing": "blocked-at-entry",
   "setup-failed": "blocked-at-entry",
+  "gate-changed-at-entry": "blocked-at-entry",
   "agent-unsupported": "blocked-at-entry",
   "agent-failed": "terminal",
   "agent-timeout": "terminal",
@@ -24,6 +25,7 @@ export const CAUSES = {
   "interrupted-agent-turn": "terminal",
   "review-requested": "needs-person",
   "split-requested": "needs-person",
+  "gate-command-changed": "needs-person",
   "task-unclear": "needs-person",
 } as const satisfies Record<string, Stop>;
 export type Cause = keyof typeof CAUSES;

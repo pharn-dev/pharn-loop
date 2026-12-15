@@ -9,7 +9,15 @@ import {
   type Ports,
 } from "./ports.js";
 import { promptFor, RED_OUTPUT_BYTES, type RedFiles } from "./prompt.js";
-import { type Checker, type InFlight, type RunState, STATE_VERSION, type Step, type StepRecord } from "./state.js";
+import {
+  type Checker,
+  type GateWatch,
+  type InFlight,
+  type RunState,
+  STATE_VERSION,
+  type Step,
+  type StepRecord,
+} from "./state.js";
 import { stopReason } from "./stops.js";
 import { tailText } from "./tail.js";
 
@@ -22,7 +30,13 @@ import { tailText } from "./tail.js";
 //   3. the state with the step recorded and the transition applied. The state is the source of truth;
 //   4. the step appended to the log. A log behind the state is completed from the state on resume.
 // After each agent turn, whatever its exit code, the driver commits the work tree, so the run's branch holds every turn
-// and a gate that reads commits sees it. After each step it records HEAD and the work tree's tree id, so a resume can
+// and a gate that reads commits sees it. After every step but the check, and after an agent turn once it is committed,
+// the `gateChanges` port says what the work tree's tree changed of the gate's definition from the base: the package
+// scripts a gate command runs, the package.json keys of the gate's tools, the gate files, and from the first agent turn
+// on the gate files git ignores, against the record taken just before that turn. A change stops the run before any
+// later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
+// (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
+// After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
 // first such turn of a run goes to the gate, the second stops it terminal (agent-timeout). A gate command has one too,
@@ -68,6 +82,8 @@ export interface RunOptions {
   coverage: string;
   /** The JUnit XML files the gate commands write, relative to the worktree. */
   junit: string[];
+  /** What the run compares with its base after each step but the check: passed to the `gateChanges` port as it is. */
+  watch: GateWatch;
   checker: Checker;
   /** The time limit of each gate command at entry. */
   entryTimeoutMs: number;
@@ -86,6 +102,8 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     gates: [...options.gates],
     gatePath: [...options.gatePath],
     junit: [...options.junit],
+    watch: { scripts: [...options.watch.scripts], keys: [...options.watch.keys], files: [...options.watch.files] },
+    ignoredGateFiles: null,
     checker: { ...options.checker },
     gateTimeoutsMs: null,
     phase: options.setup === null ? "entry" : "setup",
@@ -289,6 +307,14 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
   };
   while (state.stop === null) {
     const step = currentStep(state);
+    // Before the run's first agent turn, what the work tree holds that git ignores is recorded: from then on a gate file
+    // the run adds and git ignores is a change too, though no commit or tree holds it.
+    if ((step.kind === "build" || step.kind === "fix") && state.ignoredGateFiles === null) {
+      const ignored = readIgnoredGateFiles(ports, state, step);
+      state = ignored === null ? stopRun(state, "git-error", stepName(step)) : { ...state, ignoredGateFiles: ignored };
+      ports.store.write(state);
+      if (state.stop !== null) break;
+    }
     const seq = state.steps.length + 1;
     const startedAt = ports.now();
     // The prompt is written before the turn is recorded in flight: a prompt that cannot be written stops the driver
@@ -369,6 +395,12 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const asked = step.kind === "build" && exitCode === 0 && !timedOut && questions !== null && leftAsWas(ports, state);
     const committed = promptPath === null || asked || commitTurn(ports, state, step);
     const workTree = readWorkTree(ports, state.root);
+    // What the step left is compared with the base, but for the check, which reads only, a command that did not start,
+    // which changed nothing, and an agent turn that asked or was not committed: what it changed of the gate's definition
+    // stops the run (S3, E15, E16, E14).
+    const ran = promptPath === null ? exitCode !== null : !asked && committed;
+    const compared = step.kind !== "check" && workTree !== null && ran;
+    const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
     const red = timedOut || (exitCode !== null && exitCode !== 0);
     const tail = red && step.kind === "gate" ? tailText(Buffer.from(result.tail ?? ""), RED_OUTPUT_BYTES) : "";
     const fixes = red && step.kind === "check" && step.iteration > 0 ? (result.fixes ?? []) : [];
@@ -393,10 +425,12 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       fixes: fixes.length === 0 ? null : ports.store.writeFixes(state.id, seq, fixes),
       needsPerson,
       questions: asked && questions !== null ? [...questions] : null,
+      gateChanges: gateChanges === "unreadable" ? null : gateChanges,
     };
-    // A turn that cannot be committed, or a work tree that cannot be read, cannot be judged by any later step.
+    // A turn that cannot be committed, a work tree that cannot be read, or a step whose change of the gate cannot be read,
+    // cannot be judged by any later step.
     const after =
-      workTree === null || !committed
+      workTree === null || !committed || gateChanges === "unreadable"
         ? stopRun(state, "git-error", stepName(step))
         : next(state, {
             exitCode,
@@ -407,12 +441,37 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
             needsPerson,
             holdsBaseTree: holdsBaseTree(state, record),
             asked,
+            gateChanges: gateChanges ?? [],
           });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
   }
   return squashGreen(state, ports);
+}
+
+/**
+ * What the work tree, whose tree id is `tree`, changed of the gate's definition from the base after `step`, or
+ * "unreadable" when the port could not say: why is written to the output.
+ */
+function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string): string[] | "unreadable" {
+  try {
+    const request = { root: state.root, base: state.base, tree, watch: state.watch, ignored: state.ignoredGateFiles };
+    return [...ports.gateChanges(request)];
+  } catch (error) {
+    ports.output(`pharn-loop: cannot compare the gate with the base after ${stepName(step)}: ${message(error)}\n`);
+    return "unreadable";
+  }
+}
+
+/** The ignored gate files of the work tree before `step`, or null when they cannot be read: why is written out. */
+function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record<string, string> | null {
+  try {
+    return ports.ignoredGateFiles({ root: state.root, watch: state.watch });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot read the ignored gate files before ${stepName(step)}: ${message(error)}\n`);
+    return null;
+  }
 }
 
 /** Commits the work tree after an agent turn. False when the commit failed; why is written to the output. */
@@ -512,6 +571,7 @@ function interruptedRecord(
     fixes: null,
     needsPerson: null,
     questions: null,
+    gateChanges: null,
   };
 }
 

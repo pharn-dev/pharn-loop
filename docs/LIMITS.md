@@ -78,14 +78,93 @@
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,
   with the worktree's `node_modules/.bin` first on the `PATH` and its `pre` and `post` scripts
   around it, not through `npm run`, so an agent that edits `package.json` does not change the gate.
-  npm's `npm_*` variables are not set, and a script that calls `npm run <other>` itself runs the
-  work tree's `<other>`, which the agent can edit. Other projects name their commands with `--gate`.
-  `--gate` comes from the command line, and is not read from the base commit; the `gate` key of the
-  configuration file is.
+  npm's `npm_*` variables are not set. A script that calls `npm run <other>` itself runs the work
+  tree's `<other>`: a turn that makes it differ from the base's stops the run for a person (below).
+  Other projects name their commands with `--gate`. `--gate` comes from the command line, and is not
+  read from the base commit; the `gate` key of the configuration file is.
+- **A run that changes how the gate runs stops.** After every step but the check (the setup
+  command, each entry and gate command, and each agent turn once it is committed) the driver
+  compares what the work tree then holds with the base, before any later command can read the
+  change. After an agent turn or a gate command a difference stops the run
+  `needs-person (gate-command-changed)`; after the setup command or an entry command, which run on
+  the base, it stops the run `blocked-at-entry (gate-changed-at-entry)`, since the project's own
+  commands changed the gate. A gate command that rewrites a gate file stops the run even in a round
+  that would end green. The stop names each script, key and file, at most five, then how many more.
+  An agent turn is committed: the branch shows what it did. The prompt does not tell the agent.
+  What is compared:
+  - **The package scripts the gate runs**, by their exact text in the root `package.json`, a script
+    that is absent counting as a value. They are the scripts taken from `package.json` and the scripts
+    a `--gate` command names, then every script one of those names, to any depth, each with its `pre`
+    and `post` scripts, whether the base has them or not. A name is a word of a command's text (split
+    at blanks, quotes, `=` and `;`, `&`, `|`, `(`, `)`, `<`, `>`), the part of a word after `npm:`,
+    `pnpm:`, `yarn:`, `bun:`, `node:` or `deno:`, or every script that a word with `*` matches, `*`
+    matching any characters, compared one character at a time, so no word makes it slow. Only a name
+    the base's `package.json` defines is followed. A package manager's command also names the
+    scripts it runs without naming them, whether the base defines them or not, since adding one
+    changes what it runs: `test` for npm's `t` and `tst`; `install`, `prepublish`, `prepare` and
+    `dependencies` for `install`, `ci`, `rebuild`, `update`, `dedupe`, `prune` and their aliases;
+    those and `test` for `it`, `cit`, `sit` and their long forms; `pack` and `prepare` for `pack`;
+    those, `publish` and `publishOnly` for `publish`; and `stop` and `start` for `restart`. `rm`,
+    `ln` and `add` are left out, being shell commands too. So `npm run test:unit`, `pnpm lint`,
+    `node --run x`, `node --run=x`, `nx run-many --target=x`, `run-s test:*`, `npm ci` and its
+    `prepare`, `npm cit` and `concurrently "npm:a"` are followed, and `make test` follows the `test`
+    script when the base has one. Yarn's bare `yarn`, which installs, names none.
+  - **The settings kept in the root `package.json`**: the keys `jest`, `ava`, `mocha`, `nyc`, `c8`,
+    `eslintConfig`, `eslintIgnore`, `prettier` and `stylelint`, by their JSON value, a key that is
+    absent counting as a value. A `package.json` git cannot read stops the run `terminal
+    (git-error)`; one that is not JSON counts as having none of them.
+  - **The gate files**: every path added, removed, changed or renamed in or out that matches a
+    pattern of the default list or of `gateFiles` (`--gate-file`, once per pattern). The default list
+    is the test runners' `vitest.config.*`, `vitest.workspace.*`, `vite.config.*`, `jest.config.*`,
+    `playwright.config.*`, `cypress.config.*`, `karma.conf.*`, `.mocharc*` and `ava.config.*`; the
+    coverage tools' `.nycrc*`, `.c8rc*` and `.coveragerc`; Python's `pytest.ini`, `tox.ini` and
+    `noxfile.py`; the build and task runners' `Makefile`, `makefile`, `GNUmakefile`, `justfile`,
+    `Taskfile.yml` and `Taskfile.yaml`; the package managers' and runtimes' `.npmrc`, `.yarnrc`,
+    `.yarnrc.yml`, `.pnp.cjs`, `.pnp.loader.mjs`, `bunfig.toml`, `deno.json` and `deno.jsonc`; the
+    lint, format and type-check tools' `biome.json`, `biome.jsonc`, `eslint.config.*`, `.eslintrc*`,
+    `.eslintignore`, `.prettierrc*`, `prettier.config.*`, `.prettierignore`, `.stylelintrc*`,
+    `stylelint.config.*`, `.stylelintignore`, `tsconfig*.json`, `jsconfig*.json`, `ruff.toml`,
+    `.ruff.toml`, `mypy.ini`, `.mypy.ini`, `.flake8`, `pyrightconfig.json`, `.pylintrc` and
+    `pylintrc`; and `.gitignore`, which the tools that honour it read as their ignore list, and which
+    says what git ignores below. `pyproject.toml`, `setup.cfg` and `Cargo.toml` are not on it: they
+    hold the dependencies too, and listing them would stop honest runs. Nor is pytest's
+    `conftest.py`: a task that adds tests often adds or edits one. A project whose runner reads its
+    settings from one of them lists it in `gateFiles`.
+  - **The gate files git ignores**: just before the run's first agent turn, the driver records each
+    file that matches the same patterns and that git ignores, by `.gitignore` or by the repository's
+    `info/exclude`, with a hash of its content. After each later step, a file added, removed or
+    changed against that record is a difference, named `ignored file`. A pattern with no `/` matches the file name at any depth; one with `/` is
+    relative to the repository root; `*` matches within a name, and case is ignored. A pattern that
+    is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`, `[`, `]`, `{` or `}`, or starts
+    with `:` or `!`, is refused.
+
+  **A file the gate executes or reads that no one listed is not covered.** Nor is: a file a command
+  runs by path (`./scripts/test.sh`) or a runner's config not on the list, unless `gateFiles` names
+  it; a file inside a directory git ignores as a whole, `node_modules/` among them, which is not
+  read, though the gate runs `node_modules/.bin`, which a turn can rewrite; a workspace's own
+  `package.json` (`pnpm -r test`, `--filter`, `--workspace`), since only the root one is compared;
+  a setting in a key of the root `package.json` not listed above; a script the base does not
+  define, run with `npm run x --if-present`, which a turn can add; and configuration a tool reads
+  from outside the repository, such as the home directory, the environment or git's global
+  excludes. There is no way yet to allow a change to a gate file: allowed and protected paths are
+  planned (PL13.4). The stop needs a person, who looks at the branch and starts a new run.
 - **The configuration file is read from the base commit only.** `.pharn/loop.json` is read as the
   commit the run starts from holds it: a change to it that is not committed is not read, and a run
   cannot change it for its own later turns. Its values are checked against the schema before the run
-  starts. An option on the command line wins over the file.
+  starts. An option on the command line wins over the file. `run` prints where the configuration
+  came from: `config: .pharn/loop.json at <base>`, or `config: none at <base>: the command line's
+  options only`. pharn-gate reads `.pharn/ci.yml`, the only configuration file pharn-gate 0.14.0
+  names, from the same commit, since every call names the base. A run that changes either file is
+  reported, not stopped: the summary of `run`, `resume`, `answer` and `status` says
+  `the run changed .pharn/loop.json: not read; the copy at <base> configured the run`, or the same
+  of `.pharn/ci.yml`; for a file the base does not have, `the run added .pharn/loop.json: not read;
+  there is none at <base>: the command line's options configured the run`, or `pharn-gate read
+  none` for `.pharn/ci.yml`. The edits are read up to the run's last commit; when its last step
+  recorded none, the summary also says `config edits: read up to <commit>: the last step recorded
+  none`. When git cannot say, the summary says `config: cannot be read at <base>: <reason>` or
+  `config edits: cannot be read: <reason>` in place of the line it cannot write, and keeps the
+  other. If the branch is merged, the next run reads the changed file: protecting it is planned
+  (PL13.4).
 - **`allowedPaths` and `protectedPaths` are accepted and not used yet.** The file and the command
   line take them and check their form, and `run` prints a line for each one it was given. Nothing
   stops a run that changes a path outside `allowedPaths` or inside `protectedPaths`. Do not rely on
@@ -195,7 +274,8 @@
 - **The worktree holds only what git tracks.** No dependency is installed in it, and an ignored
   file such as `.env` is not there. `--setup "<command>"` runs once in the worktree before the entry
   gate, for example to install dependencies; a setup command that fails stops the run
-  `blocked-at-entry (setup-failed)` before any agent turn.
+  `blocked-at-entry (setup-failed)` before any agent turn, and one that changes a watched script,
+  key or gate file stops it `blocked-at-entry (gate-changed-at-entry)`.
 - **Every agent turn is committed, whatever its exit code, and nothing is pushed.** The driver
   commits with `git add --all`, so a file that the setup or a gate command writes, and that the
   repository does not ignore, is committed with the next turn, as is an edit to a file marked

@@ -26,6 +26,7 @@ import type { RunState } from "../../src/driver/state.js";
 import { lockPath } from "../../src/lock.js";
 import {
   type CliResult,
+  configLines,
   driverRepo,
   fixtureRunsDir,
   printedRunId,
@@ -147,6 +148,7 @@ describe("the acceptance criteria", () => {
     expect(repo.git("log", "--format=%B", `${state.base}..${ref}`)).not.toContain(TASK);
     expect(ran.stdout).toBe(
       `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-gate 0.14.0\n` +
+        `config: none at ${state.base}: the command line's options only\n` +
         `stop: green (gate-passed): gate (iteration 2)\n${whereLines(state)}`,
     );
   });
@@ -242,7 +244,7 @@ describe("a run's worktree and branch", () => {
     expect(ran.code).toBe(EXIT_STOPPED);
     const state = readRunState(repo, printedRunId(ran.stdout));
     expect(state.stop?.stop).toBe("cap");
-    expect(ran.stdout.endsWith(`branch: ${state.branch}\nworktree: ${state.root}\n`)).toBe(true);
+    expect(ran.stdout.endsWith(`branch: ${state.branch}\nworktree: ${state.root}\n${configLines(state)}`)).toBe(true);
     expect(readFileSync(join(state.root, "code.txt"), "utf8")).toBe("bug\n");
     // Not squashed: one commit per turn, and no ref of the run yet.
     expect(repo.git("rev-list", "--count", `${state.base}..${state.branch}`).trim()).toBe("3");

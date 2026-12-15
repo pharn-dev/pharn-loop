@@ -20,10 +20,12 @@ import {
   clearCoverage,
   createCheckPort,
   installedVersion,
+  PHARN_GATE_CONFIG,
   PHARN_GATE_PACKAGE,
   PHARN_GATE_VERSION,
   pharnGateArgv,
 } from "./gate/pharn-gate.js";
+import { createGateChangesPort, gateWatch, ignoredGateFiles } from "./gate/watch.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
@@ -108,8 +110,8 @@ Usage:
                  (--agent <agent> | --agent-command "<template>") --coverage <report>
                  [--gate "<command>" ...] [--junit <report> ...] [--setup "<command>"]
                  [--agent-timeout <minutes>] [--gate-timeout <minutes>] [--gate-floor <minutes>]
-                 [--max-iter <n>] [--model <model>] [--allowed-path <path> ...]
-                 [--protected-path <path> ...]
+                 [--max-iter <n>] [--model <model>] [--gate-file <pattern> ...]
+                 [--allowed-path <path> ...] [--protected-path <path> ...]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
       Prints the run id, the branch, the worktree and the pharn-gate version first, then the model
       when one is set.
@@ -168,6 +170,19 @@ does not finish within --gate-timeout (default ${GATE_TIMEOUT_MINUTES} minutes),
 Each command's limit after that is 4 times the time it took there, and at least --gate-floor
 (default ${GATE_FLOOR_MINUTES} minutes), which only lengthens it. A command killed at its limit is unmeasured, never
 passed. pharn-gate exit 2 ends the run terminal.
+
+A step that changes a gate command's script in package.json, a script it calls by name, a
+package.json key of a test, coverage, lint or format tool, or a gate file stops the run before any
+later command reads it: after each step but the check, the work tree is compared with the starting
+commit. An agent turn or a gate command stops it needs-person (gate-command-changed); the setup
+command or an entry command, which run on the starting commit, stop it blocked-at-entry
+(gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too. The gate
+files are a default list of test runners', coverage tools', build tools', package managers',
+linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), and each
+--gate-file pattern: one without / matches the file name at any depth, one with / is relative to the
+repository root, and * matches within a name. A file the gate reads that no pattern lists is not
+compared. pharn-gate reads .pharn/ci.yml from the starting commit; a run that changes it, or
+${CONFIG_PATH}, is not stopped, and its summary says so.
 
 Each agent turn's prompt holds the task, its acceptance criteria, the gate commands, the iteration
 and the time limit. After a red gate it also holds what was red: the commands that failed with the
@@ -429,8 +444,9 @@ async function run(
   const junit = (values.junit ?? []).map((path) => posix.normalize(path));
   let gates = values.gate ?? [];
   let discovered: string[] = [];
+  // Read in both cases: the scripts a --gate command calls by name are compared with the base's too.
+  const manifest = git.showFile(root, base, "package.json");
   if (gates.length === 0) {
-    const manifest = git.showFile(root, base, "package.json");
     const found = manifest === null ? { error: "there is none" } : discoverGates(manifest);
     if ("error" in found) {
       return usageError(
@@ -472,7 +488,7 @@ async function run(
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GATE_PACKAGE} ${PHARN_GATE_VERSION}\n`);
     io.stdout(modelLine(model));
-    if (text !== null) io.stdout(`config: ${CONFIG_PATH} at ${base}\n`);
+    io.stdout(configLine(text !== null, base));
     if (unusedModel !== null) io.stderr(`pharn-loop: model in ${CONFIG_PATH} is not used: ${unusedModel}\n`);
     for (const { flag } of CONFIG_KEYS.filter((key) => key.planned && values[key.flag] !== undefined)) {
       const name = fromFile.has(flag) ? `${labelOf(flag)} in ${CONFIG_PATH}` : `--${flag}`;
@@ -480,6 +496,15 @@ async function run(
     }
     if (discovered.length > 0) {
       io.stdout(`gate commands from package.json at ${base}: the scripts ${discovered.join(", ")}\n`);
+    }
+    const gateFiles = values["gate-file"] ?? [];
+    const watch = gateWatch(manifest, discovered, gates, gateFiles);
+    if (watch.scripts.length > 0) {
+      io.stdout(`gate scripts compared with the base: ${escapeControlCharacters(watch.scripts.join(", "))}\n`);
+    }
+    if (gateFiles.length > 0) {
+      const from = fromFile.has("gate-file") ? `gateFiles in ${CONFIG_PATH}` : "--gate-file";
+      io.stdout(`gate files: the default list and ${gateFiles.length} from ${from}\n`);
     }
     if (!git.isClean(root)) {
       io.stderr(
@@ -504,6 +529,7 @@ async function run(
           gatePath: discovered.length > 0 ? [...DISCOVERED_PATH] : [],
           coverage,
           junit: [...junit],
+          watch,
           checker: { version: PHARN_GATE_VERSION, command: checkCommand(base, coverage, junit) },
           entryTimeoutMs: Number(gateMinutes) * 60_000,
           gateFloorMs: Number(floorMinutes) * 60_000,
@@ -515,7 +541,7 @@ async function run(
       undoStart(git, store, io, { root, path, branch, base, id });
       throw error;
     }
-    return report(io, state);
+    return report(io, state, git, root);
   } finally {
     lock.release();
   }
@@ -577,6 +603,23 @@ function junitProblem(path: string): string | null {
   const normalized = posix.normalize(path);
   if (normalized.startsWith("!")) return "takes a path that does not start with !";
   if (normalized.length > MAX_JUNIT_CHARS) return `takes a path of at most ${MAX_JUNIT_CHARS} characters`;
+  return null;
+}
+
+/**
+ * Why `pattern` cannot name gate files, or null when it can: a path relative to the repository root, or a file name
+ * with no `/`, where `*` matches within a name. Nothing else of git's pathspec language is taken.
+ */
+function gateFileProblem(pattern: string): string | null {
+  if (pattern.trim() === "") return "takes a pattern, not an empty one";
+  if (isAbsolute(pattern) || pattern.startsWith("/")) return "takes a pattern relative to the repository root";
+  if (pattern.includes("\\")) return "takes / as the separator, not \\";
+  if (pattern.startsWith(":") || pattern.startsWith("!")) return "takes a pattern that does not start with : or !";
+  if (pattern.split("/").some((part) => part === "" || part === "." || part === "..")) {
+    return "takes a pattern with no empty, . or .. part";
+  }
+  if (pattern.includes("**")) return "takes * within a name, not **";
+  if (/[?[\]{}]/.test(pattern)) return "takes * as its only wildcard";
   return null;
 }
 
@@ -652,6 +695,12 @@ function valueProblem(values: RunValues, label: (flag: RunFlag) => string): stri
   if (model !== undefined && model.trim() === "") return `${label("model")} takes a model, not an empty one`;
   // An agent's option parser would read such a model as an option of its own.
   if (model?.startsWith("-")) return `${label("model")} ${shown(model)}: takes a model that does not start with -`;
+  const gateFiles = values["gate-file"] ?? [];
+  if (gateFiles.length > MAX_PATHS) return `run takes at most ${MAX_PATHS} --gate-file`;
+  for (const pattern of gateFiles) {
+    const problem = gateFileProblem(pattern);
+    if (problem !== null) return `${label("gate-file")} ${shown(pattern)}: ${problem}`;
+  }
   for (const flag of ["allowed-path", "protected-path"] as const) {
     const paths = values[flag] ?? [];
     if (paths.length > MAX_PATHS) return `run takes at most ${MAX_PATHS} --${flag}`;
@@ -845,7 +894,9 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   if (rest.length > 1) return usageError(io, "status takes at most one run id");
   const [given] = rest;
   if (given !== undefined && !isRunId(given)) return usageError(io, `not a run id: ${shown(given)}`);
-  const store = repositoryStore(context);
+  const git = createGit(context.env);
+  const root = git.toplevel(context.cwd);
+  const store = createStore(git.commonDir(root));
   const ids = store.list();
   const id = given ?? ids.at(-1);
   if (id === undefined) return refuse(io, "no run in this repository");
@@ -860,7 +911,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
   io.stdout(`gate: ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
   io.stdout(modelLine(state.model));
-  io.stdout(whereLines(state));
+  io.stdout(whereLines(state, git, root));
   io.stdout(runningLine(state));
   io.stdout(questionLines(state));
   return EXIT_OK;
@@ -913,7 +964,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
     }
     if (!result.ran) io.stdout(`run ${id} had already stopped\n`);
-    return report(io, result.state);
+    return report(io, result.state, git, root);
   } finally {
     lock.release();
   }
@@ -966,7 +1017,7 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
     if (result.kind === "refused") {
       return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(result.reason)}`);
     }
-    return report(io, result.state);
+    return report(io, result.state, git, root);
   } finally {
     lock.release();
   }
@@ -1239,6 +1290,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
     treeWithout: (root, path) => git.treeWithout(root, path),
+    gateChanges: createGateChangesPort(git),
+    ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
@@ -1248,19 +1301,14 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   };
 }
 
-function repositoryStore(context: Context): Store {
-  const git = createGit(context.env);
-  return createStore(git.commonDir(git.toplevel(context.cwd)));
-}
-
 /** Takes run `id`'s lock for this process. */
 function takeLock(commonDir: string, id: string) {
   return acquireLock(lockPath(commonDir, id), { pid: process.pid, start: processStart(process.pid), run: id }, isAlive);
 }
 
-function report(io: Io, state: RunState): number {
+function report(io: Io, state: RunState, git: Git, root: string): number {
   io.stdout(stopLine(state));
-  io.stdout(whereLines(state));
+  io.stdout(whereLines(state, git, root));
   io.stdout(questionLines(state));
   // A green run whose iterations are not squashed is not done: its branch is not the one change yet.
   return state.stop?.stop === "green" && state.squash !== null ? EXIT_OK : EXIT_STOPPED;
@@ -1268,9 +1316,9 @@ function report(io: Io, state: RunState): number {
 
 /**
  * Where the run's work is: its branch and worktree, for a green run its squashed commit, and for a run stopped on the
- * check the report that says why.
+ * check the report that says why. Then where its configuration came from, and whether its commits changed it (`configLines`).
  */
-function whereLines(state: RunState): string {
+function whereLines(state: RunState, git: Git, root: string): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
@@ -1278,7 +1326,62 @@ function whereLines(state: RunState): string {
     const last = state.steps.at(-1);
     if (last?.kind === "check" && last.report !== null) lines += `check report: ${last.report}\n`;
   }
-  return lines;
+  return lines + configLines(state, git, root);
+}
+
+/** The line of `run` and of a run's summary that says where its configuration came from. */
+function configLine(found: boolean, base: string): string {
+  return found ? `config: ${CONFIG_PATH} at ${base}\n` : `config: none at ${base}: the command line's options only\n`;
+}
+
+/** The configuration files the run reads from its base and the tool that reads each. */
+const BASE_CONFIGS = [
+  {
+    path: CONFIG_PATH,
+    reader: "the copy at <base> configured the run",
+    absent: "there is none at <base>: the command line's options configured the run",
+  },
+  {
+    path: PHARN_GATE_CONFIG,
+    reader: `${PHARN_GATE_PACKAGE} read the copy at <base>`,
+    absent: `there is none at <base>: ${PHARN_GATE_PACKAGE} read none`,
+  },
+] as const;
+
+/**
+ * The lines of a run's summary about its configuration: where it came from, and each configuration file the run's
+ * commits changed, which was not read: the base's copy was, or none when the base has none. The commits are read up to
+ * the squash or the last commit a step recorded; when the last step recorded none, a line says the edits were read
+ * only that far. Git runs in the repository at `root`, since the run's worktree may be gone. When git cannot say
+ * either, a line says so in its place: one never hides the other.
+ */
+function configLines(state: RunState, git: Git, root: string): string {
+  let lines: string;
+  try {
+    lines = configLine(git.showFile(root, state.base, CONFIG_PATH) !== null, state.base);
+  } catch (error) {
+    lines = `config: cannot be read at ${state.base}: ${escapeControlCharacters(messageOf(error))}\n`;
+  }
+  try {
+    const tip = state.squash ?? state.steps.findLast((step) => step.commit !== null)?.commit ?? null;
+    const partial = state.squash === null && state.steps.length > 0 && state.steps.at(-1)?.commit === null;
+    if (tip !== null) {
+      const paths = BASE_CONFIGS.map(({ path }) => path);
+      const changed = new Set(git.changedPaths(root, state.base, tip, paths));
+      for (const { path, reader, absent } of BASE_CONFIGS) {
+        if (!changed.has(path)) continue;
+        const atBase = git.showFile(root, state.base, path) !== null;
+        const why = (atBase ? reader : absent).replace("<base>", state.base);
+        lines += `the run ${atBase ? "changed" : "added"} ${path}: not read; ${why}\n`;
+      }
+    }
+    if (partial) {
+      lines += `config edits: read ${tip === null ? "from no commit" : `up to ${tip}`}: the last step recorded none\n`;
+    }
+    return lines;
+  } catch (error) {
+    return `${lines}config edits: cannot be read: ${escapeControlCharacters(messageOf(error))}\n`;
+  }
 }
 
 /**

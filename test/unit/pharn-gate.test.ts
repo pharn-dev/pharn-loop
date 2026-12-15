@@ -1,7 +1,10 @@
 // pharn-gate is pinned: one exact version in package.json, the same in the code, and named in every check's command.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { checkArgs, checkCommand, PHARN_GATE_PACKAGE, PHARN_GATE_VERSION } from "../../src/gate/pharn-gate.js";
+import { codeOnly } from "../support/source-scan.js";
 
 const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
   dependencies?: Record<string, string>;
@@ -64,5 +67,43 @@ describe("checkCommand", () => {
       `pharn-gate@${PHARN_GATE_VERSION} check --base ${BASE} --format json --coverage c.info --junit reports/junit.xml ` +
         `--junit 'my reports/j.xml'`,
     );
+  });
+});
+
+// Every process the loop starts from pharn-gate's package gets `--base` through checkArgs, or is the `--version` probe:
+// a call site that built its own arguments would let pharn-gate fall back to the work tree's .pharn/ci.yml.
+describe("every call of pharn-gate in src/", () => {
+  const SRC = fileURLToPath(new URL("../../src/", import.meta.url));
+  const files = (readdirSync(SRC, { recursive: true, encoding: "utf8" }) as string[])
+    .filter((name) => name.endsWith(".ts"))
+    .map((name) => ({ name: name.split(sep).join("/"), code: codeOnly(readFileSync(join(SRC, name), "utf8")) }));
+
+  test("starts the pinned pharn-gate only as the check port or the version probe", () => {
+    const uses = files.flatMap(({ name, code }) =>
+      [...code.matchAll(/(\w+)\((?:[^()]|\(\))*?\bpharnGateArgv\(\)/g)].map((match) => `${name}: ${match[1]}`),
+    );
+    expect(uses.sort()).toEqual(["cli.ts: createCheckPort", "cli.ts: installedVersion"]);
+    // No other file names it, nor the program a test puts in its place.
+    const naming = files.filter(({ code }) => code.includes("pharnGateArgv") || code.includes("pharnGate ??"));
+    expect(naming.map(({ name }) => name).sort()).toEqual(["cli.ts", "gate/pharn-gate.ts"]);
+  });
+
+  test("gives the check port's process its arguments from checkArgs, and the probe only --version", () => {
+    const [gate] = files.filter(({ name }) => name === "gate/pharn-gate.ts");
+    const spreads = [...(gate?.code ?? "").matchAll(/\[\.\.\.(argv|args)\b[^\]]*\]/g)].map((match) => match[0]);
+    expect(spreads).toEqual([
+      '[...args, ""]',
+      "[...argv, ...checkArgs(request.base, request.coverage, request.junit)]",
+    ]);
+    // The version probe takes the program and its own arguments apart, and adds only --version: a string, emptied above.
+    expect(gate?.code).toContain("const [program, ...args] = argv;");
+  });
+
+  test("names createCheckPort and installedVersion only where the command line builds its ports and the probe", () => {
+    const callers = files.filter(
+      ({ name, code }) =>
+        name !== "gate/pharn-gate.ts" && (code.includes("createCheckPort(") || code.includes("installedVersion(")),
+    );
+    expect(callers.map(({ name }) => name)).toEqual(["cli.ts"]);
   });
 });

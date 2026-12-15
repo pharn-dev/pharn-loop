@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 11;
+export const STATE_VERSION = 12;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -29,6 +29,17 @@ export type StepKind = (typeof STEP_KINDS)[number];
 /** What only a person can do about a red check, when the check asks for it: review the change, or split it. */
 export const PERSON_FIXES = ["review", "split"] as const;
 export type PersonFix = (typeof PERSON_FIXES)[number];
+
+/**
+ * What a run compares with its base after each step but the check: the package scripts the gate depends on, by name,
+ * the keys of the root package.json that configure the gate's tools, and the patterns of the gate files. The command
+ * line works it out from the base; the driver passes it to the `gateChanges` port and never reads it.
+ */
+export interface GateWatch {
+  scripts: string[];
+  keys: string[];
+  files: string[];
+}
 
 /** A step: one process the driver starts, the setup command, an agent turn, one gate command or the check. */
 export interface Step {
@@ -121,6 +132,13 @@ export interface StepRecord extends Step {
    * `status` and copied into the run's answers, never read to decide.
    */
   questions: string[] | null;
+  /**
+   * For the setup command, an entry or gate command, or a committed agent turn, what the work tree then held changed of
+   * the gate's definition from the base, each entry naming a package script or key, a file or an ignored file, as the
+   * `gateChanges` port gave it: empty when nothing did. Null for the check, for a turn that asked questions, for an
+   * interrupted turn and when it could not be read. Data: shown in the stop, never read to decide.
+   */
+  gateChanges: string[] | null;
 }
 
 /** A person's answers to the questions a build turn asked, and those questions. */
@@ -190,6 +208,13 @@ export interface RunState {
   gatePath: string[];
   /** The coverage report the gate commands write, relative to the worktree. The check reads it. */
   coverage: string;
+  /** What the run compares with its base after each step but the check. */
+  watch: GateWatch;
+  /**
+   * The gate files git ignores in the work tree, each with a hash of its content, as they were before the run's first
+   * agent turn; null until then. Each later comparison holds the work tree's against it.
+   */
+  ignoredGateFiles: Record<string, string> | null;
   /**
    * The JUnit XML files the gate commands write, relative to the worktree: the check reads each one it finds for its
    * flaky section. None when the run names none.
@@ -224,6 +249,12 @@ export interface RunState {
   answers: Answers | null;
   startedAt: string;
 }
+
+/** The stops on a changed gate, each with the kinds of step it follows and how the state error names them. */
+const GATE_CHANGE_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
+  ["gate-command-changed", new Set(["build", "fix", "gate"]), "an agent turn or a gate command"],
+  ["gate-changed-at-entry", new Set(["setup", "entry"]), "the setup command or an entry command"],
+];
 
 /** The phases that come after a green entry round, so the gate timeouts are measured. */
 const MEASURED_PHASES: ReadonlySet<Phase> = new Set(["build", "gate", "check", "fix"]);
@@ -279,6 +310,24 @@ export function validateState(value: unknown): RunState {
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
   if (!Array.isArray(state.gatePath)) throw new StateError("gatePath is not a list");
   for (const [index, dir] of state.gatePath.entries()) text(dir, `gatePath[${index}]`);
+  const watch = record(state.watch, "watch");
+  for (const field of ["scripts", "keys", "files"] as const) {
+    const list = watch[field];
+    if (!Array.isArray(list)) throw new StateError(`watch.${field} is not a list`);
+    for (const [index, item] of list.entries()) {
+      if (typeof item !== "string" || item === "" || [...item].some((char) => char === "\0")) {
+        throw new StateError(`watch.${field}[${index}] is not a non-empty string with no NUL`);
+      }
+    }
+  }
+  if (state.ignoredGateFiles !== null) {
+    const ignored = record(state.ignoredGateFiles, "ignoredGateFiles");
+    for (const [path, hash] of Object.entries(ignored)) {
+      if (path === "" || [...path].some((char) => char === "\0") || typeof hash !== "string" || hash === "") {
+        throw new StateError(`ignoredGateFiles has an entry that is not a path and a hash: ${JSON.stringify(path)}`);
+      }
+    }
+  }
   timeout(state.agentTimeoutMs, "agentTimeoutMs");
   const checker = record(state.checker, "checker");
   text(checker.version, "checker.version");
@@ -318,6 +367,14 @@ export function validateState(value: unknown): RunState {
     const last = (state.steps as Record<string, unknown>[]).at(-1);
     if (last?.kind !== "build" || last.questions === null) {
       throw new StateError("the run stopped task-unclear, and its last step is not a build turn that asked questions");
+    }
+  }
+  for (const [cause, kinds, what] of GATE_CHANGE_STOPS) {
+    if ((state.stop as StopReason | null)?.cause !== cause) continue;
+    const last = (state.steps as Record<string, unknown>[]).at(-1);
+    const changes = last?.gateChanges;
+    if (!kinds.has(last?.kind as string) || !Array.isArray(changes) || changes.length === 0) {
+      throw new StateError(`the run stopped ${cause}, and its last step is not ${what} that changed the gate`);
     }
   }
   if (state.answers !== null) {
@@ -365,6 +422,11 @@ function stepRecord(value: unknown, name: string): void {
   if (step.questions !== null) {
     questions(step.questions, `${name}.questions`);
     if (step.kind !== "build") throw new StateError(`${name}.questions is set, and the step is not a build turn`);
+  }
+  if (step.gateChanges !== null) {
+    if (!Array.isArray(step.gateChanges)) throw new StateError(`${name}.gateChanges is not null or a list`);
+    for (const [index, change] of step.gateChanges.entries()) text(change, `${name}.gateChanges[${index}]`);
+    if (step.kind === "check") throw new StateError(`${name}.gateChanges is set, and the step is the check`);
   }
 }
 

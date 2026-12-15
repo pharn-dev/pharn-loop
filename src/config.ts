@@ -26,6 +26,7 @@ export interface RunValues {
   coverage?: string[] | undefined;
   gate?: string[] | undefined;
   junit?: string[] | undefined;
+  "gate-file"?: string[] | undefined;
   "gate-timeout"?: string | undefined;
   "gate-floor"?: string | undefined;
   "max-iter"?: string | undefined;
@@ -56,6 +57,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   { key: "gate", flag: "gate", multiple: true, planned: false },
   { key: "coverage", flag: "coverage", multiple: true, planned: false },
   { key: "junit", flag: "junit", multiple: true, planned: false },
+  { key: "gateFiles", flag: "gate-file", multiple: true, planned: false },
   { key: "gateTimeout", flag: "gate-timeout", multiple: false, planned: false },
   { key: "gateFloor", flag: "gate-floor", multiple: false, planned: false },
   { key: "maxIter", flag: "max-iter", multiple: false, planned: false },
