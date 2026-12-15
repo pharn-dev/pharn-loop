@@ -1336,14 +1336,24 @@ function configLine(found: boolean, base: string): string {
 
 /** The configuration files the run reads from its base and the tool that reads each. */
 const BASE_CONFIGS = [
-  { path: CONFIG_PATH, reader: "the copy at <base> configured the run" },
-  { path: PHARN_GATE_CONFIG, reader: `${PHARN_GATE_PACKAGE} read the copy at <base>` },
+  {
+    path: CONFIG_PATH,
+    reader: "the copy at <base> configured the run",
+    absent: "there is none at <base>: the command line's options configured the run",
+  },
+  {
+    path: PHARN_GATE_CONFIG,
+    reader: `${PHARN_GATE_PACKAGE} read the copy at <base>`,
+    absent: `there is none at <base>: ${PHARN_GATE_PACKAGE} read none`,
+  },
 ] as const;
 
 /**
  * The lines of a run's summary about its configuration: where it came from, and each configuration file the run's
- * commits changed, which was not read: the base's copy was. Git runs in the repository at `root`, since the run's
- * worktree may be gone. When git cannot say either, a line says so in its place: one never hides the other.
+ * commits changed, which was not read: the base's copy was, or none when the base has none. The commits are read up to
+ * the squash or the last commit a step recorded; when the last step recorded none, a line says the edits were read
+ * only that far. Git runs in the repository at `root`, since the run's worktree may be gone. When git cannot say
+ * either, a line says so in its place: one never hides the other.
  */
 function configLines(state: RunState, git: Git, root: string): string {
   let lines: string;
@@ -1353,12 +1363,20 @@ function configLines(state: RunState, git: Git, root: string): string {
     lines = `config: cannot be read at ${state.base}: ${escapeControlCharacters(messageOf(error))}\n`;
   }
   try {
-    const tip = state.squash ?? state.steps.at(-1)?.commit ?? null;
-    if (tip === null) return lines;
-    const paths = BASE_CONFIGS.map(({ path }) => path);
-    const changed = new Set(git.changedPaths(root, state.base, tip, paths));
-    for (const { path, reader } of BASE_CONFIGS) {
-      if (changed.has(path)) lines += `the run changed ${path}: not read; ${reader.replace("<base>", state.base)}\n`;
+    const tip = state.squash ?? state.steps.findLast((step) => step.commit !== null)?.commit ?? null;
+    const partial = state.squash === null && state.steps.length > 0 && state.steps.at(-1)?.commit === null;
+    if (tip !== null) {
+      const paths = BASE_CONFIGS.map(({ path }) => path);
+      const changed = new Set(git.changedPaths(root, state.base, tip, paths));
+      for (const { path, reader, absent } of BASE_CONFIGS) {
+        if (!changed.has(path)) continue;
+        const atBase = git.showFile(root, state.base, path) !== null;
+        const why = (atBase ? reader : absent).replace("<base>", state.base);
+        lines += `the run ${atBase ? "changed" : "added"} ${path}: not read; ${why}\n`;
+      }
+    }
+    if (partial) {
+      lines += `config edits: read ${tip === null ? "from no commit" : `up to ${tip}`}: the last step recorded none\n`;
     }
     return lines;
   } catch (error) {

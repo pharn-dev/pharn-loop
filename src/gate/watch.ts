@@ -14,9 +14,10 @@ import type { Git } from "../git.js";
 // - the watched package scripts: their exact text in the root package.json, a script that is absent counting as a
 //   value. They are the discovered scripts and the scripts a gate command names, then every script one of those names,
 //   and so on, each with its `pre` and `post` scripts. A name is a word of a command's text (split at blanks, quotes,
-//   `=` and the shell's operators), the part of a word after a runner's prefix (RUNNER_PREFIXES), `test` for npm's
-//   commands that run it (TEST_ALIASES), or every script a word with `*` matches, `*` matching any characters; only
-//   names the base's package.json defines are followed.
+//   `=` and the shell's operators), the part of a word after a runner's prefix (RUNNER_PREFIXES), or every script a
+//   word with `*` matches, `*` matching any characters; only names the base's package.json defines are followed. A
+//   package manager's command that runs scripts no command names, `npm test` or `npm install` and its `prepare`, names
+//   them too (IMPLIED_SCRIPTS), whether the base defines them or not, since adding one changes what the command runs.
 // - the settings test runners, coverage tools, linters and formatters read from the root package.json (MANIFEST_KEYS),
 //   by their JSON value.
 // - the gate files: the paths that match DEFAULT_GATE_FILES or the run's own patterns and were added, removed, changed
@@ -108,16 +109,52 @@ export const MANIFEST_KEYS: readonly string[] = [
 /** The prefixes of a word that runs a script by name, as `concurrently "npm:lint"` and `"node:lint"` take it. */
 const RUNNER_PREFIXES = ["npm:", "pnpm:", "yarn:", "bun:", "node:", "deno:"] as const;
 
-/** npm's commands that run the test script: its aliases `t` and `tst`, and the install commands that test after. */
-const TEST_ALIASES: ReadonlySet<string> = new Set([
-  "t",
-  "tst",
-  "it",
-  "install-test",
-  "cit",
-  "sit",
-  "install-ci-test",
-  "clean-install-test",
+/**
+ * The scripts npm runs around an install of the project's own dependencies, besides their `pre` and `post` scripts:
+ * `npm install` and `npm ci` run `preinstall`, `install`, `postinstall`, `prepublish`, `preprepare`, `prepare` and
+ * `postprepare`, and `dependencies` after node_modules changed. pnpm, Yarn and Bun run the same scripts, in part.
+ */
+const INSTALL_SCRIPTS: readonly string[] = ["install", "prepublish", "prepare", "dependencies"];
+
+/**
+ * The commands of npm (and pnpm, Yarn and Bun, which share the words) that run scripts their text does not name, with
+ * the scripts each runs. Each name is watched with its `pre` and `post` scripts, whether the base defines it or not.
+ * Words that are common shell commands, `rm`, `ln` and `add`, are left out.
+ */
+const IMPLIED_SCRIPTS: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
+  ...["t", "tst"].map((word): [string, readonly string[]] => [word, ["test"]]),
+  ...[
+    "install",
+    "i",
+    "in",
+    "ins",
+    "inst",
+    "insta",
+    "instal",
+    "isnt",
+    "isnta",
+    "isntal",
+    "isntall",
+    "ci",
+    "clean-install",
+    "ic",
+    "install-clean",
+    "isntall-clean",
+    "rebuild",
+    "rb",
+    "update",
+    "up",
+    "upgrade",
+    "dedupe",
+    "ddp",
+    "prune",
+  ].map((word): [string, readonly string[]] => [word, INSTALL_SCRIPTS]),
+  ...["it", "install-test", "cit", "sit", "install-ci-test", "clean-install-test"].map(
+    (word): [string, readonly string[]] => [word, [...INSTALL_SCRIPTS, "test"]],
+  ),
+  ["pack", ["pack", "prepare"]],
+  ["publish", ["publish", "publishOnly", "pack", "prepare"]],
+  ["restart", ["restart", "stop", "start"]],
 ]);
 
 /**
@@ -295,23 +332,47 @@ function scriptsOf(manifest: string | null): Record<string, unknown> | null {
 /** The scripts of `table` that `text` names, by the rules at the top of this file. */
 function namesIn(text: string, table: Record<string, unknown>): string[] {
   const names: string[] = [];
+  const implied: string[] = [];
   for (const word of text.split(WORD_SEPARATORS)) {
     if (word === "") continue;
     const prefix = RUNNER_PREFIXES.find((runner) => word.startsWith(runner));
     for (const candidate of prefix === undefined ? [word] : [word, word.slice(prefix.length)]) {
       names.push(candidate);
-      if (TEST_ALIASES.has(candidate)) names.push("test");
+      implied.push(...(IMPLIED_SCRIPTS.get(candidate) ?? []));
       if (candidate.includes("*")) names.push(...Object.keys(table).filter((name) => globMatches(candidate, name)));
     }
   }
-  return names.filter((name) => Object.hasOwn(table, name));
+  return [...names.filter((name) => Object.hasOwn(table, name)), ...implied];
 }
 
-/** True when `name` matches `pattern`, where `*` matches any characters and every other character itself. */
-function globMatches(pattern: string, name: string): boolean {
-  const source = pattern
-    .split("*")
-    .map((part) => part.replace(/[\\^$.|?+()[\]{}]/gu, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${source}$`, "su").test(name);
+/**
+ * True when `name` matches `pattern` as a whole, where `*` matches any characters and every other character itself,
+ * compared by code point. It goes back only to the last `*`, so it takes at most the product of the two lengths in
+ * steps, whatever the pattern: a command's text cannot make it slow.
+ */
+export function globMatches(pattern: string, name: string): boolean {
+  const glob = [...pattern];
+  const text = [...name];
+  let at = 0;
+  let next = 0;
+  let star = -1;
+  let resume = 0;
+  while (next < text.length) {
+    if (at < glob.length && glob[at] === "*") {
+      star = at;
+      at += 1;
+      resume = next;
+    } else if (at < glob.length && glob[at] === text[next]) {
+      at += 1;
+      next += 1;
+    } else if (star !== -1) {
+      at = star + 1;
+      resume += 1;
+      next = resume;
+    } else {
+      return false;
+    }
+  }
+  while (at < glob.length && glob[at] === "*") at += 1;
+  return at === glob.length;
 }

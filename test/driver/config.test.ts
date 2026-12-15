@@ -293,6 +293,17 @@ describe("the configuration a run reads, and the run's own edits to it", () => {
     expect(ran.stdout).not.toContain("the run changed .pharn/ci.yml");
     const status = await cli(["status", state.id], repo);
     expect(status.stdout).toContain(`config: ${CONFIG_PATH} at ${base}\n${edited}`);
+    // A last step that recorded no commit, as after a work tree git could not read: the edits of the commits before it
+    // are still named, and the summary says how far it read.
+    const steps = state.steps.map((step, index) =>
+      index === state.steps.length - 1 ? { ...step, commit: null } : step,
+    );
+    const known = steps.findLast((step) => step.commit !== null)?.commit;
+    const unread = { ...state, squash: null, steps };
+    writeFileSync(join(fixtureRunsDir(repo), state.id, "state.json"), JSON.stringify(unread));
+    const partial = await cli(["status", state.id], repo);
+    expect(partial.stdout).toContain(`config: ${CONFIG_PATH} at ${base}\n${edited}`);
+    expect(partial.stdout).toContain(`config edits: read up to ${known}: the last step recorded none\n`);
   });
 
   test("with no file at the base, the run takes the command line's options only, and says so", async () => {
@@ -307,7 +318,10 @@ describe("the configuration a run reads, and the run's own edits to it", () => {
     const ran = await cli([...argv, "--coverage", TEST_COVERAGE, "--max-iter", "2"], repo);
     expect(ran.code).toBe(EXIT_OK);
     expect(ran.stdout).toContain(`config: none at ${base}: the command line's options only\n`);
-    expect(ran.stdout).toContain(`the run changed ${CONFIG_PATH}: not read; the copy at ${base} configured the run\n`);
+    expect(ran.stdout).toContain(
+      `the run added ${CONFIG_PATH}: not read; there is none at ${base}: the command line's options configured the run\n`,
+    );
+    expect(ran.stdout).not.toContain(`the copy at ${base} configured the run`);
     expect(readRunState(repo, printedRunId(ran.stdout))).toMatchObject({
       cap: 2,
       gates: [NO_BUG, WRITES_COVERAGE],

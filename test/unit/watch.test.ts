@@ -10,6 +10,7 @@ import {
   DEFAULT_GATE_FILES,
   gateFilePathspecs,
   gateWatch,
+  globMatches,
   ignoredChanges,
   ignoredGateFiles,
   MANIFEST_KEYS,
@@ -92,12 +93,68 @@ describe("watchedScripts", () => {
     );
   });
 
-  test.each(["t", "tst", "it", "install-test", "cit", "sit", "install-ci-test", "clean-install-test"])(
-    "npm %s names the test script",
+  test.each(["t", "tst"])("npm %s names the test script", (command) => {
+    expect(watchedScripts(manifest({ test: "x" }), [], [`npm ${command}`])).toEqual(["posttest", "pretest", "test"]);
+  });
+
+  const INSTALL = [
+    "dependencies",
+    "install",
+    "postdependencies",
+    "postinstall",
+    "postprepare",
+    "postprepublish",
+    "predependencies",
+    "preinstall",
+    "prepare",
+    "preprepare",
+    "preprepublish",
+    "prepublish",
+  ];
+
+  test.each(["install", "i", "ci", "clean-install", "rebuild", "update"])(
+    "npm %s names the scripts an install runs, prepare among them, whether the base defines them or not",
     (command) => {
-      expect(watchedScripts(manifest({ test: "x" }), [], [`npm ${command}`])).toEqual(["posttest", "pretest", "test"]);
+      const watched = watchedScripts(manifest({ prepare: "node build.js", test: "x" }), [], [`npm ${command}`]);
+      expect(watched).toEqual(INSTALL);
     },
   );
+
+  test.each(["it", "install-test", "cit", "sit", "install-ci-test", "clean-install-test"])(
+    "npm %s names the install scripts and the test script",
+    (command) => {
+      const watched = watchedScripts(manifest({ test: "x" }), [], [`npm ${command}`]);
+      expect(watched).toEqual([...INSTALL, "posttest", "pretest", "test"].sort());
+    },
+  );
+
+  test("npm pack, publish and restart name the scripts they run; rm, ln and add name none", () => {
+    expect(watchedScripts(manifest({}), [], ["npm publish"])).toEqual([
+      "pack",
+      "postpack",
+      "postprepare",
+      "postpublish",
+      "postpublishOnly",
+      "prepack",
+      "prepare",
+      "preprepare",
+      "prepublish",
+      "prepublishOnly",
+      "publish",
+      "publishOnly",
+    ]);
+    expect(watchedScripts(manifest({}), [], ["npm restart"])).toContain("prestop");
+    expect(
+      watchedScripts(manifest({ test: "x" }), [], ["rm -rf coverage && ln -s a b && git add . && npm test"]),
+    ).toEqual(["posttest", "pretest", "test"]);
+  });
+
+  test("the following scripts an install names reaches what they call", () => {
+    const table = { prepare: "npm run build", build: "tsc", test: "x" };
+    expect(watchedScripts(manifest(table), [], ["npm ci && npm test"])).toEqual(
+      expect.arrayContaining(["build", "postbuild", "prebuild", "prepare"]),
+    );
+  });
 
   test.each([
     ["node --run=", "node --run=test:unit"],
@@ -150,6 +207,34 @@ describe("watchedScripts", () => {
     ["scripts that are a list", JSON.stringify({ scripts: ["test"] })],
   ])("%s gives none", (_name, text) => {
     expect(watchedScripts(text, [], ["npm test"])).toEqual([]);
+  });
+});
+
+describe("globMatches", () => {
+  test.each([
+    ["test:*", "test:unit", true],
+    ["test:*", "test:", true],
+    ["test:*", "lint", false],
+    ["*:unit", "test:unit", true],
+    ["a*b*c", "aXbYc", true],
+    ["a*b*c", "aXbY", false],
+    ["*", "", true],
+    ["", "", true],
+    ["", "a", false],
+    ["a.b", "aXb", false],
+    ["a.b", "a.b", true],
+    ["(x)*", "(x)y", true],
+    ["\u{1F600}*", "\u{1F600}z", true],
+  ])("%j against %j is %j", (pattern, name, expected) => {
+    expect(globMatches(pattern, name)).toBe(expected);
+  });
+
+  test("takes a bounded time on a pattern that would backtrack, a command's word against every script", () => {
+    const started = performance.now();
+    expect(globMatches(`${"a*".repeat(12)}b`, `${"a".repeat(48)}c`)).toBe(false);
+    const table = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`${"a".repeat(200)}${index}`, "x"]));
+    expect(watchedScripts(manifest(table), [], [`run-s ${"a*".repeat(40)}b`])).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
 

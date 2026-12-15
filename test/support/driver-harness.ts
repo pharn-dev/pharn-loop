@@ -238,14 +238,23 @@ export function configLines(state: RunState): string {
   } catch (error) {
     lines = `config: cannot be read at ${base}: ${error instanceof Error ? error.message : String(error)}\n`;
   }
-  const tip = state.squash ?? state.steps.at(-1)?.commit ?? null;
-  if (tip === null) return lines;
-  const changed = git.changedPaths(state.root, base, tip, [CONFIG_PATH, PHARN_GATE_CONFIG]);
-  if (changed.includes(CONFIG_PATH)) {
-    lines += `the run changed ${CONFIG_PATH}: not read; the copy at ${base} configured the run\n`;
+  const tip = state.squash ?? state.steps.findLast((step) => step.commit !== null)?.commit ?? null;
+  const partial = state.squash === null && state.steps.length > 0 && state.steps.at(-1)?.commit === null;
+  if (tip !== null) {
+    const changed = git.changedPaths(state.root, base, tip, [CONFIG_PATH, PHARN_GATE_CONFIG]);
+    const atBase = (path: string): boolean => git.showFile(state.root, base, path) !== null;
+    if (changed.includes(CONFIG_PATH)) {
+      lines += atBase(CONFIG_PATH)
+        ? `the run changed ${CONFIG_PATH}: not read; the copy at ${base} configured the run\n`
+        : `the run added ${CONFIG_PATH}: not read; there is none at ${base}: the command line's options configured the run\n`;
+    }
+    if (changed.includes(PHARN_GATE_CONFIG)) {
+      lines += atBase(PHARN_GATE_CONFIG)
+        ? `the run changed ${PHARN_GATE_CONFIG}: not read; pharn-gate read the copy at ${base}\n`
+        : `the run added ${PHARN_GATE_CONFIG}: not read; there is none at ${base}: pharn-gate read none\n`;
+    }
   }
-  if (changed.includes(PHARN_GATE_CONFIG)) {
-    lines += `the run changed ${PHARN_GATE_CONFIG}: not read; pharn-gate read the copy at ${base}\n`;
-  }
+  if (partial)
+    lines += `config edits: read ${tip === null ? "from no commit" : `up to ${tip}`}: the last step recorded none\n`;
   return lines;
 }

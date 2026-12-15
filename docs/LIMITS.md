@@ -97,12 +97,18 @@
     a `--gate` command names, then every script one of those names, to any depth, each with its `pre`
     and `post` scripts, whether the base has them or not. A name is a word of a command's text (split
     at blanks, quotes, `=` and `;`, `&`, `|`, `(`, `)`, `<`, `>`), the part of a word after `npm:`,
-    `pnpm:`, `yarn:`, `bun:`, `node:` or `deno:`, `test` for npm's `t`, `tst`, `it`, `install-test`,
-    `cit`, `sit`, `install-ci-test` and `clean-install-test`, or every script that a word with `*`
-    matches, `*` matching any characters. Only a name the base's `package.json` defines is followed.
-    So `npm run test:unit`, `pnpm lint`, `node --run x`, `node --run=x`, `nx run-many --target=x`,
-    `run-s test:*`, `npm cit` and `concurrently "npm:a"` are followed, and `make test` follows the
-    `test` script when the base has one.
+    `pnpm:`, `yarn:`, `bun:`, `node:` or `deno:`, or every script that a word with `*` matches, `*`
+    matching any characters, compared one character at a time, so no word makes it slow. Only a name
+    the base's `package.json` defines is followed. A package manager's command also names the
+    scripts it runs without naming them, whether the base defines them or not, since adding one
+    changes what it runs: `test` for npm's `t` and `tst`; `install`, `prepublish`, `prepare` and
+    `dependencies` for `install`, `ci`, `rebuild`, `update`, `dedupe`, `prune` and their aliases;
+    those and `test` for `it`, `cit`, `sit` and their long forms; `pack` and `prepare` for `pack`;
+    those, `publish` and `publishOnly` for `publish`; and `stop` and `start` for `restart`. `rm`,
+    `ln` and `add` are left out, being shell commands too. So `npm run test:unit`, `pnpm lint`,
+    `node --run x`, `node --run=x`, `nx run-many --target=x`, `run-s test:*`, `npm ci` and its
+    `prepare`, `npm cit` and `concurrently "npm:a"` are followed, and `make test` follows the `test`
+    script when the base has one. Yarn's bare `yarn`, which installs, names none.
   - **The settings kept in the root `package.json`**: the keys `jest`, `ava`, `mocha`, `nyc`, `c8`,
     `eslintConfig`, `eslintIgnore`, `prettier` and `stylelint`, by their JSON value, a key that is
     absent counting as a value. A `package.json` git cannot read stops the run `terminal
@@ -151,10 +157,14 @@
   names, from the same commit, since every call names the base. A run that changes either file is
   reported, not stopped: the summary of `run`, `resume`, `answer` and `status` says
   `the run changed .pharn/loop.json: not read; the copy at <base> configured the run`, or the same
-  of `.pharn/ci.yml`. When git cannot say, the summary says `config: cannot be read at <base>:
-  <reason>` or `config edits: cannot be read: <reason>` in place of the line it cannot write, and
-  keeps the other. If the branch
-  is merged, the next run reads the changed file: protecting it is planned (PL13.4).
+  of `.pharn/ci.yml`; for a file the base does not have, `the run added .pharn/loop.json: not read;
+  there is none at <base>: the command line's options configured the run`, or `pharn-gate read
+  none` for `.pharn/ci.yml`. The edits are read up to the run's last commit; when its last step
+  recorded none, the summary also says `config edits: read up to <commit>: the last step recorded
+  none`. When git cannot say, the summary says `config: cannot be read at <base>: <reason>` or
+  `config edits: cannot be read: <reason>` in place of the line it cannot write, and keeps the
+  other. If the branch is merged, the next run reads the changed file: protecting it is planned
+  (PL13.4).
 - **`allowedPaths` and `protectedPaths` are accepted and not used yet.** The file and the command
   line take them and check their form, and `run` prints a line for each one it was given. Nothing
   stops a run that changes a path outside `allowedPaths` or inside `protectedPaths`. Do not rely on

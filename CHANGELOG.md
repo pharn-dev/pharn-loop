@@ -19,11 +19,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   runners', coverage tools', build tools', package managers', linters', formatters' and type
   checkers' settings and ignore files, `.gitignore` among them ([`docs/LIMITS.md`](./docs/LIMITS.md)
   has it, and what is not compared), plus the new key `gateFiles` (`--gate-file`, once per pattern).
-  A gate file git ignores is held against a record taken before the first agent turn. The stop
-  names each script, key and file that changed. `run` names the scripts it compares, and every summary says where the configuration
+  A gate file git ignores is held against a record taken before the first agent turn. A package
+  manager's command also watches the scripts it runs without naming them, such as `prepare` for
+  `npm install` and `npm ci`. The stop names each script, key and file that changed. `run` names the scripts it compares, and every summary says where the configuration
   came from (`config: none at <base>: the command line's options only` when the base has no
   `.pharn/loop.json`) and whether the run's commits changed `.pharn/loop.json` or `.pharn/ci.yml`,
-  which the run did not read; a line git cannot write says so in its place. The prompt does not change. The run state is version 12: a run started
+  which the run did not read, or added when the base had none; a line git cannot write says so in
+  its place. The prompt does not change. The run state is version 12: a run started
   by an earlier version is refused; remove it by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 
 - `--agent claude-code` reads `claude --version` before the run's first step
