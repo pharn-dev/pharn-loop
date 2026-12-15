@@ -2,6 +2,7 @@ import { existsSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
+import { namesPlaceholder } from "./agents/template.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { CONFIG_KEYS, CONFIG_PATH, type RunFlag, type RunValues, readConfig } from "./config.js";
@@ -110,7 +111,7 @@ Usage:
                  [--max-iter <n>] [--model <model>] [--allowed-path <path> ...]
                  [--protected-path <path> ...]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
-      Prints the run id, the branch, the worktree and the pharn-gate version first.
+      Prints the run id, the branch, the worktree, the pharn-gate version and the model first.
       Every option but --task-file can be set in .pharn/loop.json instead.
   pharn-loop init [--agent <agent> ...] [--force | --check]
       Set the loop up in this repository: the configuration file, the pinned version and a skill
@@ -147,9 +148,9 @@ holds a slug made from it. An argument that starts with - goes after --.
 
 --agent starts claude-code (Claude Code) or codex (Codex CLI) headless, in the mode that asks no
 question and limits the agent to the run's worktree as far as that agent can. --agent-command runs
-any other headless agent with sh -c: {prompt_file} in it stands for the file that holds the prompt
-and {cwd} for the worktree, each as one word, quoted or not, and the prompt is also its standard
-input. Nothing limits what such a command reaches. An agent turn past --agent-timeout (default
+any other headless agent with sh -c: {prompt_file} in it stands for the file that holds the prompt,
+{cwd} for the worktree and {model} for the model, each as one word, quoted or not, and the prompt
+is also its standard input. Nothing limits what such a command reaches. An agent turn past --agent-timeout (default
 ${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is killed with every process it started; the
 gate judges what the first such turn left, and the second ends the run terminal. Run a real agent
 only in a container or a CI job.
@@ -182,8 +183,13 @@ of questions. The output of --agent-command is not read, so such an agent cannot
 
 --setup runs once in the new worktree before the gate, to install what the gate needs. --junit
 names a JUnit XML file the commands write, relative to the repository root; pharn-gate reports it
-in its flaky section, and only warns when it is missing. --model, --allowed-path and
---protected-path are accepted and not used yet: they are planned.
+in its flaky section, and only warns when it is missing. --allowed-path and --protected-path are
+accepted and not used yet: they are planned.
+
+--model names the model the agent uses: claude-code and codex get it as their own --model option,
+and an --agent-command as {model}, which the command must then hold. Without --model the agent
+picks its own, and an --agent-command must not hold {model}. pharn-loop does not check which model
+the agent used.
 
 The configuration file ${CONFIG_PATH}, when the commit the run starts from has one, sets the same
 values: each key is the option's name in camelCase (maxIter for --max-iter, gate for --gate,
@@ -390,8 +396,16 @@ async function run(
   }
   const { values, fromFile } = merged(cli, file);
   // The command line's values passed above, so a value that fails here is the file's.
-  const fileProblem = valueProblem(values, (flag) => (fromFile.has(flag) ? labelOf(flag) : `--${flag}`));
+  const label = (flag: RunFlag): string => (fromFile.has(flag) ? labelOf(flag) : `--${flag}`);
+  const fileProblem = valueProblem(values, label);
   if (fileProblem !== null) return configError(io, [`${CONFIG_PATH} at ${base}: ${fileProblem}`]);
+  // Whether a command template and the model go together is known only once the file's values are merged in.
+  const pairing = templateModelProblem(values, label);
+  if (pairing !== null) {
+    return fromFile.has("model") || fromFile.has("agent-command")
+      ? configError(io, [`${CONFIG_PATH} at ${base}: ${pairing}`])
+      : usageError(io, pairing);
+  }
   const agent = agentOf(values);
   if (agent === null) {
     return usageError(io, `run needs --agent or --agent-command, or agent or agentCommand in ${CONFIG_PATH}`);
@@ -454,6 +468,7 @@ async function run(
       return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GATE_PACKAGE} ${PHARN_GATE_VERSION}\n`);
+    io.stdout(modelLine(values.model ?? null));
     if (text !== null) io.stdout(`config: ${CONFIG_PATH} at ${base}\n`);
     for (const { flag } of CONFIG_KEYS.filter((key) => key.planned && values[key.flag] !== undefined)) {
       const name = fromFile.has(flag) ? `${labelOf(flag)} in ${CONFIG_PATH}` : `--${flag}`;
@@ -479,6 +494,7 @@ async function run(
           branch,
           setup,
           ...agent,
+          model: values.model ?? null,
           agentTimeoutMs: Number(minutes) * 60_000,
           gates,
           gatePath: discovered.length > 0 ? [...DISCOVERED_PATH] : [],
@@ -628,15 +644,39 @@ function valueProblem(values: RunValues, label: (flag: RunFlag) => string): stri
     const problem = reportProblem(path) ?? junitProblem(path);
     if (problem !== null) return `${label("junit")} ${shown(path)}: ${problem}`;
   }
-  if (values.model !== undefined && values.model.trim() === "") {
-    return `${label("model")} takes a model, not an empty one`;
-  }
+  const model = values.model;
+  if (model !== undefined && model.trim() === "") return `${label("model")} takes a model, not an empty one`;
+  // An agent's option parser would read such a model as an option of its own.
+  if (model?.startsWith("-")) return `${label("model")} ${shown(model)}: takes a model that does not start with -`;
   for (const flag of ["allowed-path", "protected-path"] as const) {
     const paths = values[flag] ?? [];
     if (paths.length > MAX_PATHS) return `run takes at most ${MAX_PATHS} --${flag}`;
     if (paths.some((path) => path.trim() === "")) return `${label(flag)} takes a path, not an empty one`;
   }
   return null;
+}
+
+/**
+ * Why the command template and the model cannot go together, or null when they can: a model that the template has no
+ * `{model}` for would never reach the agent, and a `{model}` with no model would stand for nothing. Only the values the
+ * run uses tell, once the file's are merged in.
+ */
+function templateModelProblem(values: RunValues, label: (flag: RunFlag) => string): string | null {
+  const command = values["agent-command"];
+  if (command === undefined) return null;
+  const named = namesPlaceholder(command, "{model}");
+  if (values.model !== undefined && !named) {
+    return `${label("model")} is set, and ${label("agent-command")} has no {model}: put {model} where the agent takes its model`;
+  }
+  if (values.model === undefined && named) {
+    return `${label("agent-command")} names {model}, and no model is set: give --model, or model in ${CONFIG_PATH}`;
+  }
+  return null;
+}
+
+/** The line of `run` and `status` that names the model the run asks for, or none when the agent picks its own. */
+function modelLine(model: string | null): string {
+  return model === null ? "" : `model: ${escapeControlCharacters(model)}\n`;
 }
 
 /**
@@ -792,6 +832,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
   io.stdout(`gate: ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
+  io.stdout(modelLine(state.model));
   io.stdout(whereLines(state));
   io.stdout(runningLine(state));
   io.stdout(questionLines(state));

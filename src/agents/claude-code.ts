@@ -44,6 +44,11 @@ import {
 //   the flag out. It counts the file as deployed only when it reads as a JSON object whose `mcpServers` is an object,
 //   so that Claude Code deploys it too: a file Claude Code would not take keeps the flag, and the session fails at
 //   startup instead of starting a repository's servers.
+// - `--model` names the model of the session when the run asks for one: an alias or a full model name. It overrides the
+//   `model` setting and ANTHROPIC_MODEL; a model that an `availableModels` list in managed settings leaves out is
+//   replaced at startup, with a warning, and the session runs on the default model. Read on
+//   2026-12-15 from https://code.claude.com/docs/en/cli-reference and https://code.claude.com/docs/en/model-config, and
+//   checked against `claude --help` of 2.1.346. Without a model the flag is left out and Claude Code picks its own.
 // - These settings need Claude Code 2.1.314 or later: the settings page gives that version for
 //   `permissions.blockWritesOutsideWorkingDirectories`. What an older version does with them was not tested, and the
 //   adapter does not check the version.
@@ -72,8 +77,11 @@ export function managedMcpDeployed(path: string | null = MANAGED_MCP_PATHS[proce
   return asObject(jsonObject(text)?.mcpServers) !== null;
 }
 
-/** Claude Code's arguments. `--strict-mcp-config` keeps every MCP server out, unless a managed file already does. */
-export function claudeArgs(managedMcp: boolean): string[] {
+/**
+ * Claude Code's arguments. `--strict-mcp-config` keeps every MCP server out, unless a managed file already does, and
+ * `--model` is given only for a model the run asks for. The settings stay the last argument.
+ */
+export function claudeArgs(managedMcp: boolean, model: string | null = null): string[] {
   return [
     "-p",
     "--output-format",
@@ -84,13 +92,14 @@ export function claudeArgs(managedMcp: boolean): string[] {
     "--allowedTools",
     CLAUDE_CODE_TOOLS,
     ...(managedMcp ? [] : ["--strict-mcp-config"]),
+    ...(model === null ? [] : ["--model", model]),
     "--settings",
     JSON.stringify(CLAUDE_CODE_SETTINGS),
   ];
 }
 
 export const claudeCode: Adapter = {
-  argv: () => ["claude", ...claudeArgs(managedMcpDeployed())],
+  argv: ({ model }) => ["claude", ...claudeArgs(managedMcpDeployed(), model)],
   reader: claudeReader,
   transcriptStderr: false,
 };

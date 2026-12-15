@@ -84,7 +84,7 @@ also decides whether it stays on by default.
 | Part          | What it does                                                                        |
 | ------------- | ----------------------------------------------------------------------------------- |
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
-| Agent adapter | Starts one headless agent session and returns its exit code, message, usage, transcript. |
+| Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. |
 | Gate          | Runs the project's commands, then pharn-gate. Returns green, red or error.          |
 | Run state     | One directory per run under the git directory. Never in the work tree.              |
 | Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |
@@ -104,7 +104,7 @@ interface, and a test checks the import boundary.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and
   checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value also
   has a command-line form, and the command line wins. Its keys for the allowed and protected paths
-  and for the model are accepted and not used yet.
+  are accepted and not used yet.
 - **What `init` installs:** the configuration `.pharn/loop.json`, written once and never replaced,
   with the values only a person knows marked `FILL IN: `, which `run` refuses; in a Node project, an
   exact pin of this version in `package.json`'s `devDependencies`; and one skill per chosen agent,

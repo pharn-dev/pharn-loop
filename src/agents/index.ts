@@ -52,7 +52,12 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
       let started: ReturnType<typeof runProcess>;
       try {
         started = runProcess({
-          argv: adapter.argv({ command: request.command, promptPath: request.promptPath, cwd: request.cwd }),
+          argv: adapter.argv({
+            command: request.command,
+            promptPath: request.promptPath,
+            cwd: request.cwd,
+            model: request.model,
+          }),
           cwd: request.cwd,
           env,
           stdin,

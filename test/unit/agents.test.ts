@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { jsonLines } from "../../src/agents/adapter.js";
 import {
+  CLAUDE_CODE_SETTINGS,
   claudeArgs,
   claudeCode,
   MANAGED_MCP_PATHS,
@@ -14,7 +15,7 @@ import {
 } from "../../src/agents/claude-code.js";
 import { codex, parseCodexEvents } from "../../src/agents/codex.js";
 import { isAdapterName, NAMED_ADAPTERS } from "../../src/agents/index.js";
-import { expandTemplate, template } from "../../src/agents/template.js";
+import { expandTemplate, namesPlaceholder, template } from "../../src/agents/template.js";
 
 const lines = (...events: unknown[]): string => events.map((event) => `${JSON.stringify(event)}\n`).join("");
 
@@ -216,8 +217,30 @@ describe("Claude Code's MCP servers", () => {
   });
 
   test("the adapter decides from the file on this machine", () => {
-    const argv = claudeCode.argv({ command: "claude-code", promptPath: "/p", cwd: "/w" });
+    const argv = claudeCode.argv({ command: "claude-code", promptPath: "/p", cwd: "/w", model: null });
     expect(argv).toEqual(["claude", ...claudeArgs(managedMcpDeployed())]);
+  });
+
+  test("--model names the model the run asks for, just before the settings, which stay the last argument", () => {
+    for (const managedMcp of [false, true]) {
+      const args = claudeArgs(managedMcp, "claude-opus-5-5");
+      expect(args.slice(-4)).toEqual([
+        "--model",
+        "claude-opus-5-5",
+        "--settings",
+        JSON.stringify(CLAUDE_CODE_SETTINGS),
+      ]);
+      expect(args.filter((arg) => arg !== "--model" && arg !== "claude-opus-5-5")).toEqual(claudeArgs(managedMcp));
+    }
+    expect(claudeCode.argv({ command: "claude-code", promptPath: "/p", cwd: "/w", model: "opus" })).toEqual([
+      "claude",
+      ...claudeArgs(managedMcpDeployed(), "opus"),
+    ]);
+  });
+
+  test("without a model there is no --model: Claude Code picks its own", () => {
+    expect(claudeArgs(false)).not.toContain("--model");
+    expect(claudeArgs(false, null)).toEqual(claudeArgs(false));
   });
 });
 
@@ -335,18 +358,48 @@ describe("the command template", () => {
     expect(expandTemplate(written)).toBe(expanded);
   });
 
+  test.each([
+    ["bare", "agent --model {model}", 'agent --model "${3}"'],
+    ["in double quotes", 'agent "--model={model}"', 'agent "--model=${3}"'],
+    ["in single quotes", "agent '--model={model}'", "agent '--model='\"${3}\"''"],
+  ])("quotes {model} %s as one word, the third parameter", (_where, written, expanded) => {
+    expect(expandTemplate(written)).toBe(expanded);
+  });
+
   test("leaves a placeholder in a comment as it is", () => {
     expect(expandTemplate("agent # reads {prompt_file}\n")).toBe("agent # reads {prompt_file}\n");
   });
 
+  test("tells whether the template names a placeholder where the shell gets it", () => {
+    expect(namesPlaceholder("agent {model}", "{model}")).toBe(true);
+    expect(namesPlaceholder("agent '{model}'", "{model}")).toBe(true);
+    expect(namesPlaceholder('agent "$(echo {model})"', "{model}")).toBe(true);
+    expect(namesPlaceholder("agent # uses {model}\n", "{model}")).toBe(false);
+    expect(namesPlaceholder("agent {MODEL} {models}", "{model}")).toBe(false);
+    expect(namesPlaceholder("agent {prompt_file}", "{model}")).toBe(false);
+    expect(namesPlaceholder("agent {prompt_file}", "{prompt_file}")).toBe(true);
+  });
+
   test("passes the paths as arguments of sh, never inside the command text", () => {
-    expect(template.argv({ command: "agent {prompt_file}", promptPath: "/p/x'y", cwd: "/w" })).toEqual([
+    expect(template.argv({ command: "agent {prompt_file}", promptPath: "/p/x'y", cwd: "/w", model: null })).toEqual([
       "sh",
       "-c",
       'agent "${1}"',
       "sh",
       "/p/x'y",
       "/w",
+    ]);
+  });
+
+  test("passes the model as the third argument of sh, only when the run asks for one", () => {
+    expect(template.argv({ command: "agent {model}", promptPath: "/p", cwd: "/w", model: "m'; x" })).toEqual([
+      "sh",
+      "-c",
+      'agent "${3}"',
+      "sh",
+      "/p",
+      "/w",
+      "m'; x",
     ]);
   });
 });
@@ -360,9 +413,16 @@ describe("the named adapters", () => {
   });
 
   test("never put the prompt in their arguments", () => {
-    const request = { command: "x", promptPath: "/runs/prompt-2.txt", cwd: "/w" };
+    const request = { command: "x", promptPath: "/runs/prompt-2.txt", cwd: "/w", model: null };
     for (const adapter of [claudeCode, codex]) {
       expect(adapter.argv(request)).not.toContain(request.promptPath);
     }
+  });
+
+  test("Codex gets --model before --cd only when the run asks for a model", () => {
+    const request = { command: "codex", promptPath: "/p", cwd: "/w" };
+    const base = ["codex", "-a", "never", "exec", "--json", "--sandbox", "workspace-write"];
+    expect(codex.argv({ ...request, model: null })).toEqual([...base, "--cd", "/w", "-"]);
+    expect(codex.argv({ ...request, model: "gpt-6.2" })).toEqual([...base, "--model", "gpt-6.2", "--cd", "/w", "-"]);
   });
 });

@@ -1,7 +1,7 @@
 // The configuration file .pharn/loop.json (PL1.9, CORE-698): read from the commit the run starts from, validated
 // against the schema, and each of its values given on the command line instead wins over it. A run with no file at all
 // is every other driver test.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { type Context, EXIT_OK, EXIT_STOPPED, EXIT_USAGE, type Io, main } from "../../src/cli.js";
@@ -296,10 +296,9 @@ describe("JUnit files", () => {
 
 describe("planned keys", () => {
   test("are accepted, and the run says each one it was given is not used yet", async () => {
-    const repo = repoWith(fullConfig(TWO_TURNS, { protectedPaths: [".github/"], model: "some-model" }));
+    const repo = repoWith(fullConfig(TWO_TURNS, { protectedPaths: [".github/"] }));
     const ran = await cli(["run", TASK, "--allowed-path", "src/"], repo);
     expect(ran.code).toBe(EXIT_OK);
-    expect(ran.stderr).toContain(`pharn-loop: model in ${CONFIG_PATH} is accepted and not used yet: it is planned\n`);
     expect(ran.stderr).toContain("pharn-loop: --allowed-path is accepted and not used yet: it is planned\n");
     expect(ran.stderr).toContain(
       `pharn-loop: protectedPaths in ${CONFIG_PATH} is accepted and not used yet: it is planned\n`,
@@ -311,5 +310,81 @@ describe("planned keys", () => {
     const ran = await cli(["run", TASK], repo);
     expect(ran.code).toBe(EXIT_STOPPED);
     expect(readRunState(repo, printedRunId(ran.stdout)).stop).toMatchObject({ stop: "cap" });
+  });
+});
+
+describe("the model", () => {
+  /** A command template that prints the model it was given, then runs the stub agent for `scenario`. */
+  function printsModel(scenario: Scenario): string {
+    return `printf 'model=%s\\n' {model}; ${agentFor(scenario)}`;
+  }
+
+  /** What the build turn of the run's first iteration printed. */
+  function firstTurn(repo: FixtureRepo, id: string): string {
+    const build = readRunState(repo, id).steps.find((step) => step.kind === "build");
+    return readFileSync(build?.transcript as string, "utf8");
+  }
+
+  test("the file's model reaches a command template as {model}, and run prints it", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { agentCommand: printsModel(TWO_TURNS), model: "file-model" }));
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    const id = printedRunId(ran.stdout);
+    expect(ran.stdout).toMatch(/\ngate: [^\n]+\nmodel: file-model\n/);
+    expect(ran.stderr).not.toContain("not used yet");
+    expect(readRunState(repo, id).model).toBe("file-model");
+    expect(firstTurn(repo, id)).toContain("model=file-model\n");
+  });
+
+  test("--model on the command line wins over the file's", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { agentCommand: printsModel(TWO_TURNS), model: "file-model" }));
+    const ran = await cli(["run", TASK, "--model", "cli model"], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    const id = printedRunId(ran.stdout);
+    expect(readRunState(repo, id).model).toBe("cli model");
+    // Quoted as one word: the model is $3, never text of the command.
+    expect(firstTurn(repo, id)).toContain("model=cli model\n");
+  });
+
+  test("a model the file's agentCommand has no {model} for is refused, and nothing is made", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { model: "file-model" }));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toBe(
+      `pharn-loop: ${CONFIG_PATH} at ${base}: model is set, and agentCommand has no {model}: ` +
+        "put {model} where the agent takes its model\n",
+    );
+    expectNothingMade(repo);
+  });
+
+  test("a file's agentCommand that names {model} with no model set is refused", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { agentCommand: printsModel(TWO_TURNS) }));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toBe(
+      `pharn-loop: ${CONFIG_PATH} at ${base}: agentCommand names {model}, and no model is set: ` +
+        `give --model, or model in ${CONFIG_PATH}\n`,
+    );
+    expectNothingMade(repo);
+  });
+
+  test("--model with an --agent-command that has no {model} is a usage error", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS));
+    const ran = await cli(["run", TASK, "--agent-command", agentFor(TWO_TURNS), "--model", "m"], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toMatch(
+      /^pharn-loop: --model is set, and --agent-command has no \{model\}: put \{model\} where the agent takes its model\n\npharn-loop: a task in/,
+    );
+    expectNothingMade(repo);
+  });
+
+  test("a run without a model prints no model line, and its state holds none", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS));
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.stdout).not.toContain("model:");
+    expect(readRunState(repo, printedRunId(ran.stdout)).model).toBeNull();
   });
 });

@@ -321,6 +321,7 @@ describe("the agent port", () => {
     let out = "";
     return {
       adapter: COMMAND_ADAPTER,
+      model: null,
       command: "cat",
       cwd: dir,
       promptPath: join(dir, "prompt.txt"),

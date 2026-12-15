@@ -1,13 +1,16 @@
 import type { Adapter } from "./adapter.js";
 
 // Any other headless agent: a command line run with `sh -c`. `{prompt_file}` stands for the path of the file that holds
-// the prompt and `{cwd}` for the run's worktree. They become the shell's positional parameters $1 and $2, so a path is
-// never quoted into the command text. A placeholder may be written bare, in double quotes or in single quotes: each
-// becomes the parameter quoted as one word where it stands. The prompt is also the command's standard input. The driver
+// the prompt, `{cwd}` for the run's worktree and `{model}` for the model the run asks for. They become the shell's
+// positional parameters $1, $2 and $3, so a path or a model is never quoted into the command text. A placeholder may be
+// written bare, in double quotes or in single quotes: each becomes the parameter quoted as one word where it stands. The
+// command line refuses a model with a template that has no `{model}`, and a `{model}` without a model, so $3 is set
+// exactly when the template uses it. The prompt is also the command's standard input. The driver
 // cannot limit what such an agent reaches, and reads neither a final message nor a usage from it.
 
-export const PLACEHOLDERS = { "{prompt_file}": "1", "{cwd}": "2" } as const;
-const NAMES = Object.keys(PLACEHOLDERS) as (keyof typeof PLACEHOLDERS)[];
+export const PLACEHOLDERS = { "{prompt_file}": "1", "{cwd}": "2", "{model}": "3" } as const;
+export type Placeholder = keyof typeof PLACEHOLDERS;
+const NAMES = Object.keys(PLACEHOLDERS) as Placeholder[];
 
 /** Where the scan is: in single quotes, double quotes, a `$(...)`, a `(...)` or a backquoted command, or none of them. */
 type Context = "'" | '"' | "$(" | "(" | "`";
@@ -23,7 +26,18 @@ const BEFORE_A_WORD = " \t\n;&|()";
  * The scan is not a shell parser: docs/LIMITS.md says what it does not follow.
  */
 export function expandTemplate(template: string): string {
+  return scan(template).expanded;
+}
+
+/** True when `template` names `placeholder` outside a comment: where the shell would get its parameter. */
+export function namesPlaceholder(template: string, placeholder: Placeholder): boolean {
+  return scan(template).names.has(placeholder);
+}
+
+/** The template expanded as `expandTemplate` says, and the placeholders it replaced. */
+function scan(template: string): { expanded: string; names: Set<Placeholder> } {
   let expanded = "";
+  const names = new Set<Placeholder>();
   const contexts: Context[] = [];
   let index = 0;
   while (index < template.length) {
@@ -41,6 +55,7 @@ export function expandTemplate(template: string): string {
     if (name !== undefined) {
       const parameter = `\${${PLACEHOLDERS[name]}}`;
       expanded += top === '"' ? parameter : top === "'" ? `'"${parameter}"'` : `"${parameter}"`;
+      names.add(name);
       index += name.length;
       continue;
     }
@@ -67,7 +82,7 @@ export function expandTemplate(template: string): string {
     expanded += template.slice(index, index + length);
     index += length;
   }
-  return expanded;
+  return { expanded, names };
 }
 
 /** Where the comment that starts at `start` ends: at the end of its line, or at the backquote that closes its command. */
@@ -82,7 +97,16 @@ function commentEnd(template: string, start: number, inBackquotes: boolean): num
 }
 
 export const template: Adapter = {
-  argv: ({ command, promptPath, cwd }) => ["sh", "-c", expandTemplate(command), "sh", promptPath, cwd],
+  // The model is $3 only when the run asks for one: without it the shell gets the two parameters it always got.
+  argv: ({ command, promptPath, cwd, model }) => [
+    "sh",
+    "-c",
+    expandTemplate(command),
+    "sh",
+    promptPath,
+    cwd,
+    ...(model === null ? [] : [model]),
+  ],
   reader: null,
   transcriptStderr: true,
 };

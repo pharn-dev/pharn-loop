@@ -60,7 +60,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   { key: "gateFloor", flag: "gate-floor", multiple: false, planned: false },
   { key: "maxIter", flag: "max-iter", multiple: false, planned: false },
   { key: "setup", flag: "setup", multiple: true, planned: false },
-  { key: "model", flag: "model", multiple: false, planned: true },
+  { key: "model", flag: "model", multiple: false, planned: false },
   { key: "allowedPaths", flag: "allowed-path", multiple: true, planned: true },
   { key: "protectedPaths", flag: "protected-path", multiple: true, planned: true },
 ];

@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 9;
+export const STATE_VERSION = 10;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -173,6 +173,8 @@ export interface RunState {
   adapter: string;
   /** The agent as the steps name it: the adapter's name, or the command of a command template. */
   agent: string;
+  /** The model the run asks for, or null when the agent picks its own. The driver passes it to the agent port. */
+  model: string | null;
   /**
    * True when the agent port reads the agent's final message, so a build turn may reply with questions and its prompt
    * says how. False for a command template, whose output is not read.
@@ -270,6 +272,8 @@ export function validateState(value: unknown): RunState {
   if (!Array.isArray(state.criteria)) throw new StateError("criteria is not a list");
   for (const [index, criterion] of state.criteria.entries()) text(criterion, `criteria[${index}]`);
   textOrNull(state.setup, "setup");
+  textOrNull(state.model, "model");
+  if (state.model === "") throw new StateError("model is empty");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
   if (!Array.isArray(state.gatePath)) throw new StateError("gatePath is not a list");

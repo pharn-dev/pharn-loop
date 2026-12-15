@@ -14,6 +14,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     setup: null,
     adapter: "command",
     agent: "agent --headless",
+    model: null,
     replies: true,
     agentTimeoutMs: 3_600_000,
     gates: ["lint", "test"],
