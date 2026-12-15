@@ -24,18 +24,18 @@
 | ------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------- |
 | Task text, issue text          | Instructions to the agent or the driver        | The driver treats it as data. It cannot stop the agent from reading it. |
 | Fix task file                  | Instructions in a path or a name               | Validated against a schema. Passed on as quoted data.                   |
-| pharn-gate report              | A hostile message field                        | Only validated fields are read.                                         |
+| pharn-guard report             | A hostile message field                        | Only validated fields are read.                                         |
 | Gate output                    | Text that claims the run passed                | The exit code decides, never the text.                                  |
 | Gate output                    | Instructions to the agent: a fix turn's prompt holds the end of what a red command printed | Bounded, and only from red commands. The driver treats it as data. It cannot stop the agent from reading it. |
 | Gate output                    | A secret a red command printed reaches the agent and its provider | Only the end of red output is kept, in a file the user alone can read. Nothing looks for secrets in it. |
 | Gate commands                  | Their text reaches the agent and its provider in every prompt: a secret written in one, or instructions in a `package.json` script | Taken from `--gate` or the base commit's `package.json`, never the work tree. Each is one quoted line. Nothing looks for secrets in them. |
-| pharn-gate fix object          | Instructions to the agent in a hint or a path  | Only the fields of the schema, as one line of JSON, and only of what made the check fail. |
+| pharn-guard fix object         | Instructions to the agent in a hint or a path  | Only the fields of the schema, as one line of JSON, and only of what made the check fail. |
 | Agent message, reviewer answer | Text that asks the driver to act               | Only validated fields are read. The text is shown, never executed.      |
 | Agent configuration in the repository (`.mcp.json`) | An MCP server it names is a command the agent's CLI starts on the host when the session starts, whether or not the agent calls it: outside the agent's sandbox, with the network and the user's environment and credentials. Claude Code's `claude -p` starts them with no question, even in a folder never trusted. | The Claude Code adapter passes `--strict-mcp-config` and no `--mcp-config`, checked on its arguments ([test](../test/driver/adapters.test.ts)); that Claude Code then starts no MCP server is [measured](../measurements/claude-code-mcp.md) on 2.1.341, again on every pull request that changes the adapter (`Claude Code MCP` workflow). Where an organization deploys a `managed-mcp.json`, Claude Code exits when given that flag: the adapter leaves it out ([test](../test/unit/agents.test.ts)), and only the file's servers start, measured on Linux in the same workflow. Codex CLI loads no project configuration it does not trust. A command template limits nothing. |
 | Configuration                  | The run edits its own limits or its gate       | Read from the base commit. A changed gate command stops the run.        |
 | The diff                       | Edits to agent instructions, CI or hooks       | Protected paths stop the run for a person.                              |
 | The diff                       | Edits to the command or config `init` wrote    | The same protected paths. A run cannot edit how it is started.          |
-| The diff                       | A weakened test, a lowered threshold           | pharn-gate in block mode, and the swap check.                           |
+| The diff                       | A weakened test, a lowered threshold           | pharn-guard in block mode, and the swap check.                          |
 | Workflow input                 | Shell injection through a task text            | Inputs reach the driver as a file or a variable, never in a command.    |
 
 ## Not handled
