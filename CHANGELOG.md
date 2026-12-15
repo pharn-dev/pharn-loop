@@ -19,9 +19,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   runners', coverage tools', build tools', package managers', linters', formatters' and type
   checkers' settings and ignore files, `.gitignore` among them ([`docs/LIMITS.md`](./docs/LIMITS.md)
   has it, and what is not compared), plus the new key `gateFiles` (`--gate-file`, once per pattern).
-  A gate file git ignores is held against a record taken before the first agent turn. A package
+  A gate file inside a checked-out submodule is compared with the commit the base records for it. A
+  gate file git ignores is held against a record taken before the first agent turn. A package
   manager's command also watches the scripts it runs without naming them, such as `prepare` for
-  `npm install` and `npm ci`. The stop names each script, key and file that changed. `run` names the scripts it compares, and every summary says where the configuration
+  `npm install` and `npm ci`, even when the base's `package.json` has no scripts. The stop names each script, key and file that changed. `run` names the scripts it compares, and every summary says where the configuration
   came from (`config: none at <base>: the command line's options only` when the base has no
   `.pharn/loop.json`) and whether the run's commits changed `.pharn/loop.json` or `.pharn/ci.yml`,
   which the run did not read, or added when the base had none; a line git cannot write says so in
