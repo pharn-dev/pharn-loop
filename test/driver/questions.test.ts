@@ -22,7 +22,7 @@ import {
 } from "../support/driver-harness.js";
 import { expectedBuild } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { fakePharnGate } from "../support/fake-pharn-gate.js";
+import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import {
   type Scenario,
@@ -383,23 +383,23 @@ describe("answer refuses", () => {
     expect(missing).toMatchObject({ code: EXIT_STOPPED, stderr: `pharn-loop: no run ${other} in this repository\n` });
   });
 
-  test("a run that takes no answers before it reads standard input, and before it checks pharn-gate", async () => {
+  test("a run that takes no answers before it reads standard input, and before it checks pharn-guard", async () => {
     const repo = newRepo();
     const fake = agents(repo, scenario(BUILD));
     const { id } = await start(repo, fake.env);
     const before = stateText(repo, id);
-    // Standard input that never ends, and a pharn-gate of another version: either would decide first if read first.
+    // Standard input that never ends, and a pharn-guard of another version: either would decide first if read first.
     const stdin = new PassThrough();
     onTestFinished(() => {
       stdin.destroy();
     });
-    const other = fakePharnGate({ version: "0.0.1" });
+    const other = fakePharnGuard({ version: "0.0.1" });
     onTestFinished(other.cleanup);
     let stderr = "";
     const code = await main(
       ["answer", id, "-"],
       { stdout: () => {}, stderr: (text) => (stderr += text) },
-      { cwd: repo.dir, env: fake.env, pharnGate: other.argv, stdin },
+      { cwd: repo.dir, env: fake.env, pharnGuard: other.argv, stdin },
     );
     expect(code).toBe(EXIT_STOPPED);
     expect(stderr).toBe(

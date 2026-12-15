@@ -270,6 +270,17 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
+- The gate is `pharn-guard` 0.15.0 from npm, pinned to that exact version, in place of the deprecated
+  `pharn-gate` 0.14.0, and the driver starts the package's `pharn-guard` command
+  ([CORE-1211](https://linear.app/pharn-dev/issue/CORE-1211)). It brings pharn-guard's fixes for a
+  test file renamed with its stem: TI02 no longer reports the renamed file's tests as removed, and
+  TI07 and TI05 read their edits through the rename. `run` and `status` print
+  `gate: pharn-guard 0.15.0`, and the prompt names the check as `npx pharn-guard@0.15.0 check ...`.
+  The flags, exit codes, report schema and fix objects the driver reads are the same as in 0.14.0.
+  A run that has not stopped and that an earlier build started with pharn-gate 0.14.0 is a run with
+  another version: `resume` and `answer` refuse it, and `clean` removes it; `status`, `resume`,
+  `answer` and `clean` name the package the run started with, `pharn-gate 0.14.0`, read from its
+  check command. CI's gate step runs `pharn-dev/pharn-guard` at the v0.15.0 commit.
 - The gate is called by its new name: the dependency is `pharn-gate` 0.14.0, pinned to that exact
   version, in place of `pharn-ci` 0.13.0, and the driver starts the package's `pharn-gate` command.
   `run` and `status` print `gate: pharn-gate 0.14.0`, and the prompt names the check as

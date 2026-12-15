@@ -112,8 +112,8 @@ function gateNames(repo, state) {
   };
 }
 
-/** The names the check's tool has had: pharn-ci up to 0.13.0, then pharn-gate. */
-const CHECKER_NAMES = new Set(["pharn-gate", "pharn-ci"]);
+/** The names the check's tool has had: pharn-ci up to 0.13.0, then pharn-guard. */
+const CHECKER_NAMES = new Set(["pharn-guard", "pharn-ci"]);
 
 /**
  * The name of the check's tool as the run recorded it: the package its command starts (`<name>@<version> check ...`),

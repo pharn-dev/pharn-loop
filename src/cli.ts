@@ -13,18 +13,18 @@ import { type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
-import { MAX_AGENT_TIMEOUT_MS, MAX_QUESTIONS, type RunState } from "./driver/state.js";
+import { type Checker, MAX_AGENT_TIMEOUT_MS, MAX_QUESTIONS, type RunState } from "./driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
 import {
   checkCommand,
   clearCoverage,
   createCheckPort,
   installedVersion,
-  PHARN_GATE_CONFIG,
-  PHARN_GATE_PACKAGE,
-  PHARN_GATE_VERSION,
-  pharnGateArgv,
-} from "./gate/pharn-gate.js";
+  PHARN_GUARD_CONFIG,
+  PHARN_GUARD_PACKAGE,
+  PHARN_GUARD_VERSION,
+  pharnGuardArgv,
+} from "./gate/pharn-guard.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "./gate/watch.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
@@ -58,10 +58,10 @@ export interface Context {
   cwd: string;
   env: NodeJS.ProcessEnv;
   /**
-   * For tests only: the program that stands in for pharn-gate. The binary never sets it, and no environment variable
-   * does: a run calls the pharn-gate this package pins.
+   * For tests only: the program that stands in for pharn-guard. The binary never sets it, and no environment variable
+   * does: a run calls the pharn-guard this package pins.
    */
-  pharnGate?: readonly [string, ...string[]];
+  pharnGuard?: readonly [string, ...string[]];
   /** What `run -` reads the task from, and `answer -` the answers: by default the process's standard input. */
   stdin?: AsyncIterable<Uint8Array>;
 }
@@ -80,7 +80,7 @@ export const MAX_MAX_ITER = 100;
 /** The most --junit files a run takes. */
 export const MAX_JUNIT = 16;
 
-/** The longest --junit path pharn-gate takes, in characters (its limit of a pattern, in pharn-gate 0.14.0). */
+/** The longest --junit path pharn-guard takes, in characters (its limit of a pattern, in pharn-guard 0.15.0). */
 export const MAX_JUNIT_CHARS = 1024;
 
 /** The most --allowed-path, and the most --protected-path, a run takes. */
@@ -113,7 +113,7 @@ Usage:
                  [--max-iter <n>] [--model <model>] [--gate-file <pattern> ...]
                  [--allowed-path <path> ...] [--protected-path <path> ...]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
-      Prints the run id, the branch, the worktree and the pharn-gate version first, then the model
+      Prints the run id, the branch, the worktree and the pharn-guard version first, then the model
       when one is set.
       Every option but --task-file can be set in .pharn/loop.json instead.
   pharn-loop init [--agent <agent> ...] [--force | --check]
@@ -158,18 +158,18 @@ is also its standard input. Nothing limits what such a command reaches. An agent
 gate judges what the first such turn left, and the second ends the run terminal. Run a real agent
 only in a container or a CI job.
 
-The gate is the --gate commands, each run with sh -c, then pharn-gate check (pharn-gate
-${PHARN_GATE_VERSION}, pinned) on the run's commits against the commit it started from, once every
+The gate is the --gate commands, each run with sh -c, then pharn-guard check (pharn-guard
+${PHARN_GUARD_VERSION}, pinned) on the run's commits against the commit it started from, once every
 command passed. --coverage names the lcov or Cobertura report the commands write, a file relative
-to the repository root; pharn-gate reads it, and a round that leaves it missing or empty is not
+to the repository root; pharn-guard reads it, and a round that leaves it missing or empty is not
 green. Without --gate, a Node project's commands are taken from package.json at that commit: the
 first of test:coverage and test, then lint, typecheck and format:check, each run as that commit's
 script text, with its pre and post scripts, and node_modules/.bin on the PATH. The gate runs once
-on the starting commit before any agent turn, pharn-gate included: a command that fails there, or
+on the starting commit before any agent turn, pharn-guard included: a command that fails there, or
 does not finish within --gate-timeout (default ${GATE_TIMEOUT_MINUTES} minutes), or no coverage report, stops the run.
 Each command's limit after that is 4 times the time it took there, and at least --gate-floor
 (default ${GATE_FLOOR_MINUTES} minutes), which only lengthens it. A command killed at its limit is unmeasured, never
-passed. pharn-gate exit 2 ends the run terminal.
+passed. pharn-guard exit 2 ends the run terminal.
 
 A step that changes a gate command's script in package.json, a script it calls by name, a
 package.json key of a test, coverage, lint or format tool, or a gate file stops the run before any
@@ -181,12 +181,12 @@ files are a default list of test runners', coverage tools', build tools', packag
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), and each
 --gate-file pattern: one without / matches the file name at any depth, one with / is relative to the
 repository root, and * matches within a name. A file the gate reads that no pattern lists is not
-compared. pharn-gate reads .pharn/ci.yml from the starting commit; a run that changes it, or
+compared. pharn-guard reads .pharn/ci.yml from the starting commit; a run that changes it, or
 ${CONFIG_PATH}, is not stopped, and its summary says so.
 
 Each agent turn's prompt holds the task, its acceptance criteria, the gate commands, the iteration
 and the time limit. After a red gate it also holds what was red: the commands that failed with the
-end of their output, or pharn-gate's fix objects. A run makes at most --max-iter agent turns
+end of their output, or pharn-guard's fix objects. A run makes at most --max-iter agent turns
 (default ${DEFAULT_MAX_ITER}, at most ${MAX_MAX_ITER}), then stops cap with its branch as the last turn left it. A fix that only
 a person can make, a review or a split of the change, stops the run needs-person.
 
@@ -198,7 +198,7 @@ runs the build turn again with the questions and the answers under the task. A r
 of questions. The output of --agent-command is not read, so such an agent cannot ask.
 
 --setup runs once in the new worktree before the gate, to install what the gate needs. --junit
-names a JUnit XML file the commands write, relative to the repository root; pharn-gate reports it
+names a JUnit XML file the commands write, relative to the repository root; pharn-guard reports it
 in its flaky section, and only warns when it is missing. --allowed-path and --protected-path are
 accepted and not used yet: they are planned.
 
@@ -440,7 +440,7 @@ async function run(
   const floorMinutes = values["gate-floor"] ?? String(GATE_FLOOR_MINUTES);
   const maxIter = values["max-iter"] ?? String(DEFAULT_MAX_ITER);
   const [setup = null] = values.setup ?? [];
-  // pharn-gate refuses a JUnit pattern with "//" in it, so each path is passed on as normalize writes it.
+  // pharn-guard refuses a JUnit pattern with "//" in it, so each path is passed on as normalize writes it.
   const junit = (values.junit ?? []).map((path) => posix.normalize(path));
   let gates = values.gate ?? [];
   let discovered: string[] = [];
@@ -471,7 +471,7 @@ async function run(
         "split the task",
     );
   }
-  const mismatch = pharnGateMismatch(context);
+  const mismatch = pharnGuardMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
@@ -486,7 +486,7 @@ async function run(
     } catch (error) {
       return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
-    io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GATE_PACKAGE} ${PHARN_GATE_VERSION}\n`);
+    io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GUARD_PACKAGE} ${PHARN_GUARD_VERSION}\n`);
     io.stdout(modelLine(model));
     io.stdout(configLine(text !== null, base));
     if (unusedModel !== null) io.stderr(`pharn-loop: model in ${CONFIG_PATH} is not used: ${unusedModel}\n`);
@@ -530,7 +530,7 @@ async function run(
           coverage,
           junit: [...junit],
           watch,
-          checker: { version: PHARN_GATE_VERSION, command: checkCommand(base, coverage, junit) },
+          checker: { version: PHARN_GUARD_VERSION, command: checkCommand(base, coverage, junit) },
           entryTimeoutMs: Number(gateMinutes) * 60_000,
           gateFloorMs: Number(floorMinutes) * 60_000,
           cap: Number(maxIter),
@@ -572,7 +572,7 @@ function taskSource(rest: readonly string[], files: readonly string[]): { source
 
 /**
  * Why `report` cannot name a report the gate commands write, the coverage report or a JUnit file, or null when it can:
- * a file inside the repository, given relative to its root, that pharn-gate cannot read as an option.
+ * a file inside the repository, given relative to its root, that pharn-guard cannot read as an option.
  */
 function reportProblem(report: string): string | null {
   if (isAbsolute(report)) return "takes a path relative to the repository root, not an absolute one";
@@ -585,17 +585,17 @@ function reportProblem(report: string): string | null {
 }
 
 /**
- * Why the pharn-gate this run would call is not the pinned one, or null when it is: the program is asked its version.
+ * Why the pharn-guard this run would call is not the pinned one, or null when it is: the program is asked its version.
  */
-function pharnGateMismatch(context: Context): string | null {
-  const installed = installedVersion(context.pharnGate ?? pharnGateArgv(), worktreeEnv(context.env));
-  if (installed === PHARN_GATE_VERSION) return null;
+function pharnGuardMismatch(context: Context): string | null {
+  const installed = installedVersion(context.pharnGuard ?? pharnGuardArgv(), worktreeEnv(context.env));
+  if (installed === PHARN_GUARD_VERSION) return null;
   const answer = installed === null ? "does not answer --version" : `is version ${shown(installed)}`;
-  return `the gate's ${PHARN_GATE_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_GATE_VERSION}`;
+  return `the gate's ${PHARN_GUARD_PACKAGE} ${answer}: this pharn-loop pins ${PHARN_GUARD_VERSION}`;
 }
 
 /**
- * Why pharn-gate 0.14.0 would refuse `path`, which passed `reportProblem`, as a JUnit pattern and end the run
+ * Why pharn-guard 0.15.0 would refuse `path`, which passed `reportProblem`, as a JUnit pattern and end the run
  * terminal, or null when it takes it. It refuses a few more patterns than a coverage path: `normalize` is not enough.
  */
 function junitProblem(path: string): string | null {
@@ -909,7 +909,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
     return refuse(io, `run ${id}: cannot read its state: ${reason}`);
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
-  io.stdout(`gate: ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
+  io.stdout(`gate: ${gateOf(state.checker)}\n`);
   io.stdout(modelLine(state.model));
   io.stdout(whereLines(state, git, root));
   io.stdout(runningLine(state));
@@ -946,17 +946,17 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     return refuse(io, `cannot resume run ${id}: it is still running: its driver is process ${lock.holder.pid}`);
   }
   try {
-    const pinned = checkerVersion(store, id);
-    if (pinned !== null && pinned !== PHARN_GATE_VERSION) {
+    const pinned = runningChecker(store, id);
+    if (pinned !== null && pinned.version !== PHARN_GUARD_VERSION) {
       return refuse(
         io,
-        `cannot resume run ${id}: it started with ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(pinned)}, and this ` +
-          `pharn-loop calls ${PHARN_GATE_VERSION}: a run is judged by one version; pharn-loop clean ${id} removes it`,
+        `cannot resume run ${id}: it started with ${gateOf(pinned)}, and this pharn-loop calls ${PHARN_GUARD_VERSION}: ` +
+          `a run is judged by one version; pharn-loop clean ${id} removes it`,
       );
     }
     // A run that goes on may run the check: the program it would call must answer the pinned version, as at `run`.
     if (pinned !== null) {
-      const mismatch = pharnGateMismatch(context);
+      const mismatch = pharnGuardMismatch(context);
       if (mismatch !== null) return refuse(io, `cannot resume run ${id}: ${mismatch}`);
     }
     const result = await resumeRun(id, ports(store, io, context, commonDir));
@@ -1002,16 +1002,16 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
     return refuse(io, `cannot answer run ${id}: it is still running: its driver is process ${lock.holder.pid}`);
   }
   try {
-    // The run goes on to its gate and its check: they must be the pharn-gate it started with, and the one this calls.
-    const pinned = startedVersion(store, id);
-    if (pinned !== null && pinned !== PHARN_GATE_VERSION) {
+    // The run goes on to its gate and its check: they must be the pharn-guard it started with, and the one this calls.
+    const pinned = startedChecker(store, id);
+    if (pinned !== null && pinned.version !== PHARN_GUARD_VERSION) {
       return refuse(
         io,
-        `cannot answer run ${id}: it started with ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(pinned)}, and this ` +
-          `pharn-loop calls ${PHARN_GATE_VERSION}: a run is judged by one version; pharn-loop clean ${id} removes it`,
+        `cannot answer run ${id}: it started with ${gateOf(pinned)}, and this pharn-loop calls ${PHARN_GUARD_VERSION}: ` +
+          `a run is judged by one version; pharn-loop clean ${id} removes it`,
       );
     }
-    const mismatch = pharnGateMismatch(context);
+    const mismatch = pharnGuardMismatch(context);
     if (mismatch !== null) return refuse(io, `cannot answer run ${id}: ${mismatch}`);
     const result = await answerRun(id, read.text, ports(store, io, context, commonDir));
     if (result.kind === "refused") {
@@ -1046,26 +1046,35 @@ function answerSource(rest: readonly string[], files: readonly string[]): { sour
   return { error: NEEDS_ANSWERS };
 }
 
-/** The pharn-gate version run `id` started with, or null when its state cannot be read: the driver then says why. */
-function startedVersion(store: Store, id: string): string | null {
+/** The check run `id` started with, or null when its state cannot be read: the driver then says why. */
+function startedChecker(store: Store, id: string): Checker | null {
   try {
-    return store.read(id).checker.version;
+    return store.read(id).checker;
   } catch {
     return null;
   }
 }
 
 /**
- * The pharn-gate version run `id` started with, when the run has not stopped and so may still run a check. Null for a
- * stopped run, which runs no check on resume, and when its state cannot be read: the resume says why.
+ * The check run `id` started with, when the run has not stopped and so may still run a check. Null for a stopped run,
+ * which runs no check on resume, and when its state cannot be read: the resume says why.
  */
-function checkerVersion(store: Store, id: string): string | null {
+function runningChecker(store: Store, id: string): Checker | null {
   try {
     const state = store.read(id);
-    return state.stop === null ? state.checker.version : null;
+    return state.stop === null ? state.checker : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The gate a run's check calls, as `package version`: the package its command names, so a run that an earlier
+ * pharn-loop started with pharn-gate says so, or the pinned package when the command names none.
+ */
+function gateOf(checker: Checker): string {
+  const named = /^([a-z][a-z0-9-]*)@/.exec(checker.command)?.[1];
+  return `${named ?? PHARN_GUARD_PACKAGE} ${escapeControlCharacters(checker.version)}`;
 }
 
 function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Context): number {
@@ -1220,7 +1229,7 @@ function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context):
 /**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
  * on with it. For a run that has not stopped and that no resume can ever go on with, because its worktree is not the
- * one its last step left or it started with another pharn-gate, `unresumable` says why, as what follows "it has not
+ * one its last step left or it started with another pharn-guard, `unresumable` says why, as what follows "it has not
  * stopped and". `squashed` is the squash the state recorded before `clean`.
  */
 function whyUnfinished(
@@ -1237,14 +1246,13 @@ function whyUnfinished(
   if (step !== null && step.pid !== null && isAlive(step.pid, step.pidStart)) {
     return { ...result, keep: `the process of its step is still running: process ${step.pid}` };
   }
-  // A run that started with another pharn-gate is one this pharn-loop never resumes.
-  if (state.checker.version !== PHARN_GATE_VERSION) {
-    const started = escapeControlCharacters(state.checker.version);
+  // A run that started with another pharn-guard is one this pharn-loop never resumes.
+  if (state.checker.version !== PHARN_GUARD_VERSION) {
     return {
       ...result,
       unresumable:
-        `cannot be resumed by this pharn-loop: it started with ${PHARN_GATE_PACKAGE} ${started}, ` +
-        `and this pharn-loop calls ${PHARN_GATE_VERSION}`,
+        `cannot be resumed by this pharn-loop: it started with ${gateOf(state.checker)}, ` +
+        `and this pharn-loop calls ${PHARN_GUARD_VERSION}`,
     };
   }
   const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree });
@@ -1279,9 +1287,9 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   return {
     agent: createAgentPort(env),
     gate: createCommandPorts(env).gate,
-    // The pinned pharn-gate is looked up when the check runs, so `clean` works without it.
+    // The pinned pharn-guard is looked up when the check runs, so `clean` works without it.
     check: {
-      run: (request) => createCheckPort(env, context.pharnGate ?? pharnGateArgv()).run(request),
+      run: (request) => createCheckPort(env, context.pharnGuard ?? pharnGuardArgv()).run(request),
       clear: clearCoverage,
     },
     store,
@@ -1342,9 +1350,9 @@ const BASE_CONFIGS = [
     absent: "there is none at <base>: the command line's options configured the run",
   },
   {
-    path: PHARN_GATE_CONFIG,
-    reader: `${PHARN_GATE_PACKAGE} read the copy at <base>`,
-    absent: `there is none at <base>: ${PHARN_GATE_PACKAGE} read none`,
+    path: PHARN_GUARD_CONFIG,
+    reader: `${PHARN_GUARD_PACKAGE} read the copy at <base>`,
+    absent: `there is none at <base>: ${PHARN_GUARD_PACKAGE} read none`,
   },
 ] as const;
 

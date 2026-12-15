@@ -11,11 +11,11 @@ import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
-import { checkCommand, createCheckPort, PHARN_GATE_CONFIG, PHARN_GATE_VERSION } from "../../src/gate/pharn-gate.js";
+import { checkCommand, createCheckPort, PHARN_GUARD_CONFIG, PHARN_GUARD_VERSION } from "../../src/gate/pharn-guard.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
 import { worktreePath } from "../../src/worktree-path.js";
-import { GREEN_PHARN_GATE } from "./fake-pharn-gate.js";
+import { GREEN_PHARN_GUARD } from "./fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "./fixture-repo.js";
 
 // Helpers for driver tests that run in the test process, so that coverage sees the driver's code.
@@ -59,7 +59,7 @@ export function driverRepo(files: Readonly<Record<string, string>> = { "README.m
 /**
  * Runs the command line in the test process. Given a fixture repository, in its work tree with its environment, so the
  * run's worktree goes in its state home; given a directory, there with `env`, by default the isolated git environment.
- * pharn-gate is `pharnGate`, by default a fake that passes every check (`fake-pharn-gate.ts`), and a `run` that names
+ * pharn-guard is `pharnGuard`, by default a fake that passes every check (`fake-pharn-guard.ts`), and a `run` that names
  * no `--coverage` gets `--coverage coverage.info`, as every run needs one: give `--coverage` to test the option itself.
  * Standard input holds `stdin`, by default nothing: a test never reads the test runner's own.
  */
@@ -67,7 +67,7 @@ export async function runCli(
   argv: readonly string[],
   at: string | FixtureRepo,
   env: NodeJS.ProcessEnv = typeof at === "string" ? isolatedGitEnv() : at.env,
-  pharnGate: readonly [string, ...string[]] = GREEN_PHARN_GATE,
+  pharnGuard: readonly [string, ...string[]] = GREEN_PHARN_GUARD,
   stdin: string | Uint8Array = "",
 ): Promise<CliResult> {
   const cwd = typeof at === "string" ? at : at.dir;
@@ -81,7 +81,7 @@ export async function runCli(
       stderr += text;
     },
   };
-  const context: Context = { cwd, env, pharnGate, stdin: Readable.from([Buffer.from(stdin)]) };
+  const context: Context = { cwd, env, pharnGuard, stdin: Readable.from([Buffer.from(stdin)]) };
   const hasCoverage = argv.some((arg) => arg === "--coverage" || arg.startsWith("--coverage="));
   const args = argv[0] === "run" && !hasCoverage ? [...argv, "--coverage", TEST_COVERAGE] : argv;
   const code = await main(args, io, context);
@@ -142,7 +142,7 @@ export function fixturePorts(
           },
         }
       : gate,
-    check: createCheckPort(env, GREEN_PHARN_GATE),
+    check: createCheckPort(env, GREEN_PHARN_GUARD),
     store: createStore(join(repo.dir, ".git")),
     commit: (root, message) => git.commitAll(root, message),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
@@ -202,7 +202,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     junit: [],
     // As the command line works it out: no package script for `--gate true`, and the default gate files.
     watch: gateWatch(git.showFile(repo.dir, base, "package.json"), [], overrides.gates ?? ["true"], []),
-    checker: { version: PHARN_GATE_VERSION, command: checkCommand(base, TEST_COVERAGE, []) },
+    checker: { version: PHARN_GUARD_VERSION, command: checkCommand(base, TEST_COVERAGE, []) },
     entryTimeoutMs: 60_000,
     gateFloorMs: 120_000,
     cap: 3,
@@ -241,17 +241,17 @@ export function configLines(state: RunState): string {
   const tip = state.squash ?? state.steps.findLast((step) => step.commit !== null)?.commit ?? null;
   const partial = state.squash === null && state.steps.length > 0 && state.steps.at(-1)?.commit === null;
   if (tip !== null) {
-    const changed = git.changedPaths(state.root, base, tip, [CONFIG_PATH, PHARN_GATE_CONFIG]);
+    const changed = git.changedPaths(state.root, base, tip, [CONFIG_PATH, PHARN_GUARD_CONFIG]);
     const atBase = (path: string): boolean => git.showFile(state.root, base, path) !== null;
     if (changed.includes(CONFIG_PATH)) {
       lines += atBase(CONFIG_PATH)
         ? `the run changed ${CONFIG_PATH}: not read; the copy at ${base} configured the run\n`
         : `the run added ${CONFIG_PATH}: not read; there is none at ${base}: the command line's options configured the run\n`;
     }
-    if (changed.includes(PHARN_GATE_CONFIG)) {
-      lines += atBase(PHARN_GATE_CONFIG)
-        ? `the run changed ${PHARN_GATE_CONFIG}: not read; pharn-gate read the copy at ${base}\n`
-        : `the run added ${PHARN_GATE_CONFIG}: not read; there is none at ${base}: pharn-gate read none\n`;
+    if (changed.includes(PHARN_GUARD_CONFIG)) {
+      lines += atBase(PHARN_GUARD_CONFIG)
+        ? `the run changed ${PHARN_GUARD_CONFIG}: not read; pharn-guard read the copy at ${base}\n`
+        : `the run added ${PHARN_GUARD_CONFIG}: not read; there is none at ${base}: pharn-guard read none\n`;
     }
   }
   if (partial)

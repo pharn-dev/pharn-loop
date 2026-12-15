@@ -5,7 +5,7 @@
 > each run with a commit per agent turn and the squash on green (**Where things live**), and the
 > **Agent adapter** row: Claude Code, Codex CLI and a command template, with a time limit per turn.
 > The **Gate** row is built in part: the project's commands, each with a time limit measured on the
-> base commit, then `pharn-gate check` with the base commit, which also runs on the base before any
+> base commit, then `pharn-guard check` with the base commit, which also runs on the base before any
 > agent turn and needs the coverage report to be there. The commands come from `--gate`, from the
 > configuration file, or from a Node project's `package.json` at the base, run as the base has them.
 > The configuration file is built: `.pharn/loop.json`, read from the base commit and checked against
@@ -37,7 +37,7 @@ entry ──> build ──> gate ──> green
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
 3. **Gate.** The project's commands run with timeouts taken from the entry measurement. Then
-   pharn-gate checks the run's commits against the base. A turn after which the run's commits hold
+   pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree changed nothing: it is red without the gate, since an empty change is never
    green.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
@@ -60,7 +60,7 @@ other three do not run by default.
   says why. If every new test passes before the build, the run stops for a person with the cause
   `tests-do-not-detect-change`. A test turn that changes a file that is not a test stops for a
   person too. The agent may answer that the task has no behaviour to test, and the run goes on
-  without a test turn. The tests are not pinned: the build turn may edit them, and pharn-gate still
+  without a test turn. The tests are not pinned: the build turn may edit them, and pharn-guard still
   fails a deleted, skipped or loosened test. It costs one more agent session per task.
 
 - **Questions on an unclear task.** The build turn may change no file and make its whole final
@@ -88,7 +88,7 @@ also decides whether it stays on by default.
 | ------------- | ----------------------------------------------------------------------------------- |
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
 | Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port refuses an agent older than the version its limits need, or whose version it cannot read. |
-| Gate          | Runs the project's commands, then pharn-gate. Returns green, red or error.          |
+| Gate          | Runs the project's commands, then pharn-guard. Returns green, red or error.          |
 | Run state     | One directory per run under the git directory. Never in the work tree.              |
 | Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |
 
@@ -130,7 +130,7 @@ interface, and a test checks the import boundary.
 
 ## The gate cannot be edited by the run
 
-- pharn-gate is always called with the base commit, so it reads its configuration from there.
+- pharn-guard is always called with the base commit, so it reads its configuration from there.
 - The loop reads its own configuration from the base commit too.
 - A gate whose definition differs between the base and the work tree stops the run, after every step
   but the check and before any later command reads it: the package scripts a gate command runs,
@@ -148,9 +148,9 @@ interface, and a test checks the import boundary.
 
 A branch with the code change. A published run adds a draft pull request. Its description carries
 the task, the gate result and the task contract (criteria, tests, allowed paths) as a block that
-pharn-gate can read. No file is written for any of it.
+pharn-guard can read. No file is written for any of it.
 
 ## The gate tool
 
-The gate is [pharn-gate](https://github.com/pharn-dev/pharn-gate). It is a separate project, it uses
+The gate is [pharn-guard](https://github.com/pharn-dev/pharn-guard). It is a separate project, it uses
 no model, and it is called as a pinned command.

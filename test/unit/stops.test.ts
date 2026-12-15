@@ -291,7 +291,7 @@ describe("validateState", () => {
     ["a coverage path that is absolute", { coverage: "/tmp/lcov.info" }, /coverage is not a relative path/],
     ["no checker", { checker: undefined }, /checker is not an object/],
     ["a checker with no version", { checker: { command: "c" } }, /checker\.version is not a string/],
-    ["a checker with no command", { checker: { version: "0.14.0" } }, /checker\.command is not a string/],
+    ["a checker with no command", { checker: { version: "0.15.0" } }, /checker\.command is not a string/],
     ["an entry time limit of 0", { entryTimeoutMs: 0 }, /entryTimeoutMs is not an integer >= 1/],
     ["no gate floor", { gateFloorMs: undefined }, /gateFloorMs is not an integer/],
     ["a gate PATH that is not a list", { gatePath: "node_modules/.bin" }, /gatePath is not a list/],

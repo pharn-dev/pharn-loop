@@ -12,7 +12,7 @@ import { runProcess } from "./process.js";
 // left running in the group is killed too. The setup command has no limit and stays in the driver's process group, so a
 // service it starts in the background keeps running for the gate. A request's `path` directories, inside the worktree,
 // go first on the command's PATH: a Node project's `node_modules/.bin` for the commands taken from its package.json.
-// The agent is started by the adapters in `src/agents/`, and the check by `src/gate/pharn-gate.ts`.
+// The agent is started by the adapters in `src/agents/`, and the check by `src/gate/pharn-guard.ts`.
 
 export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
   return {

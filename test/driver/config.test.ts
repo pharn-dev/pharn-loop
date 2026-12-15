@@ -18,7 +18,7 @@ import {
   TEST_COVERAGE,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
-import { fakePharnGate, GREEN_PHARN_GATE } from "../support/fake-pharn-gate.js";
+import { fakePharnGuard, GREEN_PHARN_GUARD } from "../support/fake-pharn-guard.js";
 import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 
@@ -35,7 +35,7 @@ const TWO_TURNS: Scenario = { turns: [{ steps: [BUG] }, { steps: [FIXED] }] };
 async function cli(
   argv: readonly string[],
   repo: FixtureRepo,
-  pharnGate: readonly [string, ...string[]] = GREEN_PHARN_GATE,
+  pharnGuard: readonly [string, ...string[]] = GREEN_PHARN_GUARD,
 ): Promise<CliResult> {
   let stdout = "";
   let stderr = "";
@@ -47,7 +47,7 @@ async function cli(
       stderr += text;
     },
   };
-  const context: Context = { cwd: repo.dir, env: repo.env, pharnGate };
+  const context: Context = { cwd: repo.dir, env: repo.env, pharnGuard };
   const code = await main(argv, io, context);
   return { code, stdout, stderr };
 }
@@ -403,8 +403,8 @@ describe("gate files", () => {
 });
 
 describe("JUnit files", () => {
-  test("each one the file names reaches pharn-gate as --junit, and the check's command names it", async () => {
-    const fake = fakePharnGate();
+  test("each one the file names reaches pharn-guard as --junit, and the check's command names it", async () => {
+    const fake = fakePharnGuard();
     onTestFinished(fake.cleanup);
     const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports/junit.xml", "reports/e2e.xml"] }));
     const ran = await cli(["run", TASK], repo, fake.argv);
@@ -419,8 +419,8 @@ describe("JUnit files", () => {
     }
   });
 
-  test("each path is passed on normalized: pharn-gate refuses a pattern with // in it", async () => {
-    const fake = fakePharnGate();
+  test("each path is passed on normalized: pharn-guard refuses a pattern with // in it", async () => {
+    const fake = fakePharnGuard();
     onTestFinished(fake.cleanup);
     const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports//junit.xml", "./out/./e2e.xml"] }));
     const ran = await cli(["run", TASK], repo, fake.argv);
@@ -430,7 +430,7 @@ describe("JUnit files", () => {
   });
 
   test("--junit on the command line replaces the file's", async () => {
-    const fake = fakePharnGate();
+    const fake = fakePharnGuard();
     onTestFinished(fake.cleanup);
     const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports/junit.xml"] }));
     const ran = await cli(["run", TASK, "--junit", "out/tests.xml"], repo, fake.argv);
