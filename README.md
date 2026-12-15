@@ -110,12 +110,17 @@ how. `answer` runs the rest of the run, as `run` does: start it in the backgroun
 
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
-| `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk …`       | `dontAsk` denies anything that would ask      |
-| `codex`                   | `codex -a never exec --json --sandbox workspace-write --cd <worktree> -`            | `-a never` returns a failed command to the model |
-| `--agent-command "<cmd>"` | `sh -c "<cmd>"`, with `{prompt_file}` and `{cwd}` as the paths, one word each, quoted or not | it is up to the command                       |
+| `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk … [--model <m>] --settings …` | `dontAsk` denies anything that would ask      |
+| `codex`                   | `codex -a never exec --json --sandbox workspace-write [--model <m>] --cd <worktree> -` | `-a never` returns a failed command to the model |
+| `--agent-command "<cmd>"` | `sh -c "<cmd>"`, with `{prompt_file}` and `{cwd}` as the paths and `{model}` as the model, one word each, quoted or not | it is up to the command                       |
 
 The flags were read from each agent's documentation on 2026-12-11 and checked against Claude Code
-2.1.341 and codex-cli 0.170.0.
+2.1.341 and codex-cli 0.170.0; `--model` was read on 2026-12-15 and checked against Claude Code
+2.1.346 and codex-cli 0.170.0. `--model <m>` (or `model` in the file) is passed only when it is
+given: without it the agent picks its own model. A command template must hold `{model}` when a
+model is given, and must not when none is. The file's `model` goes with the file's agent: it is
+not read when the command line names the agent, and not used when the file's `agentCommand` has
+no `{model}`; `run` says so.
 
 Supported, each after one real run that ended green
 ([record](./measurements/real-run-2026-12-14.md)): Claude Code 2.1.341 and Codex CLI 0.170.0. The
@@ -204,8 +209,8 @@ A Python project, which names its gate commands:
 }
 ```
 
-`model`, `allowedPaths` and `protectedPaths` are accepted and not used yet: they are planned, and a
-run that is given one says so. The schema's descriptions say what each key does.
+`allowedPaths` and `protectedPaths` are accepted and not used yet: they are planned, and a run that
+is given one says so. The schema's descriptions say what each key does.
 
 ## What you will need
 

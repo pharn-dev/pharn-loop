@@ -2,6 +2,7 @@ import { existsSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
+import { namesPlaceholder } from "./agents/template.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
 import { CONFIG_KEYS, CONFIG_PATH, type RunFlag, type RunValues, readConfig } from "./config.js";
@@ -110,7 +111,8 @@ Usage:
                  [--max-iter <n>] [--model <model>] [--allowed-path <path> ...]
                  [--protected-path <path> ...]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
-      Prints the run id, the branch, the worktree and the pharn-gate version first.
+      Prints the run id, the branch, the worktree and the pharn-gate version first, then the model
+      when one is set.
       Every option but --task-file can be set in .pharn/loop.json instead.
   pharn-loop init [--agent <agent> ...] [--force | --check]
       Set the loop up in this repository: the configuration file, the pinned version and a skill
@@ -147,10 +149,10 @@ holds a slug made from it. An argument that starts with - goes after --.
 
 --agent starts claude-code (Claude Code) or codex (Codex CLI) headless, in the mode that asks no
 question and limits the agent to the run's worktree as far as that agent can. --agent-command runs
-any other headless agent with sh -c: {prompt_file} in it stands for the file that holds the prompt
-and {cwd} for the worktree, each as one word, quoted or not, and the prompt is also its standard
-input. Nothing limits what such a command reaches. An agent turn past --agent-timeout (default
-${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is killed with every process it started; the
+any other headless agent with sh -c: {prompt_file} in it stands for the file that holds the prompt,
+{cwd} for the worktree and {model} for the model, each as one word, quoted or not, and the prompt
+is also its standard input. Nothing limits what such a command reaches. An agent turn past
+--agent-timeout (default ${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is killed with every process it started; the
 gate judges what the first such turn left, and the second ends the run terminal. Run a real agent
 only in a container or a CI job.
 
@@ -182,8 +184,14 @@ of questions. The output of --agent-command is not read, so such an agent cannot
 
 --setup runs once in the new worktree before the gate, to install what the gate needs. --junit
 names a JUnit XML file the commands write, relative to the repository root; pharn-gate reports it
-in its flaky section, and only warns when it is missing. --model, --allowed-path and
---protected-path are accepted and not used yet: they are planned.
+in its flaky section, and only warns when it is missing. --allowed-path and --protected-path are
+accepted and not used yet: they are planned.
+
+--model names the model the agent uses: claude-code and codex get it as their own --model option,
+and an --agent-command as {model}, which the command must then hold. Without --model the agent
+picks its own, and an --agent-command must not hold {model}. A model in the configuration file is
+not used when the file's agentCommand has no {model}, or when the command line names the agent:
+run says so. pharn-loop does not check which model the agent used.
 
 The configuration file ${CONFIG_PATH}, when the commit the run starts from has one, sets the same
 values: each key is the option's name in camelCase (maxIter for --max-iter, gate for --gate,
@@ -360,6 +368,9 @@ async function run(
   // The values the command line gives are checked before git is asked anything; the file's after it is read.
   const given = valueProblem(cli, (flag) => `--${flag}`);
   if (given !== null) return usageError(io, given);
+  // A command template on the command line takes its model from the command line alone: the file's is not read.
+  const givenPairing = cli["agent-command"] === undefined ? null : templateModelProblem(cli, (flag) => `--${flag}`);
+  if (givenPairing !== null) return usageError(io, givenPairing);
 
   const git = createGit(context.env);
   let root: string;
@@ -388,10 +399,16 @@ async function run(
     }
     file = read.values;
   }
-  const { values, fromFile } = merged(cli, file);
+  const { values, fromFile, unread } = merged(cli, file);
   // The command line's values passed above, so a value that fails here is the file's.
-  const fileProblem = valueProblem(values, (flag) => (fromFile.has(flag) ? labelOf(flag) : `--${flag}`));
+  const label = (flag: RunFlag): string => (fromFile.has(flag) ? labelOf(flag) : `--${flag}`);
+  const fileProblem = valueProblem(values, label);
   if (fileProblem !== null) return configError(io, [`${CONFIG_PATH} at ${base}: ${fileProblem}`]);
+  const unusedModel = unusedFileModel(values, fromFile, unread);
+  const model = unusedModel === null ? (values.model ?? null) : null;
+  // A command template on the command line passed above, so a template that does not go with the model is the file's.
+  const pairing = templateModelProblem({ ...values, model: model ?? undefined }, label, true);
+  if (pairing !== null) return configError(io, [`${CONFIG_PATH} at ${base}: ${pairing}`]);
   const agent = agentOf(values);
   if (agent === null) {
     return usageError(io, `run needs --agent or --agent-command, or agent or agentCommand in ${CONFIG_PATH}`);
@@ -454,7 +471,9 @@ async function run(
       return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GATE_PACKAGE} ${PHARN_GATE_VERSION}\n`);
+    io.stdout(modelLine(model));
     if (text !== null) io.stdout(`config: ${CONFIG_PATH} at ${base}\n`);
+    if (unusedModel !== null) io.stderr(`pharn-loop: model in ${CONFIG_PATH} is not used: ${unusedModel}\n`);
     for (const { flag } of CONFIG_KEYS.filter((key) => key.planned && values[key.flag] !== undefined)) {
       const name = fromFile.has(flag) ? `${labelOf(flag)} in ${CONFIG_PATH}` : `--${flag}`;
       io.stderr(`pharn-loop: ${name} is accepted and not used yet: it is planned\n`);
@@ -479,6 +498,7 @@ async function run(
           branch,
           setup,
           ...agent,
+          model,
           agentTimeoutMs: Number(minutes) * 60_000,
           gates,
           gatePath: discovered.length > 0 ? [...DISCOVERED_PATH] : [],
@@ -628,9 +648,10 @@ function valueProblem(values: RunValues, label: (flag: RunFlag) => string): stri
     const problem = reportProblem(path) ?? junitProblem(path);
     if (problem !== null) return `${label("junit")} ${shown(path)}: ${problem}`;
   }
-  if (values.model !== undefined && values.model.trim() === "") {
-    return `${label("model")} takes a model, not an empty one`;
-  }
+  const model = values.model;
+  if (model !== undefined && model.trim() === "") return `${label("model")} takes a model, not an empty one`;
+  // An agent's option parser would read such a model as an option of its own.
+  if (model?.startsWith("-")) return `${label("model")} ${shown(model)}: takes a model that does not start with -`;
   for (const flag of ["allowed-path", "protected-path"] as const) {
     const paths = values[flag] ?? [];
     if (paths.length > MAX_PATHS) return `run takes at most ${MAX_PATHS} --${flag}`;
@@ -640,13 +661,57 @@ function valueProblem(values: RunValues, label: (flag: RunFlag) => string): stri
 }
 
 /**
+ * Why the command template and the model cannot go together, or null when they can: a model that the template has no
+ * `{model}` for would never reach the agent, and a `{model}` with no model would stand for nothing. `fileModel` says
+ * whether the configuration file could give the model: it cannot for a template on the command line.
+ */
+function templateModelProblem(values: RunValues, label: (flag: RunFlag) => string, fileModel = false): string | null {
+  const command = values["agent-command"];
+  if (command === undefined) return null;
+  const named = namesPlaceholder(command, "{model}");
+  if (values.model !== undefined && !named) {
+    return `${label("model")} is set, and ${label("agent-command")} has no {model}: put {model} where the agent takes its model`;
+  }
+  if (values.model === undefined && named) {
+    const where = fileModel ? `--model, or model in ${CONFIG_PATH}` : "--model";
+    return `${label("agent-command")} names {model}, and no model is set: give ${where}`;
+  }
+  return null;
+}
+
+/**
+ * Why the file's model is not passed to the agent, or null when it is, or the file has none: the command line names the
+ * agent, which the file's model was not chosen for, or the file's own command template has no `{model}` to take it. A
+ * file that ran before the model reached the agent still runs, and says so.
+ */
+function unusedFileModel(
+  values: RunValues,
+  fromFile: ReadonlySet<RunFlag>,
+  unread: ReadonlySet<RunFlag>,
+): string | null {
+  if (unread.has("model")) return "the command line names the agent: give --model for one";
+  const command = fromFile.has("agent-command") ? values["agent-command"] : undefined;
+  if (fromFile.has("model") && command !== undefined && !namesPlaceholder(command, "{model}")) {
+    return "agentCommand has no {model}";
+  }
+  return null;
+}
+
+/** The line of `run` and `status` that names the model the run asks for, or none when the agent picks its own. */
+function modelLine(model: string | null): string {
+  return model === null ? "" : `model: ${escapeControlCharacters(model)}\n`;
+}
+
+/**
  * The values of `run`'s options: each from the command line when it gives one, else from the configuration file.
  * `fromFile` holds the options whose value is the file's. A list on the command line replaces the file's. --agent and
- * --agent-command set one thing, the agent: when the command line gives either, the file's agent is not read.
+ * --agent-command set one thing, the agent, and the model goes with it: when the command line gives either, the file's
+ * agent and model are not read, and `unread` holds those of them the file has.
  */
-function merged(cli: RunValues, file: RunValues): { values: RunValues; fromFile: Set<RunFlag> } {
+function merged(cli: RunValues, file: RunValues): { values: RunValues; fromFile: Set<RunFlag>; unread: Set<RunFlag> } {
   const values: Record<string, string | string[]> = {};
   const fromFile = new Set<RunFlag>();
+  const unread = new Set<RunFlag>();
   const agentGiven = cli.agent !== undefined || cli["agent-command"] !== undefined;
   for (const { flag } of CONFIG_KEYS) {
     const own = cli[flag];
@@ -654,14 +719,16 @@ function merged(cli: RunValues, file: RunValues): { values: RunValues; fromFile:
       values[flag] = own;
       continue;
     }
-    if (agentGiven && (flag === "agent" || flag === "agent-command")) continue;
     const theirs = file[flag];
-    if (theirs !== undefined) {
-      values[flag] = theirs;
-      fromFile.add(flag);
+    if (theirs === undefined) continue;
+    if (agentGiven && (flag === "agent" || flag === "agent-command" || flag === "model")) {
+      unread.add(flag);
+      continue;
     }
+    values[flag] = theirs;
+    fromFile.add(flag);
   }
-  return { values: values as RunValues, fromFile };
+  return { values: values as RunValues, fromFile, unread };
 }
 
 /** How an error names a value the configuration file gave: its key. */
@@ -792,6 +859,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   }
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
   io.stdout(`gate: ${PHARN_GATE_PACKAGE} ${escapeControlCharacters(state.checker.version)}\n`);
+  io.stdout(modelLine(state.model));
   io.stdout(whereLines(state));
   io.stdout(runningLine(state));
   io.stdout(questionLines(state));

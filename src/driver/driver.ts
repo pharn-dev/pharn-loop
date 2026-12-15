@@ -52,6 +52,8 @@ export interface RunOptions {
   adapter: string;
   /** The agent as the steps name it. */
   agent: string;
+  /** The model the run asks for, or null: passed to the agent port as it is. */
+  model: string | null;
   /** True when the agent port reads the agent's final message: only then does the build prompt say how to ask. */
   replies: boolean;
   agentTimeoutMs: number;
@@ -308,6 +310,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       result = await ports.agent.run({
         ...request,
         adapter: state.adapter,
+        model: state.model,
         promptPath,
         transcriptPath: ports.store.transcriptPath(state.id, seq),
         timeoutMs: state.agentTimeoutMs,

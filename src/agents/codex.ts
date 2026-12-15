@@ -9,6 +9,10 @@ import { type Adapter, type AgentOutput, asObject, type OutputReader, readAll, s
 // - `-a never` asks no question: a command that fails is returned to the model. It is a flag of `codex`, before `exec`.
 // - `--sandbox workspace-write` lets the agent write in the workspace (and the temporary directories) and keeps the
 //   network off; `--cd` makes the run's worktree that workspace.
+// - `--model` (`-m`) names the model of the session when the run asks for one, over the `model` of `config.toml`. Read on
+//   2026-12-15 from https://learn.chatgpt.com/docs/developer-commands?surface=cli, and checked against
+//   `codex exec --help` of 0.170.0 ("-m, --model <MODEL>  Model the agent should use"). Without a model the flag is left
+//   out and Codex takes the one its configuration names.
 // - `--json` prints one JSON event per line, kept as the transcript: the last `agent_message` item is the final
 //   message, and each `turn.completed` event carries the usage of its turn.
 //
@@ -17,7 +21,19 @@ import { type Adapter, type AgentOutput, asObject, type OutputReader, readAll, s
 // they come from). `cached_input_tokens` and `cache_write_input_tokens` are parts of `input_tokens`, and
 // `reasoning_output_tokens` is a part of `output_tokens`: none of them is added to a total here.
 export const codex: Adapter = {
-  argv: ({ cwd }) => ["codex", "-a", "never", "exec", "--json", "--sandbox", "workspace-write", "--cd", cwd, "-"],
+  argv: ({ cwd, model }) => [
+    "codex",
+    "-a",
+    "never",
+    "exec",
+    "--json",
+    "--sandbox",
+    "workspace-write",
+    ...(model === null ? [] : ["--model", model]),
+    "--cd",
+    cwd,
+    "-",
+  ],
   reader: codexReader,
   transcriptStderr: false,
 };

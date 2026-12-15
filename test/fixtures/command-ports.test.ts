@@ -323,6 +323,7 @@ describe("a step that cannot be spawned", () => {
         setup: null,
         adapter: "command",
         agent: "true",
+        model: null,
         agentTimeoutMs: 60_000,
         gates: ["true"],
         gatePath: [],

@@ -188,6 +188,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     setup: null,
     adapter: "command",
     agent: WRITES_FEATURE,
+    model: null,
     // As the command line sets it: the port reads replies from a named agent, never from a command template.
     replies: readsReplies(overrides.adapter ?? "command"),
     agentTimeoutMs: 60_000,

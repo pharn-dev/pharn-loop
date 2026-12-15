@@ -198,6 +198,19 @@ describe("usage errors of the commands", () => {
       "--model takes a model, not an empty one",
     ],
     [
+      ["run", "task", "--agent-command", "x {model}", "--coverage", "c", "--model=-x"],
+      '--model "-x": takes a model that does not start with -',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--model", "m"],
+      "--model is set, and --agent-command has no {model}: put {model} where the agent takes its model",
+    ],
+    [
+      ["run", "task", "--agent-command", "x {model}", "--coverage", "c"],
+      // The file's model is not read for a template on the command line, so only --model can give one.
+      "--agent-command names {model}, and no model is set: give --model\n",
+    ],
+    [
       ["run", "task", "--agent-command", "x", "--coverage", "c", "--allowed-path", ""],
       "--allowed-path takes a path, not an empty one",
     ],

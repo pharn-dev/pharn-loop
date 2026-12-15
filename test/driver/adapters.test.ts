@@ -11,6 +11,7 @@ import { CLAUDE_CODE_SETTINGS, CLAUDE_CODE_TOOLS, managedMcpDeployed } from "../
 import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
+import { CONFIG_PATH } from "../../src/config.js";
 import { startRun } from "../../src/driver/driver.js";
 import type { RunState, StepRecord } from "../../src/driver/state.js";
 import {
@@ -222,6 +223,97 @@ describe("how each agent is started", () => {
     expect(fix?.stdin).toBe(
       `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- "${GATE}" exited 1\n`,
     );
+  });
+
+  test("claude-code: --model reaches every turn, just before the settings, and run and status print it", async () => {
+    const repo = newRepo();
+    const turns = {
+      turns: [
+        { steps: [{ write: "code.txt", content: "bug\n" }] },
+        { steps: [{ write: "code.txt", content: "fixed\n" }] },
+      ],
+    };
+    const fake = agents(repo, scenario(turns));
+    const ran = await runCli(
+      ["run", TASK, "--agent", "claude-code", "--model", "claude-opus-5-5", "--gate", GATE, "--gate", WRITES_COVERAGE],
+      repo,
+      fake.env,
+    );
+    expect(ran.code).toBe(EXIT_OK);
+    const id = printedRunId(ran.stdout);
+    expect(readRunState(repo, id).model).toBe("claude-opus-5-5");
+    const calls = fake.calls();
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.argv.slice(-4)).toEqual([
+        "--model",
+        "claude-opus-5-5",
+        "--settings",
+        JSON.stringify(CLAUDE_CODE_SETTINGS),
+      ]);
+    }
+    expect(ran.stdout).toMatch(/\ngate: [^\n]+\nmodel: claude-opus-5-5\n/);
+    const status = await runCli(["status", id], repo, fake.env);
+    expect(status.code).toBe(EXIT_OK);
+    expect(status.stdout).toMatch(/\ngate: [^\n]+\nmodel: claude-opus-5-5\n/);
+  });
+
+  test("codex: --model goes before --cd", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD));
+    const ran = await runCli(
+      ["run", TASK, "--agent", "codex", "--model", "gpt-6.2", "--gate", GATE, "--gate", WRITES_COVERAGE],
+      repo,
+      fake.env,
+    );
+    expect(ran.code).toBe(EXIT_OK);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const [call] = fake.calls();
+    expect(call?.argv).toEqual([
+      "-a",
+      "never",
+      "exec",
+      "--json",
+      "--sandbox",
+      "workspace-write",
+      "--model",
+      "gpt-6.2",
+      "--cd",
+      state.root,
+      "-",
+    ]);
+  });
+
+  test("the file's model, chosen for the file's agent, does not reach the agent the command line names", async () => {
+    const config = { agent: "claude-code", model: "claude-opus-5-5" };
+    const repo = driverRepo({ "code.txt": "ok\n", [CONFIG_PATH]: `${JSON.stringify(config)}\n` });
+    onTestFinished(repo.cleanup);
+    const fake = agents(repo, scenario(BUILD));
+    const ran = await runCli(
+      ["run", TASK, "--agent", "codex", "--gate", GATE, "--gate", WRITES_COVERAGE],
+      repo,
+      fake.env,
+    );
+    expect(ran.code).toBe(EXIT_OK);
+    expect(fake.calls()[0]?.argv).not.toContain("--model");
+    expect(ran.stderr).toContain(
+      `pharn-loop: model in ${CONFIG_PATH} is not used: the command line names the agent: give --model for one\n`,
+    );
+    expect(readRunState(repo, printedRunId(ran.stdout)).model).toBeNull();
+  });
+
+  test("a run without --model gives no agent --model, and status prints no model line", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario(BUILD));
+    const ran = await runCli(
+      ["run", TASK, "--agent", "claude-code", "--gate", GATE, "--gate", WRITES_COVERAGE],
+      repo,
+      fake.env,
+    );
+    expect(ran.code).toBe(EXIT_OK);
+    expect(fake.calls()[0]?.argv).not.toContain("--model");
+    const status = await runCli(["status", printedRunId(ran.stdout)], repo, fake.env);
+    expect(status.stdout).not.toContain("model:");
   });
 
   test("every adapter gets the same build prompt and the same fix prompt, but a command template is not told to ask", async () => {

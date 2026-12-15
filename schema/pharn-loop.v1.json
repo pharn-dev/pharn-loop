@@ -16,7 +16,7 @@
       "enum": ["claude-code", "codex"]
     },
     "agentCommand": {
-      "description": "Any other headless agent, run with sh -c: {prompt_file} stands for the file that holds the prompt and {cwd} for the run's worktree. --agent-command. Set it or agent, not both.",
+      "description": "Any other headless agent, run with sh -c: {prompt_file} stands for the file that holds the prompt, {cwd} for the run's worktree and {model} for the model. --agent-command. Set it or agent, not both.",
       "type": "string",
       "pattern": "\\S"
     },
@@ -69,7 +69,7 @@
       "pattern": "\\S"
     },
     "model": {
-      "description": "Planned: accepted, not used yet. The model the agent uses. --model.",
+      "description": "The model the agent uses: Claude Code's and Codex CLI's --model option, and {model} in agentCommand. Without it the agent picks its own, and agentCommand must not hold {model}. It goes with this file's agent: it is not read when the command line names the agent, and not used when agentCommand has no {model}; run says so. --model.",
       "type": "string",
       "pattern": "\\S"
     },

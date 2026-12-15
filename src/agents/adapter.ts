@@ -7,6 +7,8 @@ export interface AdapterRequest {
   command: string;
   promptPath: string;
   cwd: string;
+  /** The model the run asks for, or null to leave the agent's own choice. */
+  model: string | null;
 }
 
 /** What an agent's output says of its turn. */

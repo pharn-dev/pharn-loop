@@ -8,6 +8,18 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- `--model` (`model` in the file) now reaches the agent
+  ([CORE-1190](https://linear.app/pharn-dev/issue/CORE-1190)): Claude Code and Codex CLI get it as
+  their own `--model` option, and a command template as the new `{model}` placeholder, the shell's
+  `$3`. A `--model` with a template that has no `{model}`, a `{model}` with no model, and a model
+  that starts with `-` are usage errors, and a mismatch on the command line alone is one before
+  git is asked anything. The file's `model` goes with the file's agent: it is not read when the
+  command line names the agent, and not used when the file's `agentCommand` has no `{model}`, so a
+  file that ran before still runs; `run` says so. `run` and `status` print `model: <m>` when a
+  model is set; without one, nothing changes and the agent picks its own. The run state is version
+  10: a run started by an earlier version is refused; remove it by hand, as
+  [`docs/LIMITS.md`](./docs/LIMITS.md) says.
+
 - `pharn-loop clean` with no id removes every run that has stopped, oldest first, each under its
   lock, as `clean <id>` does, and keeps its branch. It keeps and names each run that has not
   stopped, with why, and names `clean <id>` for one that no resume can go on with. It goes on past a
@@ -86,8 +98,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   most 16: each is passed to `pharn-gate check` as `--junit`, normalized (`reports//junit.xml` is
   `reports/junit.xml`), and pharn-gate reports it in its flaky section. A path pharn-gate would refuse
   (with `\`, starting with `!`, over 1,024 characters) is a usage error before the run starts.
-- `--model`, `--allowed-path` and `--protected-path` (`model`, `allowedPaths`, `protectedPaths`) are
-  accepted and not used yet: they are planned, and `run` prints a line for each one it is given.
+- `--allowed-path` and `--protected-path` (`allowedPaths`, `protectedPaths`) are accepted and not
+  used yet: they are planned, and `run` prints a line for each one it is given.
 
 - Claude Code 2.1.341 and Codex CLI 0.170.0 are listed as supported. Each ran one real task through
   the loop to a green branch ([record](./measurements/real-run-2026-12-14.md)).
@@ -248,6 +260,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.
 
 ### Fixed
+
+- A command template's `#` after an escaped space or operator (`label\ #tag`, `a\;#b`) is part of
+  a word, as `sh` reads it, not the start of a comment: a placeholder after it is replaced.
 
 - `--agent claude-code` starts no MCP server: it passes `--strict-mcp-config` and no `--mcp-config`.
   Before, `claude -p` started the servers of the target repository's `.mcp.json` with no question,

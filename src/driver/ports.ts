@@ -26,6 +26,8 @@ export interface ProcessRequest {
  */
 export interface AgentRequest extends ProcessRequest {
   adapter: string;
+  /** The model the run asks for, or null for none. It comes from the run's state and means nothing to the driver. */
+  model: string | null;
   promptPath: string;
   /** Where the turn's transcript goes: the agent's output, as it printed it. */
   transcriptPath: string;

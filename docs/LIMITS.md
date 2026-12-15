@@ -86,10 +86,20 @@
   commit the run starts from holds it: a change to it that is not committed is not read, and a run
   cannot change it for its own later turns. Its values are checked against the schema before the run
   starts. An option on the command line wins over the file.
-- **`model`, `allowedPaths` and `protectedPaths` are accepted and not used yet.** The file and the
-  command line take them and check their form, and `run` prints a line for each one it was given.
-  Nothing passes the model to the agent, and nothing stops a run that changes a path outside
-  `allowedPaths` or inside `protectedPaths`. Do not rely on them.
+- **`allowedPaths` and `protectedPaths` are accepted and not used yet.** The file and the command
+  line take them and check their form, and `run` prints a line for each one it was given. Nothing
+  stops a run that changes a path outside `allowedPaths` or inside `protectedPaths`. Do not rely on
+  them.
+- **The model is passed to the agent, not checked.** `--model` (`model`) reaches Claude Code and
+  Codex CLI as their own `--model` option, and a command template as `{model}`, which the template
+  must then hold; a template that holds `{model}` with no model set is refused. The file's `model`
+  goes with the file's agent: it is not read when the command line names the agent, and not used
+  when the file's `agentCommand` has no `{model}`; `run` says so on standard error. Claude Code's
+  `--model` wins over its `model` setting and `ANTHROPIC_MODEL`, but a model that an
+  `availableModels` list in managed settings leaves out is replaced at startup with the default
+  model, with only a warning. Codex's wins over the `model` of its `config.toml`. pharn-loop does
+  not read which model the agent used, and no real run with `--model` is recorded yet. Without a
+  model, the agent picks its own.
 - **JUnit files are passed to pharn-gate, not checked.** Each `--junit` file is given to `pharn-gate
   check` as `--junit`, which reports it in its flaky section and only warns when it is missing. The
   driver does not remove the files before a round, as it does the coverage report, so a file an
@@ -231,14 +241,14 @@
   run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the agent as
   its standard input or as a file, never as an argument. Run a real agent only in a container or a
   CI job.
-- **A command template is scanned, not parsed as a shell would.** `{prompt_file}` and `{cwd}` are
-  each one word where they stand bare, in double quotes, in single quotes, in `$(...)`, in a
-  backquoted command or in `(...)`, and a `#` comment is left as it is. Two things the scan does not
-  follow: a `case` pattern written with a lone `)` inside `$(...)`, which it takes for the end of
-  the substitution (write the pattern as `(pattern)`), and a here-document, whose text it reads as
-  shell text. A placeholder after either may be split into words, or passed as text, when its path
-  holds a space. Inside the command of a nested `sh -c '...'`, a placeholder is that shell's text
-  again: pass the path as an argument of the nested shell instead.
+- **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
+  `{model}` are each one word where they stand bare, in double quotes, in single quotes, in
+  `$(...)`, in a backquoted command or in `(...)`, and a `#` comment is left as it is. Two things
+  the scan does not follow: a `case` pattern written with a lone `)` inside `$(...)`, which it
+  takes for the end of the substitution (write the pattern as `(pattern)`), and a here-document,
+  whose text it reads as shell text. A placeholder after either may be split into words, or passed
+  as text, when its path holds a space. Inside the command of a nested `sh -c '...'`, a placeholder
+  is that shell's text again: pass the path as an argument of the nested shell instead.
 - **An agent turn has a time limit**, `--agent-timeout` minutes (60 by default, at most 35791, the
   longest delay Node's timer can wait). Past it, the turn's
   process group gets SIGTERM, then SIGKILL 5 seconds later, and so does every process it started outside

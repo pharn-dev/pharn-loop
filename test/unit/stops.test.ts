@@ -95,11 +95,14 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 9/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 9/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 9/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 9/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 9/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 10/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 10/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 10/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 10/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 10/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 10/],
+    ["a model that is not text", { model: 3 }, /model is not a string/],
+    ["an empty model", { model: "" }, /model is empty/],
     ["answers that are not an object", { answers: "yes" }, /answers is not an object/],
     ["no replies", { replies: undefined }, /replies is not a boolean/],
     ["replies that are text", { replies: "yes" }, /replies is not a boolean/],
