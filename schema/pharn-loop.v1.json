@@ -69,7 +69,7 @@
       "pattern": "\\S"
     },
     "model": {
-      "description": "The model the agent uses: Claude Code's and Codex CLI's --model option, and {model} in agentCommand, which must then hold it. Without it the agent picks its own, and agentCommand must not hold {model}. --model.",
+      "description": "The model the agent uses: Claude Code's and Codex CLI's --model option, and {model} in agentCommand. Without it the agent picks its own, and agentCommand must not hold {model}. It goes with this file's agent: it is not read when the command line names the agent, and not used when agentCommand has no {model}; run says so. --model.",
       "type": "string",
       "pattern": "\\S"
     },

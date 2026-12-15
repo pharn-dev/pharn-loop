@@ -4,9 +4,10 @@ import type { Adapter } from "./adapter.js";
 // the prompt, `{cwd}` for the run's worktree and `{model}` for the model the run asks for. They become the shell's
 // positional parameters $1, $2 and $3, so a path or a model is never quoted into the command text. A placeholder may be
 // written bare, in double quotes or in single quotes: each becomes the parameter quoted as one word where it stands. The
-// command line refuses a model with a template that has no `{model}`, and a `{model}` without a model, so $3 is set
-// exactly when the template uses it. The prompt is also the command's standard input. The driver
-// cannot limit what such an agent reaches, and reads neither a final message nor a usage from it.
+// command line gives a template a model only when it has `{model}`, and refuses a `{model}` without a model; the agent
+// port refuses a run whose state says otherwise. So $3 is set exactly when the template uses it. The prompt is also the
+// command's standard input. The driver cannot limit what such an agent reaches, and reads neither a final message nor
+// a usage from it.
 
 export const PLACEHOLDERS = { "{prompt_file}": "1", "{cwd}": "2", "{model}": "3" } as const;
 export type Placeholder = keyof typeof PLACEHOLDERS;

@@ -11,10 +11,13 @@ All notable changes to pharn-loop are recorded here. The format follows
 - `--model` (`model` in the file) now reaches the agent
   ([CORE-1190](https://linear.app/pharn-dev/issue/CORE-1190)): Claude Code and Codex CLI get it as
   their own `--model` option, and a command template as the new `{model}` placeholder, the shell's
-  `$3`. A model with a template that has no `{model}`, a `{model}` with no model, and a model that
-  starts with `-` are usage errors. `run` and `status` print `model: <m>` when a model is set;
-  without one, nothing changes and the agent picks its own. The run state is version 10: a run
-  started by an earlier version is refused; remove it by hand, as
+  `$3`. A `--model` with a template that has no `{model}`, a `{model}` with no model, and a model
+  that starts with `-` are usage errors, and a mismatch on the command line alone is one before
+  git is asked anything. The file's `model` goes with the file's agent: it is not read when the
+  command line names the agent, and not used when the file's `agentCommand` has no `{model}`, so a
+  file that ran before still runs; `run` says so. `run` and `status` print `model: <m>` when a
+  model is set; without one, nothing changes and the agent picks its own. The run state is version
+  10: a run started by an earlier version is refused; remove it by hand, as
   [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 
 - `pharn-loop clean` with no id removes every run that has stopped, oldest first, each under its

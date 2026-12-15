@@ -5,7 +5,7 @@ import { type Adapter, type AgentOutput, jsonObject } from "./adapter.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
 import { loadReplySchema, questionsOf } from "./reply.js";
-import { template } from "./template.js";
+import { namesPlaceholder, template } from "./template.js";
 
 // The agent port: it starts the adapter the run names, in a process group of its own, with the prompt file as standard
 // input, the time limit of the turn and its output kept as the transcript. It reads the agent's final message as a reply
@@ -42,6 +42,19 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
     run: async (request) => {
       const adapter = adapterFor(request.adapter);
       if (adapter === null) return failed(`unknown agent adapter ${JSON.stringify(request.adapter)}`);
+      // The command line refuses these; a run's state changed since is refused here, outside the driver, which does not
+      // read the model's text. An agent's option parser would take a model that starts with - for an option.
+      if (request.model !== null && (request.model.trim() === "" || request.model.startsWith("-"))) {
+        return failed(`the run's model ${JSON.stringify(request.model)} is blank or starts with -`);
+      }
+      // A template and a model that do not go together: $3 would be an empty word, or the model would not be passed.
+      if (adapter === template && namesPlaceholder(request.command, "{model}") !== (request.model !== null)) {
+        return failed(
+          request.model === null
+            ? "the command template names {model}, and the run has no model"
+            : "the run has a model, and the command template has no {model}",
+        );
+      }
       let stdin: number;
       try {
         stdin = openSync(request.promptPath, "r");

@@ -273,6 +273,7 @@ export function validateState(value: unknown): RunState {
   for (const [index, criterion] of state.criteria.entries()) text(criterion, `criteria[${index}]`);
   textOrNull(state.setup, "setup");
   textOrNull(state.model, "model");
+  // The driver does not read the model's text: the agent port refuses one an agent would take for an option.
   if (state.model === "") throw new StateError("model is empty");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);

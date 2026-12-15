@@ -403,6 +403,41 @@ describe("the agent port", () => {
     });
   });
 
+  test("a command template and a model that do not go together are spawn errors: no turn starts", async () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "prompt.txt"), "the task\n");
+    const marker = join(dir, "started");
+    const noModel = await port.run(request(dir, { command: `touch ${marker} {model}`, model: null }));
+    expect(noModel).toEqual({
+      spawnError: "the command template names {model}, and the run has no model",
+      timedOut: false,
+      finalMessage: null,
+      questions: null,
+      usage: "unknown",
+      transcriptPath: null,
+    });
+    const unpassed = await port.run(request(dir, { command: `touch ${marker}`, model: "m" }));
+    expect(unpassed).toMatchObject({
+      spawnError: "the run has a model, and the command template has no {model}",
+      usage: "unknown",
+    });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test.each([
+    ["starts with -", "-x"],
+    ["is blank", " "],
+  ])("a model that %s is a spawn error, as the command line refuses it", async (_what, model) => {
+    const dir = scratch();
+    writeFileSync(join(dir, "prompt.txt"), "the task\n");
+    const marker = join(dir, "started");
+    expect(await port.run(request(dir, { command: `touch ${marker} {model}`, model }))).toMatchObject({
+      spawnError: `the run's model ${JSON.stringify(model)} is blank or starts with -`,
+      usage: "unknown",
+    });
+    expect(existsSync(marker)).toBe(false);
+  });
+
   test("a turn past its time limit is reported as timed out", async () => {
     const dir = scratch();
     writeFileSync(join(dir, "prompt.txt"), "the task\n");

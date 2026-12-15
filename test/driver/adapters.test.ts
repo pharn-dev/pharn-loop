@@ -11,6 +11,7 @@ import { CLAUDE_CODE_SETTINGS, CLAUDE_CODE_TOOLS, managedMcpDeployed } from "../
 import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
+import { CONFIG_PATH } from "../../src/config.js";
 import { startRun } from "../../src/driver/driver.js";
 import type { RunState, StepRecord } from "../../src/driver/state.js";
 import {
@@ -281,6 +282,24 @@ describe("how each agent is started", () => {
       state.root,
       "-",
     ]);
+  });
+
+  test("the file's model, chosen for the file's agent, does not reach the agent the command line names", async () => {
+    const config = { agent: "claude-code", model: "claude-opus-5-5" };
+    const repo = driverRepo({ "code.txt": "ok\n", [CONFIG_PATH]: `${JSON.stringify(config)}\n` });
+    onTestFinished(repo.cleanup);
+    const fake = agents(repo, scenario(BUILD));
+    const ran = await runCli(
+      ["run", TASK, "--agent", "codex", "--gate", GATE, "--gate", WRITES_COVERAGE],
+      repo,
+      fake.env,
+    );
+    expect(ran.code).toBe(EXIT_OK);
+    expect(fake.calls()[0]?.argv).not.toContain("--model");
+    expect(ran.stderr).toContain(
+      `pharn-loop: model in ${CONFIG_PATH} is not used: the command line names the agent: give --model for one\n`,
+    );
+    expect(readRunState(repo, printedRunId(ran.stdout)).model).toBeNull();
   });
 
   test("a run without --model gives no agent --model, and status prints no model line", async () => {

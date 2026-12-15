@@ -118,7 +118,9 @@ The flags were read from each agent's documentation on 2026-12-11 and checked ag
 2.1.341 and codex-cli 0.170.0; `--model` was read on 2026-12-15 and checked against Claude Code
 2.1.346 and codex-cli 0.170.0. `--model <m>` (or `model` in the file) is passed only when it is
 given: without it the agent picks its own model. A command template must hold `{model}` when a
-model is given, and must not when none is.
+model is given, and must not when none is. The file's `model` goes with the file's agent: it is
+not read when the command line names the agent, and not used when the file's `agentCommand` has
+no `{model}`; `run` says so.
 
 Supported, each after one real run that ended green
 ([record](./measurements/real-run-2026-12-14.md)): Claude Code 2.1.341 and Codex CLI 0.170.0. The

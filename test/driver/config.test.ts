@@ -1,7 +1,8 @@
 // The configuration file .pharn/loop.json (PL1.9, CORE-698): read from the commit the run starts from, validated
 // against the schema, and each of its values given on the command line instead wins over it. A run with no file at all
 // is every other driver test.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { type Context, EXIT_OK, EXIT_STOPPED, EXIT_USAGE, type Io, main } from "../../src/cli.js";
@@ -13,11 +14,12 @@ import {
   fixtureRunsDir,
   printedRunId,
   readRunState,
+  runCli,
   TEST_COVERAGE,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { fakePharnGate, GREEN_PHARN_GATE } from "../support/fake-pharn-gate.js";
-import type { FixtureRepo } from "../support/fixture-repo.js";
+import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 
 const TASK = "Remove the bug from code.txt";
@@ -346,16 +348,57 @@ describe("the model", () => {
     expect(firstTurn(repo, id)).toContain("model=cli model\n");
   });
 
-  test("a model the file's agentCommand has no {model} for is refused, and nothing is made", async () => {
+  // A file that ran before the model reached the agent still runs: its model is left out, and the run says so.
+  test("a model the file's agentCommand has no {model} for is not used, and the run says so", async () => {
     const repo = repoWith(fullConfig(TWO_TURNS, { model: "file-model" }));
-    const base = repo.git("rev-parse", "HEAD").trim();
     const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.stdout).not.toContain("model:");
+    expect(ran.stderr).toContain(`pharn-loop: model in ${CONFIG_PATH} is not used: agentCommand has no {model}\n`);
+    expect(readRunState(repo, printedRunId(ran.stdout)).model).toBeNull();
+  });
+
+  test("the file's model is not read when the command line names the agent", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { agentCommand: printsModel(TWO_TURNS), model: "file-model" }));
+    const ran = await cli(["run", TASK, "--agent-command", agentFor(TWO_TURNS)], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.stdout).not.toContain("model:");
+    expect(ran.stderr).toContain(
+      `pharn-loop: model in ${CONFIG_PATH} is not used: the command line names the agent: give --model for one\n`,
+    );
+    expect(readRunState(repo, printedRunId(ran.stdout)).model).toBeNull();
+  });
+
+  test("an --agent-command that names {model} takes no model from the file", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { model: "file-model" }));
+    const ran = await cli(["run", TASK, "--agent-command", printsModel(TWO_TURNS)], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toMatch(
+      /^pharn-loop: --agent-command names \{model\}, and no model is set: give --model\n\npharn-loop: a task in/,
+    );
+    expectNothingMade(repo);
+  });
+
+  test("--model with the file's agentCommand that has no {model} is refused, and nothing is made", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK, "--model", "cli-model"], repo);
     expect(ran.code).toBe(EXIT_USAGE);
     expect(ran.stderr).toBe(
-      `pharn-loop: ${CONFIG_PATH} at ${base}: model is set, and agentCommand has no {model}: ` +
+      `pharn-loop: ${CONFIG_PATH} at ${base}: --model is set, and agentCommand has no {model}: ` +
         "put {model} where the agent takes its model\n",
     );
     expectNothingMade(repo);
+  });
+
+  test("a mismatch on the command line alone is a usage error before git is asked anything", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-no-repo-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const env = { ...isolatedGitEnv(), GIT_CEILING_DIRECTORIES: tmpdir() };
+    const ran = await runCli(["run", TASK, "--agent-command", "agent", "--model", "m"], dir, env);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toMatch(/^pharn-loop: --model is set, and --agent-command has no \{model\}: /);
+    expect(ran.stderr).not.toContain("not inside a git work tree");
   });
 
   test("a file's agentCommand that names {model} with no model set is refused", async () => {
