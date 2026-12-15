@@ -1069,12 +1069,16 @@ function runningChecker(store: Store, id: string): Checker | null {
 }
 
 /**
- * The gate a run's check calls, as `package version`: the package its command names, so a run that an earlier
- * pharn-loop started with pharn-gate says so, or the pinned package when the command names none.
+ * The package a run's check calls: the one its command names, so a run that an earlier pharn-loop started with
+ * pharn-gate says so, or the pinned package when the command names none.
  */
+function gatePackageOf(checker: Checker): string {
+  return /^([a-z][a-z0-9-]*)@/.exec(checker.command)?.[1] ?? PHARN_GUARD_PACKAGE;
+}
+
+/** The gate a run's check calls, as `package version`. */
 function gateOf(checker: Checker): string {
-  const named = /^([a-z][a-z0-9-]*)@/.exec(checker.command)?.[1];
-  return `${named ?? PHARN_GUARD_PACKAGE} ${escapeControlCharacters(checker.version)}`;
+  return `${gatePackageOf(checker)} ${escapeControlCharacters(checker.version)}`;
 }
 
 function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Context): number {
@@ -1342,7 +1346,10 @@ function configLine(found: boolean, base: string): string {
   return found ? `config: ${CONFIG_PATH} at ${base}\n` : `config: none at ${base}: the command line's options only\n`;
 }
 
-/** The configuration files the run reads from its base and the tool that reads each. */
+/**
+ * The configuration files the run reads from its base and the tool that reads each. `<gate>` is the package the run's
+ * check calls (`gatePackageOf`), so the line of a run an earlier pharn-loop started names the gate that read it.
+ */
 const BASE_CONFIGS = [
   {
     path: CONFIG_PATH,
@@ -1351,8 +1358,8 @@ const BASE_CONFIGS = [
   },
   {
     path: PHARN_GUARD_CONFIG,
-    reader: `${PHARN_GUARD_PACKAGE} read the copy at <base>`,
-    absent: `there is none at <base>: ${PHARN_GUARD_PACKAGE} read none`,
+    reader: "<gate> read the copy at <base>",
+    absent: "there is none at <base>: <gate> read none",
   },
 ] as const;
 
@@ -1379,7 +1386,9 @@ function configLines(state: RunState, git: Git, root: string): string {
       for (const { path, reader, absent } of BASE_CONFIGS) {
         if (!changed.has(path)) continue;
         const atBase = git.showFile(root, state.base, path) !== null;
-        const why = (atBase ? reader : absent).replace("<base>", state.base);
+        const why = (atBase ? reader : absent)
+          .replace("<base>", state.base)
+          .replace("<gate>", gatePackageOf(state.checker));
         lines += `the run ${atBase ? "changed" : "added"} ${path}: not read; ${why}\n`;
       }
     }

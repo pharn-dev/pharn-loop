@@ -668,7 +668,16 @@ describe("resume", () => {
   // CORE-1211: the gate's package was pharn-gate up to 0.14.0. A run an earlier pharn-loop started with it keeps that
   // package in its check command, and status, resume and clean name it, not the package this pharn-loop pins.
   test("a run that pharn-gate 0.14.0 started and that has not stopped: status names pharn-gate, resume refuses it, clean removes it", async () => {
-    const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, [], newFake());
+    const ran = await runTask(
+      {
+        steps: [
+          { write: "a.txt", content: "a\n" },
+          { write: ".pharn/ci.yml", content: "coverage:\n  threshold: 0\n" },
+        ],
+      },
+      [],
+      newFake(),
+    );
     const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
     const planted = {
       ...ran.state,
@@ -688,6 +697,10 @@ describe("resume", () => {
     const status = await runCli(["status", ran.state.id], ran.repo, ran.repo.env);
     expect(status.code).toBe(EXIT_OK);
     expect(status.stdout).toContain("\ngate: pharn-gate 0.14.0\n");
+    // The configuration line names the gate that read the base's copy, pharn-gate here, not the pinned one.
+    expect(status.stdout).toContain(
+      `the run added .pharn/ci.yml: not read; there is none at ${ran.state.base}: pharn-gate read none\n`,
+    );
 
     const fake = newFake();
     const resumed = await runCli(["resume", ran.state.id], ran.repo, ran.repo.env, fake.argv);
