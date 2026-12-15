@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -349,5 +350,91 @@ describe("removeWorktree and deleteRefs", () => {
     const { repo, git } = withWorktree();
     expect(() => git.deleteRefs(repo.dir, "refs/pharn-loop/runs/2026")).toThrow("not a ref prefix");
     expect(git.deleteRefs(repo.dir, "refs/pharn-loop/runs/none/")).toEqual([]);
+  });
+});
+
+describe("changedPaths", () => {
+  /** A repository at a base with `files`, and a second commit made by `change` in its work tree. */
+  function twoCommits(
+    files: Record<string, string>,
+    change: (dir: string, repo: FixtureRepo) => void,
+  ): { repo: FixtureRepo; git: ReturnType<typeof createGit>; base: string; head: string } {
+    const repo = createFixtureRepo(files);
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    change(repo.dir, repo);
+    git.commitAll(repo.dir, "change");
+    return { repo, git, base, head: git.head(repo.dir) };
+  }
+
+  test("lists the added, changed and removed paths that match, at any depth with **/, case ignored", () => {
+    const { repo, git, base, head } = twoCommits(
+      { "vitest.config.ts": "a\n", "pkg/a/JEST.CONFIG.js": "b\n", "gone/tsconfig.json": "{}\n", "src/x.ts": "x\n" },
+      (dir, fixture) => {
+        writeFileSync(join(dir, "vitest.config.ts"), "changed\n");
+        writeFileSync(join(dir, "pkg/a/JEST.CONFIG.js"), "changed\n");
+        writeFileSync(join(dir, "src/x.ts"), "changed\n");
+        mkdirSync(join(dir, "deep/er"), { recursive: true });
+        writeFileSync(join(dir, "deep/er/eslint.config.mjs"), "new\n");
+        fixture.git("rm", "--quiet", "gone/tsconfig.json");
+      },
+    );
+    const specs = [
+      ":(top,glob,icase)**/vitest.config.*",
+      ":(top,glob,icase)**/jest.config.*",
+      ":(top,glob,icase)**/tsconfig*.json",
+      ":(top,glob,icase)**/eslint.config.*",
+    ];
+    expect(git.changedPaths(repo.dir, base, head, specs).sort()).toEqual([
+      "deep/er/eslint.config.mjs",
+      "gone/tsconfig.json",
+      "pkg/a/JEST.CONFIG.js",
+      "vitest.config.ts",
+    ]);
+    expect(git.changedPaths(repo.dir, base, head, [":(top,glob,icase)src/*.ts"])).toEqual(["src/x.ts"]);
+    expect(git.changedPaths(repo.dir, base, head, [":(top,glob,icase)*.ts"])).toEqual(["vitest.config.ts"]);
+  });
+
+  test("a rename is both its paths: a file moved out of a pattern and one moved into it are listed", () => {
+    const { repo, git, base, head } = twoCommits(
+      { "vitest.config.ts": "same content\n", "x.mjs": "other\n" },
+      (dir) => {
+        renameSync(join(dir, "vitest.config.ts"), join(dir, "old.ts"));
+        renameSync(join(dir, "x.mjs"), join(dir, "jest.config.mjs"));
+      },
+    );
+    const specs = [":(top,glob,icase)**/vitest.config.*", ":(top,glob,icase)**/jest.config.*"];
+    expect(git.changedPaths(repo.dir, base, head, specs).sort()).toEqual(["jest.config.mjs", "vitest.config.ts"]);
+  });
+
+  test("reads names with spaces and line breaks whole, and from a subdirectory as from the root", () => {
+    const name = " a b\nc.json";
+    const { repo, git, base, head } = twoCommits({ "sub/keep.txt": "k\n" }, (dir) => {
+      writeFileSync(join(dir, name), "x\n");
+    });
+    expect(git.changedPaths(join(repo.dir, "sub"), base, head, [":(top,glob,icase)**/*.json"])).toEqual([name]);
+    expect(git.changedPaths(repo.dir, base, head, [".pharn/loop.json"])).toEqual([]);
+  });
+
+  test("keeps its pathspec magic when the environment asks git to take pathspecs literally", () => {
+    const repo = createFixtureRepo({ "vitest.config.ts": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit({ ...repo.env, GIT_LITERAL_PATHSPECS: "1" });
+    const base = git.head(repo.dir);
+    writeFileSync(join(repo.dir, "vitest.config.ts"), "b\n");
+    git.commitAll(repo.dir, "change");
+    expect(git.changedPaths(repo.dir, base, git.head(repo.dir), [":(top,glob,icase)**/vitest.config.*"])).toEqual([
+      "vitest.config.ts",
+    ]);
+  });
+
+  test("returns none for no pathspec, without asking git, and throws for a commit git does not know", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    expect(git.changedPaths(join(repo.dir, "not-a-dir"), "x", "y", [])).toEqual([]);
+    expect(() => git.changedPaths(repo.dir, base, "0".repeat(40), ["a"])).toThrow();
   });
 });

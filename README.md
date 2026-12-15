@@ -108,6 +108,12 @@ in a commit, and runs the build turn again with them. A run takes one round of q
 agent started with `--agent-command` cannot ask: its output is not read, so its prompt does not say
 how. `answer` runs the rest of the run, as `run` does: start it in the background.
 
+A turn that changes how the gate runs stops the run `needs-person (gate-command-changed)` before the
+gate runs: a package script a gate command runs, a script one of those calls by name, or a gate
+file, a default list of test runners', build tools', linters' and type checkers' settings plus the
+patterns of `gateFiles` (`--gate-file`). The stop names what changed. A file nothing lists is not
+compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list and what is left out.
+
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
 | `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk … [--model <m>] --settings …` | `dontAsk` denies anything that would ask      |
@@ -213,8 +219,15 @@ A Python project, which names its gate commands:
 }
 ```
 
-`allowedPaths` and `protectedPaths` are accepted and not used yet: they are planned, and a run that
-is given one says so. The schema's descriptions say what each key does.
+`gateFiles` adds the files your gate commands read or run to the default list of gate files: a run
+that changes one stops for a person. `allowedPaths` and `protectedPaths` are accepted and not used
+yet: they are planned, and a run that is given one says so. The schema's descriptions say what each
+key does.
+
+`run` prints where the configuration came from, `config: .pharn/loop.json at <base>` or
+`config: none at <base>: the command line's options only`. When the run's commits change
+`.pharn/loop.json` or pharn-gate's `.pharn/ci.yml`, the summary says so: the run was judged with the
+base's copy.
 
 ## What you will need
 

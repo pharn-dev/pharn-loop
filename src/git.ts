@@ -42,6 +42,14 @@ export const LOCATION_VARIABLES = [
   "GIT_PREFIX",
 ] as const;
 
+/** The variables that change how git reads a pathspec. `changedPaths` runs without them. */
+const PATHSPEC_VARIABLES = [
+  "GIT_LITERAL_PATHSPECS",
+  "GIT_GLOB_PATHSPECS",
+  "GIT_NOGLOB_PATHSPECS",
+  "GIT_ICASE_PATHSPECS",
+] as const;
+
 /** `env` without the LOCATION_VARIABLES, for git and every command that runs in a run's worktree. */
 export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
@@ -74,6 +82,12 @@ export interface Git {
   treeWithout: (cwd: string, path: string) => string;
   /** The text of the file at `path` in `commit`, or null when the commit has no file there. */
   showFile: (cwd: string, commit: string, path: string) => string | null;
+  /**
+   * The paths, relative to the repository root, that differ between commits `from` and `to` and match one of
+   * `pathspecs`: added, removed or changed. A rename is both its paths, so a file moved into or out of a pathspec is
+   * listed. None when `pathspecs` is empty. Throws when git cannot compare the two commits.
+   */
+  changedPaths: (cwd: string, from: string, to: string, pathspecs: readonly string[]) => string[];
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
@@ -247,6 +261,32 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       });
+    },
+    changedPaths: (cwd, from, to, pathspecs) => {
+      if (pathspecs.length === 0) return [];
+      // The pathspecs mean what they say whatever the environment sets: GIT_LITERAL_PATHSPECS would turn their magic off.
+      const pathspecEnv = { ...env };
+      for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
+      // Names come NUL-separated and untrimmed: a path may start or end with a space, or hold a line break. No external
+      // diff or text conversion of the user's configuration runs; the paths are relative to the root, wherever `cwd` is.
+      const out = execFileSync(
+        "git",
+        [
+          "diff",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-relative",
+          "--no-renames",
+          "--name-only",
+          "-z",
+          from,
+          to,
+          "--",
+          ...pathspecs,
+        ],
+        { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+      );
+      return out.split("\0").filter((path) => path !== "");
     },
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {

@@ -5,12 +5,14 @@ import { createAgentPort, readsReplies } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
 import { type Context, type Io, main } from "../../src/cli.js";
 import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
+import { CONFIG_PATH } from "../../src/config.js";
 import type { RunOptions } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
-import { checkCommand, createCheckPort, PHARN_GATE_VERSION } from "../../src/gate/pharn-gate.js";
+import { checkCommand, createCheckPort, PHARN_GATE_CONFIG, PHARN_GATE_VERSION } from "../../src/gate/pharn-gate.js";
+import { createGateChangesPort, gateWatch } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
 import { worktreePath } from "../../src/worktree-path.js";
 import { GREEN_PHARN_GATE } from "./fake-pharn-gate.js";
@@ -147,6 +149,7 @@ export function fixturePorts(
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
     treeWithout: (root, path) => git.treeWithout(root, path),
+    gateChanges: createGateChangesPort(git),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
@@ -196,6 +199,8 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     gatePath: [],
     coverage: TEST_COVERAGE,
     junit: [],
+    // As the command line works it out: no package script for `--gate true`, and the default gate files.
+    watch: gateWatch(git.showFile(repo.dir, base, "package.json"), [], overrides.gates ?? ["true"], []),
     checker: { version: PHARN_GATE_VERSION, command: checkCommand(base, TEST_COVERAGE, []) },
     entryTimeoutMs: 60_000,
     gateFloorMs: 120_000,
@@ -204,7 +209,10 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
   };
 }
 
-/** The lines `run`, `status` and `resume` print about where a run's work is, as the command line writes them. */
+/**
+ * The lines `run`, `status` and `resume` print about where a run's work is, as the command line writes them, with the
+ * lines about its configuration. Git reads the run's worktree, so it must still be there.
+ */
 export function whereLines(state: RunState): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n`;
   if (state.stop?.stop === "green") {
@@ -212,6 +220,26 @@ export function whereLines(state: RunState): string {
   } else if (state.stop !== null) {
     const last = state.steps.at(-1);
     if (last?.kind === "check" && last.report !== null) lines += `check report: ${last.report}\n`;
+  }
+  return lines + configLines(state);
+}
+
+/** The lines of a run's summary about its configuration, as the command line writes them. */
+export function configLines(state: RunState): string {
+  const git = createGit(isolatedGitEnv());
+  const base = state.base;
+  let lines =
+    git.showFile(state.root, base, CONFIG_PATH) === null
+      ? `config: none at ${base}: the command line's options only\n`
+      : `config: ${CONFIG_PATH} at ${base}\n`;
+  const tip = state.squash ?? state.steps.at(-1)?.commit ?? null;
+  if (tip === null) return lines;
+  const changed = git.changedPaths(state.root, base, tip, [CONFIG_PATH, PHARN_GATE_CONFIG]);
+  if (changed.includes(CONFIG_PATH)) {
+    lines += `the run changed ${CONFIG_PATH}: not read; the copy at ${base} configured the run\n`;
+  }
+  if (changed.includes(PHARN_GATE_CONFIG)) {
+    lines += `the run changed ${PHARN_GATE_CONFIG}: not read; pharn-gate read the copy at ${base}\n`;
   }
   return lines;
 }

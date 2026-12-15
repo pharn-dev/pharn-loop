@@ -76,6 +76,7 @@ describe("the schema file", () => {
     expect(properties.junit?.maxItems).toBe(MAX_JUNIT);
     expect(properties.allowedPaths?.maxItems).toBe(MAX_PATHS);
     expect(properties.protectedPaths?.maxItems).toBe(MAX_PATHS);
+    expect(properties.gateFiles?.maxItems).toBe(MAX_PATHS);
   });
 
   test("says which keys are planned, as the table does", () => {
@@ -245,6 +246,7 @@ describe("readConfig", () => {
         gate: ["npm test"],
         coverage: ["coverage/lcov.info"],
         junit: ["reports/junit.xml"],
+        "gate-file": ["scripts/ci.sh", "*.cfg"],
         "gate-timeout": "20",
         "gate-floor": "5",
         "max-iter": "4",
@@ -297,6 +299,7 @@ function everyKey(): Record<string, unknown> {
     gate: ["npm test"],
     coverage: "coverage/lcov.info",
     junit: ["reports/junit.xml"],
+    gateFiles: ["scripts/ci.sh", "*.cfg"],
     gateTimeout: 20,
     gateFloor: 5,
     maxIter: 4,

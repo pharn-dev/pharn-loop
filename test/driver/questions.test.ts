@@ -11,6 +11,7 @@ import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import {
+  configLines,
   driverRepo,
   fixtureRunsDir,
   printedRunId,
@@ -99,6 +100,8 @@ describe("AC1: a build turn that replies with questions stops the run needs-pers
     expect(commitsOf(repo, state)).toBe("");
     const build = state.steps.at(-1);
     expect(build).toMatchObject({ kind: "build", iteration: 1, exitCode: 0, questions: QUESTIONS, commit: state.base });
+    // Not committed, so not compared with the base either.
+    expect(build?.gateChanges).toBeNull();
     expect(build?.finalMessage).toBe(`${REPLY}\n`);
     expect(readRunLog(repo, id).at(-1)?.questions).toEqual(QUESTIONS);
     // No gate round ran after it.
@@ -138,7 +141,8 @@ describe("AC2: answer adds a person's answers to the run's state and runs the bu
       expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
       expect(state.answers).toEqual({ questions: QUESTIONS, text: ANSWERS });
       expect(answered.stdout).toBe(
-        `stop: green (gate-passed): gate (iteration 1)\nbranch: ${state.branch}\nworktree: ${state.root}\nsquash: ${state.squash}\n`,
+        `stop: green (gate-passed): gate (iteration 1)\nbranch: ${state.branch}\nworktree: ${state.root}\nsquash: ${state.squash}\n` +
+          configLines(state),
       );
 
       const calls = fake.calls();

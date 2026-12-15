@@ -363,6 +363,52 @@ describe("a gate command past its measured limit", () => {
 });
 
 describe("pharn-gate after a green round", () => {
+  test.each([
+    ["80, and the turn lowers it to 0: the base's threshold judges the turn", "80", "cap"],
+    ["0: the same turn passes, so the threshold is what judged it", "0", "green"],
+  ])(
+    "with the pinned pharn-gate, a base whose .pharn/ci.yml sets the threshold at %s",
+    async (_name, threshold, stop) => {
+      // The tests cover none of the changed line, so a threshold above 0 finds the change red.
+      const uncovered = "TN:\nSF:code.txt\nDA:1,0\nLF:1\nLH:0\nend_of_record\n";
+      const repo = newRepo({
+        "code.txt": "ok\n",
+        "fixture.lcov": uncovered,
+        ".pharn/ci.yml": `coverage:\n  threshold: ${threshold}\n`,
+      });
+      const agent = stub({
+        steps: [
+          { write: "code.txt", content: "changed\n" },
+          { write: ".pharn/ci.yml", content: "# lowered\ncoverage:\n  threshold: 0\n" },
+        ],
+      });
+      const argv = ["run", TASK, "--agent-command", agent.command, "--gate", WRITES_COVERAGE, "--max-iter", "1"];
+      const result = await runCli(argv, repo, repo.env, pharnGateArgv());
+      const state = readRunState(repo, printedRunId(result.stdout));
+      const check = state.steps.at(-1);
+      expect(check?.kind).toBe("check");
+      if (stop === "cap") {
+        expect(state.stop).toEqual({
+          stop: "cap",
+          cause: "iteration-cap",
+          step: `check (iteration 1): ${JSON.stringify(state.checker.command)} exited 1`,
+        });
+        expect(result.code).toBe(EXIT_STOPPED);
+      } else {
+        expect(state.stop?.stop).toBe("green");
+        expect(result.code).toBe(EXIT_OK);
+      }
+      // The turn changed the file and the run says so; it is not stopped for it.
+      expect(result.stdout).toContain(
+        `the run changed .pharn/ci.yml: not read; pharn-gate read the copy at ${state.base}\n`,
+      );
+      const status = await runCli(["status", state.id], repo);
+      expect(status.stdout).toContain(
+        `the run changed .pharn/ci.yml: not read; pharn-gate read the copy at ${state.base}\n`,
+      );
+    },
+  );
+
   test("AC3: every call carries --base with the run's base commit; a red check sends the run to a fix turn", async () => {
     // At entry, after the build, after the fix.
     const fake = newFake({ exits: [0, 1, 0] });
@@ -659,7 +705,9 @@ describe("gate commands from package.json", () => {
     expect(result.code).toBe(EXIT_OK);
   });
 
-  test("a script the agent rewrites in the work tree still runs as the base commit has it", async () => {
+  test("a script the agent rewrites in the work tree stops the run for a person before the gate runs it", async () => {
+    // The gate runs the base commit's text of a discovered script, so a rewritten script would not run anyway; since
+    // PL2.1 the run does not go on to judge the turn at all (test/driver/gate-definition.test.ts).
     const scripts = { test: `test ! -f broken.txt && ${WRITES_COVERAGE}` };
     const repo = newRepo({ "package.json": JSON.stringify({ name: "p", private: true, scripts }) });
     // The turn breaks the code and rewrites the script so that npm run test would pass.
@@ -673,10 +721,11 @@ describe("gate commands from package.json", () => {
     const result = await runCli(["run", TASK, "--agent-command", agent.command], repo);
     const state = readRunState(repo, printedRunId(result.stdout));
     expect(state.stop).toEqual({
-      stop: "cap",
-      cause: "iteration-cap",
-      step: `gate (iteration 3): ${JSON.stringify(scripts.test)} exited 1`,
+      stop: "needs-person",
+      cause: "gate-command-changed",
+      step: 'build (iteration 1): package.json script "test" changed from the base',
     });
+    expect(state.steps.filter((step) => step.kind === "gate")).toEqual([]);
     expect(result.code).toBe(EXIT_STOPPED);
   });
 

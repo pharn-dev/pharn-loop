@@ -45,6 +45,12 @@
       "maxItems": 16,
       "items": { "type": "string", "pattern": "\\S" }
     },
+    "gateFiles": {
+      "description": "Files the gate commands execute or read, added to the default list. A run that changes one stops for a person. A pattern without / matches the file name at any depth; one with / is relative to the repository root; * matches within a name. --gate-file, once per pattern.",
+      "type": "array",
+      "maxItems": 64,
+      "items": { "type": "string", "pattern": "\\S" }
+    },
     "gateTimeout": {
       "description": "The time limit of each gate command on the starting commit, before its duration is measured, in minutes. --gate-timeout. Default 30.",
       "type": "integer",

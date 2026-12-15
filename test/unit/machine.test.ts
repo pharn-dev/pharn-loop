@@ -7,6 +7,7 @@ import {
   currentStep,
   duration,
   holdsBaseTree,
+  MAX_NAMED_CHANGES,
   next,
   type StepOutcome,
   stepName,
@@ -26,6 +27,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     needsPerson: null,
     holdsBaseTree: false,
     asked: false,
+    gateChanges: [],
   };
 }
 
@@ -40,6 +42,7 @@ function killed(exitCode = 143): StepOutcome {
     needsPerson: null,
     holdsBaseTree: false,
     asked: false,
+    gateChanges: [],
   };
 }
 
@@ -53,6 +56,7 @@ const NO_CHANGE: StepOutcome = {
   needsPerson: null,
   holdsBaseTree: false,
   asked: false,
+  gateChanges: [],
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -65,6 +69,7 @@ const NO_REPORT: StepOutcome = {
   needsPerson: null,
   holdsBaseTree: false,
   asked: false,
+  gateChanges: [],
 };
 
 /** Applies the outcomes in order, from `state`; a number or null is a step that ended with that exit code. */
@@ -396,6 +401,61 @@ describe("a build turn that asked questions (E13)", () => {
   });
 });
 
+describe("a turn that changed the gate's definition (E14)", () => {
+  const building = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
+  const fixing = sampleState({ phase: "fix", iteration: 2, gateTimeoutsMs: MEASURED });
+  const changed = (outcome: StepOutcome, ...changes: string[]): StepOutcome => ({
+    ...outcome,
+    gateChanges: changes.length > 0 ? changes : ['package.json script "test"'],
+  });
+
+  test.each([
+    ["build", building, "build (iteration 1)"],
+    ["fix", fixing, "fix (iteration 2)"],
+  ] as const)("stops a %s turn needs-person (gate-command-changed), naming what changed", (_kind, state, name) => {
+    expect(next(state, changed(ended(0), 'package.json script "test"', 'file "vitest.config.ts"'))).toMatchObject({
+      phase: "stopped",
+      iteration: state.iteration,
+      stop: {
+        stop: "needs-person",
+        cause: "gate-command-changed",
+        step: `${name}: package.json script "test", file "vitest.config.ts" changed from the base`,
+      },
+    });
+  });
+
+  test(`names the first ${MAX_NAMED_CHANGES} changes and counts the rest`, () => {
+    const changes = Array.from({ length: 8 }, (_, index) => `file "f${index}"`);
+    expect(next(building, changed(ended(0), ...changes)).stop?.step).toBe(
+      'build (iteration 1): file "f0", file "f1", file "f2", file "f3", file "f4", and 3 more changed from the base',
+    );
+    expect(next(building, changed(ended(0), ...changes.slice(0, 5))).stop?.step).toBe(
+      'build (iteration 1): file "f0", file "f1", file "f2", file "f3", file "f4" changed from the base',
+    );
+  });
+
+  test("applies to the run's first turn killed at its time limit, which would go to the gate", () => {
+    expect(next(building, changed(killed())).stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("comes before E12 and the gate: a turn with a change is not an empty change", () => {
+    expect(next(building, { ...changed(ended(0)), holdsBaseTree: true }).stop?.cause).toBe("gate-command-changed");
+    expect(next(fixing, { ...changed(ended(0)), holdsBaseTree: true }).stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("comes after E11, E6, E7 and E13", () => {
+    const timedOut = sampleStep({ seq: 4, kind: "build", iteration: 1, exitCode: 143, timedOut: true });
+    expect(next({ ...building, steps: [timedOut] }, changed(killed())).stop?.cause).toBe("agent-timeout");
+    expect(next(building, changed(ended(1))).stop?.cause).toBe("agent-failed");
+    expect(next(fixing, changed(ended(127))).stop?.cause).toBe("agent-failed");
+    expect(next(building, { ...changed(ended(0)), asked: true }).stop?.cause).toBe("task-unclear");
+  });
+
+  test("an empty list changes nothing: the turn goes to the gate", () => {
+    expect(next(building, ended(0))).toMatchObject({ phase: "gate", iteration: 1, stop: null });
+  });
+});
+
 describe("withAnswers (A1)", () => {
   const askingStep = sampleStep({ seq: 4, kind: "build", iteration: 1, questions: ["Which route?", "Per IP?"] });
   const stopped = next(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED, steps: [askingStep] }), {
@@ -407,6 +467,7 @@ describe("withAnswers (A1)", () => {
     needsPerson: null,
     holdsBaseTree: true,
     asked: true,
+    gateChanges: [],
   });
 
   test("sends the run back to its build turn, at the same iteration, with the questions and the answers", () => {

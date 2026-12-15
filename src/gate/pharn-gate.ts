@@ -33,6 +33,12 @@ export const PHARN_GATE_PACKAGE = "pharn-gate";
 /** The version of pharn-gate the run calls: the exact version of the dependency in package.json. */
 export const PHARN_GATE_VERSION = "0.14.0";
 
+/**
+ * The configuration file pharn-gate reads, relative to the repository root: the only one pharn-gate 0.14.0 names. It
+ * reads it from the commit `--base` names, so a run's change to it is not read.
+ */
+export const PHARN_GATE_CONFIG = ".pharn/ci.yml";
+
 /** Starts the pinned pharn-gate: node, and the `bin` of the dependency. */
 export function pharnGateArgv(): [string, ...string[]] {
   const manifestPath = createRequire(import.meta.url).resolve(`${PHARN_GATE_PACKAGE}/package.json`);

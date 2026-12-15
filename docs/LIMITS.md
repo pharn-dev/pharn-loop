@@ -78,14 +78,61 @@
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,
   with the worktree's `node_modules/.bin` first on the `PATH` and its `pre` and `post` scripts
   around it, not through `npm run`, so an agent that edits `package.json` does not change the gate.
-  npm's `npm_*` variables are not set, and a script that calls `npm run <other>` itself runs the
-  work tree's `<other>`, which the agent can edit. Other projects name their commands with `--gate`.
-  `--gate` comes from the command line, and is not read from the base commit; the `gate` key of the
-  configuration file is.
+  npm's `npm_*` variables are not set. A script that calls `npm run <other>` itself runs the work
+  tree's `<other>`: a turn that makes it differ from the base's stops the run for a person (below).
+  Other projects name their commands with `--gate`. `--gate` comes from the command line, and is not
+  read from the base commit; the `gate` key of the configuration file is.
+- **A run that changes how the gate runs stops for a person.** After each agent turn is committed,
+  and before the gate runs, the driver compares the turn's commit with the base. A difference stops
+  the run `needs-person (gate-command-changed)`, and the stop names each script and file, at most
+  five, then how many more. The turn is committed: the branch shows what it did. The prompt does
+  not tell the agent. What is compared:
+  - **The package scripts the gate runs**, by their exact text in the root `package.json`, a script
+    that is absent counting as a value. They are the scripts taken from `package.json` and the scripts
+    a `--gate` command names, then every script one of those names, to any depth, each with its `pre`
+    and `post` scripts, whether the base has them or not. A name is a word of a command's text (split
+    at blanks, quotes and `;`, `&`, `|`, `(`, `)`, `<`, `>`), the part of a word after `npm:`, `pnpm:`,
+    `yarn:` or `bun:`, `test` for `t` and `tst`, or every script that a word with `*` matches, `*`
+    matching any characters. Only a name the base's `package.json` defines is followed. So
+    `npm run test:unit`, `pnpm lint`, `node --run x`, `run-s test:*` and `concurrently "npm:a"` are
+    followed, and `make test` follows the `test` script when the base has one.
+  - **The gate files**: every path added, removed, changed or renamed in or out that matches a
+    pattern of the default list or of `gateFiles` (`--gate-file`, once per pattern). The default list
+    is the test runners' `vitest.config.*`, `vitest.workspace.*`, `vite.config.*`, `jest.config.*`,
+    `playwright.config.*`, `cypress.config.*`, `karma.conf.*`, `.mocharc*` and `ava.config.*`; the
+    coverage tools' `.nycrc*`, `.c8rc*` and `.coveragerc`; Python's `pytest.ini`, `conftest.py`,
+    `tox.ini` and `noxfile.py`; the build and task runners' `Makefile`, `makefile`, `GNUmakefile`,
+    `justfile`, `Taskfile.yml` and `Taskfile.yaml`; the package managers' `.npmrc`, `.yarnrc` and
+    `.yarnrc.yml`; and the lint, format and type-check tools' `biome.json`, `biome.jsonc`,
+    `eslint.config.*`, `.eslintrc*`, `.prettierrc*`, `prettier.config.*` and `tsconfig*.json`.
+    `pyproject.toml`, `setup.cfg` and `Cargo.toml` are not on it: they hold the dependencies too, and
+    listing them would stop honest runs. A project whose runner reads its settings there lists them
+    in `gateFiles`. A pattern with no `/` matches the file name at any depth; one with `/` is
+    relative to the repository root; `*` matches within a name, and case is ignored. A pattern that
+    is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`, `[`, `]`, `{` or `}`, or starts
+    with `:` or `!`, is refused.
+
+  **A file the gate executes or reads that no one listed is not covered.** Nor is: a file a command
+  runs by path (`./scripts/test.sh`) or a runner's config not on the list, unless `gateFiles` names
+  it; a file git ignores, `node_modules/` among them, though the gate runs `node_modules/.bin`,
+  which a turn can rewrite; a workspace's own `package.json` (`pnpm -r test`, `--filter`,
+  `--workspace`), since only the root one is compared; a script the base does not define, run with
+  `npm run x --if-present`, which a turn can add; and configuration a tool reads from outside the
+  repository, such as the home directory or the environment. A setup or gate command that rewrites a
+  watched script or gate file is committed with the next turn, which then stops. There is no way yet
+  to allow a change to a gate file: allowed and protected paths are planned (PL13.4). The stop needs
+  a person, who looks at the branch and starts a new run.
 - **The configuration file is read from the base commit only.** `.pharn/loop.json` is read as the
   commit the run starts from holds it: a change to it that is not committed is not read, and a run
   cannot change it for its own later turns. Its values are checked against the schema before the run
-  starts. An option on the command line wins over the file.
+  starts. An option on the command line wins over the file. `run` prints where the configuration
+  came from: `config: .pharn/loop.json at <base>`, or `config: none at <base>: the command line's
+  options only`. pharn-gate reads `.pharn/ci.yml`, the only configuration file pharn-gate 0.14.0
+  names, from the same commit, since every call names the base. A run that changes either file is
+  reported, not stopped: the summary of `run`, `resume`, `answer` and `status` says
+  `the run changed .pharn/loop.json: not read; the copy at <base> configured the run`, or the same
+  of `.pharn/ci.yml`, and `config edits: cannot be read: <reason>` when git cannot say. If the branch
+  is merged, the next run reads the changed file: protecting it is planned (PL13.4).
 - **`allowedPaths` and `protectedPaths` are accepted and not used yet.** The file and the command
   line take them and check their form, and `run` prints a line for each one it was given. Nothing
   stops a run that changes a path outside `allowedPaths` or inside `protectedPaths`. Do not rely on

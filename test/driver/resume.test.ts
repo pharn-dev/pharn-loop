@@ -21,6 +21,7 @@ import type { RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { lockPath } from "../../src/lock.js";
 import {
+  configLines,
   driverRepo,
   fixturePorts,
   fixtureRun,
@@ -388,7 +389,7 @@ describe("a squash that fails", () => {
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
     expect(state.squash).toBeNull();
     expect(result.code).toBe(EXIT_STOPPED);
-    expect(result.stdout.endsWith(`not squashed: pharn-loop resume ${id}\n`)).toBe(true);
+    expect(result.stdout.endsWith(`not squashed: pharn-loop resume ${id}\n${configLines(state)}`)).toBe(true);
     expect(result.stderr).toContain(
       `pharn-loop: cannot squash the iterations of run ${id}: the branch ${state.branch} is at no commit`,
     );

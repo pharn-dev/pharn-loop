@@ -260,6 +260,119 @@ describe("a file that is not valid", () => {
   });
 });
 
+describe("the configuration a run reads, and the run's own edits to it", () => {
+  test("a turn that rewrites .pharn/loop.json is judged with the base's copy, and the summary says so", async () => {
+    // The base's file caps the run at one turn, with a gate the turn does not pass; the turn's copy would give five
+    // turns and a gate that always passes.
+    const agent = agentFor({
+      steps: [
+        { write: CONFIG_PATH, content: `${JSON.stringify({ maxIter: 5, gate: ["true", WRITES_COVERAGE] })}\n` },
+        BUG,
+      ],
+    });
+    const repo = repoWith({
+      agentCommand: agent,
+      gate: [NO_BUG, WRITES_COVERAGE],
+      coverage: TEST_COVERAGE,
+      maxIter: 1,
+    });
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.cap).toBe(1);
+    expect(state.gates).toEqual([NO_BUG, WRITES_COVERAGE]);
+    expect(state.stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `gate (iteration 1): ${JSON.stringify(NO_BUG)} exited 1`,
+    });
+    expect(state.steps.filter((step) => step.kind === "build" || step.kind === "fix")).toHaveLength(1);
+    const edited = `the run changed ${CONFIG_PATH}: not read; the copy at ${base} configured the run\n`;
+    expect(ran.stdout).toContain(`config: ${CONFIG_PATH} at ${base}\n`);
+    expect(ran.stdout).toContain(edited);
+    expect(ran.stdout).not.toContain("the run changed .pharn/ci.yml");
+    const status = await cli(["status", state.id], repo);
+    expect(status.stdout).toContain(`config: ${CONFIG_PATH} at ${base}\n${edited}`);
+  });
+
+  test("with no file at the base, the run takes the command line's options only, and says so", async () => {
+    const repo = repoWith();
+    const base = repo.git("rev-parse", "HEAD").trim();
+    // A file in the checkout, not committed, and one the turn writes: neither is read.
+    const other = { maxIter: 7, gate: ["false"], coverage: "other.info", agentTimeout: 9 };
+    mkdirSync(join(repo.dir, ".pharn"));
+    writeFileSync(join(repo.dir, CONFIG_PATH), JSON.stringify(other));
+    const agent = agentFor({ steps: [{ write: CONFIG_PATH, content: JSON.stringify(other) }, FIXED] });
+    const argv = ["run", TASK, "--agent-command", agent, "--gate", NO_BUG, "--gate", WRITES_COVERAGE];
+    const ran = await cli([...argv, "--coverage", TEST_COVERAGE, "--max-iter", "2"], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.stdout).toContain(`config: none at ${base}: the command line's options only\n`);
+    expect(ran.stdout).toContain(`the run changed ${CONFIG_PATH}: not read; the copy at ${base} configured the run\n`);
+    expect(readRunState(repo, printedRunId(ran.stdout))).toMatchObject({
+      cap: 2,
+      gates: [NO_BUG, WRITES_COVERAGE],
+      coverage: TEST_COVERAGE,
+      agentTimeoutMs: 60 * 60_000,
+      stop: { stop: "green" },
+    });
+  });
+
+  test("a summary whose git cannot read the edits says so, and never skips the line", async () => {
+    const repo = repoWith(fullConfig({ steps: [FIXED] }));
+    const ran = await cli(["run", TASK], repo);
+    const id = printedRunId(ran.stdout);
+    const state = readRunState(repo, id);
+    // The squash names a commit git does not have.
+    const path = join(fixtureRunsDir(repo), id, "state.json");
+    writeFileSync(path, JSON.stringify({ ...state, squash: "0".repeat(40) }));
+    const status = await cli(["status", id], repo);
+    expect(status.code).toBe(EXIT_OK);
+    expect(status.stdout).toMatch(/\nconfig edits: cannot be read: .+\n/);
+  });
+});
+
+describe("gate files", () => {
+  test.each([
+    ["an absolute path", "/etc/ci.sh", "takes a pattern relative to the repository root"],
+    ["a .. part", "../ci.sh", "takes a pattern with no empty, . or .. part"],
+    ["a . part", "./ci.sh", "takes a pattern with no empty, . or .. part"],
+    ["a trailing /", "scripts/", "takes a pattern with no empty, . or .. part"],
+    ["pathspec magic", ":(icase)ci.sh", "takes a pattern that does not start with : or !"],
+    ["a negation", "!ci.sh", "takes a pattern that does not start with : or !"],
+    ["a backslash", "scripts\\ci.sh", "takes / as the separator, not \\"],
+    ["**", "scripts/**/ci.sh", "takes * within a name, not **"],
+    ["?", "ci?.sh", "takes * as its only wildcard"],
+    ["a class", "ci[12].sh", "takes * as its only wildcard"],
+  ])("a pattern with %s is refused as the file's key, and nothing is made", async (_name, pattern, why) => {
+    const repo = repoWith(fullConfig(TWO_TURNS, { gateFiles: ["ok.sh", pattern] }));
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const ran = await cli(["run", TASK], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toBe(`pharn-loop: ${CONFIG_PATH} at ${base}: gateFiles ${JSON.stringify(pattern)}: ${why}\n`);
+    expectNothingMade(repo);
+  });
+
+  test("--gate-file is refused as the flag, and replaces the file's list", async () => {
+    const repo = repoWith(fullConfig({ steps: [FIXED] }, { gateFiles: ["a.sh"] }));
+    const refused = await cli(["run", TASK, "--gate-file", "../x"], repo);
+    expect(refused.code).toBe(EXIT_USAGE);
+    expect(refused.stderr).toContain('pharn-loop: --gate-file "../x": takes a pattern with no empty, . or .. part\n');
+    const blank = await cli(["run", TASK, "--gate-file", " "], repo);
+    expect(blank.stderr).toContain('pharn-loop: --gate-file " ": takes a pattern, not an empty one\n');
+    const ran = await cli(["run", TASK, "--gate-file", "b.sh", "--gate-file", "c/*.sh"], repo);
+    expect(ran.stdout).toContain("gate files: the default list and 2 from --gate-file\n");
+    expect(readRunState(repo, printedRunId(ran.stdout)).watch.files.slice(-2)).toEqual(["b.sh", "c/*.sh"]);
+  });
+
+  test("more than 64 patterns are refused", async () => {
+    const repo = repoWith(fullConfig(TWO_TURNS));
+    const flags = Array.from({ length: 65 }, (_, index) => ["--gate-file", `f${index}.sh`]).flat();
+    const ran = await cli(["run", TASK, ...flags], repo);
+    expect(ran.code).toBe(EXIT_USAGE);
+    expect(ran.stderr).toContain("pharn-loop: run takes at most 64 --gate-file\n");
+  });
+});
+
 describe("JUnit files", () => {
   test("each one the file names reaches pharn-gate as --junit, and the check's command names it", async () => {
     const fake = fakePharnGate();

@@ -17,6 +17,11 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           the run's second
 //   E13 build                               0, asked questions     needs-person (task-unclear)
 //                                           and changed no file
+//   E14 build or fix                        0, or killed at time   needs-person (gate-command-changed)
+//                                           limit the run's first,
+//                                           and the run's commits
+//                                           change a watched
+//                                           script or a gate file
 //   E12 build or fix                        0, or killed at time   fix, iteration + 1, or cap (iteration-cap) at
 //                                           limit the run's first, the cap: the gate does not run
 //                                           and the run's commits
@@ -50,6 +55,10 @@ import { type Cause, stopReason } from "./stops.js";
 // driver knows it from one validated field of the agent port and from git, never from the message; it does not commit
 // that turn. A fix turn's questions are not read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun`
 // applies it to a run stopped on E13, once, and the build turn runs again with the answers in its prompt.
+// E14 comes after E13, since a turn that asked committed nothing, and before E12 and the gate: a turn that changed how
+// the gate runs, a package script a gate command calls or a gate file, is not judged by the gate it changed. A person
+// decides. The driver decides it from the list the `gateChanges` port returns for the turn's commit, read with git, and
+// never from the entries' text: it only counts them.
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
@@ -88,7 +97,15 @@ export interface StepOutcome {
    * and left HEAD and the work tree as the last step did. It was not committed.
    */
   asked: boolean;
+  /**
+   * For an agent turn that was committed, what the run's commits then changed of the gate's definition from the base,
+   * as the `gateChanges` port named it; empty for any other step and when nothing changed. Only counted, never read.
+   */
+  gateChanges: readonly string[];
 }
+
+/** The most entries of a turn's gate changes a stop names; the rest are counted. */
+export const MAX_NAMED_CHANGES = 5;
 
 /** The exit code of a check that ran and found the change red. */
 const CHECK_RED = 1;
@@ -145,6 +162,9 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
     if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
     if (!timedOut && exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
     if (step.kind === "build" && outcome.asked) return stopRun(state, "task-unclear", stepName(step)); // E13
+    if (outcome.gateChanges.length > 0) {
+      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E14
+    }
     if (outcome.holdsBaseTree) return redGate(state, `${stepName(step)}: ${EMPTY_CHANGE}`); // E12
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5, E11
   }
@@ -209,6 +229,16 @@ export function withAnswers(state: RunState, text: string): RunState {
     round: [],
     answers: { questions: [...asked], text },
   };
+}
+
+/**
+ * How a stop on E14 names its step: `build (iteration 1): package.json script "test", file "vitest.config.ts" changed
+ * from the base`, with at most MAX_NAMED_CHANGES entries named and the rest counted.
+ */
+function gateChangesStep(step: Step, changes: readonly string[]): string {
+  const more = changes.length - MAX_NAMED_CHANGES;
+  const named = changes.slice(0, MAX_NAMED_CHANGES).join(", ");
+  return `${stepName(step)}: ${named}${more > 0 ? `, and ${more} more` : ""} changed from the base`;
 }
 
 /** True when an agent turn of the run was already killed at its time limit. */

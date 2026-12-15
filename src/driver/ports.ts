@@ -1,5 +1,5 @@
 import type { Store } from "./run-store.js";
-import type { PersonFix, Usage } from "./state.js";
+import type { GateWatch, PersonFix, Usage } from "./state.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
 // environment: the command line builds these ports and hands them in, and tests can wrap them.
@@ -180,6 +180,13 @@ export interface Ports {
    * one that is not there, leaves the id unchanged. Throws when it cannot be read.
    */
   treeWithout: (root: string, path: string) => string;
+  /**
+   * What the run's commits changed of the gate's definition between `base` and `commit`, in the repository at `root`:
+   * each entry names a package script of `watch.scripts` whose text differs, or a file that matches `watch.files`.
+   * Empty when nothing did. Throws when git cannot read it. The driver never reads the entries: it stops the run when
+   * there is one, and records them.
+   */
+  gateChanges: (request: { root: string; base: string; commit: string; watch: GateWatch }) => readonly string[];
   /** The current time as an ISO string. */
   now: () => string;
   /** A monotonic clock in milliseconds, for durations. */

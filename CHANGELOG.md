@@ -8,6 +8,20 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- A turn that changes how the gate runs stops the run `needs-person` with the new cause
+  `gate-command-changed`, before the gate runs ([CORE-683](https://linear.app/pharn-dev/issue/CORE-683)).
+  After each committed turn the driver compares the turn's commit with the base: the package scripts
+  a gate command runs, and every script they call by name to any depth, with their `pre` and `post`
+  scripts, by their text in the root `package.json`; and the gate files, a default list of test
+  runners', coverage tools', build tools', package managers', linters', formatters' and type
+  checkers' settings ([`docs/LIMITS.md`](./docs/LIMITS.md) has it, and what is not compared) plus
+  the new key `gateFiles` (`--gate-file`, once per pattern). The stop names each script and file
+  that changed. `run` names the scripts it compares, and every summary says where the configuration
+  came from (`config: none at <base>: the command line's options only` when the base has no
+  `.pharn/loop.json`) and whether the run's commits changed `.pharn/loop.json` or `.pharn/ci.yml`,
+  which the run did not read. The prompt does not change. The run state is version 12: a run started
+  by an earlier version is refused; remove it by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
+
 - `--agent claude-code` reads `claude --version` before the run's first step
   ([CORE-1189](https://linear.app/pharn-dev/issue/CORE-1189)): a Claude Code older than 2.1.314,
   the first version that honours the setting keeping its file tools in the worktree, or one whose

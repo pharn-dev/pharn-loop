@@ -20,6 +20,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     gates: ["lint", "test"],
     gatePath: [],
     coverage: "coverage/lcov.info",
+    watch: { scripts: [], files: [] },
     junit: [],
     checker: {
       version: "0.14.0",
@@ -72,6 +73,7 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     fixes: null,
     needsPerson: null,
     questions: null,
+    gateChanges: null,
     ...overrides,
   };
 }

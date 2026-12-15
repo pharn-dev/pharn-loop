@@ -7,7 +7,7 @@ import { shellWord } from "./shell.js";
 // agent can edit, so a script the run rewrote would judge the run. The project's `node_modules/.bin` goes first on the
 // PATH, as npm puts it (DISCOVERED_PATH, which the gate port applies, so the command stays the script's text). What
 // else npm adds is not reproduced: the `npm_*` variables are not set, and a script that runs `npm run <other>` itself
-// gets the work tree's `<other>`.
+// gets the work tree's `<other>`, which a run may not change: a turn that does stops the run for a person (watch.ts).
 
 /**
  * The scripts a run takes as gate commands, in this order, each when package.json has it. In a group the first one
