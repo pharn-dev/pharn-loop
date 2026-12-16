@@ -1317,7 +1317,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   return {
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
-    nonTestFiles: ({ root, base, commit }) => nonTestFiles(git, root, base, commit),
+    nonTestFiles: ({ root, from, commit }) => nonTestFiles(git, root, from, commit),
     gate: createCommandPorts(env).gate,
     // The pinned pharn-guard is looked up when the check runs, so `clean` works without it.
     check: {
@@ -1371,9 +1371,14 @@ function whereLines(state: RunState, git: Git, root: string): string {
   return lines + configLines(state, git, root) + testFirstLines(state, git, root);
 }
 
-/** The paths `commit` changed from `base` that are not tests, by the rules pharn-guard uses for tests. */
-export function nonTestFiles(git: Git, root: string, base: string, commit: string): string[] {
-  return git.changedPaths(root, base, commit, [ALL_PATHS]).filter((path) => !isTestFile(path));
+/**
+ * The paths `commit` changed from `from` that are not tests, by the rules pharn-guard uses for tests. `from` is an id
+ * the `tree` port gave: a tree, with the id of the checked-out submodules' own trees after a `+` when there are any. The
+ * submodules are compared by the commits the trees record.
+ */
+export function nonTestFiles(git: Git, root: string, from: string, commit: string): string[] {
+  const tree = from.split("+", 1)[0] ?? from;
+  return git.changedPaths(root, tree, commit, [ALL_PATHS]).filter((path) => !isTestFile(path));
 }
 
 /** The pathspec of every path of the repository, wherever git runs in it. */

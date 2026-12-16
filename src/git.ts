@@ -97,7 +97,7 @@ export interface Git {
    */
   showFile: (cwd: string, commit: string, path: string) => string | null;
   /**
-   * The paths, relative to the repository root, that differ between commits `from` and `to` and match one of
+   * The paths, relative to the repository root, that differ between `from` and `to`, commits or trees, and match one of
    * `pathspecs`: added, removed or changed. A rename is both its paths, so a file moved into or out of a pathspec is
    * listed. `from` null is the empty tree: every matching path of `to` is added. None when `pathspecs` is empty.
    * Throws when git cannot compare the two commits.

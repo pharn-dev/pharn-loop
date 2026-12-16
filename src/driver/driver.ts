@@ -62,7 +62,8 @@ import { tailText } from "./tail.js";
 // run names after each entry command; the machine takes the first command after which one is there. The test turn is
 // an agent turn like the others, before the build turn. One that replied that the task has no behaviour to test and
 // left HEAD and the work tree as they were is not committed; any other is, and the `nonTestFiles` port names the files
-// its commit changed from the base that are not tests. Before the test command runs after it, the reports are removed,
+// its commit changed that are not tests: from the tree the step before it left, not from the base, so a file the setup
+// command or the entry round left in the work tree, such as a report git does not ignore, is not the turn's. Before the test command runs after it, the reports are removed,
 // as before a round, and the tests port counts what it wrote: the machine decides from the counts. After a green check,
 // a run with a red test turn runs the check again with the test turn's commit as its base.
 
@@ -425,7 +426,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const isCheck = step.kind === "check" || step.kind === "check-tests";
     const compared = !isCheck && workTree !== null && ran;
     const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
-    // A committed test turn: the files its commit changed from the base that are not tests.
+    // A committed test turn: the files its commit changed from the tree before it that are not tests.
     const nonTests =
       step.kind === "test" && compared && workTree !== null ? readNonTests(ports, state, step, workTree.commit) : null;
     // The JUnit reports are counted after an entry command until the test command is found, and after the test command.
@@ -503,12 +504,15 @@ function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string
 }
 
 /**
- * The files the test turn's commit, `commit`, changed from the base that are not tests, or "unreadable" when the port
- * could not say: why is written to the output.
+ * The files the test turn's commit, `commit`, changed from the tree the step before it left that are not tests, or
+ * "unreadable" when the port could not say: why is written to the output. The setup command and the entry round may
+ * leave files in the work tree that git does not ignore, such as the coverage or a JUnit report: the turn's commit holds
+ * them, and they are not the turn's change.
  */
 function readNonTests(ports: Ports, state: RunState, step: Step, commit: string): string[] | "unreadable" {
+  const from = state.steps.at(-1)?.tree ?? state.baseTree;
   try {
-    return [...ports.nonTestFiles({ root: state.root, base: state.base, commit })];
+    return [...ports.nonTestFiles({ root: state.root, from, commit })];
   } catch (error) {
     ports.output(`pharn-loop: cannot list the files ${stepName(step)} changed: ${message(error)}\n`);
     return "unreadable";

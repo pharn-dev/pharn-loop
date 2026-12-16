@@ -155,6 +155,16 @@ describe("the test turn", () => {
     expect(turns).toBe(1);
   });
 
+  test("is not stopped for a report the entry round left that git does not ignore: only its own files count", async () => {
+    const repo = newRepo({ ".gitignore": "coverage.info\n" });
+    const { state } = await start(repo, [WRITES_RED_TEST, BUILDS]);
+    // The entry round wrote junit.xml, and the test turn's commit holds it: it is not the turn's change.
+    expect(testTurnPaths(repo, state)).toContain(JUNIT);
+    expect(state.steps.find((step) => step.kind === "test")?.nonTests).toEqual([]);
+    expect(kinds(state)).toContain("build");
+    expect(state.testFirst.result).toMatchObject({ kind: "red", assertion: 1, missing: 0 });
+  });
+
   test("whose test file does not parse is not red: the run ends needs-person", async () => {
     const repo = newRepo();
     const broken = 'test("slugs", () => {\n';
