@@ -11,10 +11,8 @@ import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const report = process.argv[2];
-if (report === undefined) {
-  process.stderr.write("usage: fake-test-runner.mjs <junit report>\n");
-  process.exit(2);
-}
+// Thrown, not exited: Node prints it and the runner ends with a non-zero code before any test runs.
+if (report === undefined) throw new Error("usage: fake-test-runner.mjs <junit report>");
 
 /** The test files under `dir`, relative to the working directory, in path order. */
 function testFiles(dir) {
