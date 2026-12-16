@@ -298,8 +298,9 @@
   planned (PL13.4). The stop needs a person, who looks at the branch and starts a new run.
 - **The configuration file is read from the base commit only.** `.pharn/loop.json` is read as the
   commit the run starts from holds it: a change to it that is not committed is not read, and a run
-  cannot change it for its own later turns. Its values are checked against the schema before the run
-  starts. An option on the command line wins over the file. `run` prints where the configuration
+  cannot change it for its own later turns. One byte order mark at its start, which some editors
+  write, is dropped; a file that starts with two is not JSON. Its values are checked against the
+  schema before the run starts. An option on the command line wins over the file. `run` prints where the configuration
   came from: `config: .pharn/loop.json at <base>`, or `config: none at <base>: the command line's
   options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.16.0
   names, from the same commit, since every call names the base. A run that changes either file is

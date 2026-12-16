@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { parseManifest } from "./gate/discover.js";
 import { shown } from "./text.js";
 
 // The loop's configuration file: `.pharn/loop.json`, read from the commit a run starts from, never from the work tree,
@@ -118,7 +119,8 @@ export function loadSchema(): Schema {
 
 /**
  * What `text`, the content of a configuration file, sets, as `run`'s option values and the values of FILE_ONLY_KEYS, or
- * every reason it is not valid.
+ * every reason it is not valid. One byte order mark at its start, which some editors write, is dropped, as from a
+ * package.json (parseManifest); a text that starts with two is not JSON.
  */
 export function readConfig(
   text: string,
@@ -126,7 +128,7 @@ export function readConfig(
 ): { values: RunValues; fileOnly: FileOnlyValues } | { errors: string[] } {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseManifest(text);
   } catch (error) {
     return { errors: [`not JSON: ${error instanceof Error ? error.message : String(error)}`] };
   }

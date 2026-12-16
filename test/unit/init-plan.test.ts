@@ -45,6 +45,10 @@ describe("the configuration init writes", () => {
     expect(keysToFill(configText({ agent: "codex", gates: "fill-in" }))).toEqual(["gate", "coverage"]);
   });
 
+  test("keysToFill reads a file that starts with a byte order mark as readConfig does", () => {
+    expect(keysToFill(`﻿${configText({ agent: "codex", gates: "fill-in" })}`)).toEqual(["gate", "coverage"]);
+  });
+
   test("keysToFill reads nothing from text that is not a JSON object", () => {
     expect(keysToFill("not json")).toEqual([]);
     expect(keysToFill("[]")).toEqual([]);
