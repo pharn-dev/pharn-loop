@@ -1,0 +1,227 @@
+// The pure parts of the check that a coverage report was written for the run's change (src/gate/stale-coverage.ts):
+// the lcov reader, which files are source files, which added lines hold code, and the reading of a diff's hunks.
+// test/fixtures/stale-coverage.test.ts runs the whole check against real git repositories.
+import { describe, expect, test } from "vitest";
+import {
+  addedLines,
+  codeLines,
+  isTestFile,
+  newLineOf,
+  parseHunks,
+  parseLcov,
+  sourceLanguage,
+} from "../../src/gate/stale-coverage.js";
+
+const ROOT = "/work/repo";
+
+describe("parseLcov", () => {
+  test("reads each file's line records, with paths relative to the repository", () => {
+    const records = parseLcov(
+      [
+        "TN:",
+        "SF:src/a.ts",
+        "FN:1,a",
+        "DA:2,3",
+        "DA:3,0",
+        "end_of_record",
+        `SF:${ROOT}/src/b.ts`,
+        "DA:1,1",
+        "end_of_record",
+        "SF:./lib/c.js",
+        "DA:4,1",
+        "end_of_record",
+      ].join("\n"),
+      [ROOT],
+    );
+    expect([...(records?.keys() ?? [])]).toEqual(["src/a.ts", "src/b.ts", "lib/c.js"]);
+    expect([...(records?.get("src/a.ts")?.lines ?? [])]).toEqual([2, 3]);
+    // The whole record is kept to compare, its hits and function records included.
+    expect(records?.get("src/a.ts")?.text).toBe("FN:1,a\nDA:2,3\nDA:3,0");
+  });
+
+  test("leaves out a file with no line record, as pharn-guard does, and paths outside the repository", () => {
+    const records = parseLcov(
+      "SF:src/a.ts\nFN:1,a\nend_of_record\nSF:/elsewhere/b.ts\nDA:1,1\nend_of_record\nSF:../c.ts\nDA:1,1\nend_of_record\n",
+      [ROOT],
+    );
+    expect(records?.size).toBe(0);
+  });
+
+  test("reads a record with a bad line number or hit count as no line record", () => {
+    const records = parseLcov("SF:a.js\nDA:0,1\nDA:x,1\nDA:2,-1\nDA:3,1\nend_of_record\n", [ROOT]);
+    expect([...(records?.get("a.js")?.lines ?? [])]).toEqual([3]);
+  });
+
+  test("adds the records of a file named twice", () => {
+    const records = parseLcov("SF:a.js\nDA:1,1\nend_of_record\nSF:a.js\nDA:5,0\nend_of_record\n", [ROOT]);
+    expect([...(records?.get("a.js")?.lines ?? [])]).toEqual([1, 5]);
+  });
+
+  test("is null for a report that names no file: not lcov", () => {
+    expect(parseLcov('<?xml version="1.0"?><coverage></coverage>', [ROOT])).toBeNull();
+  });
+});
+
+describe("source files, as pharn-guard 0.16.0 names them", () => {
+  test.each([
+    ["src/a.ts", "ts"],
+    ["src/a.tsx", "ts"],
+    ["src/a.mts", "ts"],
+    ["src/a.cts", "ts"],
+    ["src/a.js", "js"],
+    ["src/a.jsx", "js"],
+    ["src/a.mjs", "js"],
+    ["src/a.cjs", "js"],
+    ["app/main.py", "py"],
+    ["README.md", null],
+    ["main.go", null],
+    ["Makefile", null],
+  ])("%s is %s", (path, language) => {
+    expect(sourceLanguage(path)).toBe(language);
+  });
+
+  test.each([
+    ["src/a.test.ts", true],
+    ["src/a.spec.js", true],
+    ["e2e/login.e2e.ts", true],
+    ["e2e/login.pw.ts", true],
+    ["test/helper.ts", true],
+    ["pkg/tests/util.py", true],
+    ["src/__tests__/a.js", true],
+    ["test_app.py", true],
+    ["app_test.py", true],
+    ["src/a.ts", false],
+    ["src/testing.ts", false],
+    ["src/contest.ts", false],
+  ])("%s is a test file: %s", (path, test) => {
+    expect(isTestFile(path)).toBe(test);
+  });
+});
+
+describe("codeLines: the added lines that hold code", () => {
+  const lines = (text: string, language: "js" | "ts" | "py" = "ts"): number[] => [...codeLines(text, language)];
+
+  test("a blank line, a comment and a first line `#!` hold no code", () => {
+    const text = [
+      "#!/usr/bin/env node",
+      "",
+      "   ",
+      "// a comment",
+      "/* a block",
+      " * that goes on",
+      " */",
+      "/** one */",
+    ];
+    expect(lines(text.join("\n"), "js")).toEqual([]);
+  });
+
+  test("code next to a comment is code; a `//` in a string is not a comment", () => {
+    const text = ['const url = "http://example.com"; // the home', "/* before */ run();", "x = 1; /* after */"];
+    expect(lines(text.join("\n"))).toEqual([1, 2, 3]);
+  });
+
+  test("a type-only declaration holds no code, over all its lines", () => {
+    const text = [
+      "export interface Shape {", // 1
+      "  size: number;", // 2
+      "  inner: { a: string };", // 3
+      "}", // 4
+      "type Kind =", // 5
+      '  | "a"', // 6
+      '  | "b";', // 7
+      "export type Pair<T> = [T, T];", // 8
+      "declare global {", // 9
+      "  var x: number;", // 10
+      "}", // 11
+      "export declare function f(): void;", // 12
+      "export const area = (s: Shape): number => s.size;", // 13
+    ];
+    expect(lines(text.join("\n"))).toEqual([13]);
+  });
+
+  test("in JavaScript a line that starts with `type` or `interface` is code", () => {
+    expect(lines("type = 1;\ninterface;\n", "js")).toEqual([1, 2]);
+  });
+
+  test("an import or export of other modules holds no code, over all its lines; a dynamic import does", () => {
+    const text = [
+      'import { join } from "node:path";', // 1
+      'import type { Stats } from "node:fs";', // 2
+      "import {", // 3
+      "  a,", // 4
+      "  b,", // 5
+      '} from "./ab.js";', // 6
+      'import "./side-effect.js";', // 7
+      'export * from "./c.js";', // 8
+      "export { a, b };", // 9
+      'export type { Shape } from "./shape.js";', // 10
+      'const m = await import("./m.js");', // 11
+      "const url = import.meta.url;", // 12
+      'import fs = require("fs");', // 13
+      "export function f() {", // 14
+      "export default 1;", // 15
+    ];
+    expect(lines(text.join("\n"))).toEqual([11, 12, 13, 14, 15]);
+  });
+
+  test("a line of closing brackets holds no code; a line that opens a statement does", () => {
+    const text = ["function f() {", "  return [", "    1,", "  ];", "}", "});", "  },"];
+    expect(lines(text.join("\n"), "js")).toEqual([1, 2, 3]);
+  });
+
+  test("in Python, a blank line, a comment and closing brackets hold no code", () => {
+    const text = ["import os", "", "# a comment", "def f():", '    return "#not a comment"', "    )", "x = 1  # set x"];
+    expect(lines(text.join("\n"), "py")).toEqual([1, 4, 5, 7]);
+  });
+
+  test("a template string that spans lines keeps its `//` and `/*` as text", () => {
+    // Each line of the string is part of a statement: code.
+    const text = ["const t = `a", "// not a comment", "/* nor this", "`;", "// a comment"];
+    expect(lines(text.join("\n"), "js")).toEqual([1, 2, 3, 4]);
+  });
+});
+
+describe("hunks", () => {
+  const DIFF = [
+    "diff --git a/x b/x",
+    "@@ -0,0 +1,2 @@", // two lines added at the top
+    "+a",
+    "+b",
+    "@@ -3 +5 @@", // line 3 changed in place
+    "-c",
+    "+C",
+    "@@ -5,2 +6,0 @@", // lines 5 and 6 removed
+    "-e",
+    "-f",
+    "@@ -9,0 +11,3 @@", // three lines added after line 9
+  ].join("\n");
+
+  test("parseHunks reads each hunk header, a missing count meaning 1", () => {
+    expect(parseHunks(DIFF)).toEqual([
+      { oldStart: 0, oldCount: 0, newStart: 1, newCount: 2 },
+      { oldStart: 3, oldCount: 1, newStart: 5, newCount: 1 },
+      { oldStart: 5, oldCount: 2, newStart: 6, newCount: 0 },
+      { oldStart: 9, oldCount: 0, newStart: 11, newCount: 3 },
+    ]);
+  });
+
+  test("addedLines are the new file's lines the hunks add", () => {
+    expect(addedLines(parseHunks(DIFF))).toEqual([1, 2, 5, 11, 12, 13]);
+  });
+
+  test("newLineOf moves an unchanged line by what was added and removed before it, and is null for a removed one", () => {
+    const hunks = parseHunks(DIFF);
+    expect([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((old) => newLineOf(old, hunks))).toEqual([
+      3,
+      4,
+      null,
+      6,
+      null,
+      null,
+      7,
+      8,
+      9,
+      13,
+    ]);
+  });
+});

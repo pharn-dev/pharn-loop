@@ -53,7 +53,8 @@ and installs a skill per agent that starts `run` in the background and reads `st
   pinned to one exact version, through its package's bin, never imported; `discover.ts` finds the
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
   keys and gate files a run compares with its base after each step, and builds the port that compares
-  them.
+  them; `stale-coverage.ts` says whether a round's coverage report was written for the run's change,
+  against the base round's report, before pharn-guard starts.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
   budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no

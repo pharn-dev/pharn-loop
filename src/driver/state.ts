@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 12;
+export const STATE_VERSION = 13;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -113,6 +113,11 @@ export interface StepRecord extends Step {
   report: string | null;
   /** True when the step was the check and it did not start, because the gate commands left no coverage report. */
   coverageMissing: boolean;
+  /**
+   * True when the step was the check and it did not start, because the coverage report holds no record of the lines the
+   * run added to a source file it changed. Its fixes name each file and those lines.
+   */
+  coverageStale: boolean;
   /** True when the step was the check and it exited 1 only because there was no change to measure. */
   noChange: boolean;
   /**
@@ -413,6 +418,7 @@ function stepRecord(value: unknown, name: string): void {
   textOrNull(step.transcript, `${name}.transcript`);
   textOrNull(step.report, `${name}.report`);
   if (typeof step.coverageMissing !== "boolean") throw new StateError(`${name}.coverageMissing is not a boolean`);
+  if (typeof step.coverageStale !== "boolean") throw new StateError(`${name}.coverageStale is not a boolean`);
   if (typeof step.noChange !== "boolean") throw new StateError(`${name}.noChange is not a boolean`);
   textOrNull(step.output, `${name}.output`);
   textOrNull(step.fixes, `${name}.fixes`);

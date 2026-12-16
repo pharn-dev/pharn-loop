@@ -54,6 +54,8 @@ export interface Store {
   transcriptPath: (id: string, seq: number) => string;
   /** Where the report of step `seq`, the check, goes. Nothing is written. */
   reportPath: (id: string, seq: number) => string;
+  /** Where the check at entry keeps the base round's coverage report. Nothing is written. */
+  baseCoveragePath: (id: string) => string;
   /** The transcript of step `seq` when one was written, or null. */
   writtenTranscript: (id: string, seq: number) => string | null;
   /** The ids of the runs in this repository, oldest first. */
@@ -152,6 +154,7 @@ export function createStore(commonDir: string): Store {
     },
     transcriptPath: (id, seq) => join(runDir(id), `transcript-${seq}.jsonl`),
     reportPath: (id, seq) => join(runDir(id), `report-${seq}.json`),
+    baseCoveragePath: (id) => join(runDir(id), "base-coverage"),
     writtenTranscript: (id, seq) => {
       const path = join(runDir(id), `transcript-${seq}.jsonl`);
       return existsSync(path) ? path : null;

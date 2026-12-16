@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort, CheckResult } from "../driver/ports.js";
+import { FILE_MODE } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
+import { staleCoverage } from "./stale-coverage.js";
 
 // The check after a green round of gate commands: pharn-guard, called as its published command at the version this
 // package pins as a dependency, never imported (its packages other than the command are private). It is started with
@@ -28,6 +30,10 @@ import { shellWord } from "./shell.js";
 // has the port remove it before the first command of every round (`clearCoverage`). Only a real file inside the
 // worktree, its directories' symbolic links resolved, is removed or read: a symbolic link, or a path reached through a
 // link out of the worktree, counts as missing.
+// A new report is not enough: one a command copied from the base commit is new too. At entry the port keeps the base
+// round's report in the run's directory; after a round it holds the report against it (`staleCoverage`), and when the
+// report was not written for a changed source file, it does not start pharn-guard and names the file and its added lines
+// as fixes, so the fix turn gets them.
 
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
@@ -108,9 +114,35 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
           timedOut: false,
           report: null,
           coverageMissing: true,
+          coverageStale: false,
           noChange: false,
           ...NO_FIXES,
         };
+      }
+      if (request.entry) {
+        keepBaseCoverage(coverage, request.baseCoverage);
+      } else {
+        const stale = staleCoverage({
+          env,
+          cwd: request.cwd,
+          base: request.base,
+          report: coverage,
+          baseReport: request.baseCoverage,
+        });
+        if (stale.length > 0) {
+          return {
+            spawnError: `the coverage report ${JSON.stringify(request.coverage)} has no record for the lines this run added to ${stale.map(({ path }) => path).join(", ")}`,
+            timedOut: false,
+            report: null,
+            coverageMissing: false,
+            coverageStale: true,
+            noChange: false,
+            fixes: stale.map(({ path, lines }) =>
+              fixLine({ kind: "add-test", target: `${path}:${rangesOf(lines)}`, hint: STALE_HINT }),
+            ),
+            needsPerson: null,
+          };
+        }
       }
       const outcome = await runProcess({
         argv: [...argv, ...checkArgs(request.base, request.coverage, request.junit)],
@@ -130,6 +162,7 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
           timedOut: false,
           report: null,
           coverageMissing: false,
+          coverageStale: false,
           noChange: false,
           ...NO_FIXES,
         };
@@ -147,6 +180,7 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
         timedOut: outcome.timedOut,
         report,
         coverageMissing: false,
+        coverageStale: false,
         noChange: red !== null && failsForNoChangeOnly(red),
         ...(red === null ? NO_FIXES : redFixes(red)),
       };
@@ -251,19 +285,29 @@ function uncoveredLines(report: Record<string, unknown>): string[] {
   const targets: string[] = [];
   for (const { path, uncoveredLines: listed } of entriesOf(objectOf(report.diffCoverage)?.files)) {
     if (typeof path !== "string" || path === "" || !Array.isArray(listed)) continue;
-    const ranges: { from: number; to: number }[] = [];
-    for (const line of listed.filter((value) => Number.isSafeInteger(value)) as number[]) {
-      const last = ranges.at(-1);
-      if (last !== undefined && line === last.to + 1) last.to = line;
-      else ranges.push({ from: line, to: line });
-    }
-    if (ranges.length === 0) continue;
-    const named = ranges.slice(0, MAX_RANGES).map(({ from, to }) => (from === to ? `${from}` : `${from}-${to}`));
-    if (ranges.length > MAX_RANGES) named.push("…");
-    targets.push(`${path}:${named.join(",")}`);
+    const lines = listed.filter((value) => Number.isSafeInteger(value)) as number[];
+    if (lines.length === 0) continue;
+    targets.push(`${path}:${rangesOf(lines)}`);
   }
   return targets;
 }
+
+/** `lines`, in order, as ranges such as `3,7-9`. Past `MAX_RANGES` ranges the rest is `…`. */
+function rangesOf(lines: readonly number[]): string {
+  const ranges: { from: number; to: number }[] = [];
+  for (const line of lines) {
+    const last = ranges.at(-1);
+    if (last !== undefined && line === last.to + 1) last.to = line;
+    else ranges.push({ from: line, to: line });
+  }
+  const named = ranges.slice(0, MAX_RANGES).map(({ from, to }) => (from === to ? `${from}` : `${from}-${to}`));
+  if (ranges.length > MAX_RANGES) named.push("…");
+  return named.join(",");
+}
+
+/** The hint of the fix for a changed source file the coverage report was not written for. */
+export const STALE_HINT =
+  "The coverage report has no record of these added lines: the gate commands must write it from this round's tests, not copy an old one. Run these lines from a test.";
 
 /** `value` as a fix object in the documented shape, or null: a known kind, a hint, maybe a target, and nothing else. */
 function fixOf(value: unknown): Fix | null {
@@ -310,6 +354,15 @@ export function failsForNoChangeOnly(path: string): boolean {
     (message) => typeof message !== "object" || message === null || (message as { level?: unknown }).level === "error",
   );
   return errors.length > 0 && errors.every((message) => (message as { code?: unknown }).code === DIFF_UNAVAILABLE);
+}
+
+/**
+ * Keeps a copy of the base round's coverage report, at `coverage`, in `kept`, readable by the run's user only: what
+ * `staleCoverage` holds a later round's report against.
+ */
+function keepBaseCoverage(coverage: string, kept: string): void {
+  copyFileSync(coverage, kept);
+  chmodSync(kept, FILE_MODE);
 }
 
 /**

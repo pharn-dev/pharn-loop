@@ -70,9 +70,53 @@
   turn is told the report was not written. `--coverage` is one file, relative to the repository and
   inside it. pharn-loop removes the report before the first command of every round, so only one that
   round's commands wrote counts. A symbolic link does not count, and one reached through a link out
-  of the worktree counts as missing and is not removed. pharn-loop checks that the report is new, not
-  what it covers: a command that copies an old report passes. A report git does not ignore is
+  of the worktree counts as missing and is not removed. A report git does not ignore is
   committed with the next agent turn, and with the squash, so add it to `.gitignore`.
+- **A coverage report must be written for the change, not copied from the base.** pharn-guard
+  counts an added line only when the report has a record for it, and passes over a changed file the
+  report does not name: a report copied from the base commit leaves the run's new lines out and
+  passes a coverage threshold with nothing measured. pharn-guard 0.16.0 does not report this. It
+  reports `COVERAGE_PATHS_UNMATCHED` only when the report names no file git tracks. So the check at
+  entry keeps the base round's report in the run's directory, and after a round, before pharn-guard
+  starts, pharn-loop holds the round's report against it. The round is red, pharn-guard does not
+  start, and the fix turn gets each file and its added lines of code as a fix object, when:
+  - the run modified a source file the base report records, the round's report holds the same
+    record for it, hits included, and the change moved a line the base report records, or added a
+    line of code after the last line of the base file it kept; or
+  - the round's report holds exactly the base round's records, and the run added a source file with
+    a line of code, in a directory that holds a file the base report records, or below one. The
+    repository's root counts for the files directly in it only.
+
+  A **source file** is one pharn-guard reads as a source: its extension is `.js`, `.jsx`, `.mjs`,
+  `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` or `.py`, it was added, modified or renamed (git's rename
+  detection), and it is not a test file by pharn-guard's names for one: in a `test`, `tests` or
+  `__tests__` directory, or named `*.test.*`, `*.spec.*`, `*.e2e.ts`, `*.pw.ts`, `test_*.py` or
+  `*_test.py`. A **line of code** is any line but a blank line, a comment (and a first line that
+  starts with `#!`), a type-only declaration in TypeScript (`interface`, `type`, `declare`, over all
+  their lines), an import or export of other modules (`import ... from`, `import "..."`,
+  `export ... from`, `export { ... }`, over all their lines), and a line of closing brackets only. In
+  Python only blank lines, `#` comments and closing brackets are not code. A file with no line of
+  code is exempt, as are added lines that hold none. pharn-guard has no rule for such lines of its
+  own: it counts a line when the report records it, and a coverage tool records the first line of a
+  statement only. So pharn-loop never asks for a record on a given line, which a report written
+  afresh may not have either, and uses lines of code only to tell whether a change added any.
+
+  What it does not catch: a report that is not lcov (cobertura is not read); a run started by an
+  older pharn-loop, which kept no base report; a modified file the base report does not record, a
+  new file outside the directories it measures, or any file the round's report records differently
+  from the base report, such as a copy with one record edited: a report the run forges passes, as
+  does one written by code the run changed. A copy also passes when the change only edits lines in
+  place, or adds lines that move no recorded line and no code after the base file's last kept line,
+  for example a statement added at the end of the file's last function, before its closing brace.
+  Code added there is not enough to say the report is a copy: a line added to an object or a list
+  that ends the file, which no coverage tool records, sits there too.
+
+  What a report written afresh can be red for: a changed file it records exactly as the base report
+  did, while the change added code past the base file's last kept line that no coverage tool
+  records, such as a `let` with no value; and a new source file no test loads, in a run that changes
+  no record of the base report. A test that loads the file makes the second green, but not when the
+  coverage configuration leaves the file out: such a file, in a directory the base report measures,
+  stays red until the run also changes what the report records.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,

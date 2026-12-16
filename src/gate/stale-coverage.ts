@@ -1,0 +1,396 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, posix, relative, sep } from "node:path";
+import { worktreeEnv } from "../git.js";
+
+// Whether the coverage report was written for the run's change, read before pharn-guard starts. pharn-guard counts an
+// added line only when the report holds a record for it, and passes over a changed file the report does not name: a
+// report copied from the base commit leaves out every line the run added past the base's lines, and so passes a
+// threshold with nothing measured. pharn-guard 0.16.0 has no rule of its own for this: it reports COVERAGE_PATHS_UNMATCHED
+// only when the report names no tracked file at all.
+//
+// The rule cannot ask for a record on each added line. A coverage tool records the first line of each statement, not
+// the lines of an import, a function's header, a closing brace or the middle of a long expression, so a report written
+// afresh has no record for many added lines of code. Which line a tool records is the tool's to say, as it is for
+// pharn-guard. What the rule uses instead is the report of the base round: the one the base commit's own commands wrote
+// at entry, which the check port keeps in the run's directory. A report copied from the base commit holds, for each file,
+// exactly the records the base round wrote; one written for the change does not, once the change adds or moves a line
+// the tool records. So a changed source file is reported when:
+// - the run added it, in a directory the base report measures, with a line of code in it, and the report holds the base
+//   round's records and nothing else: a copy of the base report never names a new file;
+// - the run modified it, the base report records it, the report holds the same records for it as the base report, and
+//   the change moved a line the base report records, or added a line of code after the last line it kept: a report
+//   written afresh records a moved line at its new number, and an added statement on a line of its own.
+// A line of code is any line but a blank one, a comment (a first line `#!` included), a type-only declaration, an import
+// or export of other modules, and closing brackets: lines no coverage tool records. A test file, by pharn-guard's names for one, is not a source file.
+// What is not lcov, or a run with no base report (started by an older pharn-loop), is not checked.
+
+/** One file's records in a coverage report: the lines it records, and the text of its whole record, to compare. */
+export interface FileRecords {
+  lines: ReadonlySet<number>;
+  text: string;
+}
+
+/** The files of a coverage report that it records a line of, by path relative to the repository root. */
+export type Records = ReadonlyMap<string, FileRecords>;
+
+/** A changed source file the report does not cover, with the added lines to name: those of code, else all of them. */
+export interface StaleFile {
+  path: string;
+  lines: readonly number[];
+}
+
+/**
+ * The records of the lcov report `text`, or null when it is not lcov (it names no file). A path is made relative to the
+ * repository: an absolute one when it is inside one of `roots`, else it is left out, as is a relative one that climbs out.
+ * A file with no line record is left out, as pharn-guard leaves it out. A file named twice has both records.
+ */
+export function parseLcov(text: string, roots: readonly string[]): Records | null {
+  const files = new Map<string, { lines: Set<number>; text: string[] }>();
+  let current: { lines: Set<number>; text: string[] } | null = null;
+  let named = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith("SF:")) {
+      named = true;
+      const path = repoPath(line.slice(3), roots);
+      if (path === null) {
+        current = null;
+        continue;
+      }
+      current = files.get(path) ?? { lines: new Set(), text: [] };
+      files.set(path, current);
+    } else if (line === "end_of_record") {
+      current = null;
+    } else if (current !== null && line !== "") {
+      current.text.push(line);
+      if (!line.startsWith("DA:")) continue;
+      const [number, hits] = line.slice(3).split(",");
+      const n = Number(number);
+      const h = Number(hits);
+      if (Number.isInteger(n) && n >= 1 && Number.isFinite(h) && h >= 0) current.lines.add(n);
+    }
+  }
+  if (!named) return null;
+  const records = new Map<string, FileRecords>();
+  for (const [path, file] of files) {
+    if (file.lines.size > 0) records.set(path, { lines: file.lines, text: file.text.join("\n") });
+  }
+  return records;
+}
+
+function repoPath(raw: string, roots: readonly string[]): string | null {
+  const path = raw.trim();
+  if (path === "") return null;
+  if (isAbsolute(path)) {
+    for (const root of roots) {
+      const inside = relative(root, path);
+      if (inside !== "" && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) {
+        return inside.split(sep).join("/");
+      }
+    }
+    return null;
+  }
+  const normal = posix.normalize(path);
+  return normal === "." || normal === ".." || normal.startsWith("../") ? null : normal;
+}
+
+export type Language = "js" | "ts" | "py";
+
+const LANGUAGES: ReadonlyMap<string, Language> = new Map([
+  ["js", "js"],
+  ["jsx", "js"],
+  ["mjs", "js"],
+  ["cjs", "js"],
+  ["ts", "ts"],
+  ["tsx", "ts"],
+  ["mts", "ts"],
+  ["cts", "ts"],
+  ["py", "py"],
+]);
+
+/** The language of a source file by its extension, as pharn-guard 0.16.0 reads it (`sourceLanguage`), or null. */
+export function sourceLanguage(path: string): Language | null {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot === -1 ? null : (LANGUAGES.get(name.slice(dot + 1)) ?? null);
+}
+
+const TEST_DIRECTORIES: ReadonlySet<string> = new Set(["test", "tests", "__tests__"]);
+const TEST_NAMES = [
+  /\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)$/,
+  /\.(?:e2e|pw)\.ts$/,
+  /^test_.+\.py$/,
+  /_test\.py$/,
+  /_test\.go$/,
+];
+
+/** True for a test file as pharn-guard 0.16.0 names one (`isTestFile`): by its name, or a directory it is in. */
+export function isTestFile(path: string): boolean {
+  const segments = path.split("/");
+  const name = segments.at(-1) ?? "";
+  return TEST_NAMES.some((pattern) => pattern.test(name)) || segments.slice(0, -1).some((s) => TEST_DIRECTORIES.has(s));
+}
+
+/**
+ * The lines of `text`, from 1, that hold code: all but blank lines, comments, type-only declarations (TypeScript),
+ * imports and exports of other modules, and lines of closing brackets only. No coverage tool records those.
+ */
+export function codeLines(text: string, language: Language): Set<number> {
+  return language === "py" ? pythonCode(text) : scriptCode(text, language === "ts");
+}
+
+/** Closing brackets, and what may follow them on their line, only. */
+const CLOSING = /^[)\]}]+[)\]};,]*$/;
+
+function scriptCode(text: string, typed: boolean): Set<number> {
+  const code = new Set<number>();
+  const scan = { comment: false, quote: "" };
+  // A declaration that spans lines: its kind, and how many brackets it has open.
+  let open: { depth: number } | null = null;
+  let afterType = false;
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    // A first line that starts with `#!` names the program that runs the file.
+    if (index === 0 && line.startsWith("#!")) continue;
+    const t = withoutComments(line, scan).trim();
+    if (t === "") continue;
+    if (open === null && afterType && /^[|&]/.test(t)) open = { depth: 0 };
+    if (open !== null) {
+      open.depth += bracketDepth(t);
+      if (open.depth <= 0 && !/[=|&,]$/.test(t)) open = null;
+      continue;
+    }
+    afterType = false;
+    const declaration = typed && isTypeOnly(t) ? "type" : isModuleLine(t) ? "module" : null;
+    if (declaration !== null) {
+      afterType = declaration === "type";
+      const depth = bracketDepth(t);
+      if (depth > 0 || /[=|&,]$/.test(t)) open = { depth };
+      continue;
+    }
+    if (CLOSING.test(t)) continue;
+    code.add(index + 1);
+  }
+  return code;
+}
+
+function isTypeOnly(t: string): boolean {
+  return (
+    /^(?:export\s+)?(?:default\s+)?declare\s/.test(t) ||
+    /^(?:export\s+)?type\s+[\w$]+\s*(?:[<=]|$)/.test(t) ||
+    /^(?:export\s+)?(?:default\s+)?interface\s+[\w$]/.test(t) ||
+    /^export\s+as\s+namespace\s/.test(t)
+  );
+}
+
+function isModuleLine(t: string): boolean {
+  if (/^import\s*[(.]/.test(t) || /^import\s+[\w$]+\s*=/.test(t)) return false;
+  return /^import[\s{*"'`]/.test(t) || /^export\s*(?:type\s*)?[*{]/.test(t);
+}
+
+/** How many brackets `t` opens, less those it closes, outside its strings. */
+function bracketDepth(t: string): number {
+  let depth = 0;
+  for (const c of t.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "")) {
+    if (c === "{" || c === "[" || c === "(") depth++;
+    else if (c === "}" || c === "]" || c === ")") depth--;
+  }
+  return depth;
+}
+
+/**
+ * `line` without its comments, `scan` carrying a block comment or a template string open at its end to the next line. A
+ * string is kept as it is, so a `//` in one is not a comment.
+ */
+function withoutComments(line: string, scan: { comment: boolean; quote: string }): string {
+  let out = "";
+  for (let i = 0; i < line.length; i++) {
+    const c = line.charAt(i);
+    if (scan.comment) {
+      if (c === "*" && line.charAt(i + 1) === "/") {
+        scan.comment = false;
+        i++;
+      }
+    } else if (scan.quote !== "") {
+      out += c;
+      if (c === "\\") out += line.charAt(++i);
+      else if (c === scan.quote) scan.quote = "";
+    } else if (c === '"' || c === "'" || c === "`") {
+      scan.quote = c;
+      out += c;
+    } else if (c === "/" && line.charAt(i + 1) === "/") {
+      break;
+    } else if (c === "/" && line.charAt(i + 1) === "*") {
+      scan.comment = true;
+      i++;
+    } else {
+      out += c;
+    }
+  }
+  // Only a template string goes on to the next line.
+  if (scan.quote !== "`") scan.quote = "";
+  return out;
+}
+
+function pythonCode(text: string): Set<number> {
+  const code = new Set<number>();
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    let quote = "";
+    let out = "";
+    for (let i = 0; i < line.length; i++) {
+      const c = line.charAt(i);
+      if (quote !== "") {
+        if (c === "\\") i++;
+        else if (c === quote) quote = "";
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === "#") break;
+      out += c;
+    }
+    const t = out.trim();
+    if (t !== "" && !CLOSING.test(t)) code.add(index + 1);
+  }
+  return code;
+}
+
+/** A hunk of a diff without context: the lines it removes from the old file, and those it adds to the new one. */
+export interface Hunk {
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+}
+
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/** The hunks of `diff`, a diff written with `--unified=0`. */
+export function parseHunks(diff: string): Hunk[] {
+  const hunks: Hunk[] = [];
+  for (const line of diff.split("\n")) {
+    const match = HUNK.exec(line);
+    if (match === null) continue;
+    hunks.push({
+      oldStart: Number(match[1]),
+      oldCount: match[2] === undefined ? 1 : Number(match[2]),
+      newStart: Number(match[3]),
+      newCount: match[4] === undefined ? 1 : Number(match[4]),
+    });
+  }
+  return hunks;
+}
+
+/** The lines of the new file that `hunks` add, in order. */
+export function addedLines(hunks: readonly Hunk[]): number[] {
+  return hunks.flatMap(({ newStart, newCount }) => Array.from({ length: newCount }, (_, i) => newStart + i));
+}
+
+/** The number in the new file of line `old` of the old file, or null when `hunks` remove it. */
+export function newLineOf(old: number, hunks: readonly Hunk[]): number | null {
+  let shift = 0;
+  for (const { oldStart, oldCount, newCount } of hunks) {
+    // A hunk that removes nothing adds its lines after line `oldStart`.
+    if (oldCount === 0 ? oldStart >= old : oldStart > old) break;
+    if (oldCount > 0 && old < oldStart + oldCount) return null;
+    shift += newCount - oldCount;
+  }
+  return old + shift;
+}
+
+function lineCount(text: string): number {
+  if (text === "") return 0;
+  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+
+/** True when a directory of `records`' files holds `path`, or one above it does; the root holds only its own files. */
+function measuredDirectory(path: string, records: Records): boolean {
+  const dir = posix.dirname(path);
+  for (const measured of records.keys()) {
+    const parent = posix.dirname(measured);
+    if (parent === "." ? dir === "." : dir === parent || dir.startsWith(`${parent}/`)) return true;
+  }
+  return false;
+}
+
+function sameRecords(report: Records, base: Records): boolean {
+  if (report.size !== base.size) return false;
+  for (const [path, file] of base) if (report.get(path)?.text !== file.text) return false;
+  return true;
+}
+
+/**
+ * The changed source files of the run's commits, from `base` to HEAD in the work tree at `cwd`, that the coverage report
+ * at `report` was not written for, judged against the base round's report at `baseReport` (see the comment at the top).
+ * None when either report is not lcov, the base report is not there, or git cannot say what changed.
+ */
+export function staleCoverage(request: {
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  base: string;
+  report: string;
+  baseReport: string;
+}): StaleFile[] {
+  const { cwd, base } = request;
+  if (!existsSync(request.baseReport)) return [];
+  let roots: string[];
+  try {
+    roots = [cwd, realpathSync(cwd)];
+  } catch {
+    roots = [cwd];
+  }
+  const before = parseLcov(readFileSync(request.baseReport, "utf8"), roots);
+  const after = parseLcov(readFileSync(request.report, "utf8"), roots);
+  if (before === null || after === null) return [];
+  const env = worktreeEnv(request.env);
+  const git = (...args: string[]): string => {
+    const result = spawnSync("git", args, { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (result.status !== 0) throw new Error(`git ${args[0]} exited ${result.status}`);
+    return result.stdout;
+  };
+  const stale: StaleFile[] = [];
+  try {
+    const changes = git("diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", `${base}...HEAD`)
+      .split("\0")
+      .filter((part) => part !== "");
+    const copied = sameRecords(after, before);
+    for (let i = 0; i < changes.length; ) {
+      const status = changes[i++] ?? "";
+      const from = changes[i++] ?? "";
+      const to = status.startsWith("R") || status.startsWith("C") ? (changes[i++] ?? "") : from;
+      const kind = status.charAt(0);
+      const language = sourceLanguage(to);
+      if (!"AMTR".includes(kind) || language === null || isTestFile(to)) continue;
+      const code = codeLines(git("cat-file", "blob", `HEAD:${to}`), language);
+      if (kind === "A") {
+        if (!copied || after.has(to) || !measuredDirectory(to, before) || code.size === 0) continue;
+        stale.push({ path: to, lines: [...code] });
+        continue;
+      }
+      const was = before.get(from);
+      if (was === undefined || after.get(to)?.text !== was.text) continue;
+      const hunks = parseHunks(
+        git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", `${base}:${from}`, `HEAD:${to}`),
+      );
+      const added = addedLines(hunks);
+      if (added.length === 0) continue;
+      const moved = [...was.lines].some((line) => {
+        const now = newLineOf(line, hunks);
+        return now !== null && now !== line;
+      });
+      let lastKept = 0;
+      for (let old = lineCount(git("cat-file", "blob", `${base}:${from}`)); old > 0; old--) {
+        const now = newLineOf(old, hunks);
+        if (now !== null) {
+          lastKept = now;
+          break;
+        }
+      }
+      const addedCode = added.filter((line) => code.has(line));
+      if (moved || addedCode.some((line) => line > lastKept)) {
+        stale.push({ path: to, lines: addedCode.length > 0 ? addedCode : added });
+      }
+    }
+  } catch {
+    // git could not say what changed: pharn-guard, which reads the same diff, says why.
+    return [];
+  }
+  return stale.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
