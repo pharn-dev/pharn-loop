@@ -35,6 +35,7 @@ import {
   readRunState,
   runCli,
   TEST_COVERAGE,
+  testIntegrityLines,
   WRITES_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
@@ -246,7 +247,9 @@ describe("a run's worktree and branch", () => {
     const state = readRunState(repo, printedRunId(ran.stdout));
     expect(state.stop?.stop).toBe("cap");
     expect(
-      ran.stdout.endsWith(`branch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}${configLines(state)}`),
+      ran.stdout.endsWith(
+        `branch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}${testIntegrityLines(state)}${configLines(state)}`,
+      ),
     ).toBe(true);
     expect(readFileSync(join(state.root, "code.txt"), "utf8")).toBe("bug\n");
     // Not squashed: one commit per turn, and no ref of the run yet.

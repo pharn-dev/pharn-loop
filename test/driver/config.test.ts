@@ -415,7 +415,8 @@ describe("JUnit files", () => {
     const checks = fake.calls();
     expect(checks.length).toBeGreaterThan(0);
     for (const call of checks) {
-      expect(call.args.slice(-4)).toEqual(["--junit", "reports/junit.xml", "--junit", "reports/e2e.xml"]);
+      // Test integrity's mode and the strict policy come after them.
+      expect(call.args.slice(-8, -4)).toEqual(["--junit", "reports/junit.xml", "--junit", "reports/e2e.xml"]);
     }
   });
 
@@ -426,7 +427,7 @@ describe("JUnit files", () => {
     const ran = await cli(["run", TASK], repo, fake.argv);
     expect(ran.code).toBe(EXIT_OK);
     expect(readRunState(repo, printedRunId(ran.stdout)).junit).toEqual(["reports/junit.xml", "out/e2e.xml"]);
-    expect(fake.calls().at(-1)?.args.slice(-4)).toEqual(["--junit", "reports/junit.xml", "--junit", "out/e2e.xml"]);
+    expect(fake.calls().at(-1)?.args.slice(-8, -4)).toEqual(["--junit", "reports/junit.xml", "--junit", "out/e2e.xml"]);
   });
 
   test("--junit on the command line replaces the file's", async () => {
@@ -435,7 +436,7 @@ describe("JUnit files", () => {
     const repo = repoWith(fullConfig(TWO_TURNS, { junit: ["reports/junit.xml"] }));
     const ran = await cli(["run", TASK, "--junit", "out/tests.xml"], repo, fake.argv);
     expect(ran.code).toBe(EXIT_OK);
-    expect(fake.calls().at(-1)?.args.slice(-2)).toEqual(["--junit", "out/tests.xml"]);
+    expect(fake.calls().at(-1)?.args.slice(-6, -4)).toEqual(["--junit", "out/tests.xml"]);
   });
 });
 

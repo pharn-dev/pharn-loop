@@ -13,7 +13,8 @@ its own worktree and branch, commits every agent turn and squashes a green run; 
 removes stopped runs. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
 command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
-base, then pharn-guard at a pinned version. The task comes from an argument, a file (`--task-file`) or
+base, then pharn-guard at a pinned version, with test integrity in block mode and a strict policy
+that only the base's configuration turns off. The task comes from an argument, a file (`--task-file`) or
 standard input (`-`), and its checklist items are its acceptance criteria. Each agent turn gets one
 prompt: the task, its acceptance criteria, the gate commands and the limits. After a red gate the
 next one also gets what was red, and only that, until the gate is green or the iteration cap is

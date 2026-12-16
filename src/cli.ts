@@ -5,7 +5,7 @@ import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsR
 import { namesPlaceholder } from "./agents/template.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
-import { CONFIG_KEYS, CONFIG_PATH, type RunFlag, type RunValues, readConfig } from "./config.js";
+import { CONFIG_KEYS, CONFIG_PATH, type FileOnlyValues, type RunFlag, type RunValues, readConfig } from "./config.js";
 import { answerBlocker, answerRun, resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
@@ -24,6 +24,9 @@ import {
   PHARN_GUARD_PACKAGE,
   PHARN_GUARD_VERSION,
   pharnGuardArgv,
+  STRICT_POLICY_FILE,
+  STRICT_SIGNALS,
+  TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "./gate/watch.js";
 import { createGit, type Git, worktreeEnv } from "./git.js";
@@ -417,6 +420,7 @@ async function run(
   // The configuration is read from the base commit, as the gate commands from package.json: a run cannot change it.
   const text = git.showFile(root, base, CONFIG_PATH);
   let file: RunValues = {};
+  let fileOnly: FileOnlyValues = {};
   if (text !== null) {
     const read = readConfig(text);
     if ("errors" in read) {
@@ -426,6 +430,7 @@ async function run(
       );
     }
     file = read.values;
+    fileOnly = read.fileOnly;
   }
   const { values, fromFile, unread } = merged(cli, file);
   // The command line's values passed above, so a value that fails here is the file's.
@@ -556,7 +561,12 @@ async function run(
           coverage,
           junit: [...junit],
           watch,
-          checker: { version: PHARN_GUARD_VERSION, command: checkCommand(base, coverage, junit) },
+          checker: {
+            version: PHARN_GUARD_VERSION,
+            command: checkCommand(base, coverage, junit),
+            // Only the configuration at the base turns the strict policy off: no option of the command line does.
+            policy: fileOnly.strictTestIntegrity === false ? null : STRICT_POLICY_FILE,
+          },
           entryTimeoutMs: Number(gateMinutes) * 60_000,
           gateFloorMs: Number(floorMinutes) * 60_000,
           cap: Number(maxIter),
@@ -1285,7 +1295,7 @@ function whyUnfinished(
         `and this pharn-loop calls ${PHARN_GUARD_VERSION}`,
     };
   }
-  const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree });
+  const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree, treeWithout: git.treeWithout });
   if (blocked === null) {
     return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
   }
@@ -1354,7 +1364,8 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
 
 /**
  * Where the run's work is: its branch and worktree, for a green run its squashed commit, and for a run stopped on the
- * check the report that says why. Then where its configuration came from, and whether its commits changed it (`configLines`).
+ * check the report that says why. Then how the check judged test integrity and what it only warned about
+ * (`testIntegrityLines`), where the configuration came from, and whether its commits changed it (`configLines`).
  */
 function whereLines(state: RunState, git: Git, root: string): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}`;
@@ -1364,7 +1375,32 @@ function whereLines(state: RunState, git: Git, root: string): string {
     const last = state.steps.at(-1);
     if (last?.kind === "check" && last.report !== null) lines += `check report: ${last.report}\n`;
   }
-  return lines + configLines(state, git, root);
+  return lines + testIntegrityLines(state) + configLines(state, git, root);
+}
+
+/**
+ * The lines of a run's summary about test integrity: its mode and whether the strict policy applies, and when it does
+ * not, that the configuration at the base turned it off. Then each finding the run's last check after entry only warned
+ * about, with its code, unless an agent turn ran after that check (`lastWarnings`).
+ */
+function testIntegrityLines(state: RunState): string {
+  let lines =
+    state.checker.policy === null
+      ? `test integrity: ${TEST_INTEGRITY_MODE}; strict policy off: strictTestIntegrity is false in ${CONFIG_PATH} at ${state.base}\n`
+      : `test integrity: ${TEST_INTEGRITY_MODE}, strict policy: ${STRICT_SIGNALS.join(", ")} ${TEST_INTEGRITY_MODE}\n`;
+  for (const warning of lastWarnings(state)) lines += `check warning: ${escapeControlCharacters(warning)}\n`;
+  return lines;
+}
+
+/**
+ * What the run's last check after entry only warned about, or none when an agent turn ran after it: its findings may
+ * not hold for the tree that turn left.
+ */
+function lastWarnings(state: RunState): readonly string[] {
+  const at = state.steps.findLastIndex((step) => step.kind === "check" && step.iteration > 0);
+  if (at === -1) return [];
+  const turnAfter = state.steps.slice(at + 1).some((step) => step.kind === "build" || step.kind === "fix");
+  return turnAfter ? [] : (state.steps[at]?.warnings ?? []);
 }
 
 /** The line of `run` and of a run's summary that says where its configuration came from. */

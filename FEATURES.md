@@ -21,7 +21,7 @@
 | One prompt template per kind of turn, for every agent, within a byte budget     | built ([test](./test/unit/prompt.test.ts)) |
 | A fix loop that gives the agent only what is red, with an iteration cap         | built ([test](./test/driver/fix-loop.test.ts)) |
 | A closed list of stops and causes, shown by `pharn-loop status`                 | built ([test](./test/unit/stops.test.ts)) |
-| One configuration file with a schema, and a command-line form for every key     | built ([test](./test/unit/config.test.ts)) |
+| One configuration file with a schema, and a command-line form for every key but the strict policy's | built ([test](./test/unit/config.test.ts)) |
 | Tasks from an argument, a file or standard input, with their acceptance criteria | built ([test](./test/driver/task-input.test.ts)) |
 | Where a run executes (`local`, `ci`, `hosted`) and whether it is unattended, fixed at entry and shown by `status` | built ([test](./test/driver/place.test.ts)) |
 | A run on a developer's host starts only with `--accept-host-execution`            | built ([test](./test/driver/place.test.ts)) |
@@ -45,7 +45,7 @@
 | ------------------------------------------------------------------------- | ------- |
 | pharn-guard at a pinned version after the project's commands, with the base | built ([test](./test/driver/gate.test.ts)) |
 | The gate's and the loop's configuration read from the base commit         | built ([test](./test/driver/config.test.ts)) |
-| Test integrity in block mode: a deleted, skipped or loosened test is red  | planned |
+| Test integrity in block mode with the strict policy: a deleted, skipped or loosened test is red | built ([test](./test/driver/test-integrity.test.ts)) |
 | Swap check: the run's new tests must fail on the base code                | planned |
 | Test-first: a test turn whose tests the driver sees fail before the build | planned |
 | A changed gate command, a package script it calls, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts)) |

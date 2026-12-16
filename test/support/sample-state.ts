@@ -29,7 +29,8 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     checker: {
       version: "0.16.0",
       command:
-        "pharn-guard@0.16.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info",
+        "pharn-guard@0.16.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info --test-integrity block",
+      policy: ".pharn-loop-policy.json",
     },
     entryTimeoutMs: 1_800_000,
     gateFloorMs: 120_000,
@@ -77,6 +78,7 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     output: null,
     fixes: null,
     needsPerson: null,
+    warnings: null,
     questions: null,
     gateChanges: null,
     ...overrides,

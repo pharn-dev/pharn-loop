@@ -267,6 +267,7 @@ describe("the check port", () => {
       base,
       coverage: "lcov.info",
       junit: [],
+      policy: null,
       cwd: repo.dir,
       output: () => {},
       onStart: () => {},
@@ -320,6 +321,7 @@ describe("the check port", () => {
         JSON.stringify({ kind: "add-test", target: "src/scale.js:1", hint: STALE_HINT }),
       ],
       needsPerson: null,
+      warnings: [],
     });
     expect(fake.calls()).toEqual([]);
     // The kept report is the base round's: a later round does not replace it.

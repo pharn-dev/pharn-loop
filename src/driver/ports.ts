@@ -123,6 +123,11 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
   coverage: string;
   /** The JUnit XML files the gate commands write, relative to `cwd`: the check reports each one it finds. */
   junit: readonly string[];
+  /**
+   * Where the port puts the policy the check applies, relative to `cwd`, or null for none: it is there only while the
+   * check runs. It comes from the run's state and means nothing to the driver.
+   */
+  policy: string | null;
   /** Where the check's report goes. */
   reportPath: string;
   /** True for the check at entry, on the base: the port keeps the round's coverage report at `baseCoverage`. */
@@ -145,6 +150,8 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
  * `fixes` holds the fix objects of what made the check exit 1, each validated by the port and written as one line of
  * JSON: the driver hands them to a fix turn and never parses them. `needsPerson` says which of them only a person can do,
  * or null: the driver decides from this field alone.
+ * `warnings` names the report's findings that only warned, each as its code and where it is: the driver records them
+ * for the run's summary and never reads them.
  */
 export type CheckResult = CommandResult & {
   report: string | null;
@@ -153,6 +160,7 @@ export type CheckResult = CommandResult & {
   noChange: boolean;
   fixes: readonly string[];
   needsPerson: PersonFix | null;
+  warnings: readonly string[];
 };
 
 /** Runs the check and returns how it ended. */
