@@ -233,9 +233,10 @@ function withoutComments(line: string, scan: Scan): string {
   let out = "";
   for (let i = 0; i < line.length; i++) {
     const c = line.charAt(i);
-    // Only blanks may come between a condition's `)` and the `/` of a regex literal.
+    // Only blanks and comments may come between a condition's `)` and the `/` of a regex literal.
     const afterCondition = scan.afterCondition;
-    if (c !== " " && c !== "\t" && !scan.comment && scan.quote === "") scan.afterCondition = false;
+    const opensComment = c === "/" && (line.charAt(i + 1) === "*" || line.charAt(i + 1) === "/");
+    if (c !== " " && c !== "\t" && !opensComment && !scan.comment && scan.quote === "") scan.afterCondition = false;
     if (scan.comment) {
       if (c === "*" && line.charAt(i + 1) === "/") {
         scan.comment = false;

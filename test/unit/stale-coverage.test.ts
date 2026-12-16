@@ -132,8 +132,10 @@ describe("codeLines: the added lines that hold code", () => {
       "if (ok(value)) /[/*]/.test(value);", // 8
       "const third = f(total) / 3; // a division", // 9
       "const el = <b>bold</b>;", // 10: JSX's `/` reads as a regex to the end of the line, which holds no comment
+      "while (more()) /* why */ /[/*]/.test(value);", // 11
+      "next();", // 12
     ];
-    expect(lines(text.join("\n"), "js")).toEqual([1, 2, 3, 5, 6, 8, 9, 10]);
+    expect(lines(text.join("\n"), "js")).toEqual([1, 2, 3, 5, 6, 8, 9, 10, 11, 12]);
   });
 
   test("a type-only declaration with generics over several lines holds no code, up to its closing `>`", () => {
