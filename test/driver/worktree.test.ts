@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -525,6 +526,36 @@ describe("clean", () => {
     expect(existsSync(state.root)).toBe(true);
     expect(existsSync(join(fixtureRunsDir(repo), state.id))).toBe(true);
     expect(repo.git("rev-parse", iterationsRef(state.id)).trim()).toBe(state.steps.at(-1)?.commit);
+  });
+
+  test("refuses a run whose worktree directory was replaced, removes nothing, and removes the run once it is moved away", async () => {
+    const repo = newRepo();
+    const ran = await runIn(repo, { steps: [FIXED] }, ["true"]);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const original = join(repo.stateHome, "original");
+    renameSync(state.root, original);
+    mkdirSync(state.root);
+    writeFileSync(join(state.root, "marker"), "unrelated\n");
+
+    const cleaned = await runCli(["clean", state.id], repo);
+    expect(cleaned.code).toBe(EXIT_STOPPED);
+    expect(cleaned.stdout).toBe("");
+    expect(cleaned.stderr).toContain(
+      `pharn-loop: git refused to remove the worktree ${state.root}, and nothing more was removed: `,
+    );
+    expect(readFileSync(join(state.root, "marker"), "utf8")).toBe("unrelated\n");
+    expect(readFileSync(join(original, "code.txt"), "utf8")).toBe("fixed\n");
+    expect(existsSync(join(fixtureRunsDir(repo), state.id))).toBe(true);
+    expect(repo.git("rev-parse", iterationsRef(state.id)).trim()).toBe(state.steps.at(-1)?.commit);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(state.root);
+
+    const replacement = join(repo.stateHome, "replacement");
+    renameSync(state.root, replacement);
+    expect((await runCli(["clean", state.id], repo)).code).toBe(EXIT_OK);
+    expect(existsSync(join(fixtureRunsDir(repo), state.id))).toBe(false);
+    expect(repo.git("for-each-ref", "refs/pharn-loop/")).toBe("");
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(state.root);
+    expect(readFileSync(join(replacement, "marker"), "utf8")).toBe("unrelated\n");
   });
 
   test("whose worktree was removed by hand still removes the rest", async () => {

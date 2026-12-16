@@ -1,5 +1,6 @@
 // The git writes of a run, against a real repository: its worktree and branch, a commit per agent turn, the squash, and
 // what `clean` removes. None of them pushes, runs a hook or signs.
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -13,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
@@ -277,7 +278,9 @@ describe("removeWorktree and deleteRefs", () => {
     const stray = join(within, "20261211T103500999Z-ffffff");
     mkdirSync(stray);
     writeFileSync(join(stray, "keep.txt"), "x\n");
-    expect(() => git.removeWorktree(repo.dir, stray)).toThrow("is not a worktree of this repository");
+    expect(() => git.removeWorktree(repo.dir, stray)).toThrow(
+      `${stray} is not a worktree of this repository; once nothing is at ${stray}, clean removes the run`,
+    );
     expect(existsSync(join(stray, "keep.txt"))).toBe(true);
     expect(existsSync(join(repo.dir, "README.md"))).toBe(true);
   });
@@ -295,6 +298,133 @@ describe("removeWorktree and deleteRefs", () => {
     expect(existsSync(path)).toBe(false);
     expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
   });
+
+  test("refuse a worktree whose directory was replaced, remove nothing of what is there, and remove the record once it is moved away", () => {
+    const { repo, git, path, within } = withWorktree();
+    const original = join(within, "original");
+    renameSync(path, original);
+    mkdirSync(path);
+    writeFileSync(join(path, "marker"), "unrelated\n");
+
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(
+      `git refused to remove the worktree ${path}, and nothing more was removed: `,
+    );
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(`; once nothing is at ${path}, clean removes the run`);
+    expect(readFileSync(join(path, "marker"), "utf8")).toBe("unrelated\n");
+    expect(readFileSync(join(original, "README.md"), "utf8")).toBe("# app\n");
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(path);
+
+    const replacement = join(within, "replacement");
+    renameSync(path, replacement);
+    git.removeWorktree(repo.dir, path);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+    expect(readFileSync(join(replacement, "marker"), "utf8")).toBe("unrelated\n");
+  });
+
+  test("refuse a worktree whose .git no longer points back at its record, and remove none of its files", () => {
+    const { repo, git, path, within } = withWorktree();
+    writeFileSync(join(path, ".git"), `gitdir: ${join(within, "elsewhere")}\n`);
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(
+      `git refused to remove the worktree ${path}, and nothing more was removed: `,
+    );
+    expect(readFileSync(join(path, "README.md"), "utf8")).toBe("# app\n");
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(path);
+  });
+
+  test("refuse a worktree whose repository was moved, remove none of its files, and remove it once its directory is gone", () => {
+    const { repo, path } = withWorktree();
+    const moved = join(dirname(repo.dir), "moved");
+    renameSync(repo.dir, moved);
+    const git = createGit(repo.env);
+    const list = (): string =>
+      execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: moved, env: repo.env, encoding: "utf8" });
+
+    // The worktree's .git still names the repository where it was: git refuses it as not a worktree of `moved`.
+    expect(() => git.removeWorktree(moved, path)).toThrow(
+      `git refused to remove the worktree ${path}, and nothing more was removed: `,
+    );
+    expect(readFileSync(join(path, "README.md"), "utf8")).toBe("# app\n");
+    expect(list()).toContain(path);
+
+    rmSync(path, { recursive: true, force: true });
+    git.removeWorktree(moved, path);
+    expect(list()).not.toContain(RUN);
+  });
+
+  test("remove a worktree with a checked-out submodule, and the submodule's git directory with it", () => {
+    const sub = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(sub.cleanup);
+    const repo = createFixtureRepo({ "README.md": "# app\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub.dir, "lib");
+    repo.git("commit", "--quiet", "--message", "add the submodule");
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+    repo.git("-C", path, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--quiet");
+    const admin = join(repo.dir, ".git", "worktrees", RUN);
+    expect(readFileSync(join(path, "lib", "lib.txt"), "utf8")).toBe("lib\n");
+    expect(existsSync(join(admin, "modules"))).toBe(true);
+
+    git.removeWorktree(repo.dir, path);
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(admin)).toBe(false);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+  });
+
+  // Root ignores directory permissions, so neither partial removal can be made as root; CI runners are not root. As in
+  // test/driver/worktree.test.ts.
+  test.skipIf(process.getuid?.() === 0)(
+    "a worktree git removes only in part, its files or its record: what is left stays, and the worktree is removed once git can finish",
+    () => {
+      // git removes the record but not every file: a directory in the worktree cannot be written.
+      const files = withWorktree();
+      const readOnly = join(files.path, "ro");
+      mkdirSync(readOnly);
+      writeFileSync(join(readOnly, "f"), "x\n");
+      chmodSync(readOnly, 0o555);
+      onTestFinished(() => {
+        if (existsSync(readOnly)) chmodSync(readOnly, 0o755);
+      });
+
+      expect(() => files.git.removeWorktree(files.repo.dir, files.path)).toThrow(
+        `git removed its record of the worktree ${files.path} but not all of its files, and nothing more was removed: `,
+      );
+      expect(readFileSync(join(readOnly, "f"), "utf8")).toBe("x\n");
+      expect(files.repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+      // A second clean finds what is left as a directory git does not know, and removes none of it either.
+      expect(() => files.git.removeWorktree(files.repo.dir, files.path)).toThrow(
+        `${files.path} is not a worktree of this repository; once nothing is at ${files.path}, clean removes the run`,
+      );
+      expect(readFileSync(join(readOnly, "f"), "utf8")).toBe("x\n");
+
+      chmodSync(readOnly, 0o755);
+      rmSync(files.path, { recursive: true, force: true });
+      files.git.removeWorktree(files.repo.dir, files.path);
+      expect(files.repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+
+      // git removes every file but not the record: its directory in the repository cannot be written.
+      const record = withWorktree();
+      const admin = join(record.repo.dir, ".git", "worktrees", RUN);
+      chmodSync(admin, 0o555);
+      onTestFinished(() => {
+        if (existsSync(admin)) chmodSync(admin, 0o755);
+      });
+
+      expect(() => record.git.removeWorktree(record.repo.dir, record.path)).toThrow(
+        `git removed the worktree ${record.path} but not its record, and nothing more was removed: `,
+      );
+      expect(() => record.git.removeWorktree(record.repo.dir, record.path)).toThrow(
+        "; once git can remove its record, clean removes the run",
+      );
+      expect(existsSync(record.path)).toBe(false);
+      expect(record.repo.git("worktree", "list", "--porcelain")).toContain(RUN);
+
+      chmodSync(admin, 0o755);
+      record.git.removeWorktree(record.repo.dir, record.path);
+      expect(record.repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+    },
+  );
 
   test("tree sees a same-size edit made in the second the index was written, as git status does", () => {
     // The racy case: a file whose recorded stat is as new as the index itself may have changed since, and git hashes
