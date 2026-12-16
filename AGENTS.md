@@ -67,6 +67,8 @@ and installs a skill per agent that starts `run` in the background and reads `st
   that.
 - `test/`: one directory per test layer (`unit/`, `driver/`, `fixtures/`, `cli/`) and the shared
   helpers in `support/`. [`CONTRIBUTING.md`](./CONTRIBUTING.md#tests) says what goes where.
+  `test/driver/cheat-set.test.ts` is the cheat fixture set: a cheat found later is added there
+  before it is fixed.
 - `scripts/check-action-pins.mjs`: fails when a third-party action is not pinned to a commit SHA.
 - `scripts/check-pack.mjs`: packs the package and runs the tarball from an empty directory; `--out`
   keeps the tarball for the release.

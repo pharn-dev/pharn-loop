@@ -51,7 +51,7 @@
 | A changed gate command, a package script it calls, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts)) |
 | A coverage report counts only when it was written for the files the run changed, not copied from the base | built ([test](./test/driver/coverage-copy.test.ts)) |
 | A protected path stops the run for a person                               | planned |
-| A cheat fixture set that runs in CI                                       | planned |
+| A cheat fixture set that runs in CI                                       | built ([test](./test/driver/cheat-set.test.ts)) |
 | End-to-end tests and screenshots as a gate for UI changes                 | planned |
 
 ## Beyond one run
