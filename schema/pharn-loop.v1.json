@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json",
   "title": "pharn-loop configuration",
-  "description": "The file .pharn/loop.json, read from the commit a run starts from. Every key has a command-line option of `pharn-loop run`, named in its description, and the option wins over the file. A key not listed here is an error. No key holds a secret: tokens and API keys come from the environment only.",
+  "description": "The file .pharn/loop.json, read from the commit a run starts from. Every key but strictTestIntegrity has a command-line option of `pharn-loop run`, named in its description, and the option wins over the file. A key not listed here is an error. No key holds a secret: tokens and API keys come from the environment only.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -83,6 +83,10 @@
       "description": "Whether a test turn writes the task's tests, and the driver sees at least one fail, before the build turn. auto: when the gate on the starting commit had a test command, the first gate command after which a --junit report was there, and it ran at least one test. always: whenever there is such a command, even with no test yet; a run without one stops before any agent turn. never: no test turn. --test-first. Default auto.",
       "type": "string",
       "enum": ["auto", "always", "never"]
+    },
+    "strictTestIntegrity": {
+      "description": "Whether the check applies the strict test-integrity policy, which makes a weakened matcher (TI06) and a mocked module under test (TI12) fail it too. Default true. Test integrity runs in block mode either way. It has no command-line option: only this file at the starting commit turns it off, and the run's summary then says so.",
+      "type": "boolean"
     },
     "allowedPaths": {
       "description": "Planned: accepted, not used yet. The paths a run may change. --allowed-path, once per path.",

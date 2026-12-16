@@ -50,7 +50,10 @@ import { tailText } from "./tail.js";
 // the coverage report is removed, so the check reads only the one that round wrote. The turn's usage, final message and
 // transcript, and the check's report, are recorded as the ports return them, and never read. What a red step left for
 // the next fix turn is stored before the step is recorded: the end of a red gate command's output, and the fix objects
-// the check port took from a red report. The output of a green command is dropped, so it can reach no prompt. A green
+// the check port took from a red report, and what the check only warned about, as data for the summary. The check port
+// gets the run's policy file (`checker.policy`) and puts it in the worktree only while the check runs: a resume of a
+// check that did not finish reads the work tree as if that file were not there. The output of a green command is
+// dropped, so it can reach no prompt. A green
 // run is then squashed: one commit on the base with the last iteration's tree, the iterations kept under a ref of the
 // run. The squash is recorded after the green stop, and a resume finishes one that did not happen. A build turn that
 // exited 0 with questions the agent port validated, and left HEAD and the work tree as the last step did, is not
@@ -292,8 +295,14 @@ export function resumeBlocker(
   if (inFlight !== null && isInterruptedTurn(inFlight)) return null;
   // The next step, or the gate command that did not finish and is run again, must find the work tree as the last
   // recorded step left it. The first command of a round may also find the tree with the coverage report removed: the
-  // driver records that tree, then removes the report, before the command starts. Any other change is not this run's.
-  const now = readWorkTree(ports, state.root);
+  // driver records that tree, then removes the report, before the command starts. A check that did not finish may have
+  // left its policy file, which the check port writes again: the tree is read as if it were not there. Any other change
+  // is not this run's.
+  const policy = inFlight?.kind === "check" || inFlight?.kind === "check-tests" ? state.checker.policy : null;
+  const now = readWorkTree(
+    policy === null ? ports : { head: ports.head, tree: (root) => ports.treeWithout(root, [policy]) },
+    state.root,
+  );
   if (now === null) return { reason: `its work tree ${state.root} cannot be read`, waits: false };
   const last = state.steps.at(-1);
   const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
@@ -414,10 +423,13 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
         base: step.kind === "check-tests" && red?.kind === "red" ? red.commit : state.base,
         coverage: state.coverage,
         junit: state.junit,
+        policy: state.checker.policy,
         cwd: state.root,
         output: ports.output,
         onStart,
         reportPath: ports.store.reportPath(state.id, seq),
+        entry: step.iteration === 0,
+        baseCoverage: ports.store.baseCoveragePath(state.id),
         timeoutMs: step.timeoutMs ?? CHECK_TIMEOUT_MS,
       });
     } else {
@@ -431,6 +443,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const exitCode = "exitCode" in result ? result.exitCode : null;
     const timedOut = result.timedOut;
     const coverageMissing = result.coverageMissing === true;
+    const coverageStale = result.coverageStale === true;
     const noChange = result.noChange === true;
     const needsPerson = result.needsPerson ?? null;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
@@ -463,7 +476,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const tests: TestCounts | null = countsTests ? ports.tests.read({ cwd: state.root, junit: state.junit }) : null;
     const red = timedOut || (exitCode !== null && exitCode !== 0);
     const tail = red && step.kind === "gate" ? tailText(Buffer.from(result.tail ?? ""), RED_OUTPUT_BYTES) : "";
-    const fixes = red && isCheck && step.iteration > 0 ? (result.fixes ?? []) : [];
+    const fixes = (red || coverageStale) && isCheck && step.iteration > 0 ? (result.fixes ?? []) : [];
     const record: StepRecord = {
       ...step,
       seq,
@@ -480,10 +493,12 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       transcript: result.transcriptPath ?? null,
       report: result.report ?? null,
       coverageMissing,
+      coverageStale,
       noChange,
       output: tail === "" ? null : ports.store.writeOutput(state.id, seq, tail),
       fixes: fixes.length === 0 ? null : ports.store.writeFixes(state.id, seq, fixes),
       needsPerson,
+      warnings: isCheck && (result.warnings ?? []).length > 0 ? [...(result.warnings ?? [])] : null,
       questions: asked && questions !== null ? [...questions] : null,
       tests: tests === null ? null : { ...tests },
       untestable,
@@ -500,6 +515,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
             timedOut,
             durationMs,
             coverageMissing,
+            coverageStale,
             noChange,
             needsPerson,
             holdsBaseTree: holdsBaseTree(state, record),
@@ -653,10 +669,12 @@ function interruptedRecord(
     transcript,
     report: null,
     coverageMissing: false,
+    coverageStale: false,
     noChange: false,
     output: null,
     fixes: null,
     needsPerson: null,
+    warnings: null,
     questions: null,
     tests: null,
     untestable: false,

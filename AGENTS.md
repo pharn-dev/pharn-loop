@@ -13,7 +13,8 @@ its own worktree and branch, commits every agent turn and squashes a green run; 
 removes stopped runs. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
 command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
-base, then pharn-guard at a pinned version. The task comes from an argument, a file (`--task-file`) or
+base, then pharn-guard at a pinned version, with test integrity in block mode and a strict policy
+that only the base's configuration turns off. The task comes from an argument, a file (`--task-file`) or
 standard input (`-`), and its checklist items are its acceptance criteria. Each agent turn gets one
 prompt: the task, its acceptance criteria, the gate commands and the limits. After a red gate the
 next one also gets what was red, and only that, until the gate is green or the iteration cap is
@@ -57,7 +58,8 @@ and installs a skill per agent that starts `run` in the background and reads `st
   pinned to one exact version, through its package's bin, never imported; `discover.ts` finds the
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
   keys and gate files a run compares with its base after each step, and builds the port that compares
-  them.
+  them; `stale-coverage.ts` says whether a round's coverage report was written for the run's change,
+  against the base round's report, before pharn-guard starts.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
   budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no

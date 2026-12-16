@@ -81,6 +81,7 @@ import { type Cause, stopReason } from "./stops.js";
 //   C2  check                               1, iteration < cap     fix, iteration + 1
 //   C2  check                               1, iteration = cap     cap (iteration-cap)
 //   C2m check                               no coverage report     as C2: red
+//   C2s check                               report not for change  as C2: red
 //   C3  check, entry check                  any other, killed      terminal (check-error)
 //   A1  stopped (task-unclear), no answers  a person's answers     build, same iteration, the answers kept
 //
@@ -145,6 +146,11 @@ export interface StepOutcome {
   durationMs: number;
   /** True when the step was the check and the gate commands left no coverage report for it: it did not start. */
   coverageMissing: boolean;
+  /**
+   * True when the step was the check and the coverage report holds no record of the lines the run added to a source file
+   * it changed: it did not start.
+   */
+  coverageStale: boolean;
   /** True when the step was the check and it exited 1 only because there was no change to measure. */
   noChange: boolean;
   /** What the step asked of a person, when it was the check and exited 1; else null. */
@@ -305,6 +311,13 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     if (outcome.coverageMissing) {
       const missing = `${where}: the coverage report ${JSON.stringify(state.coverage)} is missing or empty`;
       return entry ? stopRun(state, "coverage-missing", missing) : redGate(state, missing); // C0m, C2m
+    }
+    // Never at entry: there the work tree is the base, so the run changed no file yet.
+    if (outcome.coverageStale) {
+      return redGate(
+        state,
+        `${where}: the coverage report ${JSON.stringify(state.coverage)} has no record of lines the run added`,
+      ); // C2s
     }
     // At entry the work tree is the base, so there is no change to measure: a check red for that alone passes there,
     // as a base with a coverage threshold makes it. After a round the run's commits hold a change, since a turn that

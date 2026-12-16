@@ -20,7 +20,13 @@ import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { startRun } from "../../src/driver/driver.js";
 import type { AgentPort, GatePort } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
-import { checkArgs, createCheckPort, PHARN_GUARD_VERSION, pharnGuardArgv } from "../../src/gate/pharn-guard.js";
+import {
+  checkArgs,
+  createCheckPort,
+  PHARN_GUARD_VERSION,
+  pharnGuardArgv,
+  STRICT_POLICY_FILE,
+} from "../../src/gate/pharn-guard.js";
 import {
   driverRepo,
   fixturePorts,
@@ -292,7 +298,7 @@ describe("the check at entry, on the base commit", () => {
     });
     expect(ran.sessions).toBe(0);
     expect(fake.calls()).toHaveLength(1);
-    expect(fake.calls()[0]?.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE, []));
+    expect(fake.calls()[0]?.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE, [], STRICT_POLICY_FILE));
   });
 
   test("a check red on the base stops the run blocked at entry: no agent session", async () => {
@@ -426,7 +432,7 @@ describe("pharn-guard after a green round", () => {
     const calls = fake.calls();
     expect(calls).toHaveLength(3);
     for (const call of calls) {
-      expect(call.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE, []));
+      expect(call.args).toEqual(checkArgs(ran.state.base, TEST_COVERAGE, [], STRICT_POLICY_FILE));
       expect(call.args.slice(1, 3)).toEqual(["--base", ran.state.base]);
       expect(realpathSync(call.cwd)).toBe(realpathSync(ran.state.root));
     }
@@ -464,7 +470,10 @@ describe("pharn-guard after a green round", () => {
     ]);
     expect(ran.state.checker).toEqual({
       version: PHARN_GUARD_VERSION,
-      command: `pharn-guard@${PHARN_GUARD_VERSION} check --base ${ran.state.base} --format json --coverage ${TEST_COVERAGE}`,
+      command:
+        `pharn-guard@${PHARN_GUARD_VERSION} check --base ${ran.state.base} --format json --coverage ${TEST_COVERAGE} ` +
+        "--test-integrity block",
+      policy: STRICT_POLICY_FILE,
     });
     const checks = readRunLog(ran.repo, ran.state.id).filter((step) => step.kind === "check");
     // The check at entry and the one after the build.
@@ -690,6 +699,7 @@ describe("resume", () => {
         version: "0.14.0",
         command:
           "pharn-gate@0.14.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info",
+        policy: null,
       },
     };
     writeFileSync(path, JSON.stringify(planted));

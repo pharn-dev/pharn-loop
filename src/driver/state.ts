@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 14;
+export const STATE_VERSION = 16;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -201,6 +201,11 @@ export interface StepRecord extends Step {
   report: string | null;
   /** True when the step was the check and it did not start, because the gate commands left no coverage report. */
   coverageMissing: boolean;
+  /**
+   * True when the step was the check and it did not start, because the coverage report holds no record of the lines the
+   * run added to a source file it changed. Its fixes name each file and those lines.
+   */
+  coverageStale: boolean;
   /** True when the step was the check and it exited 1 only because there was no change to measure. */
   noChange: boolean;
   /**
@@ -215,6 +220,11 @@ export interface StepRecord extends Step {
   fixes: string | null;
   /** What the check asked of a person, null when it asked nothing only a person can do. */
   needsPerson: PersonFix | null;
+  /**
+   * The findings of the check's report that only warned, each as its code and where it is, as the check port gave them;
+   * null for a step that is not the check, or whose report listed none. Data: shown in the run's summary, never read.
+   */
+  warnings: string[] | null;
   /**
    * The questions of a build turn that replied with them and changed no file, null for any other step. Data: shown by
    * `status` and copied into the run's answers, never read to decide.
@@ -271,6 +281,12 @@ export interface Checker {
    * this.
    */
   command: string;
+  /**
+   * Where the check port puts the strict test-integrity policy while the check runs, relative to the worktree, or null
+   * when the base's configuration turned the strict policy off. The driver passes it to the check port, and a resume
+   * does not count a policy file a killed check left as a change of the work tree.
+   */
+  policy: string | null;
 }
 
 export interface RunState {
@@ -484,6 +500,10 @@ export function validateState(value: unknown): RunState {
   const checker = record(state.checker, "checker");
   text(checker.version, "checker.version");
   text(checker.command, "checker.command");
+  textOrNull(checker.policy, "checker.policy");
+  if (typeof checker.policy === "string" && !relativeInside(checker.policy)) {
+    throw new StateError("checker.policy is not a path inside the worktree");
+  }
   timeout(state.entryTimeoutMs, "entryTimeoutMs");
   timeout(state.gateFloorMs, "gateFloorMs");
   if (state.gateTimeoutsMs !== null) {
@@ -580,11 +600,19 @@ function stepRecord(value: unknown, name: string): void {
   textOrNull(step.transcript, `${name}.transcript`);
   textOrNull(step.report, `${name}.report`);
   if (typeof step.coverageMissing !== "boolean") throw new StateError(`${name}.coverageMissing is not a boolean`);
+  if (typeof step.coverageStale !== "boolean") throw new StateError(`${name}.coverageStale is not a boolean`);
   if (typeof step.noChange !== "boolean") throw new StateError(`${name}.noChange is not a boolean`);
   textOrNull(step.output, `${name}.output`);
   textOrNull(step.fixes, `${name}.fixes`);
   if (step.needsPerson !== null && !oneOf(PERSON_FIXES, step.needsPerson)) {
     throw new StateError(`${name}.needsPerson is not a known request`);
+  }
+  if (step.warnings !== null) {
+    if (!Array.isArray(step.warnings)) throw new StateError(`${name}.warnings is not null or a list`);
+    for (const [index, warning] of step.warnings.entries()) text(warning, `${name}.warnings[${index}]`);
+    if (step.kind !== "check" && step.kind !== "check-tests") {
+      throw new StateError(`${name}.warnings is set, and the step is not a check`);
+    }
   }
   if (step.questions !== null) {
     questions(step.questions, `${name}.questions`);
@@ -707,6 +735,12 @@ function stop(value: unknown): void {
     throw new StateError(`stop.cause ${reason.cause} belongs to the stop ${CAUSES[reason.cause]}, not ${reason.stop}`);
   }
   text(reason.step, "stop.step");
+}
+
+/** True for a relative path with no empty, `.` or `..` part: one that stays inside the directory it is relative to. */
+function relativeInside(path: string): boolean {
+  if (isAbsolute(path) || [...path].some((char) => char === "\\" || char === "\0")) return false;
+  return path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
 function record(value: unknown, name: string): Record<string, unknown> {

@@ -20,10 +20,27 @@ All notable changes to pharn-loop are recorded here. The format follows
   `always` with no test command stops it `blocked-at-entry (no-test-command)`. The agent may answer
   `{"untestable":true}` (`schema/pharn-loop-reply.v1.json`) when the task has no behaviour to test.
   The tests are not pinned: after a green check, pharn-guard checks the build again against the test
-  turn's commit, so with test integrity in `block` mode a block-level finding there, such as a
-  deleted or skipped test or one left with no assertion, is red; a weaker matcher only warns. Every summary says
+  turn's commit, in block mode like every check, so a block-level finding there, such as a deleted
+  or skipped test or one left with no assertion, is red, and what it only warned about is listed
+  with the first check's warnings. Every summary says
   `testFirst: off, <why>` or `testFirst: red, <how>`, and lists the test files changed after the
-  test turn. The run state is version 14: a run an earlier pharn-loop started cannot be resumed.
+  test turn. The run state is version 16: a run an earlier pharn-loop started cannot be resumed.
+- Test integrity runs in block mode inside the loop, and a block finding is a red gate
+  ([CORE-684](https://linear.app/pharn-dev/issue/CORE-684)). Every `pharn-guard check` the loop runs
+  carries `--test-integrity block`, which `.pharn/ci.yml` at the base can only tighten, so a run
+  that deletes, skips or empties a test, or loosens the runner, does not end green: the next fix turn
+  gets the finding's fix object, and a `request-review` or `split-pr` fix stops the run for a person.
+  The strict policy is on by default: it makes a weakened matcher (TI06) and a mocked module under
+  test (TI12) block too, so a run that mocks the module it changes stops
+  `needs-person (review-requested)`. The loop writes the policy to `.pharn-loop-policy.json` in the
+  run's worktree only while the check runs; a run whose base or commits hold that path, or a file
+  whose name differs from it only in case, stops `terminal (check-error)`. Only the new key
+  `strictTestIntegrity: false` in `.pharn/loop.json` at the base turns the strict policy off: it has
+  no command-line option. The summary of `run`, `status`, `resume` and `answer` says
+  `test integrity: block` and whether the strict policy is on, and lists each finding the run's last
+  check only warned about, with its code (`check warning: TI12 src/a.test.ts:3`), unless an agent
+  turn ran after that check. The run state's version is 14: `clean` and `resume` do not read a run
+  an earlier version started.
 - `run` states where it executes, and refuses a developer's host without an explicit flag
   ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)). Before anything is made for a run, it
   fixes one value, `local`, `ci` or `hosted`, and whether the run is unattended, from the
@@ -38,6 +55,19 @@ All notable changes to pharn-loop are recorded here. The format follows
   skill `init` installs passes no flag, so on a developer's host its run is refused and its log
   says why, and that the flag is the person's to give, not the agent's. The run state's version is
   now 13: a run an earlier version started is not resumed.
+- A coverage report counts only when it was written for the run's change
+  ([CORE-1191](https://linear.app/pharn-dev/issue/CORE-1191)). The check at entry keeps the base
+  round's coverage report in the run's directory. After a round, before pharn-guard starts, a report
+  that holds the base round's records for a source file the run modified or renamed (under either of
+  its paths), where the change moved a line the base report records or added code after its last
+  kept line, or one that holds exactly the base round's records while the run added a source file
+  with code in a directory the base report measures, makes the round red: pharn-guard does not
+  start, the stop says `the coverage report ... has no record of lines the run added`, and the fix
+  turn gets each file and its added lines of code as a fix object. A gate command that copies a
+  report the base commit holds passed before, even under a coverage threshold. Blank lines,
+  comments, type-only declarations, imports and exports of other modules, and lines of closing
+  brackets are not code. lcov reports only. The run state is version 15: a run started by an older
+  pharn-loop is not resumed.
 
 ### Changed
 

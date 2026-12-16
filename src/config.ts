@@ -5,9 +5,10 @@ import { shown } from "./text.js";
 // so a run cannot change its own configuration. The schema file `schema/pharn-loop.v1.json` is the one definition of
 // its keys: the file is validated against it here, by an interpreter of the few JSON Schema keywords the schema uses
 // (SCHEMA_KEYWORDS), so the loop needs no validator package. A test fails when the schema uses any other keyword.
-// Every key has a `run` option of its own (CONFIG_KEYS): the command line's parser is built from that table, and the
-// option wins over the file. A test fails when a key of the schema has no entry in the table, or the table one the
-// schema does not have.
+// Every key but those of FILE_ONLY_KEYS has a `run` option of its own (CONFIG_KEYS): the command line's parser is built
+// from that table, and the option wins over the file. A key of FILE_ONLY_KEYS has none on purpose: it can lower the
+// gate, so only the file at the base commit sets it. A test fails when a key of the schema is in neither table, or a
+// table has one the schema does not have.
 
 /** The configuration file, relative to the repository root. */
 export const CONFIG_PATH = ".pharn/loop.json";
@@ -69,6 +70,18 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   { key: "protectedPaths", flag: "protected-path", multiple: true, planned: true },
 ];
 
+/**
+ * The keys of the file that no option of `run` sets. `strictTestIntegrity` turns the strict test-integrity policy off:
+ * it lowers the gate, so it comes from the file at the run's base commit alone, which neither the run nor a person's
+ * command line changes.
+ */
+export const FILE_ONLY_KEYS = ["strictTestIntegrity"] as const;
+
+/** The values the file sets for FILE_ONLY_KEYS, each left out when the file does not set it. */
+export interface FileOnlyValues {
+  strictTestIntegrity?: boolean;
+}
+
 /** The key of the schema that names the schema itself: metadata, with no option. */
 export const SCHEMA_KEY = "$schema";
 
@@ -103,8 +116,14 @@ export function loadSchema(): Schema {
   return schemaCache;
 }
 
-/** What `text`, the content of a configuration file, sets, as `run`'s option values, or every reason it is not valid. */
-export function readConfig(text: string, schema: Schema = loadSchema()): { values: RunValues } | { errors: string[] } {
+/**
+ * What `text`, the content of a configuration file, sets, as `run`'s option values and the values of FILE_ONLY_KEYS, or
+ * every reason it is not valid.
+ */
+export function readConfig(
+  text: string,
+  schema: Schema = loadSchema(),
+): { values: RunValues; fileOnly: FileOnlyValues } | { errors: string[] } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -124,7 +143,9 @@ export function readConfig(text: string, schema: Schema = loadSchema()): { value
     if (Array.isArray(value)) values[flag] = value.map(String);
     else values[flag] = multiple ? [String(value)] : String(value);
   }
-  return { values: values as RunValues };
+  const fileOnly: FileOnlyValues = {};
+  if (typeof parsed.strictTestIntegrity === "boolean") fileOnly.strictTestIntegrity = parsed.strictTestIntegrity;
+  return { values: values as RunValues, fileOnly };
 }
 
 /**

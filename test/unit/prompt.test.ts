@@ -437,6 +437,30 @@ describe("the agent prompt", () => {
     expect(ownBytes(prompt, state.gates, [`"coverage/lcov.info"`])).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
+  test("of a fix turn after a report not written for the change names the report and lists the files, within the budget", () => {
+    const steps = [
+      sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 0 }),
+      sampleStep({
+        seq: 4,
+        kind: "check",
+        iteration: 1,
+        command: CHECK,
+        exitCode: null,
+        coverageStale: true,
+        fixes: "/f-4",
+      }),
+    ];
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    const fixes = `{"kind":"add-test","target":"src/a.ts:3-4","hint":"Run these lines from a test."}\n`;
+    const prompt = promptFor(state, left({}, { 4: { text: fixes, cut: false } }));
+    expect(prompt).toBe(
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n` +
+        `- the coverage report "coverage/lcov.info" has no record of lines the run added, so the check did not run\n` +
+        `Its fixes, one JSON object per line:\n${fixes}`,
+    );
+    expect(ownBytes(prompt, state.gates, [`"coverage/lcov.info"`, fixes])).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
   test("of a fix turn after a red check names the check, and no green gate command", () => {
     const steps = [
       sampleStep({ seq: 3, kind: "gate", iteration: 1, command: "lint", exitCode: 0 }),

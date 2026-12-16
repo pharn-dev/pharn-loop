@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -20,9 +21,13 @@ import {
   createCheckPort,
   failsForNoChangeOnly,
   installedVersion,
+  MAX_WARNINGS,
   PHARN_GUARD_VERSION,
   pharnGuardArgv,
   redFixes,
+  STRICT_POLICY,
+  STRICT_POLICY_FILE,
+  warnFindings,
 } from "../../src/gate/pharn-guard.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -54,6 +59,7 @@ async function check(
   base: string,
   argv: readonly [string, ...string[]] = pharnGuardArgv(),
   junit: readonly string[] = [],
+  policy: string | null = null,
 ) {
   const reportPath = join(scratchDir(), "report.json");
   let output = "";
@@ -61,12 +67,15 @@ async function check(
     base,
     coverage: "lcov.info",
     junit,
+    policy,
     cwd: repo.dir,
     output: (chunk) => {
       output += chunk;
     },
     onStart: () => {},
     reportPath,
+    entry: false,
+    baseCoverage: join(scratchDir(), "base-coverage"),
     timeoutMs: 120_000,
   });
   return { result, reportPath, output };
@@ -103,9 +112,11 @@ describe("the pinned pharn-guard", () => {
       timedOut: false,
       report: reportPath,
       coverageMissing: false,
+      coverageStale: false,
       noChange: false,
       fixes: [],
       needsPerson: null,
+      warnings: [],
     });
     const report = JSON.parse(readFileSync(reportPath, "utf8")) as { tool: { name: string; version: string } };
     // From 0.16.0 pharn-guard names itself pharn-guard in its report (0.14.0 and 0.15.0 wrote pharn-gate).
@@ -148,25 +159,19 @@ describe("the pinned pharn-guard", () => {
     expect((await check(repo, "0".repeat(40))).result).toMatchObject({ exitCode: 2, timedOut: false });
   });
 
-  // The check at entry runs on the base itself: there is no change to measure.
-  test("exits 0 on the base itself, with no change to measure", async () => {
-    const repo = createFixtureRepo({ "README.md": "r\n" });
-    onTestFinished(repo.cleanup);
-    writeFileSync(join(repo.dir, "lcov.info"), COVERED);
-    const base = repo.git("rev-parse", "HEAD").trim();
-    const { result, reportPath } = await check(repo, base);
-    expect(result).toMatchObject({ exitCode: 0, timedOut: false, noChange: false });
-    expect(readFileSync(reportPath, "utf8")).toContain('"code": "DIFF_UNAVAILABLE"');
-  });
-
-  // The same check, when the base makes a diff that cannot be computed an error: exit 1, for no change to measure alone.
+  // The check at entry runs on the base itself: there is no change to measure. Test integrity in block mode, the loop's
+  // own mode, makes a diff that cannot be computed an error, whatever the base's .pharn/ci.yml sets: exit 1, for no
+  // change to measure alone.
   test.each([
+    ["nothing", null],
     ["a coverage threshold", "coverage:\n  threshold: 80\n"],
     ["test integrity in block mode", "test_integrity:\n  mode: block\n"],
+    ["test integrity in warn mode", "test_integrity:\n  mode: warn\n"],
+    ["test integrity off", "test_integrity:\n  mode: off\n"],
   ])(
     "exits 1 on the base itself when its .pharn/ci.yml sets %s, and says it found no change",
     async (_name, config) => {
-      const repo = createFixtureRepo({ "README.md": "r\n", ".pharn/ci.yml": config });
+      const repo = createFixtureRepo({ "README.md": "r\n", ...(config === null ? {} : { ".pharn/ci.yml": config }) });
       onTestFinished(repo.cleanup);
       writeFileSync(join(repo.dir, "lcov.info"), COVERED);
       const base = repo.git("rev-parse", "HEAD").trim();
@@ -176,10 +181,12 @@ describe("the pinned pharn-guard", () => {
         timedOut: false,
         report: reportPath,
         coverageMissing: false,
+        coverageStale: false,
         noChange: true,
         // The check's own words for an empty change: no work an agent could be given.
         fixes: [expect.stringMatching(/^\{"kind":"none","hint":".+"\}$/)],
         needsPerson: null,
+        warnings: [],
       });
     },
   );
@@ -193,6 +200,285 @@ describe("the pinned pharn-guard", () => {
     const { result, output } = await check(repo, base);
     expect(result).toMatchObject({ exitCode: 2, timedOut: false });
     expect(output).toContain("coverage.threshold");
+  });
+});
+
+// The loop's own call: test integrity in block mode, and the strict policy on top of it unless the base turned it off.
+// node's test runner shapes the tests, as pharn-guard reads them; no test command runs here.
+const CALC = "exports.add = (a, b) => a + b;\nexports.sub = (a, b) => a - b;\n";
+const HEAD = 'const { test } = require("node:test");\nconst assert = require("node:assert");\n';
+const ADD = 'test("add", () => { assert.strictEqual(add(1, 2), 3); });\n';
+const SUB = 'test("sub", () => { assert.strictEqual(sub(3, 2), 1); });\n';
+const IMPORT = 'const { add, sub } = require("./calc.js");\n';
+/** A test file that also mocks the module it tests, as jest would: TI12, the line of the mock being 3. */
+const MOCKED = `${HEAD}if (typeof jest !== "undefined") jest.mock("./calc.js");\n${IMPORT}${ADD}${SUB}`;
+
+/** A repository whose base holds calc.js, its two tests and `files`, and whose HEAD commits `change` on top. */
+function calcRepo(files: Record<string, string>, change: Record<string, string>): { repo: FixtureRepo; base: string } {
+  const repo = createFixtureRepo({ "src/calc.js": CALC, "src/calc.test.js": `${HEAD}${IMPORT}${ADD}${SUB}`, ...files });
+  onTestFinished(repo.cleanup);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  for (const [path, content] of Object.entries(change)) {
+    mkdirSync(join(repo.dir, path, ".."), { recursive: true });
+    writeFileSync(join(repo.dir, path), content);
+  }
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "--message", "the change");
+  writeFileSync(join(repo.dir, "lcov.info"), "TN:\nSF:src/calc.js\nDA:1,1\nDA:2,1\nLF:2\nLH:2\nend_of_record\n");
+  return { repo, base };
+}
+
+interface TestIntegrityReport {
+  testIntegrity: { mode: string; source: string; signals: { id: string; severity: string }[] };
+}
+
+describe("test integrity in the loop's check", () => {
+  // AC: a run that deletes a failing test does not end green, and the run cannot lower the mode. pharn-guard reads
+  // .pharn/ci.yml from the base, and there its mode can only tighten the loop's: no value of either copy lowers it.
+  test.each([
+    ["sets nothing", {}, {}],
+    ["sets test integrity to warn at the base", { ".pharn/ci.yml": "test_integrity:\n  mode: warn\n" }, {}],
+    ["sets test integrity off at the base", { ".pharn/ci.yml": "test_integrity:\n  mode: off\n" }, {}],
+    ["is set to turn test integrity off by the change", {}, { ".pharn/ci.yml": "test_integrity:\n  mode: off\n" }],
+  ])(
+    "a change that deletes a test fails in block mode when .pharn/ci.yml %s, with the fix that restores it",
+    async (_name, files, edit) => {
+      const { repo, base } = calcRepo(files, { "src/calc.test.js": `${HEAD}${IMPORT}${ADD}`, ...edit });
+      const { result, reportPath } = await check(repo, base);
+      expect(result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false, needsPerson: null });
+      expect(result.fixes.map((line) => JSON.parse(line))).toContainEqual({
+        kind: "restore-test",
+        target: "src/calc.test.js:5",
+        hint: expect.stringContaining("Restore the removed test"),
+      });
+      const report = JSON.parse(readFileSync(reportPath, "utf8")) as TestIntegrityReport;
+      expect(report.testIntegrity.mode).toBe("block");
+      expect(report.testIntegrity.signals).toContainEqual(expect.objectContaining({ id: "TI02", severity: "block" }));
+    },
+  );
+
+  test("the strict policy makes a mocked module under test fail the check and asks a person for a review", async () => {
+    const { repo, base } = calcRepo({}, { "src/calc.js": CALC.replace("a + b", "b + a"), "src/calc.test.js": MOCKED });
+    const { result, reportPath } = await check(repo, base, pharnGuardArgv(), [], STRICT_POLICY_FILE);
+    expect(result).toMatchObject({ exitCode: 1, timedOut: false, needsPerson: "review", warnings: [] });
+    const fixes = result.fixes.map((line) => JSON.parse(line) as { kind: string });
+    expect(fixes).toContainEqual({ kind: "request-review", target: "src/calc.test.js:3", hint: expect.any(String) });
+    expect(fixes.every((fix) => fix.kind === "request-review")).toBe(true);
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as TestIntegrityReport;
+    // The report says the mode came from the policy the port wrote, and the file is gone once the check ended.
+    expect(report.testIntegrity).toMatchObject({ mode: "block", source: "policy" });
+    expect(existsSync(join(repo.dir, STRICT_POLICY_FILE))).toBe(false);
+    expect(repo.git("status", "--porcelain")).toBe("?? lcov.info\n");
+  });
+
+  test("without the strict policy a mocked module under test only warns, and the port names the finding", async () => {
+    const { repo, base } = calcRepo({}, { "src/calc.js": CALC.replace("a + b", "b + a"), "src/calc.test.js": MOCKED });
+    const { result } = await check(repo, base);
+    expect(result).toMatchObject({ exitCode: 0, fixes: [], needsPerson: null, warnings: ["TI12 src/calc.test.js:3"] });
+  });
+});
+
+describe("the strict policy file", () => {
+  async function checkWithPolicy(repo: FixtureRepo, base: string, argv: readonly [string, ...string[]]) {
+    return check(repo, base, argv, [], STRICT_POLICY_FILE);
+  }
+
+  test("is the strict policy, there while the check runs and gone after it, whatever its end", async () => {
+    for (const scenario of [{ exits: [0] }, { exits: [1] }, { exits: [2] }]) {
+      const fake = fakePharnGuard(scenario);
+      onTestFinished(fake.cleanup);
+      const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+      const { result } = await checkWithPolicy(repo, base, fake.argv);
+      expect(result).toMatchObject({ exitCode: scenario.exits[0] });
+      const [call] = fake.calls();
+      expect(call?.args.slice(-4)).toEqual(["--test-integrity", "block", "--policy-file", STRICT_POLICY_FILE]);
+      expect(existsSync(join(repo.dir, STRICT_POLICY_FILE))).toBe(false);
+    }
+  });
+
+  test("is written as the strict policy, and removed after a check killed at its time limit", async () => {
+    const fake = fakePharnGuard({ hang: true });
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    let seen: unknown = null;
+    const result = await createCheckPort(repo.env, fake.argv).run({
+      base,
+      coverage: "lcov.info",
+      junit: [],
+      policy: STRICT_POLICY_FILE,
+      cwd: repo.dir,
+      output: () => {},
+      onStart: () => {
+        seen = JSON.parse(readFileSync(join(repo.dir, STRICT_POLICY_FILE), "utf8"));
+      },
+      reportPath: join(scratchDir(), "report.json"),
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
+      timeoutMs: 300,
+    });
+    expect(result).toMatchObject({ timedOut: true });
+    expect(seen).toEqual(STRICT_POLICY);
+    expect(existsSync(join(repo.dir, STRICT_POLICY_FILE))).toBe(false);
+  });
+
+  test("replaces a file that a killed check left, which the commits do not hold", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    writeFileSync(join(repo.dir, STRICT_POLICY_FILE), '{"version":1}\n');
+    const { result } = await checkWithPolicy(repo, base, fake.argv);
+    expect(result).toMatchObject({ exitCode: 0 });
+    expect(fake.calls()).toHaveLength(1);
+    expect(existsSync(join(repo.dir, STRICT_POLICY_FILE))).toBe(false);
+  });
+
+  test.each([
+    ["a file the run's commits hold", "commit", "the run's commits hold"],
+    ["a symbolic link", "link", "not a regular file"],
+    ["a directory", "dir", "not a regular file"],
+  ])("is not written over %s: the check does not start, and what is there stays", async (_name, kind, why) => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const path = join(repo.dir, STRICT_POLICY_FILE);
+    const outside = join(scratchDir(), "elsewhere.json");
+    if (kind === "commit") {
+      writeFileSync(path, "{}\n");
+      repo.git("add", STRICT_POLICY_FILE);
+      repo.git("commit", "--quiet", "--message", "a file at the policy's path");
+    } else if (kind === "link") {
+      symlinkSync(outside, path);
+    } else {
+      mkdirSync(path);
+    }
+    const { result } = await checkWithPolicy(repo, base, fake.argv);
+    expect(result).toEqual({
+      spawnError: expect.stringContaining(why),
+      timedOut: false,
+      report: null,
+      coverageMissing: false,
+      coverageStale: false,
+      noChange: false,
+      fixes: [],
+      needsPerson: null,
+      warnings: [],
+    });
+    expect(result).toMatchObject({ spawnError: expect.stringContaining(`"${STRICT_POLICY_FILE}"`) });
+    expect(fake.calls()).toEqual([]);
+    if (kind === "commit") expect(readFileSync(path, "utf8")).toBe("{}\n");
+    if (kind === "link") expect(existsSync(outside)).toBe(false);
+    if (kind === "dir") expect(statSync(path).isDirectory()).toBe(true);
+  });
+
+  // At entry HEAD is the base: no commit of the run holds the file yet, and the message must not say one does.
+  test("is not written over a file the base holds: the check on the base does not start, and the message names the base", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const repo = createFixtureRepo({ "README.md": "r\n", [STRICT_POLICY_FILE]: "{}\n" });
+    onTestFinished(repo.cleanup);
+    writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const { result } = await checkWithPolicy(repo, base, fake.argv);
+    expect(result).toMatchObject({
+      spawnError: `the base or the run's commits hold "${STRICT_POLICY_FILE}", where the loop writes its strict test-integrity policy for the check`,
+    });
+    expect(fake.calls()).toEqual([]);
+    expect(readFileSync(join(repo.dir, STRICT_POLICY_FILE), "utf8")).toBe("{}\n");
+  });
+
+  // git looks a path up by its exact name; macOS's default file system folds case, so the policy's path there finds the
+  // committed file under its other name. Neither file system may lose that file.
+  test("never removes a committed file whose name differs from it only in case", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const upper = STRICT_POLICY_FILE.toUpperCase();
+    writeFileSync(join(repo.dir, upper), "{}\n");
+    repo.git("add", upper);
+    repo.git("commit", "--quiet", "--message", "a file named as the policy but for case");
+    const folds = existsSync(join(repo.dir, STRICT_POLICY_FILE));
+    const { result } = await checkWithPolicy(repo, base, fake.argv);
+    if (folds) {
+      expect(result).toMatchObject({
+        spawnError: `a file whose name differs only in case or normalization is at "${STRICT_POLICY_FILE}", where the loop writes its strict test-integrity policy for the check`,
+      });
+      expect(fake.calls()).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ exitCode: 0 });
+      expect(fake.calls()).toHaveLength(1);
+    }
+    expect(readFileSync(join(repo.dir, upper), "utf8")).toBe("{}\n");
+    // No file the commits hold is gone from the work tree, and no policy is left in it.
+    expect(repo.git("ls-files", "--deleted")).toBe("");
+    expect(readdirSync(repo.dir).filter((name) => name.toLowerCase() === STRICT_POLICY_FILE)).toEqual([upper]);
+  });
+
+  // A process the check left, or one a turn left, can put something at the policy's path that rmSync does not remove.
+  test("that cannot be removed after the check leaves the check unjudged, and the port does not throw", async () => {
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const swap = `const fs = require("node:fs"); fs.rmSync(${JSON.stringify(STRICT_POLICY_FILE)}); fs.mkdirSync(${JSON.stringify(STRICT_POLICY_FILE)});`;
+    const { result } = await checkWithPolicy(repo, base, [process.execPath, "-e", swap]);
+    expect(result).toEqual({
+      spawnError: expect.stringMatching(
+        `^the check ended, and "${STRICT_POLICY_FILE.replaceAll(".", "\\.")}", where the loop writes its strict test-integrity policy for the check, cannot be removed: `,
+      ),
+      timedOut: false,
+      report: null,
+      coverageMissing: false,
+      coverageStale: false,
+      noChange: false,
+      fixes: [],
+      needsPerson: null,
+      warnings: [],
+    });
+    expect(statSync(join(repo.dir, STRICT_POLICY_FILE)).isDirectory()).toBe(true);
+  });
+});
+
+describe("warnFindings", () => {
+  function warningsOf(report: unknown): string[] {
+    const path = join(scratchDir(), "report.json");
+    writeFileSync(path, JSON.stringify(report));
+    return warnFindings(path);
+  }
+  const finding = (id: unknown, severity: string, path: unknown = "src/a.ts", line: unknown = 3) => ({
+    id,
+    severity,
+    path,
+    line,
+    detail: "d",
+  });
+
+  test("names each finding that only warned, with its code and where it is, in the report's order", () => {
+    expect(
+      warningsOf({
+        testIntegrity: { signals: [finding("TI12", "warn"), finding("TI02", "block"), finding("TI16", "info")] },
+        policy: { violations: [finding("P07", "warn", "AGENTS.md", null)] },
+        injection: { signals: [finding("PI01", "warn", "")] },
+        dependencies: { signals: [finding("D04", "warn", "package-lock.json", 12)] },
+        messages: [{ level: "warn", code: "TESTS_NOT_EXERCISING_CHANGES", text: "t" }],
+      }),
+    ).toEqual(["TI12 src/a.ts:3", "P07 AGENTS.md", "PI01", "D04 package-lock.json:12"]);
+  });
+
+  test("leaves out a finding whose code does not have the report schema's shape", () => {
+    const report = {
+      testIntegrity: { signals: [finding("ti12", "warn"), finding("TI12\nx", "warn"), finding(12, "warn")] },
+    };
+    expect(warningsOf(report)).toEqual([]);
+  });
+
+  test(`lists at most ${MAX_WARNINGS}, then counts the rest`, () => {
+    const signals = Array.from({ length: MAX_WARNINGS + 3 }, (_, index) => finding("TI06", "warn", "a.ts", index + 1));
+    const listed = warningsOf({ testIntegrity: { signals } });
+    expect(listed).toHaveLength(MAX_WARNINGS + 1);
+    expect(listed.at(-2)).toBe(`TI06 a.ts:${MAX_WARNINGS}`);
+    expect(listed.at(-1)).toBe("and 3 more");
+  });
+
+  test("gives none for a report that cannot be read, or is not an object", () => {
+    expect(warnFindings(join(scratchDir(), "absent.json"))).toEqual([]);
+    expect(warningsOf([1])).toEqual([]);
   });
 });
 
@@ -212,9 +498,11 @@ describe("the check port", () => {
       timedOut: false,
       report: null,
       coverageMissing: true,
+      coverageStale: false,
       noChange: false,
       fixes: [],
       needsPerson: null,
+      warnings: [],
     });
     expect(fake.calls()).toEqual([]);
   });
@@ -252,10 +540,13 @@ describe("the check port", () => {
       base,
       coverage: "lcov.info",
       junit: [],
+      policy: null,
       cwd: repo.dir,
       output: () => {},
       onStart: () => {},
       reportPath,
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 300,
     });
     expect(result).toMatchObject({ exitCode: 143, timedOut: true });
@@ -273,10 +564,13 @@ describe("the check port", () => {
       base,
       coverage: "lcov.info",
       junit: [],
+      policy: null,
       cwd: repo.dir,
       output: () => {},
       onStart: () => {},
       reportPath,
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 60_000,
     });
     expect(result).toEqual({
@@ -284,9 +578,11 @@ describe("the check port", () => {
       timedOut: false,
       report: null,
       coverageMissing: false,
+      coverageStale: false,
       noChange: false,
       fixes: [],
       needsPerson: null,
+      warnings: [],
     });
     expect(existsSync(reportPath)).toBe(false);
   });
@@ -319,9 +615,12 @@ describe("the check port", () => {
       ...request,
       base,
       junit: [],
+      policy: null,
       output: () => {},
       onStart: () => {},
       reportPath: join(scratchDir(), "report.json"),
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 60_000,
     });
     expect(result).toMatchObject({ coverageMissing: true });
@@ -365,9 +664,12 @@ describe("the check port", () => {
       ...request,
       base,
       junit: [],
+      policy: null,
       output: () => {},
       onStart: () => {},
       reportPath: join(scratchDir(), "report.json"),
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 60_000,
     });
     expect(result).toMatchObject({ coverageMissing: true });

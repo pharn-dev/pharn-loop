@@ -17,8 +17,8 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > own, commits every agent turn, squashes a green run into one commit, and keeps its state under the
 > git directory. It starts Claude Code, Codex CLI or any other headless agent through an adapter,
 > with a time limit per turn. The gate runs your project's commands, each with a time limit measured
-> on the base commit, then `pharn-guard check` at a pinned version, on the base too before any agent
-> turn. The commands come from `--gate`, from the [configuration file](#configuration), or from the
+> on the base commit, then `pharn-guard check` at a pinned version, with test integrity in block
+> mode and a strict policy, on the base too before any agent turn. The commands come from `--gate`, from the [configuration file](#configuration), or from the
 > base commit's `package.json` scripts of a Node project. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
 > one real task through the loop to a green branch, from a commit on `main` with pharn-gate 0.14.0, so
 > they are listed as supported ([record](./measurements/real-run-2026-12-15.md)). The first
@@ -121,6 +121,15 @@ run `needs-person (gate-command-changed)`; the setup command or an entry command
 base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. A file
 nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list
 and what is left out.
+
+The check runs pharn-guard's test integrity in block mode: a run that deletes, skips or empties a
+test, edits an expected value to match its change, adds an assertion that always passes, or
+loosens the test runner, does not end green. The next fix turn gets the finding's fix object, as
+pharn-guard wrote it, and a fix only a person can make (`request-review`, `split-pr`) stops the run
+for one. A strict policy is on by default: a weakened matcher and a mocked module under test block
+too. The summary says `test integrity: block` and whether the strict policy is on, and lists each
+finding the last check only warned about, with its code, unless an agent turn ran after that
+check.
 
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
@@ -235,10 +244,12 @@ and a file you have not committed is not read. It is checked against the schema
 [`schema/pharn-loop.v1.json`](./schema/pharn-loop.v1.json): a key the schema does not have is an
 error that names it, and the run does not start.
 
-The file is optional. Every key is also an option of `pharn-loop run`, named after it (`maxIter` is
-`--max-iter`, `allowedPaths` is `--allowed-path`), and an option on the command line wins over the
-file. A list given on the command line replaces the file's list. `pharn-loop run --help` lists the
-options.
+The file is optional. Every key but `strictTestIntegrity` is also an option of `pharn-loop run`,
+named after it (`maxIter` is `--max-iter`, `allowedPaths` is `--allowed-path`), and an option on the
+command line wins over the file. A list given on the command line replaces the file's list.
+`pharn-loop run --help` lists the options. `strictTestIntegrity: false` turns the strict
+test-integrity policy off. It lowers the gate, so only the file at the base commit sets it, and the
+summary then says `strict policy off`.
 
 The file holds no secret. Tokens and API keys come from the environment only.
 

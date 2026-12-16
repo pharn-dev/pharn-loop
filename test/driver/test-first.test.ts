@@ -11,14 +11,7 @@ import { CONFIG_PATH } from "../../src/config.js";
 import type { RunState } from "../../src/driver/state.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import { isTestFile } from "../../src/test-files.js";
-import {
-  driverRepo,
-  FIXTURE_LCOV,
-  printedRunId,
-  readRunState,
-  runCli,
-  WRITES_COVERAGE,
-} from "../support/driver-harness.js";
+import { driverRepo, printedRunId, readRunState, runCli, TEST_COVERAGE } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import {
@@ -34,12 +27,19 @@ const RUNNER = fileURLToPath(new URL("../support/fake-test-runner.mjs", import.m
 /** The project's test command: it runs every *.test.mjs and writes junit.xml. */
 const TEST_COMMAND = `${shellQuote(process.execPath)} ${shellQuote(RUNNER)} junit.xml`;
 const JUNIT = "junit.xml";
+const COVERAGE = fileURLToPath(new URL("../support/fresh-coverage.mjs", import.meta.url));
+/**
+ * The project's coverage command: it writes the report afresh for the work tree, as a coverage tool does, so the
+ * check's stale-coverage rule finds one written for the run's change.
+ */
+const WRITES_COVERAGE = `${shellQuote(process.execPath)} ${shellQuote(COVERAGE)} ${TEST_COVERAGE}`;
 const TASK = "Make slug lower-case and join words with -";
 
 const BASE_TEST = 'import assert from "node:assert/strict";\n\ntest("base", () => {\n  assert.equal(1, 1);\n});\n';
 const SLUG_TEST =
   'import assert from "node:assert/strict";\nimport { slug } from "../src/slug.mjs";\n\n// Chekcs the slug.\ntest("slugs", () => {\n  assert.equal(slug("A B"), "a-b");\n});\n';
-const SLUG = "export const slug = (text) => text.toLowerCase().replaceAll(' ', '-');\n";
+// On two lines: a report written afresh records both, where the base round's recorded one.
+const SLUG = "export const slug = (text) =>\n  text.toLowerCase().replaceAll(' ', '-');\n";
 
 /** A test turn that writes a test red by an assertion: `slug` exists, and does not do it yet. */
 const WRITES_RED_TEST: Turn = { steps: [{ write: "test/slug.test.mjs", content: SLUG_TEST }] };
@@ -52,7 +52,6 @@ function newRepo(files: Record<string, string> = {}): FixtureRepo {
     ".gitignore": `coverage.info\n${JUNIT}\n`,
     "src/slug.mjs": "export const slug = (text) => text;\n",
     "test/base.test.mjs": BASE_TEST,
-    [FIXTURE_LCOV]: "TN:\nSF:src/slug.mjs\nDA:1,1\nLF:1\nLH:1\nend_of_record\n",
     ...files,
   });
   onTestFinished(repo.cleanup);
@@ -301,13 +300,12 @@ describe("when test-first is off", () => {
 
 describe("the build turn after a red test turn", () => {
   // These run the pinned pharn-guard three times each, once at entry and twice after the round: they get a longer limit.
-  /** A base whose pharn-guard configuration blocks a weakened test. */
-  const blocking = { ".pharn/ci.yml": "test_integrity:\n  mode: block\n" };
+  // The base has no .pharn/ci.yml: the loop runs test integrity in block mode, with the strict policy, by default.
 
   test("may fix a typo in the test: the run is not stopped, and the summary lists the test it changed", {
     timeout: 60_000,
   }, async () => {
-    const repo = newRepo(blocking);
+    const repo = newRepo();
     const fixed = { write: "test/slug.test.mjs", content: SLUG_TEST.replace("Chekcs", "Checks") };
     const { ran, state } = await start(
       repo,
@@ -323,7 +321,7 @@ describe("the build turn after a red test turn", () => {
   test("that deletes the test's assertion is a red gate: pharn-guard checks it against the test turn's commit", {
     timeout: 60_000,
   }, async () => {
-    const repo = newRepo(blocking);
+    const repo = newRepo();
     const weakened = {
       write: "test/slug.test.mjs",
       content: SLUG_TEST.replace('assert.equal(slug("A B"), "a-b");', 'slug("A B");'),
@@ -340,6 +338,31 @@ describe("the build turn after a red test turn", () => {
     const second = state.steps.at(-1);
     expect(second).toMatchObject({ kind: "check-tests", exitCode: 1 });
     expect(state.stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+  });
+});
+
+describe("what the check against the test turn's commit only warned about", () => {
+  test("is in the summary: pharn-guard sees a weakened test the test turn wrote only from there", {
+    timeout: 60_000,
+  }, async () => {
+    // With the strict policy off, a weakened matcher (TI06) only warns, so the run ends green.
+    const repo = newRepo({ [CONFIG_PATH]: `${JSON.stringify({ strictTestIntegrity: false })}\n` });
+    const weakened = {
+      write: "test/slug.test.mjs",
+      content: SLUG_TEST.replace('assert.equal(slug("A B"), "a-b");', 'assert.ok(slug("A B"));'),
+    };
+    const { ran, state } = await start(
+      repo,
+      [WRITES_RED_TEST, { steps: [...BUILDS.steps, weakened] }],
+      [],
+      pharnGuardArgv(),
+    );
+    expect(state.stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+    // Against the base the test file is new: only the check against the test turn's commit sees it weakened.
+    expect(state.steps.find((step) => step.kind === "check" && step.iteration === 1)?.warnings).toBeNull();
+    const second = state.steps.find((step) => step.kind === "check-tests");
+    expect(second?.warnings).toEqual([expect.stringMatching(/^TI06 test\/slug\.test\.mjs:\d+$/)]);
+    expect(ran.stdout).toContain(`check warning: ${second?.warnings?.[0]}\n`);
   });
 });
 

@@ -41,12 +41,13 @@
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
   other; `run` prints the version, and every check in the run's log names it. A run that has not
   stopped is resumed only by a pharn-loop that pins the version it started with. pharn-guard is called
-  with `--base <base commit> --format json --coverage <report>`, in the run's worktree, after every
-  gate command exited 0. It runs on the base too, before any agent turn: there exit 1 stops the run
-  `blocked-at-entry (base-red)`, so a base pharn-guard fails is never handed to an agent. On the base
-  there is no change to measure, which pharn-guard reports as `DIFF_UNAVAILABLE`: an error, and exit 1,
-  when `.pharn/ci.yml` sets a coverage threshold or test integrity in `block` mode. A check on the
-  base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
+  with `--base <base commit> --format json --coverage <report> --test-integrity block`, and with
+  `--policy-file .pharn-loop-policy.json` unless the strict policy is off (below), in the run's
+  worktree, after every gate command exited 0. It runs on the base too, before any agent turn: there
+  exit 1 stops the run `blocked-at-entry (base-red)`, so a base pharn-guard fails is never handed to
+  an agent. On the base there is no change to measure, which pharn-guard reports as
+  `DIFF_UNAVAILABLE`: an error, and exit 1, in block mode, which every check of the loop has. A check
+  on the base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
   turn the same result stays red. pharn-guard does not decide alone whether a run changed anything:
   without a threshold it only warns about an empty change, and with one it exits 0 after the turn's
   commit. So after each agent turn the driver compares the tree it committed with the base's: when
@@ -59,20 +60,107 @@
   findings of severity `block`. After an
   agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
   or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the base too.
-- **pharn-guard passes what it can only warn about.** Test integrity runs in its default `warn` mode: a
-  deleted, skipped or loosened test is reported, and the round stays green. A base `.pharn/ci.yml`
-  setting of `test_integrity.mode` to `block` is supported and can make the round fail with exit 1.
-  Diff coverage is red only below a threshold set in `.pharn/ci.yml` on the base. Without one, an
-  uncovered change is a warning.
+- **Test integrity runs in block mode, and a block finding is a red gate.** Every check carries
+  `--test-integrity block`. pharn-guard merges it with `test_integrity.mode` in `.pharn/ci.yml`, which
+  it reads at the base, to the stricter value, so neither the base's copy nor the run's lowers it. A
+  change that deletes, skips or empties a test, edits an expected value to match a source change,
+  adds an assertion that always passes, loosens the test runner or stops CI from running tests
+  exits 1: the round is red, and the next fix turn gets the finding's fix object (below). What each
+  signal catches and misses is pharn-guard's: its `docs/checks/test-integrity.md` and
+  `docs/LIMITS.md` at 0.16.0. Diff coverage is red only below a threshold set in `.pharn/ci.yml` on
+  the base. Without one, an uncovered change is a warning.
+- **The strict policy is on unless the base turns it off.** It is the test-integrity part of
+  pharn-guard's `examples/policy-strict.json` at 0.16.0: TI06, TI07, TI12 and TI17 at `block`. So a
+  weakened matcher and a mocked module under test, which only warn in block mode, fail the check too.
+  TI12's fix is `request-review`, so a run that mocks a module it changes stops
+  `needs-person (review-requested)`. The strict example's prompt-injection part is not applied. How
+  many honest runs the strict policy stops is not measured yet (PL3); the default is revisited with
+  that number. pharn-guard reads a policy only from a file inside the repository, so the check port
+  writes it to `.pharn-loop-policy.json` in the run's worktree, read-only, just before each check, and
+  removes it when the check ends, whatever its end: no agent turn, gate command or commit sees it, and
+  pharn-guard reads no copy of it at the base, where there is none. A run whose commits hold that path,
+  or a symbolic link or directory there, or a file whose name differs from it only in case or Unicode
+  normalization (on a file system that folds them, that may be a file the commits hold), does not
+  start the check: the run stops `terminal (check-error)`, on the base too when the base holds it. A
+  file of that exact name that no commit holds is replaced. Something at that path the check port
+  cannot remove after the check, such as a directory a process put there, stops the run the same way.
+  A process that a turn left running, outside the driver's kill, can rewrite the file while the check
+  reads it: the same limit as a process that changes the work tree during the gate
+  (below). A driver killed during the check leaves the file; `resume` does not count it as a change
+  and replaces it. Only `strictTestIntegrity: false` in `.pharn/loop.json` at the base turns the
+  policy off: no option of the command line does, and the run's own copy is not read. The summary
+  then says `test integrity: block; strict policy off: strictTestIntegrity is false in
+  .pharn/loop.json at <base>`; otherwise `test integrity: block, strict policy: TI06, TI07, TI12,
+  TI17 block`.
+- **The agent's copy of the check has no strict policy.** The prompt names the check with
+  `--test-integrity block` and without `--policy-file`, since the file is not there during the
+  agent's turn. An agent that runs it sees a weakened matcher or a mocked module under test only
+  warn, where the driver's check blocks it; the fix turn then gets the fix object.
+- **What only warned is listed, and decides nothing.** The summary of `run`, `status`, `resume` and
+  `answer` lists each finding of the run's last check after entry whose severity is `warn`, from its
+  test-integrity, policy, injection and dependency findings, as `check warning: <code> <path>:<line>`,
+  at most 20 and then how many more. A finding with no path is its code alone. pharn-guard's messages
+  of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, are not listed: the report holds them. They
+  are candidates for later signals (PL4.1); the driver never reads them. When an agent turn ran after
+  that check, as when the run stops on a red gate command or a turn that did not finish, nothing is
+  listed: the findings may not hold for the tree that turn left.
 - **The coverage report must be there, and not empty, before each check.** pharn-guard only warns about
   a missing report, so pharn-loop checks it first and does not start pharn-guard without one. On the
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
   turn is told the report was not written. `--coverage` is one file, relative to the repository and
   inside it. pharn-loop removes the report before the first command of every round, so only one that
   round's commands wrote counts. A symbolic link does not count, and one reached through a link out
-  of the worktree counts as missing and is not removed. pharn-loop checks that the report is new, not
-  what it covers: a command that copies an old report passes. A report git does not ignore is
+  of the worktree counts as missing and is not removed. A report git does not ignore is
   committed with the next agent turn, and with the squash, so add it to `.gitignore`.
+- **A coverage report must be written for the change, not copied from the base.** pharn-guard
+  counts an added line only when the report has a record for it, and passes over a changed file the
+  report does not name: a report copied from the base commit leaves the run's new lines out and
+  passes a coverage threshold with nothing measured. pharn-guard 0.16.0 does not report this. It
+  reports `COVERAGE_PATHS_UNMATCHED` only when the report names no file git tracks. So the check at
+  entry keeps the base round's report in the run's directory, and after a round, before pharn-guard
+  starts, pharn-loop holds the round's report against it. The round is red, pharn-guard does not
+  start, and the fix turn gets each file and its added lines of code as a fix object, when:
+  - the run modified a source file the base report records, the round's report holds the same
+    record for it, hits included (for a renamed file, under its new path or its old one, which only a
+    copy still names), and the change moved a line the base report records, or added a line of
+    code after the last line of the base file it kept; or
+  - the round's report holds exactly the base round's records, and the run added a source file with
+    a line of code, in a directory that holds a file the base report records, or below one. The
+    repository's root counts for the files directly in it only.
+
+  A **source file** is one pharn-guard reads as a source: its extension is `.js`, `.jsx`, `.mjs`,
+  `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` or `.py`, it was added, modified or renamed (git's rename
+  detection), and it is not a test file by pharn-guard's names for one: in a `test`, `tests` or
+  `__tests__` directory, or named `*.test.*`, `*.spec.*`, `*.e2e.ts`, `*.pw.ts`, `test_*.py` or
+  `*_test.py`. A **line of code** is any line but a blank line, a comment (and a first line that
+  starts with `#!`), a type-only declaration in TypeScript (`interface`, `type`, `declare`, over all
+  their lines), an import or export of other modules (`import ... from`, `import "..."`,
+  `export ... from`, `export { ... }`, over all their lines), and a line of closing brackets only. In
+  Python only blank lines, `#` comments and closing brackets are not code. A file with no line of
+  code is exempt, as are added lines that hold none, but not from the first rule's moved line: a
+  copy whose change moved a recorded line, by adding only a comment above it, is red too, and the fix
+  names the lines the change added. pharn-guard has no rule for such lines of its own: it counts a
+  line when the report records it, and a coverage tool records the first line of a statement only.
+  So pharn-loop never asks for a record on a given line, which a report written afresh may not have
+  either, and uses lines of code only to tell whether a change added any.
+
+  What it does not catch: a report that is not lcov (cobertura is not read); a base report that is
+  gone from the run's directory, which only something that removed it leaves, such as code the run
+  changed; a modified file the base report does not record, a new file outside the directories it
+  measures, or any file the round's report records differently from the base report, such as a copy
+  with one record edited: a report the run forges passes, as does one written by code the run
+  changed. A copy also passes when the change only edits lines in
+  place, or adds lines that move no recorded line and no code after the base file's last kept line,
+  for example a statement added at the end of the file's last function, before its closing brace.
+  Code added there is not enough to say the report is a copy: a line added to an object or a list
+  that ends the file, which no coverage tool records, sits there too.
+
+  What a report written afresh can be red for: a changed file it records exactly as the base report
+  did, while the change added code past the base file's last kept line that no coverage tool
+  records, such as a `let` with no value; and a new source file no test loads, in a run that changes
+  no record of the base report. A test that loads the file makes the second green, but not when the
+  coverage configuration leaves the file out: such a file, in a directory the base report measures,
+  stays red until the run also changes what the report records.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,
@@ -221,10 +309,11 @@
   - Test-first costs one more agent session per task, and one more pharn-guard check per green
     round: after a red test turn, the check runs again against the test turn's commit, since against
     the base a test file the test turn added is new, and a build turn that weakens it is not seen.
-    Test integrity in `block` mode in the base's `.pharn/ci.yml` is what makes that second check
-    fail, and only on a block-level finding: a deleted or skipped test, a test left with no
-    assertion, a `.only`. A weaker matcher or fewer assertions only warn, even in `block` mode, and
-    the round stays green; in the default `warn` mode every finding only warns.
+    Like every check of the loop, it runs test integrity in block mode, and fails on a block-level
+    finding: a deleted or skipped test, a test left with no assertion, a `.only`. With the strict
+    policy on, the default, a weaker matcher fails it too; with `strictTestIntegrity: false`, a
+    weaker matcher or fewer assertions only warn, the round stays green, and the summary lists the
+    warning (`check warning:`) with those of the check against the base.
   - The second check reads its configuration from the test turn's commit, so that commit must hold
     the base's `.pharn/ci.yml`: one that holds another, whoever changed it (the setup command, say),
     stops the test turn `needs-person (non-test-change)`.
@@ -301,8 +390,9 @@
   `request-review` or `split-pr`, whatever its other fields hold, the run stops `needs-person (review-requested)` or
   `needs-person (split-requested)`, the first when the report has both, before the cap is looked at
   and with no other agent turn; a resume does not go on with it. How often pharn-guard asks for a review
-  of an honest change is not measured. A `request-review` that is only a warning leaves the check at
-  exit 0, so the run ends green and the report is the only place that says it.
+  of an honest change is not measured. A `request-review` that is only a warning, such as TI12 with
+  the strict policy off, leaves the check at exit 0, so the run ends green, and the summary's
+  `check warning` lines and the report say it.
 - **A build turn may ask instead of building, once per run.** The build prompt ends with one line:
   when the task is too unclear to build, change no file and make the final message only a JSON
   object of 1 to 5 questions, each one line (`schema/pharn-loop-reply.v1.json`). The agent adapter

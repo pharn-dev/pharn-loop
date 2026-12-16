@@ -1,11 +1,23 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort, CheckResult } from "../driver/ports.js";
+import { FILE_MODE } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
+import { createGit } from "../git.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
+import { staleCoverage } from "./stale-coverage.js";
 
 // The check after a green round of gate commands: pharn-guard, called as its published command at the version this
 // package pins as a dependency, never imported (its packages other than the command are private). It is started with
@@ -28,6 +40,18 @@ import { shellWord } from "./shell.js";
 // has the port remove it before the first command of every round (`clearCoverage`). Only a real file inside the
 // worktree, its directories' symbolic links resolved, is removed or read: a symbolic link, or a path reached through a
 // link out of the worktree, counts as missing.
+// Test integrity runs in block mode in every check: the loop's own call says so, and `.pharn/ci.yml` at the base can only
+// tighten it, so neither the base nor the run's commits lower it. On top of it, unless the base's loop configuration
+// turns it off, the strict policy raises the signals that only warn in block mode to block (STRICT_POLICY). pharn-guard
+// reads a policy only from a file inside the repository, so the port writes it into the worktree just before the check
+// and removes it once the check ends: no agent turn, gate command or commit sees it. A path the base or the run's
+// commits hold, one that is not a regular file, or a file whose name differs from it only in case, is never written
+// over: the check does not start. Something at that path the port cannot remove after the check makes the check's end
+// unread. The port also reads the findings of the report that only warn (`warnings`), as data for the run's summary.
+// A new report is not enough: one a command copied from the base commit is new too. At entry the port keeps the base
+// round's report in the run's directory; after a round it holds the report against it (`staleCoverage`), and when the
+// report was not written for a changed source file, it does not start pharn-guard and names the file and its added lines
+// as fixes, so the fix turn gets them.
 
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
@@ -39,6 +63,34 @@ export const PHARN_GUARD_VERSION = "0.16.0";
  * reads it from the commit `--base` names, so a run's change to it is not read.
  */
 export const PHARN_GUARD_CONFIG = ".pharn/ci.yml";
+
+/**
+ * The test-integrity mode of every check: block, so a deleted, skipped or emptied test fails it. pharn-guard merges it
+ * with `test_integrity.mode` in `.pharn/ci.yml` to the stricter value, and block is the strictest.
+ */
+export const TEST_INTEGRITY_MODE = "block";
+
+/**
+ * Where the check port writes the strict policy, relative to the worktree: pharn-guard reads a policy file only inside
+ * the repository. It is there only while the check runs.
+ */
+export const STRICT_POLICY_FILE = ".pharn-loop-policy.json";
+
+/**
+ * The strict policy: the test-integrity part of pharn-guard's `examples/policy-strict.json` at 0.16.0. It raises to block
+ * a weakened matcher (TI06) and a mocked module under test (TI12), which only warn in block mode, and keeps an expected
+ * value edited to match (TI07) and an assertion that always passes (TI17) at block. A policy file can only tighten.
+ */
+export const STRICT_POLICY = {
+  version: 1,
+  test_integrity: {
+    mode: TEST_INTEGRITY_MODE,
+    signals: { TI06: "block", TI07: "block", TI12: "block", TI17: "block" },
+  },
+} as const;
+
+/** The signals the strict policy raises, as the run's summary names them. */
+export const STRICT_SIGNALS = Object.keys(STRICT_POLICY.test_integrity.signals);
 
 /** Starts the pinned pharn-guard: node, and the `bin` of the dependency. */
 export function pharnGuardArgv(): [string, ...string[]] {
@@ -57,10 +109,16 @@ export function pharnGuardArgv(): [string, ...string[]] {
 }
 
 /**
- * The arguments of the check: the run's base, a JSON report, the coverage report the gate commands wrote, and each
- * JUnit file they write. pharn-guard reports a JUnit file in its flaky section, and only warns when none is found.
+ * The arguments of the check: the run's base, a JSON report, the coverage report the gate commands wrote, each JUnit
+ * file they write, test integrity in block mode, and the policy file when there is one. pharn-guard reports a JUnit file
+ * in its flaky section, and only warns when none is found.
  */
-export function checkArgs(base: string, coverage: string, junit: readonly string[]): string[] {
+export function checkArgs(
+  base: string,
+  coverage: string,
+  junit: readonly string[],
+  policy: string | null = null,
+): string[] {
   return [
     "check",
     "--base",
@@ -70,10 +128,17 @@ export function checkArgs(base: string, coverage: string, junit: readonly string
     "--coverage",
     coverage,
     ...junit.flatMap((path) => ["--junit", path]),
+    "--test-integrity",
+    TEST_INTEGRITY_MODE,
+    ...(policy === null ? [] : ["--policy-file", policy]),
   ];
 }
 
-/** The check as the run's steps name it, with its pinned version: a command line that `npx` runs as it stands. */
+/**
+ * The check as the run's steps name it, with its pinned version: a command line that `npx` runs as it stands. It names
+ * no policy file: the file is there only while the driver's check runs, so an agent that ran the command with one would
+ * get a usage error.
+ */
 export function checkCommand(base: string, coverage: string, junit: readonly string[]): string {
   return [`${PHARN_GUARD_PACKAGE}@${PHARN_GUARD_VERSION}`, ...checkArgs(base, coverage, junit)]
     .map(shellWord)
@@ -108,32 +173,62 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
           timedOut: false,
           report: null,
           coverageMissing: true,
+          coverageStale: false,
           noChange: false,
           ...NO_FIXES,
+          warnings: [],
         };
       }
-      const outcome = await runProcess({
-        argv: [...argv, ...checkArgs(request.base, request.coverage, request.junit)],
-        cwd: request.cwd,
-        env,
-        stdin: "ignore",
-        output: request.output,
-        echoStdout: false,
-        onStart: request.onStart,
-        transcript: request.reportPath,
-        ownGroup: true,
-        timeoutMs: request.timeoutMs,
-      });
-      if (!("exitCode" in outcome)) {
-        return {
-          spawnError: outcome.spawnError,
-          timedOut: false,
-          report: null,
-          coverageMissing: false,
-          noChange: false,
-          ...NO_FIXES,
-        };
+      if (request.entry) {
+        keepBaseCoverage(coverage, request.baseCoverage);
+      } else {
+        const stale = staleCoverage({
+          env,
+          cwd: request.cwd,
+          base: request.base,
+          report: coverage,
+          baseReport: request.baseCoverage,
+        });
+        if (stale.length > 0) {
+          return {
+            spawnError: `the coverage report ${JSON.stringify(request.coverage)} has no record for the lines this run added to ${stale.map(({ path }) => path).join(", ")}`,
+            timedOut: false,
+            report: null,
+            coverageMissing: false,
+            coverageStale: true,
+            noChange: false,
+            fixes: stale.map(({ path, lines }) =>
+              fixLine({ kind: "add-test", target: `${path}:${rangesOf(lines)}`, hint: STALE_HINT }),
+            ),
+            needsPerson: null,
+            warnings: [],
+          };
+        }
       }
+      const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
+      if (notPlaced !== null) return notJudged(notPlaced);
+      let outcome: Awaited<ReturnType<typeof runProcess>>;
+      let notRemoved: string | null = null;
+      try {
+        outcome = await runProcess({
+          argv: [...argv, ...checkArgs(request.base, request.coverage, request.junit, request.policy)],
+          cwd: request.cwd,
+          env,
+          stdin: "ignore",
+          output: request.output,
+          echoStdout: false,
+          onStart: request.onStart,
+          transcript: request.reportPath,
+          ownGroup: true,
+          timeoutMs: request.timeoutMs,
+        });
+      } finally {
+        // The policy goes as the check ends, whatever its end: the work tree is again the one the step before left.
+        if (request.policy !== null) notRemoved = removePolicy(request.cwd, request.policy);
+      }
+      // Something at the policy's path that cannot be removed leaves a work tree no step left: the check is not judged.
+      if (notRemoved !== null) return notJudged(notRemoved);
+      if (!("exitCode" in outcome)) return notJudged(outcome.spawnError);
       // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
       let report = outcome.transcript;
       if (report !== null && !hasReport(report)) {
@@ -142,16 +237,87 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
       }
       // Only exit 1 says that the change is red: a report next to any other exit, or cut short by a kill, is not read.
       const red = !outcome.timedOut && outcome.exitCode === 1 ? report : null;
+      // Exit 0 or 1 is a verdict, and its report lists what only warned.
+      const judged = !outcome.timedOut && (outcome.exitCode === 0 || outcome.exitCode === 1) ? report : null;
       return {
         exitCode: outcome.exitCode,
         timedOut: outcome.timedOut,
         report,
         coverageMissing: false,
+        coverageStale: false,
         noChange: red !== null && failsForNoChangeOnly(red),
         ...(red === null ? NO_FIXES : redFixes(red)),
+        warnings: judged === null ? [] : warnFindings(judged),
       };
     },
   };
+}
+
+/** The result of a check that did not run, or whose end is not read, for `spawnError`. */
+function notJudged(spawnError: string): CheckResult {
+  return {
+    spawnError,
+    timedOut: false,
+    report: null,
+    coverageMissing: false,
+    coverageStale: false,
+    noChange: false,
+    ...NO_FIXES,
+    warnings: [],
+  };
+}
+
+/** How a message names the policy's path, `policy`, and what it is for. */
+function policyTaken(policy: string): string {
+  return `${JSON.stringify(policy)}, where the loop writes its strict test-integrity policy for the check`;
+}
+
+/**
+ * Writes the strict policy at `policy`, relative to `cwd`, for the check to read, or says why it does not: the base or
+ * the run's commits hold that path, or something there is not a regular file, or is a file whose name differs from it
+ * only in case or Unicode normalization (on a file system that folds them, it may be a file the commits hold). A
+ * regular file of that exact name the commits do not hold is one a check that was killed left there, or one git
+ * ignores: it is replaced. The file is created, never written through a link.
+ */
+export function placePolicy(env: NodeJS.ProcessEnv, cwd: string, policy: string): string | null {
+  const taken = policyTaken(policy);
+  try {
+    // At entry HEAD is the base: the run has no commit yet.
+    if (createGit(env).showFile(cwd, "HEAD", policy) !== null) return `the base or the run's commits hold ${taken}`;
+  } catch (error) {
+    return `cannot tell whether the base or the run's commits hold ${taken}: ${messageOf(error)}`;
+  }
+  const path = join(cwd, policy);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat !== undefined && !stat.isFile()) return `something that is not a regular file is at ${taken}`;
+  // git looks the path up by its exact name, the file system may not: a file found under another name is not replaced.
+  if (stat !== undefined && !readdirSync(dirname(path)).includes(basename(path))) {
+    return `a file whose name differs only in case or normalization is at ${taken}`;
+  }
+  try {
+    rmSync(path, { force: true });
+    writeFileSync(path, `${JSON.stringify(STRICT_POLICY)}\n`, { flag: "wx", mode: 0o444 });
+  } catch (error) {
+    return `cannot write ${taken}: ${messageOf(error)}`;
+  }
+  return null;
+}
+
+/**
+ * Removes the policy at `policy`, relative to `cwd`, after the check, or says why it cannot: something a process left
+ * running put there in its place, such as a directory.
+ */
+function removePolicy(cwd: string, policy: string): string | null {
+  try {
+    rmSync(join(cwd, policy), { force: true });
+    return null;
+  } catch (error) {
+    return `the check ended, and ${policyTaken(policy)}, cannot be removed: ${messageOf(error)}`;
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 type RedFixes = Pick<CheckResult, "fixes" | "needsPerson">;
@@ -251,19 +417,29 @@ function uncoveredLines(report: Record<string, unknown>): string[] {
   const targets: string[] = [];
   for (const { path, uncoveredLines: listed } of entriesOf(objectOf(report.diffCoverage)?.files)) {
     if (typeof path !== "string" || path === "" || !Array.isArray(listed)) continue;
-    const ranges: { from: number; to: number }[] = [];
-    for (const line of listed.filter((value) => Number.isSafeInteger(value)) as number[]) {
-      const last = ranges.at(-1);
-      if (last !== undefined && line === last.to + 1) last.to = line;
-      else ranges.push({ from: line, to: line });
-    }
-    if (ranges.length === 0) continue;
-    const named = ranges.slice(0, MAX_RANGES).map(({ from, to }) => (from === to ? `${from}` : `${from}-${to}`));
-    if (ranges.length > MAX_RANGES) named.push("…");
-    targets.push(`${path}:${named.join(",")}`);
+    const lines = listed.filter((value) => Number.isSafeInteger(value)) as number[];
+    if (lines.length === 0) continue;
+    targets.push(`${path}:${rangesOf(lines)}`);
   }
   return targets;
 }
+
+/** `lines`, in order, as ranges such as `3,7-9`. Past `MAX_RANGES` ranges the rest is `…`. */
+function rangesOf(lines: readonly number[]): string {
+  const ranges: { from: number; to: number }[] = [];
+  for (const line of lines) {
+    const last = ranges.at(-1);
+    if (last !== undefined && line === last.to + 1) last.to = line;
+    else ranges.push({ from: line, to: line });
+  }
+  const named = ranges.slice(0, MAX_RANGES).map(({ from, to }) => (from === to ? `${from}` : `${from}-${to}`));
+  if (ranges.length > MAX_RANGES) named.push("…");
+  return named.join(",");
+}
+
+/** The hint of the fix for a changed source file the coverage report was not written for. */
+export const STALE_HINT =
+  "The coverage report has no record of these added lines: the gate commands must write it from this round's tests, not copy an old one. Run these lines from a test.";
 
 /** `value` as a fix object in the documented shape, or null: a known kind, a hint, maybe a target, and nothing else. */
 function fixOf(value: unknown): Fix | null {
@@ -288,6 +464,39 @@ function entriesOf(value: unknown): Record<string, unknown>[] {
   return value.map(objectOf).filter((entry) => entry !== null);
 }
 
+/** The most findings that only warned a run's summary lists for one check; past it, one more entry counts the rest. */
+export const MAX_WARNINGS = 20;
+
+/** The id of a finding as pharn-guard's report schema writes them: TI02, P07, PI03, D04. */
+const FINDING_ID = /^[A-Z]{1,4}[0-9]{1,4}$/;
+
+/**
+ * The findings of the JSON report at `path` that only warned, each as its id and where it is: `TI12 src/a.test.ts:3`,
+ * or the id alone when the finding names no path. At most MAX_WARNINGS, then `and <n> more`. A finding with an id that
+ * does not have the schema's shape is left out. None when the report cannot be read. Data for the run's summary: the
+ * driver never reads them.
+ */
+export function warnFindings(path: string): string[] {
+  let report: Record<string, unknown> | null;
+  try {
+    report = objectOf(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return [];
+  }
+  if (report === null) return [];
+  const found: string[] = [];
+  for (const [part, list] of FINDINGS) {
+    for (const finding of entriesOf(objectOf(report[part])?.[list])) {
+      const { id, severity, path: where, line } = finding;
+      if (severity !== "warn" || typeof id !== "string" || !FINDING_ID.test(id)) continue;
+      if (typeof where !== "string" || where === "") found.push(id);
+      else found.push(Number.isSafeInteger(line) ? `${id} ${where}:${line as number}` : `${id} ${where}`);
+    }
+  }
+  if (found.length <= MAX_WARNINGS) return found;
+  return [...found.slice(0, MAX_WARNINGS), `and ${found.length - MAX_WARNINGS} more`];
+}
+
 /** pharn-guard's message for a diff it could not compute, such as one from the base to itself. */
 const DIFF_UNAVAILABLE = "DIFF_UNAVAILABLE";
 
@@ -310,6 +519,15 @@ export function failsForNoChangeOnly(path: string): boolean {
     (message) => typeof message !== "object" || message === null || (message as { level?: unknown }).level === "error",
   );
   return errors.length > 0 && errors.every((message) => (message as { code?: unknown }).code === DIFF_UNAVAILABLE);
+}
+
+/**
+ * Keeps a copy of the base round's coverage report, at `coverage`, in `kept`, readable by the run's user only: what
+ * `staleCoverage` holds a later round's report against.
+ */
+function keepBaseCoverage(coverage: string, kept: string): void {
+  copyFileSync(coverage, kept);
+  chmodSync(kept, FILE_MODE);
 }
 
 /**
