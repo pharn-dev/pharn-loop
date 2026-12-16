@@ -35,6 +35,7 @@ describe("the configuration init writes", () => {
     const read = readConfig(configText({ agent: "codex", gates }));
     expect(read).toEqual({
       values: expect.objectContaining({ agent: "codex", coverage: [expect.stringMatching(`^${FILL_IN}`)] }),
+      fileOnly: {},
     });
   });
 

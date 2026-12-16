@@ -18,6 +18,7 @@ import {
   readRunLog,
   readRunState,
   runCli,
+  testIntegrityLines,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { expectedBuild } from "../support/expected-prompt.js";
@@ -142,6 +143,7 @@ describe("AC2: answer adds a person's answers to the run's state and runs the bu
       expect(state.answers).toEqual({ questions: QUESTIONS, text: ANSWERS });
       expect(answered.stdout).toBe(
         `stop: green (gate-passed): gate (iteration 1)\nbranch: ${state.branch}\nworktree: ${state.root}\nsquash: ${state.squash}\n` +
+          testIntegrityLines(state) +
           configLines(state),
       );
 

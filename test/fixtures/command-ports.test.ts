@@ -330,7 +330,7 @@ describe("a step that cannot be spawned", () => {
         coverage: "coverage.info",
         junit: [],
         watch: { scripts: [], keys: [], files: [] },
-        checker: { version: "0.16.0", command: "pharn-guard@0.16.0 check" },
+        checker: { version: "0.16.0", command: "pharn-guard@0.16.0 check", policy: null },
         entryTimeoutMs: 60_000,
         gateFloorMs: 120_000,
         cap: 3,

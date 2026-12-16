@@ -14,6 +14,7 @@ import {
 } from "../../src/cli.js";
 import {
   CONFIG_KEYS,
+  FILE_ONLY_KEYS,
   loadSchema,
   readConfig,
   SCHEMA_KEY,
@@ -86,13 +87,25 @@ describe("the schema file", () => {
   });
 });
 
-// A key added to the schema without an entry in CONFIG_KEYS, or an entry without a key in the schema, fails here. The
-// parser's options of `run` are built from CONFIG_KEYS, so every key has its option, and the help lists each option.
-describe("every key has a command-line form", () => {
-  test("the schema's keys are the table's keys, $schema aside", () => {
+// A key added to the schema without an entry in CONFIG_KEYS or FILE_ONLY_KEYS, or an entry without a key in the schema,
+// fails here. The parser's options of `run` are built from CONFIG_KEYS, so every key of that table has its option, and
+// the help lists each option. A key of FILE_ONLY_KEYS has none, so no command line can lower the gate the base sets.
+describe("every key but the file-only ones has a command-line form", () => {
+  test("the schema's keys are the two tables' keys, $schema aside, each in one table", () => {
     const keys = Object.keys(properties).filter((key) => key !== SCHEMA_KEY);
-    expect(new Set(CONFIG_KEYS.map(({ key }) => key))).toEqual(new Set(keys));
-    expect(CONFIG_KEYS.length).toBe(keys.length);
+    const tables = [...CONFIG_KEYS.map(({ key }) => key), ...FILE_ONLY_KEYS];
+    expect(new Set(tables)).toEqual(new Set(keys));
+    expect(tables.length).toBe(keys.length);
+  });
+
+  test("a file-only key has no option, under any spelling, and the schema says so", () => {
+    const options = Object.keys(OPTIONS);
+    for (const key of FILE_ONLY_KEYS) {
+      const kebab = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+      expect(options, key).not.toContain(kebab);
+      expect(options, key).not.toContain(key);
+      expect(String(properties[key]?.description), key).toContain("no command-line option");
+    }
   });
 
   test("each key's option is one the parser takes, as a list when the key is one", () => {
@@ -148,6 +161,12 @@ describe("validate", () => {
     ["an empty list", { gate: [] }, ["gate: has 0 items: it takes 1 to 16"]],
     ["an item of the wrong type", { gate: ["ok", { run: "x" }] }, ["gate[1]: is an object, not a string"]],
     ["a list as a string", { coverage: ["a"] }, ["coverage: is a list, not a string"]],
+    ["the strict policy turned off", { strictTestIntegrity: false }, []],
+    [
+      "the strict policy as text",
+      { strictTestIntegrity: "false" },
+      ['strictTestIntegrity: is "false", not true or false'],
+    ],
     [
       "every error at once",
       { junit: [""], model: null, extra: 1 },
@@ -255,8 +274,9 @@ describe("readConfig", () => {
         "allowed-path": ["src/"],
         "protected-path": [".github/"],
       },
+      fileOnly: { strictTestIntegrity: false },
     });
-    expect(readConfig('{"agent": "codex"}')).toEqual({ values: { agent: "codex" } });
+    expect(readConfig('{"agent": "codex"}')).toEqual({ values: { agent: "codex" }, fileOnly: {} });
   });
 
   test.each([
@@ -307,5 +327,6 @@ function everyKey(): Record<string, unknown> {
     model: "m",
     allowedPaths: ["src/"],
     protectedPaths: [".github/"],
+    strictTestIntegrity: false,
   };
 }
