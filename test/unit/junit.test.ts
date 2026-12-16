@@ -1,6 +1,6 @@
 // How the tests port reads a runner's JUnit report: what counts as red before the build, and what does not. The reports
 // below are what vitest 5.1.2 and node:test (Node 24) wrote for one test file of each kind (stack lines cut).
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -90,9 +90,16 @@ describe("countJunit", () => {
     expect(countJunit(xml)).toEqual({ tests: 1, failed: 1, assertion: 1, missing: 0 });
   });
 
-  test("counts a skipped or self-closed test case as a test that did not fail", () => {
+  test("counts a self-closed test case as a test that did not fail, and a skipped one as no test: it did not run", () => {
     const xml = '<testsuites><testcase name="a"/><testcase name="b"><skipped/></testcase></testsuites>';
-    expect(countJunit(xml)).toEqual({ tests: 2, failed: 0, assertion: 0, missing: 0 });
+    expect(countJunit(xml)).toEqual({ tests: 1, failed: 0, assertion: 0, missing: 0 });
+    const skippedOnly = '<testsuite><testcase name="pending"><skipped message="todo"></skipped></testcase></testsuite>';
+    expect(countJunit(skippedOnly)).toEqual({ tests: 0, failed: 0, assertion: 0, missing: 0 });
+  });
+
+  test("reads a malformed start tag once: a tag that does not end is given up at the next <", () => {
+    const xml = `<testsuite><testcase name="a"/><a ${"x<a ".repeat(50_000)}</testsuite>`;
+    expect(countJunit(xml)).toEqual({ tests: 1, failed: 0, assertion: 0, missing: 0 });
   });
 
   test("reads a CDATA text, a comment and an attribute that holds >", () => {
@@ -122,6 +129,7 @@ describe("failureKind", () => {
     ["ReferenceError", "slug is not defined", "", "missing"],
     ["ModuleNotFoundError", "", "", "missing"],
     ["SyntaxError", "Unexpected end of input", "", "other"],
+    ["SyntaxError", "The requested module './slug.mjs' does not provide an export named 'kebab'", "", "missing"],
     ["IndentationError", "", "", "other"],
     ["Error", "Cannot find module '../src/slug.mjs'", "", "missing"],
     ["Error", "Failed to resolve import ../src/slug", "", "missing"],
@@ -157,5 +165,17 @@ describe("readJunit and clearJunit", () => {
     expect(readJunit({ cwd, junit: ["c.xml"] })).toBeNull();
     clearJunit({ cwd, junit: ["a.xml", "b.xml", "d.xml"] });
     expect(readJunit({ cwd, junit: ["a.xml", "b.xml"] })).toBeNull();
+  });
+
+  test("count no report through a symbolic link, or in a directory outside the work tree: no command of the run wrote it", () => {
+    const cwd = dir();
+    const outside = dir();
+    writeFileSync(join(outside, "old.xml"), VITEST);
+    symlinkSync(join(outside, "old.xml"), join(cwd, "linked.xml"));
+    symlinkSync(outside, join(cwd, "reports"));
+    expect(readJunit({ cwd, junit: ["linked.xml", "reports/old.xml", "../old.xml"] })).toBeNull();
+    mkdirSync(join(cwd, "inside"));
+    writeFileSync(join(cwd, "inside", "junit.xml"), NODE_TEST);
+    expect(readJunit({ cwd, junit: ["inside/junit.xml"] })).toEqual(countJunit(NODE_TEST));
   });
 });

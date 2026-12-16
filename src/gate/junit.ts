@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import type { TestCounts } from "../driver/state.js";
-import { clearCoverage } from "./pharn-guard.js";
+import { clearCoverage, reportInside } from "./pharn-guard.js";
 
 // The test runner's results, read from the JUnit XML reports the run names (`--junit`): how many test cases ran, how
 // many failed, and how each failure failed. The driver decides from these counts alone and never reads a report.
@@ -33,13 +33,14 @@ const MISSING_TYPES: ReadonlySet<string> = new Set([
 const SYNTAX_MARKERS = ["SyntaxError", "PARSE_ERROR", "Transform failed", "IndentationError"] as const;
 /** Markers of a failed assertion. */
 const ASSERTION_MARKERS = ["AssertionError", "ERR_ASSERTION"] as const;
+/** What native ESM says of an export the importing module names and the imported one does not have. */
+const MISSING_EXPORT = "does not provide an export named";
 /** Markers of code under test that does not exist yet. */
 const MISSING_MARKERS = [
   "ERR_MODULE_NOT_FOUND",
   "Cannot find module",
   "Failed to load url",
   "Failed to resolve import",
-  "does not provide an export named",
   "No module named",
   "ModuleNotFoundError",
   "is not a function",
@@ -53,9 +54,11 @@ export type FailureKind = "assertion" | "missing" | "other";
 export function failureKind(type: string, message: string, text: string): FailureKind {
   const name = type.trim();
   if (ASSERTION_TYPE.test(name)) return "assertion";
+  const said = `${message}\n${text}`;
+  // Native ESM names a missing export a SyntaxError of the importing module, though that module parses.
+  if (said.includes(MISSING_EXPORT)) return "missing";
   if (SYNTAX_TYPES.has(name)) return "other";
   if (MISSING_TYPES.has(name)) return "missing";
-  const said = `${message}\n${text}`;
   if (SYNTAX_MARKERS.some((marker) => said.includes(marker))) return "other";
   if (ASSERTION_MARKERS.some((marker) => said.includes(marker))) return "assertion";
   if (MISSING_MARKERS.some((marker) => said.includes(marker))) return "missing";
@@ -64,27 +67,36 @@ export function failureKind(type: string, message: string, text: string): Failur
 
 /**
  * One token of an XML document: a comment, a CDATA section, a processing instruction or declaration, an end tag, a start
- * tag with its attributes (values in either quote may hold `>`), text, or a `<` that starts none of them.
+ * tag with its attributes (values in either quote may hold `>`), text, or a `<` that starts none of them. No name and no
+ * value holds a `<`, as in XML: a start tag that does not end is given up at the next `<`, so a malformed report is read
+ * in time linear in its length.
  */
 const TOKEN =
-  /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<[?!][^>]*>|<\/([A-Za-z_][\w:.-]*)\s*>|<([A-Za-z_][\w:.-]*)((?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*(\/?)>|([^<]+)|</y;
-const ATTRIBUTE = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<[?!][^>]*>|<\/([A-Za-z_][\w:.-]*)\s*>|<([A-Za-z_][\w:.-]*)((?:\s+[^\s=/<>]+(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'))?)*)\s*(\/?)>|([^<]+)|</y;
+const ATTRIBUTE = /([^\s=/<>]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/g;
 
 /**
  * What one JUnit XML report holds, or null when it is no JUnit report: it has no <testsuites>, <testsuite> or
- * <testcase> element. A test case counts once, whatever number of failures it holds; it is classified by its first.
+ * <testcase> element. A test case counts once, whatever number of failures it holds; it is classified by its first. A
+ * test case that was skipped and did not fail did not run, and is not counted.
  */
 export function countJunit(xml: string): TestCounts | null {
   const counts: TestCounts = { tests: 0, failed: 0, assertion: 0, missing: 0 };
   let junit = false;
   /** The failures of the open <testcase>, or null outside one. */
   let failures: FailureKind[] | null = null;
+  /** True when the open <testcase> holds a <skipped>. */
+  let skipped = false;
   /** The open <failure> or <error>: its attributes and its text so far. */
   let failure: { type: string; message: string; text: string } | null = null;
   const close = (): void => {
     if (failures === null) return;
-    counts.tests++;
     const [first] = failures;
+    if (skipped && first === undefined) {
+      failures = null;
+      return;
+    }
+    counts.tests++;
     if (first !== undefined) {
       counts.failed++;
       if (first === "assertion") counts.assertion++;
@@ -105,7 +117,10 @@ export function countJunit(xml: string): TestCounts | null {
         close();
         junit = true;
         failures = [];
+        skipped = false;
         if (selfClosing === "/") close();
+      } else if (startName === "skipped" && failures !== null) {
+        skipped = true;
       } else if ((startName === "failure" || startName === "error") && failures !== null) {
         const attrs = attributesOf(attributes);
         const opened = { type: attrs.get("type") ?? "", message: attrs.get("message") ?? "", text: "" };
@@ -149,15 +164,20 @@ function decode(text: string): string {
 
 /**
  * The counts of the JUnit reports at `junit`, relative to `cwd`, added up, or null when none of them is there and is a
- * JUnit report. A report that cannot be read counts as one that is not there.
+ * JUnit report. A report that cannot be read counts as one that is not there, and so does one that `clearJunit` would
+ * not remove: a path whose directory is outside `cwd`, or that is not a regular file, such as a symbolic link. Such a
+ * report could be one no command of this run wrote.
  */
 export function readJunit(request: { cwd: string; junit: readonly string[] }): TestCounts | null {
   const total: TestCounts = { tests: 0, failed: 0, assertion: 0, missing: 0 };
   let found = false;
   for (const path of request.junit) {
+    const inside = reportInside(request.cwd, path);
+    if (inside === null) continue;
     let xml: string;
     try {
-      xml = readFileSync(`${request.cwd}/${path}`, "utf8");
+      if (!lstatSync(inside).isFile()) continue;
+      xml = readFileSync(inside, "utf8");
     } catch {
       continue;
     }

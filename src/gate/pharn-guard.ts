@@ -328,7 +328,7 @@ export function clearCoverage(request: { cwd: string; coverage: string }): void 
  * The path of the coverage report at `coverage`, relative to `cwd`, with its directory's symbolic links resolved, when
  * that directory is inside `cwd`; null when it is not, or does not exist, so there is no report there.
  */
-function reportInside(cwd: string, coverage: string): string | null {
+export function reportInside(cwd: string, coverage: string): string | null {
   if (isAbsolute(coverage)) return null;
   const path = join(cwd, coverage);
   let root: string;
