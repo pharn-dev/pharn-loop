@@ -588,7 +588,12 @@
   run whose lock another process holds, a run whose driver or step is alive and a run that `resume`
   can go on with. A run that has not stopped and that no resume can go on with, because its
   worktree changed since its last step or is gone, is removed, and `clean` says why. A locked
-  worktree is refused until `git worktree unlock`, and the run's state stays. Without an id,
+  worktree is refused until `git worktree unlock`, and the run's state stays. Only
+  `git worktree remove --force` removes a worktree, once git has checked that the directory is still
+  that worktree. When git refuses, as for a directory that took the worktree's place, or removes its
+  record but not every file, as for one in a directory you cannot write, `clean` removes nothing
+  more, says what git said, exits 1 and keeps the run's refs and state: once nothing is left at the
+  worktree's path, `clean` removes the run. Without an id,
   `clean` does the same for every run of the repository, oldest first, one at a time under its
   lock, but removes only the runs that have stopped: it keeps and names every other, with why, and
   names `clean <id>` for a run that no resume can go on with. It goes on past a run it cannot read
@@ -596,7 +601,7 @@
   changes no ref, worktree, run state or lock. To tell whether a run that has not stopped can be
   resumed, it hashes the run's work tree as `resume` does, which adds objects that no ref holds to
   the git object database; `git gc` removes them. What only the removal finds, a worktree locked
-  with `git worktree lock` or a squash that cannot be done, shows only when `clean` runs. Two `clean` at once: one may name a
+  with `git worktree lock`, a worktree git refuses to remove or a squash that cannot be done, shows only when `clean` runs. Two `clean` at once: one may name a
   run that the other removed as a run it cannot read.
 - **`clean` reads only the state version of its build.** A run started by a build with another
   version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand: `git worktree remove --force <root>`,

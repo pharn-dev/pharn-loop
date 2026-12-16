@@ -296,6 +296,81 @@ describe("removeWorktree and deleteRefs", () => {
     expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
   });
 
+  test("refuse a worktree whose directory was replaced, remove nothing of what is there, and remove the record once it is moved away", () => {
+    const { repo, git, path, within } = withWorktree();
+    const original = join(within, "original");
+    renameSync(path, original);
+    mkdirSync(path);
+    writeFileSync(join(path, "marker"), "unrelated\n");
+
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(
+      `git refused to remove the worktree ${path}, and nothing of it was removed: `,
+    );
+    expect(readFileSync(join(path, "marker"), "utf8")).toBe("unrelated\n");
+    expect(readFileSync(join(original, "README.md"), "utf8")).toBe("# app\n");
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(path);
+
+    const replacement = join(within, "replacement");
+    renameSync(path, replacement);
+    git.removeWorktree(repo.dir, path);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+    expect(readFileSync(join(replacement, "marker"), "utf8")).toBe("unrelated\n");
+  });
+
+  test("refuse a worktree whose .git no longer points back at its record, and remove none of its files", () => {
+    const { repo, git, path, within } = withWorktree();
+    writeFileSync(join(path, ".git"), `gitdir: ${join(within, "elsewhere")}\n`);
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(`git refused to remove the worktree ${path}`);
+    expect(readFileSync(join(path, "README.md"), "utf8")).toBe("# app\n");
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(path);
+  });
+
+  test("remove a worktree with a checked-out submodule, and the submodule's git directory with it", () => {
+    const sub = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(sub.cleanup);
+    const repo = createFixtureRepo({ "README.md": "# app\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub.dir, "lib");
+    repo.git("commit", "--quiet", "--message", "add the submodule");
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+    repo.git("-C", path, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--quiet");
+    const admin = join(repo.dir, ".git", "worktrees", RUN);
+    expect(readFileSync(join(path, "lib", "lib.txt"), "utf8")).toBe("lib\n");
+    expect(existsSync(join(admin, "modules"))).toBe(true);
+
+    git.removeWorktree(repo.dir, path);
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(admin)).toBe(false);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a worktree git cannot remove whole: what it left stays, and the worktree is removed once that is gone",
+    () => {
+      const { repo, git, path } = withWorktree();
+      const readOnly = join(path, "ro");
+      mkdirSync(readOnly);
+      writeFileSync(join(readOnly, "f"), "x\n");
+      chmodSync(readOnly, 0o555);
+      onTestFinished(() => {
+        if (existsSync(readOnly)) chmodSync(readOnly, 0o755);
+      });
+
+      expect(() => git.removeWorktree(repo.dir, path)).toThrow(
+        `git removed its record of the worktree ${path} but not all of its files, and nothing more was removed: `,
+      );
+      expect(readFileSync(join(readOnly, "f"), "utf8")).toBe("x\n");
+      expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+
+      chmodSync(readOnly, 0o755);
+      rmSync(path, { recursive: true, force: true });
+      git.removeWorktree(repo.dir, path);
+      expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+    },
+  );
+
   test("tree sees a same-size edit made in the second the index was written, as git status does", () => {
     // The racy case: a file whose recorded stat is as new as the index itself may have changed since, and git hashes
     // it again. With ctime not trusted and the mtime put back, only that check can see the edit.
