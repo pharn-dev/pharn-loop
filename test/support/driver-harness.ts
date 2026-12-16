@@ -11,7 +11,15 @@ import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
-import { checkCommand, createCheckPort, PHARN_GUARD_CONFIG, PHARN_GUARD_VERSION } from "../../src/gate/pharn-guard.js";
+import {
+  checkCommand,
+  createCheckPort,
+  PHARN_GUARD_CONFIG,
+  PHARN_GUARD_VERSION,
+  STRICT_POLICY_FILE,
+  STRICT_SIGNALS,
+  TEST_INTEGRITY_MODE,
+} from "../../src/gate/pharn-guard.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
 import { worktreePath } from "../../src/worktree-path.js";
@@ -205,7 +213,12 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     junit: [],
     // As the command line works it out: no package script for `--gate true`, and the default gate files.
     watch: gateWatch(git.showFile(repo.dir, base, "package.json"), [], overrides.gates ?? ["true"], []),
-    checker: { version: PHARN_GUARD_VERSION, command: checkCommand(base, TEST_COVERAGE, []) },
+    // As the command line sets it with no configuration: the strict policy on.
+    checker: {
+      version: PHARN_GUARD_VERSION,
+      command: checkCommand(base, TEST_COVERAGE, []),
+      policy: STRICT_POLICY_FILE,
+    },
     entryTimeoutMs: 60_000,
     gateFloorMs: 120_000,
     cap: 3,
@@ -225,7 +238,31 @@ export function whereLines(state: RunState): string {
     const last = state.steps.at(-1);
     if (last?.kind === "check" && last.report !== null) lines += `check report: ${last.report}\n`;
   }
-  return lines + configLines(state);
+  return lines + testIntegrityLines(state) + configLines(state);
+}
+
+/**
+ * The lines of a run's summary about test integrity, as the command line writes them: the mode, whether the strict
+ * policy applies, and what the last check after entry only warned about, unless an agent turn ran after it.
+ */
+export function testIntegrityLines(state: RunState): string {
+  let lines =
+    state.checker.policy === null
+      ? `test integrity: ${TEST_INTEGRITY_MODE}; strict policy off: strictTestIntegrity is false in ${CONFIG_PATH} at ${state.base}\n`
+      : `test integrity: ${TEST_INTEGRITY_MODE}, strict policy: ${STRICT_SIGNALS.join(", ")} ${TEST_INTEGRITY_MODE}\n`;
+  for (const warning of lastWarnings(state)) lines += `check warning: ${warning}\n`;
+  return lines;
+}
+
+/**
+ * What the run's last check after entry only warned about, or none when an agent turn ran after it: its findings may
+ * not hold for the tree that turn left.
+ */
+function lastWarnings(state: RunState): readonly string[] {
+  const at = state.steps.findLastIndex((step) => step.kind === "check" && step.iteration > 0);
+  if (at === -1) return [];
+  const turnAfter = state.steps.slice(at + 1).some((step) => step.kind === "build" || step.kind === "fix");
+  return turnAfter ? [] : (state.steps[at]?.warnings ?? []);
 }
 
 /**

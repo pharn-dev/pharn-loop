@@ -5,8 +5,9 @@
 > each run with a commit per agent turn and the squash on green (**Where things live**), and the
 > **Agent adapter** row: Claude Code, Codex CLI and a command template, with a time limit per turn.
 > The **Gate** row is built in part: the project's commands, each with a time limit measured on the
-> base commit, then `pharn-guard check` with the base commit, which also runs on the base before any
-> agent turn and needs the coverage report to be there. The commands come from `--gate`, from the
+> base commit, then `pharn-guard check` with the base commit, test integrity in block mode and the
+> strict policy, which also runs on the base before any agent turn and needs the coverage report to
+> be there. The commands come from `--gate`, from the
 > configuration file, or from a Node project's `package.json` at the base, run as the base has them.
 > The configuration file is built: `.pharn/loop.json`, read from the base commit and checked against
 > its schema, with a command-line form for every key. The fix loop is built: a red gate sends the agent only what was red, up
@@ -138,6 +139,13 @@ interface, and a test checks the import boundary.
 ## The gate cannot be edited by the run
 
 - pharn-guard is always called with the base commit, so it reads its configuration from there.
+- Test integrity runs in block mode: the loop's own call says `--test-integrity block`, which
+  `.pharn/ci.yml` can only tighten. A block finding makes the check red, and its fix object goes to
+  the next fix turn as data. On top of it the strict policy makes a weakened matcher and a mocked
+  module under test block too. pharn-guard reads a policy only from a file in the repository, so the
+  check port writes it into the worktree just before the check and removes it when the check ends:
+  no agent turn, gate command or commit sees it. Only `strictTestIntegrity: false` in the loop's
+  configuration at the base turns it off, and the summary says so.
 - The loop reads its own configuration from the base commit too.
 - A gate whose definition differs between the base and the work tree stops the run, after every step
   but the check and before any later command reads it: the package scripts a gate command runs,

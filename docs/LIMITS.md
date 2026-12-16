@@ -41,12 +41,13 @@
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
   other; `run` prints the version, and every check in the run's log names it. A run that has not
   stopped is resumed only by a pharn-loop that pins the version it started with. pharn-guard is called
-  with `--base <base commit> --format json --coverage <report>`, in the run's worktree, after every
-  gate command exited 0. It runs on the base too, before any agent turn: there exit 1 stops the run
-  `blocked-at-entry (base-red)`, so a base pharn-guard fails is never handed to an agent. On the base
-  there is no change to measure, which pharn-guard reports as `DIFF_UNAVAILABLE`: an error, and exit 1,
-  when `.pharn/ci.yml` sets a coverage threshold or test integrity in `block` mode. A check on the
-  base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
+  with `--base <base commit> --format json --coverage <report> --test-integrity block`, and with
+  `--policy-file .pharn-loop-policy.json` unless the strict policy is off (below), in the run's
+  worktree, after every gate command exited 0. It runs on the base too, before any agent turn: there
+  exit 1 stops the run `blocked-at-entry (base-red)`, so a base pharn-guard fails is never handed to
+  an agent. On the base there is no change to measure, which pharn-guard reports as
+  `DIFF_UNAVAILABLE`: an error, and exit 1, in block mode, which every check of the loop has. A check
+  on the base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
   turn the same result stays red. pharn-guard does not decide alone whether a run changed anything:
   without a threshold it only warns about an empty change, and with one it exits 0 after the turn's
   commit. So after each agent turn the driver compares the tree it committed with the base's: when
@@ -59,11 +60,50 @@
   findings of severity `block`. After an
   agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
   or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the base too.
-- **pharn-guard passes what it can only warn about.** Test integrity runs in its default `warn` mode: a
-  deleted, skipped or loosened test is reported, and the round stays green. A base `.pharn/ci.yml`
-  setting of `test_integrity.mode` to `block` is supported and can make the round fail with exit 1.
-  Diff coverage is red only below a threshold set in `.pharn/ci.yml` on the base. Without one, an
-  uncovered change is a warning.
+- **Test integrity runs in block mode, and a block finding is a red gate.** Every check carries
+  `--test-integrity block`. pharn-guard merges it with `test_integrity.mode` in `.pharn/ci.yml`, which
+  it reads at the base, to the stricter value, so neither the base's copy nor the run's lowers it. A
+  change that deletes, skips or empties a test, edits an expected value to match a source change,
+  adds an assertion that always passes, loosens the test runner or stops CI from running tests
+  exits 1: the round is red, and the next fix turn gets the finding's fix object (below). What each
+  signal catches and misses is pharn-guard's: its `docs/checks/test-integrity.md` and
+  `docs/LIMITS.md` at 0.16.0. Diff coverage is red only below a threshold set in `.pharn/ci.yml` on
+  the base. Without one, an uncovered change is a warning.
+- **The strict policy is on unless the base turns it off.** It is the test-integrity part of
+  pharn-guard's `examples/policy-strict.json` at 0.16.0: TI06, TI07, TI12 and TI17 at `block`. So a
+  weakened matcher and a mocked module under test, which only warn in block mode, fail the check too.
+  TI12's fix is `request-review`, so a run that mocks a module it changes stops
+  `needs-person (review-requested)`. The strict example's prompt-injection part is not applied. How
+  many honest runs the strict policy stops is not measured yet (PL3); the default is revisited with
+  that number. pharn-guard reads a policy only from a file inside the repository, so the check port
+  writes it to `.pharn-loop-policy.json` in the run's worktree, read-only, just before each check, and
+  removes it when the check ends, whatever its end: no agent turn, gate command or commit sees it, and
+  pharn-guard reads no copy of it at the base, where there is none. A run whose commits hold that path,
+  or a symbolic link or directory there, or a file whose name differs from it only in case or Unicode
+  normalization (on a file system that folds them, that may be a file the commits hold), does not
+  start the check: the run stops `terminal (check-error)`, on the base too when the base holds it. A
+  file of that exact name that no commit holds is replaced. Something at that path the check port
+  cannot remove after the check, such as a directory a process put there, stops the run the same way.
+  A process that a turn left running, outside the driver's kill, can rewrite the file while the check
+  reads it: the same limit as a process that changes the work tree during the gate
+  (below). A driver killed during the check leaves the file; `resume` does not count it as a change
+  and replaces it. Only `strictTestIntegrity: false` in `.pharn/loop.json` at the base turns the
+  policy off: no option of the command line does, and the run's own copy is not read. The summary
+  then says `test integrity: block; strict policy off: strictTestIntegrity is false in
+  .pharn/loop.json at <base>`; otherwise `test integrity: block, strict policy: TI06, TI07, TI12,
+  TI17 block`.
+- **The agent's copy of the check has no strict policy.** The prompt names the check with
+  `--test-integrity block` and without `--policy-file`, since the file is not there during the
+  agent's turn. An agent that runs it sees a weakened matcher or a mocked module under test only
+  warn, where the driver's check blocks it; the fix turn then gets the fix object.
+- **What only warned is listed, and decides nothing.** The summary of `run`, `status`, `resume` and
+  `answer` lists each finding of the run's last check after entry whose severity is `warn`, from its
+  test-integrity, policy, injection and dependency findings, as `check warning: <code> <path>:<line>`,
+  at most 20 and then how many more. A finding with no path is its code alone. pharn-guard's messages
+  of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, are not listed: the report holds them. They
+  are candidates for later signals (PL4.1); the driver never reads them. When an agent turn ran after
+  that check, as when the run stops on a red gate command or a turn that did not finish, nothing is
+  listed: the findings may not hold for the tree that turn left.
 - **The coverage report must be there, and not empty, before each check.** pharn-guard only warns about
   a missing report, so pharn-loop checks it first and does not start pharn-guard without one. On the
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
@@ -256,8 +296,9 @@
   `request-review` or `split-pr`, whatever its other fields hold, the run stops `needs-person (review-requested)` or
   `needs-person (split-requested)`, the first when the report has both, before the cap is looked at
   and with no other agent turn; a resume does not go on with it. How often pharn-guard asks for a review
-  of an honest change is not measured. A `request-review` that is only a warning leaves the check at
-  exit 0, so the run ends green and the report is the only place that says it.
+  of an honest change is not measured. A `request-review` that is only a warning, such as TI12 with
+  the strict policy off, leaves the check at exit 0, so the run ends green, and the summary's
+  `check warning` lines and the report say it.
 - **A build turn may ask instead of building, once per run.** The build prompt ends with one line:
   when the task is too unclear to build, change no file and make the final message only a JSON
   object of 1 to 5 questions, each one line (`schema/pharn-loop-reply.v1.json`). The agent adapter
