@@ -149,26 +149,28 @@ const CLOSING = /^[)\]}]+[)\]};,]*$/;
 function scriptCode(text: string, typed: boolean): Set<number> {
   const code = new Set<number>();
   const scan = { comment: false, quote: "" };
-  // A declaration that spans lines: its kind, and how many brackets it has open.
-  let open: { depth: number } | null = null;
+  // A declaration that spans lines: whether it is a type, whose angle brackets count too, and how many brackets it has
+  // open.
+  let open: { type: boolean; depth: number } | null = null;
   let afterType = false;
   for (const [index, line] of text.split(/\r?\n/).entries()) {
     // A first line that starts with `#!` names the program that runs the file.
     if (index === 0 && line.startsWith("#!")) continue;
     const t = withoutComments(line, scan).trim();
     if (t === "") continue;
-    if (open === null && afterType && /^[|&]/.test(t)) open = { depth: 0 };
+    if (open === null && afterType && /^[|&]/.test(t)) open = { type: true, depth: 0 };
     if (open !== null) {
-      open.depth += bracketDepth(t);
-      if (open.depth <= 0 && !/[=|&,]$/.test(t)) open = null;
+      open.depth += bracketDepth(t, open.type);
+      if (open.depth <= 0 && !goesOn(t, open.type)) open = null;
       continue;
     }
     afterType = false;
     const declaration = typed && isTypeOnly(t) ? "type" : isModuleLine(t) ? "module" : null;
     if (declaration !== null) {
-      afterType = declaration === "type";
-      const depth = bracketDepth(t);
-      if (depth > 0 || /[=|&,]$/.test(t)) open = { depth };
+      const type = declaration === "type";
+      afterType = type;
+      const depth = bracketDepth(t, type);
+      if (depth > 0 || goesOn(t, type)) open = { type, depth };
       continue;
     }
     if (CLOSING.test(t)) continue;
@@ -191,12 +193,22 @@ function isModuleLine(t: string): boolean {
   return /^import[\s{*"'`]/.test(t) || /^export\s*(?:type\s*)?[*{]/.test(t);
 }
 
-/** How many brackets `t` opens, less those it closes, outside its strings. */
-function bracketDepth(t: string): number {
+/** True when the declaration on `t` goes on to the next line: `t` ends with an operator, a comma or, in a type, a `<`. */
+function goesOn(t: string, type: boolean): boolean {
+  return (type ? /[=|&,<]$/ : /[=|&,]$/).test(t);
+}
+
+/**
+ * How many brackets `t` opens, less those it closes, outside its strings. In a type (`angles`) the angle brackets of its
+ * generics count too, but not the `>` of an arrow `=>`.
+ */
+function bracketDepth(t: string, angles = false): number {
   let depth = 0;
+  let previous = "";
   for (const c of t.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "")) {
-    if (c === "{" || c === "[" || c === "(") depth++;
-    else if (c === "}" || c === "]" || c === ")") depth--;
+    if (c === "{" || c === "[" || c === "(" || (angles && c === "<")) depth++;
+    else if (c === "}" || c === "]" || c === ")" || (angles && c === ">" && previous !== "=")) depth--;
+    previous = c;
   }
   return depth;
 }
@@ -226,6 +238,11 @@ function withoutComments(line: string, scan: { comment: boolean; quote: string }
     } else if (c === "/" && line.charAt(i + 1) === "*") {
       scan.comment = true;
       i++;
+    } else if (c === "/" && startsRegex(out)) {
+      // A regex literal, kept as it is: a `/*` or `//` in it starts no comment.
+      const end = regexEnd(line, i);
+      out += line.slice(i, end);
+      i = end - 1;
     } else {
       out += c;
     }
@@ -233,6 +250,32 @@ function withoutComments(line: string, scan: { comment: boolean; quote: string }
   // Only a template string goes on to the next line.
   if (scan.quote !== "`") scan.quote = "";
   return out;
+}
+
+/**
+ * True when a `/` after `before` starts a regex literal rather than a division: at the start of the line, after an
+ * operator or an opening bracket, or after a keyword that an expression follows.
+ */
+function startsRegex(before: string): boolean {
+  const t = before.trimEnd();
+  return (
+    t === "" ||
+    /[(,=:[!&|?{};+\-*%<>~^]$/.test(t) ||
+    /(?:^|[^\w$.])(?:return|typeof|case|do|else|in|of|void|yield|await|delete|throw|new)$/.test(t)
+  );
+}
+
+/** Where the regex literal that starts at `line[start]` ends: past its closing `/`, or the end of the line. */
+function regexEnd(line: string, start: number): number {
+  let inClass = false;
+  for (let i = start + 1; i < line.length; i++) {
+    const c = line.charAt(i);
+    if (c === "\\") i++;
+    else if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) return i + 1;
+  }
+  return line.length;
 }
 
 function pythonCode(text: string): Set<number> {

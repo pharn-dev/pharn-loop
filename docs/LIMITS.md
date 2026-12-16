@@ -97,17 +97,19 @@
   their lines), an import or export of other modules (`import ... from`, `import "..."`,
   `export ... from`, `export { ... }`, over all their lines), and a line of closing brackets only. In
   Python only blank lines, `#` comments and closing brackets are not code. A file with no line of
-  code is exempt, as are added lines that hold none. pharn-guard has no rule for such lines of its
-  own: it counts a line when the report records it, and a coverage tool records the first line of a
-  statement only. So pharn-loop never asks for a record on a given line, which a report written
-  afresh may not have either, and uses lines of code only to tell whether a change added any.
+  code is exempt, as are added lines that hold none, but not from the first rule's moved line: a
+  copy whose change moved a recorded line, by adding only a comment above it, is red too, and the fix
+  names the lines the change added. pharn-guard has no rule for such lines of its own: it counts a
+  line when the report records it, and a coverage tool records the first line of a statement only.
+  So pharn-loop never asks for a record on a given line, which a report written afresh may not have
+  either, and uses lines of code only to tell whether a change added any.
 
   What it does not catch: a report that is not lcov (cobertura is not read); a base report that is
   gone from the run's directory, which only something that removed it leaves, such as code the run
-  changed; a modified file the base report does not record, a
-  new file outside the directories it measures, or any file the round's report records differently
-  from the base report, such as a copy with one record edited: a report the run forges passes, as
-  does one written by code the run changed. A copy also passes when the change only edits lines in
+  changed; a modified file the base report does not record, a new file outside the directories it
+  measures, or any file the round's report records differently from the base report, such as a copy
+  with one record edited: a report the run forges passes, as does one written by code the run
+  changed. A copy also passes when the change only edits lines in
   place, or adds lines that move no recorded line and no code after the base file's last kept line,
   for example a statement added at the end of the file's last function, before its closing brace.
   Code added there is not enough to say the report is a copy: a line added to an object or a list

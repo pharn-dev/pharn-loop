@@ -100,6 +100,18 @@ describe("a modified file", () => {
     expect(appended.stale(`TN:\n${record("src/area.js", [4, 8, 11], 0)}`)).toEqual([]);
   });
 
+  test("the base report copied, after only a comment was put in before recorded lines: the comment's line", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, ["// the area of a square"]) });
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/area.js", lines: [3] }]);
+  });
+
+  test("the base report copied, after a function was added below a regex that holds `/*`: the function's lines", () => {
+    const pattern = "export const pattern = /[/*]/;\n";
+    const lcov = `TN:\n${record("src/pattern.js", [1])}`;
+    const { stale } = changed({ "src/pattern.js": `${pattern}${DOUBLE.join("\n")}` }, { "src/pattern.js": pattern });
+    expect(stale(lcov, lcov)).toEqual([{ path: "src/pattern.js", lines: [2, 3] }]);
+  });
+
   test("a report that records the file as the base report did passes when the change moved no recorded line", () => {
     // A line changed in place: a report written afresh records the same lines, and may count the same hits.
     const { stale } = changed({ "src/area.js": AREA.replace("size * size", "size ** 2") });

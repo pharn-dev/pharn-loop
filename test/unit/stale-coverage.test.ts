@@ -120,6 +120,33 @@ describe("codeLines: the added lines that hold code", () => {
     expect(lines(text.join("\n"))).toEqual([1, 2, 3]);
   });
 
+  test("a regex literal is not a comment: a `/*` or `//` in one hides no line", () => {
+    const text = [
+      "export const pattern = /[/*]/;", // 1
+      "export function f() {", // 2
+      "  return 1;", // 3
+      "}", // 4
+      "const url = /https?:\\/\\//.test(s) && s;", // 5
+      "const half = total / 2; // a division", // 6
+      "/* a real comment */", // 7
+    ];
+    expect(lines(text.join("\n"), "js")).toEqual([1, 2, 3, 5, 6]);
+  });
+
+  test("a type-only declaration with generics over several lines holds no code, up to its closing `>`", () => {
+    const text = [
+      "export type Selected = Pick<", // 1
+      "  Shape,", // 2
+      '  "size" | "name"', // 3
+      ">;", // 4
+      "type Handler<", // 5
+      "  T extends Shape,", // 6
+      "> = (shape: T) => void;", // 7
+      "export const area = (s: Shape): number => s.size;", // 8
+    ];
+    expect(lines(text.join("\n"))).toEqual([8]);
+  });
+
   test("a type-only declaration holds no code, over all its lines", () => {
     const text = [
       "export interface Shape {", // 1
