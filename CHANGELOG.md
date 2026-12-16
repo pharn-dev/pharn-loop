@@ -97,6 +97,19 @@ All notable changes to pharn-loop are recorded here. The format follows
   what git said too. A worktree with checked-out submodules is removed by git itself. A run whose
   repository was moved after it started is refused the same way, and is removed once its worktree's
   directory is.
+- A turn that changes nothing is red before the gate again when the setup command checks out a
+  submodule ([CORE-1233](https://linear.app/pharn-dev/issue/CORE-1233)). The run compared the work
+  tree's id, which then also covers the submodule's files, with the base's taken before setup, so
+  such a run could end `green (gate-passed)` with an empty squash. It now compares the trees the
+  commits hold, where a submodule is the commit it records: a turn that moves that commit is a
+  change, and an edit inside a checked-out submodule that is not committed there is not. After setup
+  checks out a submodule, a test turn that writes nothing now stops
+  `needs-person (tests-do-not-detect-change)`, "no test written", without running the test command.
+  A turn is also compared with what the run held just before its first agent turn, not only with
+  the base, so a setup command's own writes, a file git does not ignore or a submodule moved to
+  another commit, no longer count as the agent's change; a turn that undoes them, and leaves the
+  base's tree, is still red before the gate. `resume` still refuses a work tree whose submodule
+  files changed.
 - A coverage report written afresh is no longer taken for a copy of the base round's when two
   statements that run as often trade places, or when the file's last line is edited in place: a
   recorded line counts as moved only onto a line the report does not record, or records with other

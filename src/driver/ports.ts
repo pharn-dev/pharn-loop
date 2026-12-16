@@ -227,7 +227,11 @@ export interface Ports {
   squash: (request: SquashRequest) => string;
   /** HEAD of the work tree at `root`. Throws when it cannot be read. */
   head: (root: string) => string;
-  /** The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. */
+  /**
+   * The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. It is the
+   * git tree a commit of the work tree would hold, followed, when submodules are checked out, by a "+" and a hash of
+   * their own work trees: the empty-change check (E12) compares only the part before the "+".
+   */
   tree: (root: string) => string;
   /**
    * The id `tree` would give if `paths`, relative to `root`, were absent. The files are not removed. An ignored file, or

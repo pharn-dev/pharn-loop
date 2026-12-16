@@ -47,12 +47,15 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
 3. **Gate.** The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
-   the base's tree changed nothing: it is red without the gate, since an empty change is never
-   green. Before pharn-guard starts, the driver holds the round's coverage report against the one the
-   base round wrote at entry, which it keeps: a report that still holds the base's records for a
-   source file the run changed, where the change added or moved a line a coverage tool records, was
-   copied, not written for the change. The round is then red without pharn-guard, and the fix turn
-   gets each such file and its added lines.
+   the base's tree, or the tree the run held just before its first agent turn, changed nothing: it
+   is red without the gate, since an empty change is never green. What the setup command and the
+   entry round wrote or checked out is not the agent's change, a turn that undoes it leaves the
+   base's tree, and a submodule is in that tree as the commit it records, so checking one out
+   changes nothing. Before pharn-guard starts, the driver holds the round's
+   coverage report against the one the base round wrote at entry, which it keeps: a report that
+   still holds the base's records for a source file the run changed, where the change added or moved
+   a line a coverage tool records, was copied, not written for the change. The round is then red
+   without pharn-guard, and the fix turn gets each such file and its added lines.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.

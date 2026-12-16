@@ -50,16 +50,23 @@
   on the base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
   turn the same result stays red. pharn-guard does not decide alone whether a run changed anything:
   without a threshold it only warns about an empty change, and with one it exits 0 after the turn's
-  commit. So after each agent turn the driver compares the tree it committed with the base's: when
-  they are the same, the turn is red without the gate, and the next turn's prompt says that the
-  run's commits hold no change; at the cap the run stops `cap (iteration-cap)`. A run never ends
-  green on an empty change, whatever `.pharn/ci.yml` sets. pharn-guard reads
-  `.pharn/ci.yml` from the base commit, so a threshold the run's commits add or loosen does not
-  count. Its report is kept in the run's state directory; the driver does not read it, and the check
-  port reads only its verdict, the codes of its errors, and the fix objects of its errors and of its
-  findings of severity `block`. After an
-  agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any other code,
-  or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the base too.
+  commit. So after each agent turn the driver compares the tree it committed with the base's and
+  with the one the run held just before its first agent turn, once the setup command and the entry
+  round had run: what they wrote or checked out is not the agent's change, and a turn that undoes it,
+  a file setup wrote deleted, leaves the base's tree. When the turn's tree is either one, it is red
+  without the gate, and the next turn's prompt says that the run's commits hold no change; at the
+  cap the run stops `cap (iteration-cap)`. A submodule is in that tree as the commit it records,
+  never its files: checking one out changes nothing there, and a turn whose only work is an edit
+  inside a checked-out submodule that it did not commit there is an empty change, though the gate
+  commands would have run on that edit; a turn that also changes a file a commit holds goes to the
+  gate, which runs on that submodule edit though the squash does not hold it. A run never ends green
+  on an empty change, whatever `.pharn/ci.yml` sets. pharn-guard reads `.pharn/ci.yml` from the base
+  commit, so a threshold the run's commits add or loosen does not count. Its report is kept in the
+  run's state directory; the driver does not read it, and the check port reads only its verdict, the
+  codes of its errors, and the fix objects of its errors and of its findings of severity `block`.
+  After an agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any
+  other code, or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the
+  base too.
 - **Test integrity runs in block mode, and a block finding is a red gate.** Every check carries
   `--test-integrity block`. pharn-guard merges it with `test_integrity.mode` in `.pharn/ci.yml`, which
   it reads at the base, to the stricter value, so neither the base's copy nor the run's lowers it. A
@@ -467,11 +474,13 @@
   switches branch or resets in the worktree is not detected.
 - **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
   iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that fails
-  leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>`
-  or `pharn-loop clean <id>` squashes it, even once its worktree is gone. A squash that cannot be
-  done, because the branch moved off the run's last commit, still keeps that commit under the ref,
-  and `clean` then keeps the ref. Any other stop keeps the branch and the worktree as they are, and `run` and `status`
-  name them.
+  leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>` or
+  `pharn-loop clean <id>` squashes it, even once its worktree is gone. A squash that cannot be done,
+  because the branch moved off the run's last commit, still keeps that commit under the ref, and
+  `clean` then keeps the ref. Any other stop keeps the branch and the worktree as they are, and
+  `run` and `status` name them. A commit an agent makes inside a checked-out submodule is kept only
+  in the run worktree's own copy of that submodule's repository: the squash records it, but
+  `pharn-loop clean` deletes it with the worktree, so push it to the submodule's remote first.
 - **A driver killed while it creates the worktree** can leave a worktree named by the run id, and its
   branch, with no state. `git worktree remove` and `git branch -D` remove them. A run that fails
   with an error before its state is written removes them itself.

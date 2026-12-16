@@ -103,14 +103,17 @@ import { type Cause, stopReason } from "./stops.js";
 //
 // E11 is checked first, whatever the turn's exit code: the port says it killed the turn. The first turn of a run killed
 // at its time limit goes to the gate, which judges what it left as it judges any other turn. The second, in a row or
-// not, stops the run. E12 comes before the gate: a turn after which the run's commits hold the base's tree left no
-// change, and a run with no change is never green, whatever the gate and the check would say. The driver decides it
-// from git, the tree it records once the turn is committed against the one the run started from, never from the check,
-// whose tool may only warn about an empty change (CORE-804). E13 comes before E12: a build turn that exited 0 and replied
-// with questions instead of a change, and left the work tree as the last step did, asks a person about the task. The
-// driver knows it from one validated field of the agent port and from git, never from the message; it does not commit
-// that turn. A fix turn's questions are not read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun`
-// applies it to a run stopped on E13, once, and the build turn runs again with the answers in its prompt.
+// not, stops the run. E12 comes before the gate: a turn after which the run's commits hold no change from the base, or
+// none from what they held before the first agent turn, left no change, and a run with no change is never green,
+// whatever the gate and the check would say. The driver decides it from git, the tree it records once the turn is
+// committed against the base's and against the one the run held just before its first agent turn, never from the
+// check, whose tool may only warn about an empty change (CORE-804): what the setup command and the entry round wrote or
+// checked out is not the agent's change, and a turn that undoes it leaves the base's tree. It compares the trees a
+// commit holds, where a submodule is the commit it records: checking one out changes nothing there (CORE-1233). E13 comes before E12: a build turn that exited 0 and replied with questions instead of a change, and
+// left the work tree as the last step did, asks a person about the task. The driver knows it from one validated field
+// of the agent port and from git, never from the message; it does not commit that turn. A fix turn's questions are not
+// read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun` applies it to a run stopped on E13,
+// once, and the build turn runs again with the answers in its prompt.
 // E14 comes after E13, since a turn that asked committed nothing, and before E12 and the gate: a turn that changed how
 // the gate runs, a package script a gate command calls, a package.json key of the gate's tools or a gate file, is not
 // judged by the gate it changed. A person decides. S3, E15 and E16 hold every other step but the check to the same
@@ -456,12 +459,38 @@ function hasTimedOutTurn(state: RunState): boolean {
 export const EMPTY_CHANGE = "the run's commits hold no change from the base";
 
 /**
- * True when `step` is an agent turn after which the run's commits held the base's tree: it left no change (E12). The
- * driver commits a turn's whole work tree before it reads the tree it records, so that tree is the turn's commit's, and
- * the run's `baseTree` is the base's: the run's worktree was new when it was read.
+ * True when `step` is an agent turn after which the run's commits held no change from the base, or none from what the
+ * run held just before its first agent turn: it left no change (E12, T3). The driver commits a turn's whole work tree
+ * before it reads the tree it records, so that tree is the turn's commit's. It is compared with `treeBeforeTurns`: what
+ * the setup command and the entry round wrote or checked out, which the first turn's commit also holds, is not the
+ * agent's change. It is compared with the run's `baseTree` too: a turn that undoes what setup wrote leaves the base's
+ * tree, and its squash would hold no change. Only the trees a commit holds are compared (`committedTree`): a submodule
+ * is in them as the commit it records, so only a turn that moves that commit changes the run (CORE-1233).
  */
-export function holdsBaseTree(state: Pick<RunState, "baseTree">, step: StepRecord): boolean {
-  return isAgentTurn(step.kind) && step.tree !== null && step.tree === state.baseTree;
+export function holdsBaseTree(state: Pick<RunState, "baseTree" | "steps">, step: StepRecord): boolean {
+  if (!isAgentTurn(step.kind) || step.tree === null) return false;
+  const tree = committedTree(step.tree);
+  return tree === committedTree(treeBeforeTurns(state)) || tree === committedTree(state.baseTree);
+}
+
+/**
+ * The tree the work tree held just before the run's first agent turn: the one the last step before it recorded, setup,
+ * entry command or entry check, or the run's `baseTree` when no step before it recorded one. It is the same before the
+ * first turn runs and after, so a fix turn's prompt and a resume judge a turn as the driver did.
+ */
+export function treeBeforeTurns(state: Pick<RunState, "baseTree" | "steps">): string {
+  const first = state.steps.findIndex((step) => isAgentTurn(step.kind));
+  const before = first === -1 ? state.steps : state.steps.slice(0, first);
+  return before.findLast((step) => step.tree !== null)?.tree ?? state.baseTree;
+}
+
+/**
+ * The tree a commit of the work tree holds, from an id the `tree` port gave: the part before a "+". What follows it is a
+ * hash of the checked-out submodules' own work trees, which no commit of the run holds.
+ */
+function committedTree(tree: string): string {
+  const plus = tree.indexOf("+");
+  return plus === -1 ? tree : tree.slice(0, plus);
 }
 
 /** The state after a red gate: a fix turn while the cap allows one, else the cap. `step` names what was red. */
