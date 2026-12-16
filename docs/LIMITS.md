@@ -487,10 +487,37 @@
 - **`init` does not run the package manager.** It pins the version in `package.json`; installing
   it and updating the lockfile are yours.
 
-## Where a run may execute
+## Where a run executes
 
-An unattended run belongs in a container or a CI job. On a developer's host it needs an explicit
-flag, and the summary records it.
+`run` fixes where the run executes before it makes anything for it, and never reads it again:
+`ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the hosted entry (PL16.1),
+which does not exist yet. A run in a CI job, or hosted, is unattended: nobody is there to answer it.
+A `local` run starts only with `--accept-host-execution`, and every line about it says
+`where: local (host execution accepted)`. `run`, `status` and the summary print both values, and
+the run's state keeps them. What this does not do:
+
+- **It is not a sandbox.** A run with the flag, or in a CI job, still runs the agent's code with
+  everything that user can reach. In a CI job that is the job's own secrets and network: give the
+  job only the secrets the run needs.
+- **It trusts the environment `run` was started with.** `ci` is read from `GITHUB_ACTIONS=true` and
+  `RUNNER_ENVIRONMENT=github-hosted`, which whoever starts `run` can set, and so can what they let
+  set them: a shell profile, direnv, the `env` of an agent's project settings when the skill starts
+  the run from inside that agent. Those can be files of the repository, so a repository can make a
+  developer's host read as `ci`. Such a repository can run code on that host anyway: its gate
+  commands, read from the base commit, run at entry. The check binds the person who starts a run
+  honestly; it is no control against a hostile one or a hostile repository.
+- **It never reads `CI`.** People and tools set it on their own machines (`CI=true npm test`), so a
+  run with only `CI=true` is `local`.
+- **A self-hosted runner is `local`.** It is a machine someone keeps, maybe a developer's, and it
+  needs the flag. So does a container you start: the driver cannot tell one that mounts your home
+  directory or your credentials from one that does not. Other CI services are `local` too until
+  they are supported.
+- **The flag has no key in the configuration file**, and the skill `init` installs does not pass it.
+  Both are files of the repository: either would accept the host of everyone who runs the loop
+  there. On a developer's host the skill's run is refused before any agent call, and its log says
+  why.
+- **`resume` and `answer` do not ask again.** They go on with the place the run's state recorded,
+  wherever they are run.
 
 ## Platforms
 

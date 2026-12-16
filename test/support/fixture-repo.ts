@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
+import { ACTIONS_VARIABLE, RUNNER_VARIABLE } from "../../src/place.js";
 
 /** A git repository built at test time in a temporary directory. Never committed to this repository. */
 export interface FixtureRepo {
@@ -32,7 +33,19 @@ export function isolatedGitEnv(): NodeJS.ProcessEnv {
   env.GIT_CONFIG_GLOBAL = devNull;
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.XDG_STATE_HOME = join(devNull, "no-state-home");
+  // A run reads where it executes from these two (src/place.ts). They are set, not inherited, so a test reads the same
+  // on a developer's machine and in CI: a GitHub-hosted runner, where a run starts with no flag. `hostEnv` is a host.
+  env[ACTIONS_VARIABLE] = "true";
+  env[RUNNER_VARIABLE] = "github-hosted";
   return env;
+}
+
+/** `env` as a host has it: without the variables of a GitHub-hosted runner, so a run there is `local`. */
+export function hostEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const host = { ...env };
+  delete host[ACTIONS_VARIABLE];
+  delete host[RUNNER_VARIABLE];
+  return host;
 }
 
 /**

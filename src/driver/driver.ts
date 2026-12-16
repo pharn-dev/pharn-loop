@@ -13,6 +13,8 @@ import {
   type Checker,
   type GateWatch,
   type InFlight,
+  type Place,
+  placeProblem,
   type RunState,
   STATE_VERSION,
   type Step,
@@ -75,6 +77,12 @@ export interface RunOptions {
   /** True when the agent port reads the agent's final message: only then does the build prompt say how to ask. */
   replies: boolean;
   agentTimeoutMs: number;
+  /** Where the run executes, fixed at entry by the command line. */
+  where: Place;
+  /** True when no person who could answer the run is at hand: fixed at entry with `where`. */
+  unattended: boolean;
+  /** True when the person who started a run on a host accepted that it executes there. */
+  hostAccepted: boolean;
   gates: string[];
   /** Directories, relative to the worktree, that go first on the PATH of each gate command. */
   gatePath: string[];
@@ -92,8 +100,13 @@ export interface RunOptions {
   cap: number;
 }
 
-/** Starts a new run and drives it to a stop. */
+/**
+ * Starts a new run and drives it to a stop. A place the run cannot have, a run on a host that nobody accepted above all,
+ * is refused before anything is written or started: no state, no step, no agent session.
+ */
 export async function startRun(options: RunOptions, ports: Ports): Promise<RunState> {
+  const misplaced = placeProblem(options.where, options.unattended, options.hostAccepted);
+  if (misplaced !== null) throw new Error(`the run does not start: ${misplaced}`);
   const state: RunState = {
     version: STATE_VERSION,
     ...options,

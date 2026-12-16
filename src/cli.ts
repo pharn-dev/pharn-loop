@@ -42,6 +42,7 @@ import {
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
 import { acquireLock, lockHolder, lockPath } from "./lock.js";
+import { ACTIONS_VARIABLE, hostRefusal, placeLines, placementOf, RUNNER_VARIABLE } from "./place.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { escapeControlCharacters, shown } from "./text.js";
 import { version } from "./version.js";
@@ -112,10 +113,12 @@ Usage:
                  [--agent-timeout <minutes>] [--gate-timeout <minutes>] [--gate-floor <minutes>]
                  [--max-iter <n>] [--model <model>] [--gate-file <pattern> ...]
                  [--allowed-path <path> ...] [--protected-path <path> ...]
+                 [--accept-host-execution]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
       Prints the run id, the branch, the worktree and the pharn-guard version first, then the model
-      when one is set.
-      Every option but --task-file can be set in .pharn/loop.json instead.
+      when one is set, then where the run executes and whether it is unattended.
+      Every option but --task-file and --accept-host-execution can be set in
+      .pharn/loop.json instead.
   pharn-loop init [--agent <agent> ...] [--force | --check]
       Set the loop up in this repository: the configuration file, the pinned version and a skill
       for each agent that starts a run.
@@ -155,8 +158,16 @@ any other headless agent with sh -c: {prompt_file} in it stands for the file tha
 {cwd} for the worktree and {model} for the model, each as one word, quoted or not, and the prompt
 is also its standard input. Nothing limits what such a command reaches. An agent turn past
 --agent-timeout (default ${AGENT_TIMEOUT_MINUTES}, at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes) is killed with every process it started; the
-gate judges what the first such turn left, and the second ends the run terminal. Run a real agent
-only in a container or a CI job.
+gate judges what the first such turn left, and the second ends the run terminal.
+
+The gate reads the diff. It does not see what the agent's code and the gate commands do outside
+git: files written elsewhere, the network, the credentials they can read. So run fixes where the
+run executes, before anything is made for it, and prints it: ci on a GitHub-hosted runner
+(${ACTIONS_VARIABLE}=true and ${RUNNER_VARIABLE}=github-hosted, as GitHub sets them), local everywhere
+else, a self-hosted runner and a container you start included; CI alone is not read. A local run
+executes on this host, as your user, and starts only with --accept-host-execution, which has no key
+in the configuration file: without it, run makes nothing and starts no agent. A run in a CI job is
+unattended: nobody answers it. status and the run's summary print both.
 
 The gate is the --gate commands, each run with sh -c, then pharn-guard check (pharn-guard
 ${PHARN_GUARD_VERSION}, pinned) on the run's commits against the commit it started from, once every
@@ -242,7 +253,7 @@ https://github.com/pharn-dev/pharn-loop
  * not take it is a usage error that names the command that does: the first one listed here.
  */
 const COMMAND_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
-  run: new Set(["task-file", ...CONFIG_KEYS.map(({ flag }) => flag)]),
+  run: new Set(["task-file", "accept-host-execution", ...CONFIG_KEYS.map(({ flag }) => flag)]),
   init: new Set(["agent", "force", "check"]),
   status: new Set(),
   resume: new Set(),
@@ -288,7 +299,7 @@ export async function main(
   try {
     if (command === "run") {
       if (agents.length > 1) return usageError(io, "run takes one --agent");
-      return await run(rest, taskFiles, values, io, context);
+      return await run(rest, taskFiles, values, given["accept-host-execution"] === true, io, context);
     }
     if (command === "init") {
       return init(rest, agents, { force: given.force === true, check: given.check === true }, io, context);
@@ -315,6 +326,7 @@ export const OPTIONS = {
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
   "task-file": { type: "string", multiple: true },
+  "accept-host-execution": { type: "boolean" },
   ...Object.fromEntries(CONFIG_KEYS.map(({ flag, multiple }) => [flag, { type: "string", multiple }])),
   agent: { type: "string", multiple: true },
   force: { type: "boolean" },
@@ -375,6 +387,7 @@ async function run(
   rest: readonly string[],
   taskFiles: readonly string[],
   cli: RunValues,
+  acceptHost: boolean,
   io: Io,
   context: Context,
 ): Promise<number> {
@@ -471,6 +484,13 @@ async function run(
         "split the task",
     );
   }
+  // Where the run executes is fixed here, from the environment this process was started with, and never read again. A
+  // run on a host that nobody accepted is refused before anything is made for it: no worktree, no state, no setup
+  // command, no gate command and no agent session.
+  const placement = placementOf(context.env);
+  const refusal = hostRefusal(placement, acceptHost);
+  if (refusal !== null) return refuse(io, refusal);
+  const hostAccepted = placement.where === "local" && acceptHost;
   const mismatch = pharnGuardMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
   const commonDir = git.commonDir(root);
@@ -488,6 +508,10 @@ async function run(
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GUARD_PACKAGE} ${PHARN_GUARD_VERSION}\n`);
     io.stdout(modelLine(model));
+    io.stdout(placeLines({ ...placement, hostAccepted }));
+    if (acceptHost && !hostAccepted) {
+      io.stderr(`pharn-loop: --accept-host-execution is not used: the run executes in ${placement.where}\n`);
+    }
     io.stdout(configLine(text !== null, base));
     if (unusedModel !== null) io.stderr(`pharn-loop: model in ${CONFIG_PATH} is not used: ${unusedModel}\n`);
     for (const { flag } of CONFIG_KEYS.filter((key) => key.planned && values[key.flag] !== undefined)) {
@@ -525,6 +549,8 @@ async function run(
           ...agent,
           model,
           agentTimeoutMs: Number(minutes) * 60_000,
+          ...placement,
+          hostAccepted,
           gates,
           gatePath: discovered.length > 0 ? [...DISCOVERED_PATH] : [],
           coverage,
@@ -1331,7 +1357,7 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * check the report that says why. Then where its configuration came from, and whether its commits changed it (`configLines`).
  */
 function whereLines(state: RunState, git: Git, root: string): string {
-  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n`;
+  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
   } else if (state.stop !== null) {
