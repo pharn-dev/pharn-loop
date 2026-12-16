@@ -95,6 +95,11 @@ and system git configuration turned off (`isolatedGitEnv()`), so your commit sig
 templates cannot change a test. Fixture repositories are built at test time. Never commit one as a
 nested repository.
 
+`isolatedGitEnv()` also sets `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`, whatever
+the test runner has, so a run in a test executes in `ci` and starts with no flag, on your machine as
+in CI. `hostEnv(env)` takes the two away: a run started with it executes on a host, and is refused
+without `--accept-host-execution` (`test/driver/place.test.ts`).
+
 ### The stub agent
 
 `test/support/stub-agent.mjs` plays a headless coding agent from a scenario file, so driver tests

@@ -125,22 +125,23 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 12/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 12/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 12/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 12/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 12/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 12/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 13/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 13/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 13/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 13/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 13/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 13/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 12/,
+      /version is 10, not 13/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 12/,
+      /version is 11, not 13/,
     ],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 13/],
     ["no watch", { watch: undefined }, /watch is not an object/],
     [
       "watched scripts that are not a list",

@@ -37,6 +37,7 @@
 | The diff                       | Edits to the command or config `init` wrote    | The same protected paths. A run cannot edit how it is started.          |
 | The diff                       | A weakened test, a lowered threshold           | pharn-guard in block mode, and the swap check.                          |
 | Workflow input                 | Shell injection through a task text            | Inputs reach the driver as a file or a variable, never in a command.    |
+| Where the run executes         | The agent's code, in its turns and in the gate commands, runs on a developer's host with their files, network and credentials, which the gate does not see | Fixed at entry from the environment `run` was started with: only a GitHub-hosted runner (`GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`) is `ci`; any other place is `local` and starts only with `--accept-host-execution`, which no file of the repository can give; without it nothing is made and no agent starts ([test](../test/driver/place.test.ts)). Whoever starts `run`, and what sets their environment (an agent's project settings among them), can make a host read as `ci`: this binds an honest operator, and is no sandbox. |
 
 ## Not handled
 
