@@ -68,9 +68,9 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           first, no change       it wrote no test
 //   T4  test turn                           0, or killed the run's test-run: the test command
 //                                           first, tests only
-//   R1  test-run                            a test red by an       build, iteration 1, test-first red
-//                                           assertion or missing
-//                                           code
+//   R1  test-run                            not killed, a test red build, iteration 1, test-first red
+//                                           by an assertion or
+//                                           missing code
 //   R2  test-run                            0, every test passed   tests-do-not-detect-change (needs-person)
 //   R3  test-run                            any other              tests-not-red (needs-person)
 //   C1t check, a red test turn              0                      check-tests: the check against its commit
@@ -274,7 +274,8 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
       return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E16
     }
     const tests = outcome.tests;
-    if (tests !== null && tests.assertion + tests.missing > 0) {
+    // A command killed at its limit is not red, whatever its report holds: the run is never judged on a cut-short run.
+    if (!timedOut && tests !== null && tests.assertion + tests.missing > 0) {
       const commit = state.steps.findLast((turn) => turn.kind === "test")?.commit ?? null;
       if (commit === null) throw new Error(`run ${state.id} has no committed test turn`);
       return startBuild(state, { kind: "red", assertion: tests.assertion, missing: tests.missing, commit }); // R1

@@ -962,6 +962,7 @@ describe("test-first (T, R, C1t)", () => {
     ["a failure that is neither, such as a test file that does not parse", ended(1), counts(5, 1, 0, 0)],
     ["no report", ended(1), null],
     ["a time-out with no report", killed(), null],
+    ["a time-out whose report holds a red test", killed(), counts(5, 1, 1, 0)],
   ])("R3: %s is not red", (_name, outcome, tests) => {
     expect(next(running, { ...outcome, tests }).stop?.cause).toBe("tests-not-red");
   });
