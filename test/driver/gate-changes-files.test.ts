@@ -21,7 +21,7 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
-import { stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
+import { type StubStep, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
 const TASK = "Change a";
 const BASE_A = "export const a = 1\n";
@@ -46,9 +46,17 @@ interface Ran {
   sessions: number;
 }
 
-/** Runs TASK in `repo` with an agent that writes `CHANGED_A`, the gate commands `gates` and `extra` options. */
-async function run(repo: FixtureRepo, gates: string[], extra: string[] = []): Promise<Ran> {
-  const scenario = writeScenario({ steps: [{ write: "a.js", content: CHANGED_A }] });
+/**
+ * Runs TASK in `repo` with an agent that plays `steps`, by default writing `CHANGED_A`, the gate commands `gates` and
+ * `extra` options.
+ */
+async function run(
+  repo: FixtureRepo,
+  gates: string[],
+  extra: string[] = [],
+  steps: StubStep[] = [{ write: "a.js", content: CHANGED_A }],
+): Promise<Ran> {
+  const scenario = writeScenario({ steps });
   onTestFinished(scenario.cleanup);
   const argv = ["run", TASK, "--agent-command", stubAgentCommand(scenario.path), ...extra];
   for (const gate of gates) argv.push("--gate", gate);
@@ -76,6 +84,9 @@ function stoppedOn(command: string, ...files: string[]) {
     step: `gate ${JSON.stringify(command)} (iteration 1): ${named} changed by the command`,
   };
 }
+
+/** HEAD's first characters, as a stop shows them. */
+const short = (commit: string): string => commit.slice(0, 7);
 
 /** The kinds of the steps of the build turn's iteration. */
 function iterationOne(state: RunState): string[] {
@@ -189,5 +200,76 @@ describe("a work tree the driver cannot compare with the one the command started
     expect(ports.collected()).toContain(
       'pharn-loop: cannot compare the work tree with the one entry gate "true" started from: git cannot read the trees\n',
     );
+  });
+});
+
+describe("a directory at the path of a report the run names", () => {
+  test("is no report: a gate command that rewrites the code in it stops the run", async () => {
+    // a's code is in junit.xml/a.js, which a.js re-exports, and the turn changes it. The first command writes it back
+    // as the base has it, and the second rejects the turn's code: green on the rewritten file would deliver the turn's.
+    const inReport = "junit.xml/a.js";
+    const repo = newRepo({ "a.js": 'export { a } from "./junit.xml/a.js"\n', [inReport]: BASE_A });
+    const writesBack = `echo 'export const a = 1' > ${inReport} && ${WRITES_COVERAGE}`;
+    const rejects = `! grep -q 'a = 2' ${inReport}`;
+    const steps: StubStep[] = [{ write: inReport, content: CHANGED_A }];
+    const ran = await run(repo, [writesBack, rejects], ["--junit", "junit.xml", "--max-iter", "3"], steps);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual(stoppedOn(writesBack, inReport));
+    expect(ran.state.squash).toBeNull();
+    expect(iterationOne(ran.state)).toEqual([`build ${ran.state.agent}`, `gate ${writesBack}`]);
+    expect(ran.sessions).toBe(1);
+  });
+});
+
+describe("a gate command that moves HEAD", () => {
+  /**
+   * Once the turn wrote a = 2, commits a = 3 on top of HEAD through an index of its own, without touching the work tree
+   * or its index, and moves HEAD there with a soft reset: the work tree still holds the turn's a = 2.
+   */
+  const COMMITS_A3 =
+    "{ ! grep -q 'a = 2' a.js || { " +
+    'i="$(mktemp -d)/index" && GIT_INDEX_FILE="$i" git read-tree HEAD && ' +
+    "b=$(echo 'export const a = 3' | git hash-object -w --stdin) && " +
+    'GIT_INDEX_FILE="$i" git update-index --cacheinfo "100644,$b,a.js" && ' +
+    'c=$(git commit-tree "$(GIT_INDEX_FILE="$i" git write-tree)" -p HEAD -m a3) && ' +
+    `git reset --quiet --soft "$c"; }; } && ${WRITES_COVERAGE}`;
+  const REJECTS_A3 = "! grep -q 'a = 3' a.js";
+
+  test("stops the run right after it, though the work tree is as the turn left it", async () => {
+    const repo = newRepo();
+    const ran = await run(repo, [COMMITS_A3, REJECTS_A3], ["--max-iter", "3"]);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const turn = ran.state.steps.findLast((step) => step.kind === "build")?.commit ?? "";
+    const gate = ran.state.steps.at(-1);
+    expect(gate).toMatchObject({ kind: "gate", iteration: 1, changedFiles: [] });
+    expect(gate?.commit).not.toBe(turn);
+    expect(ran.state.stop).toEqual({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: `gate ${JSON.stringify(COMMITS_A3)} (iteration 1): HEAD moved from ${short(turn)} to ${short(gate?.commit ?? "")}`,
+    });
+    // The second command never ran, and nothing was squashed.
+    expect(iterationOne(ran.state)).toEqual([`build ${ran.state.agent}`, `gate ${COMMITS_A3}`]);
+    expect(ran.state.squash).toBeNull();
+    expect(ran.sessions).toBe(1);
+  });
+
+  test("on the base, blocks the run at entry before any agent turn", async () => {
+    const repo = newRepo();
+    const commits = `git commit --allow-empty --quiet --message x && ${WRITES_COVERAGE}`;
+    const ran = await run(repo, [commits]);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const entry = ran.state.steps.at(-1);
+    expect(ran.state.steps.map((step) => step.kind)).toEqual(["entry"]);
+    expect(entry?.changedFiles).toEqual([]);
+    expect(ran.state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-files-at-entry",
+      step: `entry gate ${JSON.stringify(commits)}: HEAD moved from ${short(ran.state.base)} to ${short(entry?.commit ?? "")}`,
+    });
+    expect(ran.sessions).toBe(0);
   });
 });

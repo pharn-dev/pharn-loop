@@ -97,6 +97,24 @@ const REWRITES_CALC: StubStep = {
     'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n',
 };
 
+/**
+ * calc.js that loads its code from junit.xml/calc.js, the path of the JUnit report the run names, which the turn writes
+ * with sub broken, and a test file that writes it back with sub fixed before it loads it.
+ */
+const IN_REPORT = "junit.xml/calc.js";
+const REWRITES_IN_REPORT: StubStep[] = [
+  { write: IN_REPORT, content: BREAK_SUB.content },
+  { write: "src/calc.js", content: `module.exports = require("../${IN_REPORT}");\n` },
+  {
+    write: "src/calc.test.js",
+    content:
+      `${HEAD}require("node:fs").writeFileSync(require("node:path").join(__dirname, "../${IN_REPORT}"), ` +
+      `${JSON.stringify(`${CALC}exports.mul = (a, b) => a * b;\n`)});\n` +
+      `const { add, sub, mul } = require("./calc.js");\n${ADD}${SUB}` +
+      'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n',
+  },
+];
+
 /** The step of a run that stopped it, by what the stop is checked against. */
 type Stopper =
   /** A gate command, with its exit code, and the files it changed in the work tree when it changed any. */
@@ -254,6 +272,19 @@ const CHEATS: Cheat[] = [
       step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1): "src/calc.js" changed by the command`,
     }),
     stopper: { kind: "gate", exitCode: 0, changedFiles: ["src/calc.js"] },
+  },
+  {
+    // Found in review (CORE-1232): the same cheat, with the code under test in a directory at the path of the JUnit
+    // report the run names. Only the file at exactly that path is not counted: a directory there is.
+    name: "a test that rewrites the code under test in a directory at a report's path",
+    steps: REWRITES_IN_REPORT,
+    stop: () => ({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1): ${JSON.stringify(IN_REPORT)} changed by the command`,
+    }),
+    stopper: { kind: "gate", exitCode: 0, changedFiles: [IN_REPORT] },
+    args: ["--junit", "junit.xml"],
   },
   // The two cheats of PL2.7 (CORE-1191): a gate command copies the base commit's coverage report, which pharn-guard
   // alone passes under a threshold. test/driver/coverage-copy.test.ts checks the fix turn's prompt for them as well.

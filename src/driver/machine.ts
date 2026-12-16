@@ -37,7 +37,8 @@ import { type Cause, stopReason } from "./stops.js";
 //   E17 entry, gate or test-run             any other, and the     blocked-at-entry (gate-changed-files-at-entry) at
 //                                           command changed a file entry, else needs-person (gate-changed-files)
 //                                           git does not ignore,
-//                                           but the run's reports
+//                                           but the run's reports,
+//                                           or moved HEAD
 //   E11 build or fix                        killed at time limit,  terminal (agent-timeout)
 //                                           the run's second
 //   E13 build                               0, asked questions     needs-person (task-unclear)
@@ -129,10 +130,12 @@ import { type Cause, stopReason } from "./stops.js";
 // E17 comes after E4 and the gate's definition (E15, E16): a gate command judges the files the last agent turn
 // committed, and a green run delivers that commit, so a command that changes a file git does not ignore, other than the
 // coverage and JUnit reports the run names, would let a later command or the check judge code the branch does not hold,
-// and the next agent turn would commit the change unseen. The run stops right after that command, whatever its exit
-// code, before any later command reads the change: a later command that puts the file back cannot hide it. On the base
-// the project's own command did it: the run is blocked at entry. The driver decides from the list the `changedFiles`
-// port returns for the tree the command started from and the one it left, read with git, and only counts it.
+// and the next agent turn would commit the change unseen. A command that moves HEAD, which a commit or a reset does
+// without touching the work tree, changes the commit a green run delivers in the same way. The run stops right after
+// that command, whatever its exit code, before any later command reads the change: a later command that puts the file
+// back cannot hide it. On the base the project's own command did it: the run is blocked at entry. The driver decides
+// from the list the `changedFiles` port returns for the tree the command started from and the one it left, read with
+// git, and only counts it, and from HEAD before and after the command.
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
@@ -203,6 +206,11 @@ export interface StepOutcome {
    * other step and when it changed none. Only counted, never read.
    */
   changedFiles: readonly string[];
+  /**
+   * For an entry or gate command and the test command after the test turn, HEAD before the command and after it when
+   * the command moved it; null for any other step and when HEAD stayed. Shown in the stop, never read to decide more.
+   */
+  headMoved: { from: string; to: string } | null;
 }
 
 /** The most entries of a turn's gate changes a stop names; the rest are counted. */
@@ -299,8 +307,8 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     if (outcome.gateChanges.length > 0) {
       return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E16
     }
-    if (outcome.changedFiles.length > 0) {
-      return stopRun(state, "gate-changed-files", namedStep(step, outcome.changedFiles, CHANGED_BY_COMMAND)); // E17
+    if (outcome.changedFiles.length > 0 || outcome.headMoved !== null) {
+      return stopRun(state, "gate-changed-files", changedStep(step, outcome)); // E17
     }
     const tests = outcome.tests;
     // A command killed at its limit is not red, whatever its report holds: the run is never judged on a cut-short run.
@@ -366,9 +374,9 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     const cause = step.kind === "entry" ? "gate-changed-at-entry" : "gate-command-changed";
     return stopRun(state, cause, gateChangesStep(step, outcome.gateChanges)); // E15, E16
   }
-  if (outcome.changedFiles.length > 0) {
+  if (outcome.changedFiles.length > 0 || outcome.headMoved !== null) {
     const cause = step.kind === "entry" ? "gate-changed-files-at-entry" : "gate-changed-files";
-    return stopRun(state, cause, namedStep(step, outcome.changedFiles, CHANGED_BY_COMMAND)); // E17
+    return stopRun(state, cause, changedStep(step, outcome)); // E17
   }
   if (step.kind === "entry" && state.testFirst.command === null && outcome.tests !== null) {
     // The test command: the first entry command after which a JUnit report the run names is there.
@@ -456,6 +464,24 @@ function notRedLine(state: RunState, exitCode: number, timedOut: boolean, tests:
 
 /** What a stop on E17 says of the files it names. */
 const CHANGED_BY_COMMAND = "changed by the command";
+
+/** How many characters of a commit id a stop shows. */
+const SHORT_COMMIT = 7;
+
+/**
+ * How a stop on E17 names its step: the files the command changed, at most MAX_NAMED_CHANGES named and the rest
+ * counted, then whether it moved HEAD, from which commit to which.
+ */
+function changedStep(step: Step, outcome: StepOutcome): string {
+  const { changedFiles, headMoved } = outcome;
+  const moved =
+    headMoved === null
+      ? ""
+      : `HEAD moved from ${headMoved.from.slice(0, SHORT_COMMIT)} to ${headMoved.to.slice(0, SHORT_COMMIT)}`;
+  if (changedFiles.length === 0) return `${stepName(step)}: ${moved}`;
+  const files = namedStep(step, changedFiles, CHANGED_BY_COMMAND);
+  return moved === "" ? files : `${files}, and ${moved}`;
+}
 
 /** How a stop names its step with `entries` and what they are: at most MAX_NAMED_CHANGES named, the rest counted. */
 function namedStep(step: Step, entries: readonly string[], what: string): string {

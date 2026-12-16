@@ -4,6 +4,9 @@ import { parseState, StateError, validateState } from "../../src/driver/state.js
 import { CAUSES, isCause, isStop, STOPS, stopReason } from "../../src/driver/stops.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
+/** The commit of an agent turn, and one a gate command moved HEAD to after it. */
+const TURN = "1111111111111111111111111111111111111111";
+const MOVED = "2222222222222222222222222222222222222222";
 /** A build turn that asked a question and changed no file. */
 const ASKED = sampleStep({ kind: "build", iteration: 1, questions: ["Which route?"] });
 
@@ -234,7 +237,28 @@ describe("validateState", () => {
         steps: [sampleStep({ kind: "gate", iteration: 1, changedFiles: [] })],
         stop: { stop: "needs-person", cause: "gate-changed-files", step: 'gate "x": "a.js" changed by the command' },
       },
-      /the run stopped gate-changed-files, and its last step is not a gate command that changed a file/,
+      /the run stopped gate-changed-files, and its last step is not a gate command that changed a file or moved HEAD/,
+    ],
+    [
+      "a stop on a changed file whose gate command changed none and left HEAD where the step before it did",
+      {
+        phase: "stopped",
+        steps: [
+          sampleStep({ kind: "build", iteration: 1, commit: TURN }),
+          sampleStep({ seq: 2, kind: "gate", iteration: 1, commit: TURN, changedFiles: [] }),
+        ],
+        stop: { stop: "needs-person", cause: "gate-changed-files", step: "x" },
+      },
+      /the run stopped gate-changed-files, and its last step is not a gate command that changed a file or moved HEAD/,
+    ],
+    [
+      "a stop on a moved HEAD whose gate command was not compared",
+      {
+        phase: "stopped",
+        steps: [sampleStep({ kind: "gate", iteration: 1, commit: TURN, changedFiles: null })],
+        stop: { stop: "needs-person", cause: "gate-changed-files", step: "x" },
+      },
+      /the run stopped gate-changed-files, and its last step is not a gate command that changed a file or moved HEAD/,
     ],
     [
       "a stop at entry on a changed file whose last step is a gate command after entry",
@@ -243,7 +267,7 @@ describe("validateState", () => {
         steps: [sampleStep({ kind: "gate", iteration: 1, changedFiles: ["a.js"] })],
         stop: { stop: "blocked-at-entry", cause: "gate-changed-files-at-entry", step: "x" },
       },
-      /the run stopped gate-changed-files-at-entry, and its last step is not an entry command that changed a file/,
+      /the run stopped gate-changed-files-at-entry, and its last step is not an entry command that changed a file or moved HEAD/,
     ],
     [
       "a stop on a changed file whose last step is an agent turn",
@@ -252,7 +276,7 @@ describe("validateState", () => {
         steps: [sampleStep({ kind: "build", iteration: 1, changedFiles: null })],
         stop: { stop: "needs-person", cause: "gate-changed-files", step: "x" },
       },
-      /the run stopped gate-changed-files, and its last step is not a gate command that changed a file/,
+      /the run stopped gate-changed-files, and its last step is not a gate command that changed a file or moved HEAD/,
     ],
     ["a model that is not text", { model: 3 }, /model is not a string/],
     ["an empty model", { model: "" }, /model is empty/],
@@ -635,6 +659,25 @@ describe("validateState", () => {
       steps: [step],
       stop: { stop, cause, step: '"a.js" changed by the command' },
     });
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test.each([
+    [
+      "an entry command, from the base",
+      [sampleStep({ kind: "entry", iteration: 0, commit: TURN, changedFiles: [] })],
+      { stop: "blocked-at-entry", cause: "gate-changed-files-at-entry", step: "x: HEAD moved" },
+    ],
+    [
+      "a gate command, from the commit the step before it recorded",
+      [
+        sampleStep({ kind: "build", iteration: 1, commit: TURN }),
+        sampleStep({ seq: 2, kind: "gate", iteration: 1, commit: MOVED, changedFiles: [] }),
+      ],
+      { stop: "needs-person", cause: "gate-changed-files", step: "x: HEAD moved" },
+    ],
+  ] as const)("accepts a run stopped on %s that moved HEAD and changed no file", (_name, steps, stop) => {
+    const state = sampleState({ phase: "stopped", steps: [...steps], stop: { ...stop } });
     expect(validateState(state)).toEqual(state);
   });
 

@@ -120,12 +120,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   some tools read without dropping the mark and then silently ignore. A `.pharn/loop.json` that
   starts with one byte order mark, as some editors write it, is read instead of refused as not JSON.
 - A gate command that changes a file git does not ignore, other than the coverage and JUnit reports
-  the run names, now stops the run right after it, whatever its exit code:
+  the run names, or moves HEAD, now stops the run right after it, whatever its exit code:
   `needs-person (gate-changed-files)`, or `blocked-at-entry (gate-changed-files-at-entry)` on the
-  base. The stop names the command and the files. The gate judged the work tree while a green run
-  delivered the last turn's commit, so a command that rewrote the code, such as a code generator, a
-  formatter that writes or a test that rewrites the code under test, let the run end green on code
-  the branch did not hold, and the next agent turn committed what the command wrote unseen
+  base. The stop names the command and the files, or the commits HEAD moved between. Only the file
+  at exactly a report's path is not counted: a directory there is. The gate judged the work tree
+  while a green run delivered the last turn's commit, so a command that rewrote the code, such as a
+  code generator, a formatter that writes or a test that rewrites the code under test, or that
+  committed and reset HEAD, let the run end green on code the branch did not hold, and the next
+  agent turn committed what the command wrote unseen
   ([CORE-1232](https://linear.app/pharn-dev/issue/CORE-1232)). Build outputs and caches the gate
   writes must be ignored by git. The run state is version 17: a run an earlier pharn-loop started
   cannot be resumed.

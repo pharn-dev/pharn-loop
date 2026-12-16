@@ -34,6 +34,7 @@ import {
   PHARN_GUARD_PACKAGE,
   PHARN_GUARD_VERSION,
   pharnGuardArgv,
+  reportInside,
   STRICT_POLICY_FILE,
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
@@ -209,6 +210,10 @@ linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.
 repository root, and * matches within a name. A file the gate reads that no pattern lists is not
 compared. pharn-guard reads .pharn/ci.yml from the starting commit; a run that changes it, or
 ${CONFIG_PATH}, is not stopped, and its summary says so.
+
+A gate command that changes a file git does not ignore, other than the --coverage and --junit
+reports, or moves HEAD, stops the run needs-person (gate-changed-files), or blocked-at-entry
+(gate-changed-files-at-entry) on the starting commit: build outputs and caches must be ignored.
 
 Each agent turn's prompt holds the task, its acceptance criteria, the gate commands, the iteration
 and the time limit. After a red gate it also holds what was red: the commands that failed with the
@@ -1443,10 +1448,12 @@ export function nonTestFiles(
 
 /**
  * What a gate command changed in the work tree, as the `changedFiles` port says. `from` and `to` are ids the `tree` port
- * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. The files at `except`
- * are left out by their path as git reads it from the root, so `./coverage/lcov.info` is `coverage/lcov.info`; one
- * reached through a symbolic link to a directory is named by its real path. A change inside a checked-out submodule is
- * named by the submodule's path, with a `/`: the port cannot tell which one changed, so each is named.
+ * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. Only the file at exactly
+ * a path of `except` is left out, by that path as git reads it from the root, so `./coverage/lcov.info` is
+ * `coverage/lcov.info`, and by its real path when a symbolic link to a directory leads to it; a directory there is
+ * named with every file in it. When the submodule part differs, every submodule either tree records is named by its path
+ * with a `/`: the port cannot tell which one changed, or whether one was checked out or removed. So the result is empty
+ * only when the ids are the same or what differs is the files at `except`.
  */
 export function changedFiles(
   git: Git,
@@ -1456,15 +1463,28 @@ export function changedFiles(
   if (from === to) return [];
   const [fromTree = from, fromSubmodules = ""] = from.split("+");
   const [toTree = to, toSubmodules = ""] = to.split("+");
-  // No `top` in the exclusions: git normalizes a path read from the root, where the port runs it.
-  const pathspecs = [ALL_PATHS, ...except.map((path) => `:(literal,exclude)${path}`)];
-  const changed = new Set(git.changedPaths(root, fromTree, toTree, pathspecs));
+  const reports = reportPaths(root, except);
+  const changed = new Set(git.changedPaths(root, fromTree, toTree, [ALL_PATHS]).filter((path) => !reports.has(path)));
   if (fromSubmodules !== toSubmodules) {
-    for (const { path } of git.gitlinks(root, toTree)) {
-      if (existsSync(join(root, path, ".git"))) changed.add(`${path}/`);
+    for (const tree of [fromTree, toTree]) {
+      for (const { path } of git.gitlinks(root, tree)) changed.add(`${path}/`);
     }
   }
   return [...changed];
+}
+
+/**
+ * The paths, relative to `root` and with `/`, that name the reports at `paths`: each as written, normalized, and, when
+ * its directory is inside `root` through a symbolic link, its real path too.
+ */
+function reportPaths(root: string, paths: readonly string[]): Set<string> {
+  const reports = new Set(paths.map((path) => posix.normalize(path)));
+  const realRoot = realpathSync(root);
+  for (const path of paths) {
+    const real = reportInside(root, path);
+    if (real !== null) reports.add(relative(realRoot, real).split(sep).join(posix.sep));
+  }
+  return reports;
 }
 
 /** The pathspec of every path of the repository, wherever git runs in it. */

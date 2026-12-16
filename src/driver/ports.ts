@@ -254,9 +254,11 @@ export interface Ports {
   }) => readonly string[];
   /**
    * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, relative to its
-   * root, but the files at `except`, each relative to it: added, removed or changed; a checked-out submodule whose own
-   * work tree differs, by its path and a `/`. Empty when the two ids are the same. Throws when git cannot compare them.
-   * The driver never reads the entries: it stops the run when there is one, and records them.
+   * root: added, removed or changed. Only the file at exactly a path of `except`, relative to the root, is left out,
+   * also when a symbolic link to a directory leads to it; a directory there is named with every file in it. When the
+   * submodules' part of the ids differs, every submodule either tree records, by its path and a `/`. Empty when the two
+   * ids are the same, or differ only in the files at `except`. Throws when git cannot compare them. The driver never
+   * reads the entries: it stops the run when there is one, and records them.
    */
   changedFiles: (request: { root: string; from: string; to: string; except: readonly string[] }) => readonly string[];
   /**

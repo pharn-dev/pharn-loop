@@ -402,7 +402,10 @@ const GATE_CHANGE_STOPS: readonly (readonly [string, ReadonlySet<string>, string
 /** The steps that are gate commands: an entry or gate command, and the test command after the test turn. */
 const GATE_COMMANDS: ReadonlySet<string> = new Set(["entry", "gate", "test-run"]);
 
-/** The stops on a gate command that changed a file, each with the kinds of step it follows and how the error names them. */
+/**
+ * The stops on a gate command that changed a file or moved HEAD, each with the kinds of step it follows and how the
+ * error names them.
+ */
 const CHANGED_FILES_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
   ["gate-changed-files", new Set(["gate", "test-run"]), "a gate command"],
   ["gate-changed-files-at-entry", new Set(["entry"]), "an entry command"],
@@ -582,10 +585,16 @@ export function validateState(value: unknown): RunState {
   }
   for (const [cause, kinds, what] of CHANGED_FILES_STOPS) {
     if ((state.stop as StopReason | null)?.cause !== cause) continue;
-    const last = (state.steps as Record<string, unknown>[]).at(-1);
+    const steps = state.steps as Record<string, unknown>[];
+    const last = steps.at(-1);
     const changed = last?.changedFiles;
-    if (!kinds.has(last?.kind as string) || !Array.isArray(changed) || changed.length === 0) {
-      throw new StateError(`the run stopped ${cause}, and its last step is not ${what} that changed a file`);
+    // HEAD before the command: what the step before it recorded, the base before any step.
+    const before = steps.length > 1 ? steps.at(-2)?.commit : state.base;
+    const moved = typeof last?.commit === "string" && last.commit !== before;
+    if (!kinds.has(last?.kind as string) || !Array.isArray(changed) || (changed.length === 0 && !moved)) {
+      throw new StateError(
+        `the run stopped ${cause}, and its last step is not ${what} that changed a file or moved HEAD`,
+      );
     }
   }
   if (state.answers !== null) {

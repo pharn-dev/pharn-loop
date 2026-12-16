@@ -44,7 +44,8 @@ import { tailText } from "./tail.js";
 // After each entry or gate command, and the test command after the test turn, the `changedFiles` port names the files
 // the work tree then held changed from the tree the command started from, but the reports the run names: a gate command
 // judges the turn's commit, which a green run delivers, so one that changed any other file git does not ignore stops
-// the run before any later command reads it (E17), and no agent turn commits what it wrote.
+// the run before any later command reads it (E17), and no agent turn commits what it wrote. So does one that moved
+// HEAD from the commit the step before it recorded.
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
@@ -473,6 +474,13 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       gateCommand && compared && workTree !== null
         ? readChangedFiles(ports, state, step, reportTree, workTree.tree)
         : null;
+    // HEAD before the command: what the step before it recorded, the base before any step. A command that commits or
+    // resets moves it without changing the work tree, and a green run would deliver that commit.
+    const headBefore = state.steps.length === 0 ? state.base : (state.steps.at(-1)?.commit ?? null);
+    const headMoved =
+      gateCommand && compared && workTree !== null && headBefore !== null && workTree.commit !== headBefore
+        ? { from: headBefore, to: workTree.commit }
+        : null;
     // A committed test turn: the files its commit changed from the tree before it that are not tests.
     const nonTests =
       step.kind === "test" && !untestable && compared && workTree !== null
@@ -539,6 +547,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
             nonTests: nonTests ?? [],
             gateChanges: gateChanges ?? [],
             changedFiles: changedFiles ?? [],
+            headMoved,
           });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);

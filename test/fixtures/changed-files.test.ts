@@ -1,7 +1,7 @@
 // The `changedFiles` port against real repositories: what a gate command changed in the work tree, between the tree it
-// started from and the one it left, but the reports the run names, a file git ignores, and inside a checked-out
-// submodule.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+// started from and the one it left, but the reports the run names and a file git ignores: a directory at a report's
+// path, a report reached through a symbolic link, and the submodules.
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { changedFiles } from "../../src/cli.js";
@@ -83,12 +83,40 @@ describe("changedFiles", () => {
     expect(gateCommand(repo, () => write(repo, "a.js", "x\n"), ["*.js"])).toEqual(["a.js"]);
   });
 
+  test("names a file under a directory at a report's path: only the file at exactly that path is left out", () => {
+    const repo = newRepo();
+    // `junit.xml` as a directory, holding code the run loads.
+    rmSync(join(repo.dir, "junit.xml"));
+    write(repo, "junit.xml/a.js", "export const a = 2;\n");
+    expect(gateCommand(repo, () => write(repo, "junit.xml/a.js", "export const a = 1;\n"), ["junit.xml"])).toEqual([
+      "junit.xml/a.js",
+    ]);
+    expect(gateCommand(repo, () => write(repo, "junit.xml/a.js", "x\n"), ["./junit.xml"])).toEqual(["junit.xml/a.js"]);
+  });
+
+  test("leaves out a report reached through a symbolic link to a directory, which git sees at its real path", () => {
+    const repo = newRepo();
+    symlinkSync("cov", join(repo.dir, "out"));
+    expect(gateCommand(repo, () => write(repo, "out/lcov.info", "TN:2\n"), ["out/lcov.info"])).toEqual([]);
+    // Any other file there is named, by its real path.
+    expect(gateCommand(repo, () => write(repo, "out/other.info", "TN:\n"), ["out/lcov.info"])).toEqual([
+      "cov/other.info",
+    ]);
+  });
+
   test("names every checked-out submodule when one's work tree changed", () => {
-    // The port cannot tell which submodule changed: each checked-out one is named.
+    // The port cannot tell which submodule changed: each one either tree records is named.
     const repo = newRepo("vendor/lib", "vendor/other");
     expect(gateCommand(repo, () => write(repo, "vendor/lib/lib.js", "export const x = 2;\n"))).toEqual([
       "vendor/lib/",
       "vendor/other/",
+    ]);
+  });
+
+  test("names a submodule the command deinitialized: the ids differ, though none is checked out now", () => {
+    const repo = newRepo("vendor/lib");
+    expect(gateCommand(repo, () => repo.git("submodule", "deinit", "--quiet", "--all", "--force"))).toEqual([
+      "vendor/lib/",
     ]);
   });
 });
