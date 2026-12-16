@@ -152,6 +152,8 @@ test("on a host, the skill's run is refused before any agent call, and its log s
     30_000,
   );
   expect(readFileSync(log, "utf8")).toContain("pharn-loop: the run would execute on this host");
+  // The agent reads the log: it is told that the flag is its user's to give.
+  expect(readFileSync(log, "utf8")).toContain("does not give the flag on its own");
   expect(readFileSync(log, "utf8")).not.toMatch(/^run /m);
   expect(fake.calls().filter((call) => call.name === "claude")).toEqual([]);
   expect(existsSync(join(repo.dir, ".git", "pharn-loop", "runs"))).toBe(false);

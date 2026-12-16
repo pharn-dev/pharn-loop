@@ -51,6 +51,8 @@ describe("hostRefusal", () => {
     expect(refusal).toContain("the run would execute on this host");
     expect(refusal).toContain("your files, your network and your credentials, and the gate sees none of that");
     expect(refusal).toContain("--accept-host-execution");
+    // The skill's agent reads it in the run's log: the flag is the person's to give, not the agent's.
+    expect(refusal).toContain("an agent that reads this tells its user, and does not give the flag on its own");
   });
 
   test("lets a local run with the flag start, and a run in a CI job with or without it", () => {

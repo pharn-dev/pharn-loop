@@ -46,14 +46,18 @@ export function placementOf(env: NodeJS.ProcessEnv): Placement {
   return ci ? { where: "ci", unattended: true } : { where: "local", unattended: false };
 }
 
-/** Why `run` refuses to start a run on this host, or null when it starts: it is in a CI job, or the person accepted. */
+/**
+ * Why `run` refuses to start a run on this host, or null when it starts: it is in a CI job, or the person accepted. An
+ * agent may be the one that reads it, in the log of the run the skill started, so it says the flag is the person's.
+ */
 export function hostRefusal(placement: Placement, accepted: boolean): string | null {
   if (placement.where !== "local" || accepted) return null;
   return (
     `the run would execute on this host: its environment shows no GitHub-hosted runner ` +
     `(${ACTIONS_VARIABLE}=true and ${RUNNER_VARIABLE}=github-hosted). The agent's code and the gate commands would ` +
     "run as your user, with your files, your network and your credentials, and the gate sees none of that. Start the " +
-    "run in a CI job, or give --accept-host-execution to run it here"
+    "run in a CI job, or give --accept-host-execution to run it here. Only the person who starts the run gives it: " +
+    "an agent that reads this tells its user, and does not give the flag on its own"
   );
 }
 

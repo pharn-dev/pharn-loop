@@ -73,7 +73,8 @@ describe("AC1: on a host, without the flag, the run stops before the first agent
       `${REFUSED}: its environment shows no GitHub-hosted runner (GITHUB_ACTIONS=true and ` +
         "RUNNER_ENVIRONMENT=github-hosted). The agent's code and the gate commands would run as your user, with your " +
         "files, your network and your credentials, and the gate sees none of that. Start the run in a CI job, or give " +
-        "--accept-host-execution to run it here\n",
+        "--accept-host-execution to run it here. Only the person who starts the run gives it: an agent that reads this " +
+        "tells its user, and does not give the flag on its own\n",
     );
     expect(turnsPlayed(agent)).toBe(0);
     expect(existsSync(setupMarker)).toBe(false);
