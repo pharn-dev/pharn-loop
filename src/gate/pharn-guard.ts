@@ -32,10 +32,10 @@ import { shellWord } from "./shell.js";
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
 /** The version of pharn-guard the run calls: the exact version of the dependency in package.json. */
-export const PHARN_GUARD_VERSION = "0.15.0";
+export const PHARN_GUARD_VERSION = "0.16.0";
 
 /**
- * The configuration file pharn-guard reads, relative to the repository root: the only one pharn-guard 0.15.0 names. It
+ * The configuration file pharn-guard reads, relative to the repository root: the only one pharn-guard 0.16.0 names. It
  * reads it from the commit `--base` names, so a run's change to it is not read.
  */
 export const PHARN_GUARD_CONFIG = ".pharn/ci.yml";
@@ -158,7 +158,7 @@ type RedFixes = Pick<CheckResult, "fixes" | "needsPerson">;
 
 const NO_FIXES: RedFixes = { fixes: [], needsPerson: null };
 
-/** The kinds of a fix object: `$defs.fix` of pharn-guard's schema/report.v2.json at 0.15.0. */
+/** The kinds of a fix object: `$defs.fix` of pharn-guard's schema/report.v2.json at 0.16.0. */
 const FIX_KINDS: ReadonlySet<unknown> = new Set([
   "add-test",
   "restore-test",

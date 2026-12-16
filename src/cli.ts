@@ -80,7 +80,7 @@ export const MAX_MAX_ITER = 100;
 /** The most --junit files a run takes. */
 export const MAX_JUNIT = 16;
 
-/** The longest --junit path pharn-guard takes, in characters (its limit of a pattern, in pharn-guard 0.15.0). */
+/** The longest --junit path pharn-guard takes, in characters (its limit of a pattern, in pharn-guard 0.16.0). */
 export const MAX_JUNIT_CHARS = 1024;
 
 /** The most --allowed-path, and the most --protected-path, a run takes. */
@@ -595,7 +595,7 @@ function pharnGuardMismatch(context: Context): string | null {
 }
 
 /**
- * Why pharn-guard 0.15.0 would refuse `path`, which passed `reportProblem`, as a JUnit pattern and end the run
+ * Why pharn-guard 0.16.0 would refuse `path`, which passed `reportProblem`, as a JUnit pattern and end the run
  * terminal, or null when it takes it. It refuses a few more patterns than a coverage path: `normalize` is not enough.
  */
 function junitProblem(path: string): string | null {

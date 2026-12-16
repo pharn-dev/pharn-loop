@@ -271,6 +271,14 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Changed
 
+- The gate is `pharn-guard` 0.16.0, pinned to that exact version, in place of 0.15.0
+  ([CORE-1230](https://linear.app/pharn-dev/issue/CORE-1230)). Its report names the tool
+  `pharn-guard`; the driver does not read that name. The flags, exit codes, JUnit pattern limits,
+  report schema, fix objects and `.pharn/ci.yml` the driver reads are the same as in 0.15.0. `run`
+  and `status` print `gate: pharn-guard 0.16.0`, and the prompt names the check as
+  `npx pharn-guard@0.16.0 check ...`, the same length. A run that has not stopped and that an
+  earlier build started with 0.15.0 is a run with another version: `resume` and `answer` refuse it,
+  and `clean` removes it. CI's gate step runs `pharn-dev/pharn-guard` at the v0.16.0 commit.
 - The gate is `pharn-guard` 0.15.0 from npm, pinned to that exact version, in place of the deprecated
   `pharn-gate` 0.14.0, and the driver starts the package's `pharn-guard` command
   ([CORE-1211](https://linear.app/pharn-dev/issue/CORE-1211)). It brings pharn-guard's fixes for a

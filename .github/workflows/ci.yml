@@ -65,7 +65,7 @@ jobs:
       # .pharn/ci.yml from the merge base, and this repository has none yet.
       - name: pharn-guard
         id: pharn
-        uses: pharn-dev/pharn-guard@8a3b43796c62706f94316c0f0fbb3c28763d2c45 # v0.15.0
+        uses: pharn-dev/pharn-guard@94ef53047465529255121bdc5ed6c1c597a6c2e4 # v0.16.0
         with:
           coverage-file: coverage/lcov.info
           coverage-format: lcov

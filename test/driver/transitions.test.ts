@@ -77,7 +77,7 @@ async function expectStop(ran: Ran, stop: StopReason): Promise<void> {
   const state = readRunState(ran.repo, ran.id);
   const where = whereLines(state);
   expect(ran.stdout).toBe(
-    `run ${ran.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-guard 0.15.0\n` +
+    `run ${ran.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-guard 0.16.0\n` +
       `config: none at ${state.base}: the command line's options only\n${line}${where}`,
   );
   expect(state.stop).toEqual(stop);
@@ -88,7 +88,7 @@ async function expectStop(ran: Ran, stop: StopReason): Promise<void> {
   const status = await runCli(["status"], ran.repo);
   expect(status.code).toBe(EXIT_OK);
   expect(status.stdout).toBe(
-    `run ${ran.id}\nphase: stopped\niteration: ${state.iteration} of 3\ngate: pharn-guard 0.15.0\n${where}${line}`,
+    `run ${ran.id}\nphase: stopped\niteration: ${state.iteration} of 3\ngate: pharn-guard 0.16.0\n${where}${line}`,
   );
   expect(await runCli(["status", ran.id], ran.repo)).toEqual(status);
 }
@@ -608,13 +608,13 @@ describe("status", () => {
     });
     const where = whereLines(readRunState(ran.repo, ran.id));
     expect((await runCli(["status"], ran.repo)).stdout).toBe(
-      `run ${ran.id}\nphase: build\niteration: 1 of 3\ngate: pharn-guard 0.15.0\n${where}running (driver ${sleeper.pid})\n`,
+      `run ${ran.id}\nphase: build\niteration: 1 of 3\ngate: pharn-guard 0.16.0\n${where}running (driver ${sleeper.pid})\n`,
     );
 
     sleeper.kill("SIGKILL");
     await new Promise((resolve) => sleeper.once("exit", resolve));
     expect((await runCli(["status"], ran.repo)).stdout).toBe(
-      `run ${ran.id}\nphase: build\niteration: 1 of 3\ngate: pharn-guard 0.15.0\n${where}driver not running: pharn-loop resume ${ran.id}\n`,
+      `run ${ran.id}\nphase: build\niteration: 1 of 3\ngate: pharn-guard 0.16.0\n${where}driver not running: pharn-loop resume ${ran.id}\n`,
     );
   });
 
@@ -650,7 +650,7 @@ describe("status", () => {
     expect(status).toEqual({
       code: EXIT_OK,
       stdout:
-        `run ${ran.id}\nphase: gate\niteration: 1 of 3\ngate: pharn-guard 0.15.0\n${where}` +
+        `run ${ran.id}\nphase: gate\niteration: 1 of 3\ngate: pharn-guard 0.16.0\n${where}` +
         `driver not running; the process of its step gate "make\\ttest" (iteration 1) is still running: process ${pid}\n`,
       stderr: "",
     });
@@ -659,7 +659,7 @@ describe("status", () => {
     sleeper.kill("SIGKILL");
     await new Promise((resolve) => sleeper.once("exit", resolve));
     expect((await runCli(["status", ran.id], ran.repo)).stdout).toBe(
-      `run ${ran.id}\nphase: gate\niteration: 1 of 3\ngate: pharn-guard 0.15.0\n${where}driver not running: pharn-loop resume ${ran.id}\n`,
+      `run ${ran.id}\nphase: gate\niteration: 1 of 3\ngate: pharn-guard 0.16.0\n${where}driver not running: pharn-loop resume ${ran.id}\n`,
     );
   });
 

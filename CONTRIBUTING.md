@@ -40,7 +40,7 @@ test-integrity finding, such as a deleted test, a skip of an existing test, a te
 assertion, a `.only`, or a loosened test script, runner setting or coverage scope. Some findings only
 warn, even in block mode: a weaker matcher, fewer assertions, an added `process.exit` in a test file,
 a mocked module under test. Read the warnings too. pharn-guard's
-[test-integrity reference](https://github.com/pharn-dev/pharn-guard/blob/v0.15.0/docs/checks/test-integrity.md)
+[test-integrity reference](https://github.com/pharn-dev/pharn-guard/blob/v0.16.0/docs/checks/test-integrity.md)
 lists the severity of each finding.
 
 If a blocking finding is wrong, a reviewer who is not the PR author applies the `pharn/accepted`
