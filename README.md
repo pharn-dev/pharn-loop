@@ -21,8 +21,8 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > turn. The commands come from `--gate`, from the [configuration file](#configuration), or from the
 > base commit's `package.json` scripts of a Node project. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
 > one real task through the loop to a green branch, from a commit on `main` with pharn-gate 0.14.0, so
-> they are listed as supported ([record](./measurements/real-run-2026-12-15.md)). Nothing is
-> released. This page describes the design. Two runs show what happened. They give no rate, so this page claims none.
+> they are listed as supported ([record](./measurements/real-run-2026-12-15.md)). The first
+> release is 0.1.0. This page describes the design. Two runs show what happened. They give no rate, so this page claims none.
 
 ## What it will do
 
@@ -32,7 +32,7 @@ Your repository receives the code change and nothing else.
 
 The gate is [pharn-guard](https://github.com/pharn-dev/pharn-guard).
 
-Nothing is published yet. Once it is:
+It runs with `npx`:
 
 ```bash
 npx pharn-loop init --agent claude-code   # once per repository; --agent codex, or both

@@ -1,7 +1,7 @@
 # pharn-loop: Features
 
-> **Status:** the rows marked **built** link to their test. Every other row is **planned**, and
-> nothing is released. A row is changed to "built"
+> **Status:** the rows marked **built** link to their test. Every other row is **planned**. The first
+> release is 0.1.0. A row is changed to "built"
 > by the pull request that adds its code and its test, with a link to the test, so the row is true
 > from the moment that pull request is on `main`.
 
