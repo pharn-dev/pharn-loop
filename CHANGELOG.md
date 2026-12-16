@@ -20,7 +20,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   `status` and every summary print `where:` and `unattended:`; the run's state keeps both
   (`where`, `unattended`, `hostAccepted`), and `resume` and `answer` never read them again. The
   skill `init` installs passes no flag, so on a developer's host its run is refused and its log
-  says why. The run state's version is now 13: a run an earlier version started is not resumed.
+  says why, and that the flag is the person's to give, not the agent's. The run state's version is
+  now 13: a run an earlier version started is not resumed.
+
+### Changed
+
+- `run` on a developer's machine, the skill's run included, now exits 1 unless it is given
+  `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
+  no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
 
 ## [0.1.0] - 2026-12-16
 
