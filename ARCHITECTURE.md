@@ -13,7 +13,8 @@
 > to the iteration cap. The prompts of the build and the fix turn are built, with the task's
 > acceptance criteria: its checklist items. The task comes from an argument, a file or standard
 > input, and is kept in the run's state. `pharn-loop init` is built: the configuration, the pinned
-> version and a skill per agent. Questions on an unclear task are built for a run a person starts and
+> version and a skill per agent. Test-first is built: the test turn, the test command after it, and
+> the second check against the test turn's commit. Questions on an unclear task are built for a run a person starts and
 > answers: the build turn may reply with questions, and `pharn-loop answer` goes on with the run.
 > Every other part is not built yet. A part is described as
 > built only after its code and tests are on `main`.
@@ -21,10 +22,10 @@
 ## One run
 
 ```
-entry ──> build ──> gate ──> green
-                     │  ▲
-                     ▼  │
-                    fix ─┘        other stops: cap, terminal, needs-person, blocked-at-entry
+entry ──> [test ──> tests red] ──> build ──> gate ──> green
+                                              │  ▲
+                                              ▼  │
+                                             fix ─┘   other stops: cap, terminal, needs-person, blocked-at-entry
 ```
 
 1. **Entry.** The driver records the base commit, creates a git worktree and a branch for the run,
@@ -53,15 +54,36 @@ cases that run does not cover. Test-first is on by default where the project can
 other three do not run by default.
 
 - **Test-first.** Before the build turn, a test turn writes the tests for the task and nothing
-  else. The driver runs them and must see at least one fail, by an assertion or because the code
-  does not exist yet. Then the build turn starts. The configuration sets `testFirst` to `auto`,
-  `always` or `never`, read from the base commit. `auto` is on when the entry run found a test
-  command that ran at least one test and was green on the base. Otherwise it is off, and the summary
-  says why. If every new test passes before the build, the run stops for a person with the cause
-  `tests-do-not-detect-change`. A test turn that changes a file that is not a test stops for a
-  person too. The agent may answer that the task has no behaviour to test, and the run goes on
-  without a test turn. The tests are not pinned: the build turn may edit them, and pharn-guard still
-  fails a deleted, skipped or loosened test. It costs one more agent session per task.
+  else, from its own template, which asks for tests and lists no step. The driver runs the test
+  command and must see at least one test fail, by an assertion or because the code does not exist
+  yet. Then the build turn starts. The configuration sets `testFirst` to `auto`, `always` or
+  `never`, read from the base commit. The test command is the first entry command after which a
+  JUnit report the run names (`--junit`) is there; the driver decides from the counts the tests port
+  reads from that report, never from the agent's words. `auto` is on when that command ran at least
+  one test on the base, which the entry round passed. Otherwise it is off, and the summary says why
+  (`testFirst: off, no test command`). `always` is on with any test command, and stops the run at
+  entry without one. Each failure is red by an assertion, red because the code under test does not
+  exist yet (a missing module, export or name), or not red: a test file that does not parse detects
+  nothing. The tests port reads that from the error class the runner names for the failure, and
+  from fixed markers in its message when the class says nothing ([LIMITS](./docs/LIMITS.md#the-driver-today)).
+  If every test passes before the build, the run stops for a person with the cause
+  `tests-do-not-detect-change`; with failures and none red, `tests-not-red`. A test turn that changes
+  a file that is not a test, by the rules pharn-guard uses for tests (`src/test-files.ts`), stops for
+  a person too (`non-test-change`). The agent may answer `{"untestable":true}`, valid against
+  `schema/pharn-loop-reply.v1.json`, when the task has no behaviour to test: that turn is not
+  committed, and the run goes on to the build turn. The tests are not pinned: the build turn may
+  edit them. pharn-guard judges the run's commits against the base, where the test turn's files are
+  new, so it cannot see a build turn that deletes, skips or loosens one of them; after a green check
+  the driver runs the check once more against the test turn's commit, which changed test files only
+  and so holds the base's configuration. With test integrity in `block` mode that check fails a
+  weakened test, and its red is the round's. The summary says `testFirst: red` with how many tests
+  were red each way, and lists every test file changed after the test turn. A red test turn is
+  reported under its own name, never as `swap: proof`: the swap check has one definition, in
+  pharn-guard L3.5, where `proof` needs a failed assertion on the base. It costs one more agent
+  session per task, and one more check per green round. This step was added by an owner decision of
+  2026-12-11, before any measurement, as an exception to rule 6 of [AGENTS.md](./AGENTS.md#rules)
+  and rule 2 of the [constitution](./CONSTITUTION.md); PL3.4 runs the benchmark with it on and off,
+  and it stays the default only if the record shows it changes the result.
 
 - **Questions on an unclear task.** The build turn may change no file and make its whole final
   message a JSON object of 1 to 5 questions, valid against `schema/pharn-loop-reply.v1.json`. The
@@ -139,10 +161,13 @@ interface, and a test checks the import boundary.
   (`gateFiles`), with those git ignores held against a record taken before the first agent turn. An
   agent turn or a gate command stops it for a person; the setup command or an entry command blocks
   it at entry. A file nothing lists is not compared ([LIMITS](./docs/LIMITS.md#the-driver-today)).
-- After a green gate, the tests the run added or changed are run against the base code. If all of
-  them pass there, they do not detect the change, and the run is not green. A run with a test turn
-  already has this proof: the driver saw the tests fail before the build, so the check is not run
-  again.
+- Planned: after a green gate, the tests the run added or changed are run against the base code
+  (the swap check, PL2.3). If all of them pass there, they do not detect the change, and the run is
+  not green. After a red test turn the swap check may be skipped only when at least one test was red
+  by an assertion and no test file changed after the test turn: the driver then saw, on the base
+  code, a test that fails on an assertion, and it is the test that runs now. A test turn that was red
+  only because the code did not exist yet proves no assertion fails on the base, and a test edited
+  after the test turn is not the one seen red: in both cases the swap check runs.
 
 ## What a run leaves in the repository
 

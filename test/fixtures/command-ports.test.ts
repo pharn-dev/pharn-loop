@@ -325,6 +325,7 @@ describe("a step that cannot be spawned", () => {
         agent: "true",
         model: null,
         agentTimeoutMs: 60_000,
+        testFirst: "auto",
         gates: ["true"],
         gatePath: [],
         coverage: "coverage.info",

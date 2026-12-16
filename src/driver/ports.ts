@@ -1,5 +1,5 @@
 import type { Store } from "./run-store.js";
-import type { GateWatch, PersonFix, Usage } from "./state.js";
+import type { GateWatch, PersonFix, TestCounts, Usage } from "./state.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
 // environment: the command line builds these ports and hands them in, and tests can wrap them.
@@ -47,6 +47,11 @@ export type AgentResult = ProcessResult & {
    * the message.
    */
   questions: readonly string[] | null;
+  /**
+   * True when the turn's whole final message is a reply valid against `schema/pharn-loop-reply.v1.json` that says the
+   * task has no behaviour to test. The driver reads it after a test turn only, and never parses the message.
+   */
+  untestable: boolean;
   usage: Usage;
   /** The transcript, or null when none was written. */
   transcriptPath: string | null;
@@ -158,8 +163,32 @@ export interface CheckPort {
   clear: (request: { cwd: string; coverage: string }) => void;
 }
 
+/**
+ * The test runner's results, from the JUnit XML reports the run names. The port reads and counts them; the driver
+ * decides from the counts alone.
+ */
+export interface TestsPort {
+  /**
+   * Removes the reports at `junit`, relative to `cwd`, before the first command of a round and before the test command
+   * runs after the test turn, so only a report that command wrote is read. Throws when it cannot.
+   */
+  clear: (request: { cwd: string; junit: readonly string[] }) => void;
+  /**
+   * What the reports at `junit`, relative to `cwd`, hold, added up: the test cases, the failures, and how each failure
+   * failed; null when none of them is there.
+   */
+  read: (request: { cwd: string; junit: readonly string[] }) => TestCounts | null;
+}
+
 export interface Ports {
   agent: AgentPort;
+  tests: TestsPort;
+  /**
+   * The paths that differ between `base` and `commit`, relative to the root of the work tree at `root`, that are not
+   * test files by the rules pharn-guard uses for tests. Throws when git cannot compare them. The driver never reads the
+   * entries: it stops a test turn that has one, and records them.
+   */
+  nonTestFiles: (request: { root: string; base: string; commit: string }) => readonly string[];
   gate: GatePort;
   check: CheckPort;
   store: Store;
@@ -176,10 +205,10 @@ export interface Ports {
   /** The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. */
   tree: (root: string) => string;
   /**
-   * The id `tree` would give if `path`, relative to `root`, were absent. The file is not removed. An ignored file, or
+   * The id `tree` would give if `paths`, relative to `root`, were absent. The files are not removed. An ignored file, or
    * one that is not there, leaves the id unchanged. Throws when it cannot be read.
    */
-  treeWithout: (root: string, path: string) => string;
+  treeWithout: (root: string, paths: readonly string[]) => string;
   /**
    * What the work tree at `root` changed of the gate's definition from `base`, read from `tree`, the id `tree` gave
    * after the step: each entry names a package script of `watch.scripts` or a key of `watch.keys` whose value differs, a

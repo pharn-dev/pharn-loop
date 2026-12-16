@@ -17,6 +17,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     model: null,
     replies: true,
     agentTimeoutMs: 3_600_000,
+    testFirst: { mode: "auto", command: null, entryTests: null, result: null },
     gates: ["lint", "test"],
     gatePath: [],
     coverage: "coverage/lcov.info",
@@ -74,6 +75,9 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     fixes: null,
     needsPerson: null,
     questions: null,
+    tests: null,
+    untestable: false,
+    nonTests: null,
     gateChanges: null,
     ...overrides,
   };

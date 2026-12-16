@@ -79,6 +79,11 @@
       "type": "string",
       "pattern": "\\S"
     },
+    "testFirst": {
+      "description": "Whether a test turn writes the task's tests, and the driver sees at least one fail, before the build turn. auto: when the gate on the starting commit had a test command, the first gate command after which a --junit report was there, and it ran at least one test. always: whenever there is such a command, even with no test yet; a run without one stops before any agent turn. never: no test turn. --test-first. Default auto.",
+      "type": "string",
+      "enum": ["auto", "always", "never"]
+    },
     "allowedPaths": {
       "description": "Planned: accepted, not used yet. The paths a run may change. --allowed-path, once per path.",
       "type": "array",

@@ -1,5 +1,15 @@
 import { CHECK_TIMEOUT_MS, gateTimeoutMs } from "./gate-timeout.js";
-import type { PersonFix, RoundEntry, RunState, Step, StepKind, StepRecord } from "./state.js";
+import {
+  isAgentTurn,
+  type PersonFix,
+  type RoundEntry,
+  type RunState,
+  type Step,
+  type StepKind,
+  type StepRecord,
+  type TestCounts,
+  type TestFirstResult,
+} from "./state.js";
 import { type Cause, stopReason } from "./stops.js";
 
 // The state machine. `next` is pure: it reads the state and how the step that just finished ended, and returns the
@@ -45,16 +55,50 @@ import { type Cause, stopReason } from "./stops.js";
 //   E8  gate, round done                    all 0                  check
 //   E9  gate, round done                    red, iteration < cap   fix, iteration + 1
 //   E10 gate, round done                    red, iteration = cap   cap (iteration-cap)
-//   C0  entry check                         0, or 1 for no change  build, iteration 1
+//   C0  entry check                         0, or 1 for no change  build, iteration 1, test-first off (T0)
+//   T0  entry check, test-first on          0, or 1 for no change  test turn, iteration 0
+//   T0n entry check, testFirst always       0, or 1 for no change  blocked-at-entry (no-test-command)
+//                                           and no test command
+//   T1  test turn                           0, replied untestable  build, iteration 1, test-first off
+//                                           and changed no file
+//   T2  test turn                           0, or killed the run's non-test-change (needs-person)
+//                                           first, a file changed
+//                                           that is not a test
+//   T3  test turn                           0, or killed the run's tests-do-not-detect-change (needs-person):
+//                                           first, no change       it wrote no test
+//   T4  test turn                           0, or killed the run's test-run: the test command
+//                                           first, tests only
+//   R1  test-run                            a test red by an       build, iteration 1, test-first red
+//                                           assertion or missing
+//                                           code
+//   R2  test-run                            0, every test passed   tests-do-not-detect-change (needs-person)
+//   R3  test-run                            any other              tests-not-red (needs-person)
+//   C1t check, a red test turn              0                      check-tests: the check against its commit
 //   C0r entry check                         1, other errors        blocked-at-entry (base-red)
 //   C0m entry check                         no coverage report     blocked-at-entry (coverage-missing)
-//   C1  check                               0                      green (gate-passed)
+//   C1  check or check-tests                0                      green (gate-passed)
 //   C2p check                               1, asks for a person   needs-person (review-requested, split-requested)
 //   C2  check                               1, iteration < cap     fix, iteration + 1
 //   C2  check                               1, iteration = cap     cap (iteration-cap)
 //   C2m check                               no coverage report     as C2: red
 //   C3  check, entry check                  any other, killed      terminal (check-error)
 //   A1  stopped (task-unclear), no answers  a person's answers     build, same iteration, the answers kept
+//
+// Test-first (T, R). The entry round looks for the test command: the first entry command after which a JUnit report the
+// run names is there (`tests` in the outcome, from the tests port). After the entry check, `testFirst` decides: never
+// is off; auto is on when the test command ran at least one test on the base, which the entry round passed, else off
+// with why; always is on with a test command whatever it ran, and blocks the run at entry without one (T0, T0n). The
+// test turn is an agent turn at iteration 0, before the build turn: E11, E6 and E14 hold for it as for the others. A
+// test turn that replied, in a validated object, that the task has no behaviour to test and changed no file is not
+// committed, and the build turn starts with test-first off (T1). Any other is committed, and every file it changed must
+// be a test by the rules pharn-guard uses (T2): the `nonTestFiles` port names the others, and the driver only counts
+// them. Then the driver runs the test command (R): at least one test must be red, by an assertion or because the code
+// under test does not exist yet, as the tests port counted the runner's JUnit report. A test file that does not parse
+// is not red. Every test green means the tests do not detect the change (R2); a red command with no red test, no
+// report, or a time-out is not red (R3). The tests are not pinned: the build turn may edit them. A green check after a
+// red test turn runs the check once more, against the test turn's commit (C1t): pharn-guard judges the run's commits
+// against its base, where the test turn's files are new, so it sees a build turn that deletes, skips or loosens one of
+// them only from that commit. Its result counts as the check's: green, red, a person, or an error.
 //
 // E11 is checked first, whatever the turn's exit code: the port says it killed the turn. The first turn of a run killed
 // at its time limit goes to the gate, which judges what it left as it judges any other turn. The second, in a row or
@@ -113,6 +157,21 @@ export interface StepOutcome {
    */
   asked: boolean;
   /**
+   * For an entry command and the test command run after the test turn, what the JUnit reports the run names held after
+   * it, as the tests port counted them; null when there was none, and for any other step.
+   */
+  tests: TestCounts | null;
+  /**
+   * True when the step was a test turn that exited 0, was not killed, replied that the task has no behaviour to test,
+   * as the agent port validated it, and left HEAD and the work tree as the last step did. It was not committed.
+   */
+  untestable: boolean;
+  /**
+   * For a committed test turn, the files it changed that are not tests, as the `nonTestFiles` port named them; empty for
+   * any other step. Only counted, never read.
+   */
+  nonTests: readonly string[];
+  /**
    * For any step but the check, and an agent turn only once it is committed, what the work tree then changed of the
    * gate's definition from the base, as the `gateChanges` port named it; empty for the check and when nothing changed.
    * Only counted, never read.
@@ -157,17 +216,35 @@ export function currentStep(state: RunState): Step {
         timeoutMs: limitAt(state, state.phase, state.gateIndex),
       };
     case "check":
-      return { kind: "check", iteration: state.iteration, command: state.checker.command, timeoutMs: CHECK_TIMEOUT_MS };
+    case "check-tests":
+      return {
+        kind: state.phase,
+        iteration: state.iteration,
+        command: state.checker.command,
+        timeoutMs: CHECK_TIMEOUT_MS,
+      };
+    case "test":
     case "build":
     case "fix":
       return { kind: state.phase, iteration: state.iteration, command: state.agent, timeoutMs: state.agentTimeoutMs };
+    case "test-run": {
+      const index = state.testFirst.command;
+      if (index === null) throw new Error(`run ${state.id} has no test command`);
+      return {
+        kind: "test-run",
+        iteration: 0,
+        command: gateAt(state, index),
+        timeoutMs: limitAt(state, "gate", index),
+      };
+    }
     case "stopped":
       throw new Error(`run ${state.id} has stopped: it has no next step`);
   }
 }
 
 /** The state after the current step finished as `outcome` says. */
-export function next(state: RunState, outcome: StepOutcome): RunState {
+export function next(current: RunState, outcome: StepOutcome): RunState {
+  let state = current;
   const step = currentStep(state);
   const { exitCode, timedOut } = outcome;
   if (step.kind === "setup") {
@@ -176,6 +253,36 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
       return stopRun(state, "gate-changed-at-entry", gateChangesStep(step, outcome.gateChanges)); // S3
     }
     return { ...state, phase: "entry", gateIndex: 0, round: [] }; // S1
+  }
+  if (step.kind === "test") {
+    if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
+    if (!timedOut && exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6
+    if (outcome.untestable) return startBuild(state, { kind: "off", why: "no-behaviour" }); // T1
+    if (outcome.gateChanges.length > 0) {
+      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E14
+    }
+    if (outcome.nonTests.length > 0) {
+      return stopRun(state, "non-test-change", namedStep(step, outcome.nonTests, "changed and not tests")); // T2
+    }
+    if (outcome.holdsBaseTree)
+      return stopRun(state, "tests-do-not-detect-change", `${stepName(step)}: no test written`); // T3
+    return { ...state, phase: "test-run", gateIndex: 0, round: [] }; // T4
+  }
+  if (step.kind === "test-run") {
+    if (exitCode === null || (!timedOut && cannotStart(exitCode))) return stopRun(state, "gate-error", stepName(step)); // E4
+    if (outcome.gateChanges.length > 0) {
+      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E16
+    }
+    const tests = outcome.tests;
+    if (tests !== null && tests.assertion + tests.missing > 0) {
+      const commit = state.steps.findLast((turn) => turn.kind === "test")?.commit ?? null;
+      if (commit === null) throw new Error(`run ${state.id} has no committed test turn`);
+      return startBuild(state, { kind: "red", assertion: tests.assertion, missing: tests.missing, commit }); // R1
+    }
+    if (!timedOut && exitCode === 0 && tests !== null && tests.failed === 0) {
+      return stopRun(state, "tests-do-not-detect-change", `${stepName(step)}: ${testsLine(tests)}`); // R2
+    }
+    return stopRun(state, "tests-not-red", `${stepName(step)}: ${notRedLine(state, exitCode, timedOut, tests)}`); // R3
   }
   if (step.kind === "build" || step.kind === "fix") {
     if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
@@ -187,9 +294,13 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
     if (outcome.holdsBaseTree) return redGate(state, `${stepName(step)}: ${EMPTY_CHANGE}`); // E12
     return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5, E11
   }
-  if (step.kind === "check") {
+  if (step.kind === "check" || step.kind === "check-tests") {
     const entry = state.iteration === 0;
-    const where = entry ? "entry check" : `check (iteration ${state.iteration})`;
+    const where = entry
+      ? "entry check"
+      : step.kind === "check"
+        ? `check (iteration ${state.iteration})`
+        : `check against the test turn (iteration ${state.iteration})`;
     if (outcome.coverageMissing) {
       const missing = `${where}: the coverage report ${JSON.stringify(state.coverage)} is missing or empty`;
       return entry ? stopRun(state, "coverage-missing", missing) : redGate(state, missing); // C0m, C2m
@@ -199,7 +310,10 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
     // left none never reaches the gate (E12): a check red for no change to measure there stays red.
     const passedEntry = entry && !timedOut && exitCode === CHECK_RED && outcome.noChange;
     if ((!timedOut && exitCode === 0) || passedEntry) {
-      if (entry) return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [] }; // C0
+      if (entry) return afterEntry(state); // C0, T0, T0n
+      if (step.kind === "check" && state.testFirst.result?.kind === "red") {
+        return { ...state, phase: "check-tests", gateIndex: 0, round: [] }; // C1t
+      }
       return stopRun(state, "gate-passed", `gate (iteration ${state.iteration})`); // C1
     }
     if (!timedOut && exitCode === CHECK_RED) {
@@ -214,6 +328,10 @@ export function next(state: RunState, outcome: StepOutcome): RunState {
   if (outcome.gateChanges.length > 0) {
     const cause = step.kind === "entry" ? "gate-changed-at-entry" : "gate-command-changed";
     return stopRun(state, cause, gateChangesStep(step, outcome.gateChanges)); // E15, E16
+  }
+  if (step.kind === "entry" && state.testFirst.command === null && outcome.tests !== null) {
+    // The test command: the first entry command after which a JUnit report the run names is there.
+    state = { ...state, testFirst: { ...state.testFirst, command: state.gateIndex, entryTests: outcome.tests.tests } };
   }
   const round = [...state.round, { exitCode, timedOut, durationMs: outcome.durationMs }];
   // At entry a command killed at its limit ends the round: the run is blocked whatever the others do, and each of them
@@ -255,6 +373,57 @@ export function withAnswers(state: RunState, text: string): RunState {
 }
 
 /**
+ * The state after a green entry check: the test turn when test-first is on, else the build turn with test-first off and
+ * why (C0, T0). `always` with no test command blocks the run (T0n): a test turn whose tests no command runs would prove
+ * nothing.
+ */
+function afterEntry(state: RunState): RunState {
+  const { mode, command, entryTests } = state.testFirst;
+  if (mode === "never") return startBuild(state, { kind: "off", why: "never" });
+  if (command === null) {
+    if (mode === "always") {
+      return stopRun(
+        state,
+        "no-test-command",
+        "entry gate: no command wrote a JUnit report the run names, and testFirst is always",
+      );
+    }
+    return startBuild(state, { kind: "off", why: "no-test-command" });
+  }
+  if (mode === "auto" && entryTests === 0) return startBuild(state, { kind: "off", why: "no-test-ran" });
+  return { ...state, phase: "test", iteration: 0, gateIndex: 0, round: [] };
+}
+
+/** The build turn, iteration 1, with test-first ended as `result` says. */
+function startBuild(state: RunState, result: TestFirstResult): RunState {
+  return { ...state, phase: "build", iteration: 1, gateIndex: 0, round: [], testFirst: { ...state.testFirst, result } };
+}
+
+/** `5 tests, every one green`: what the test command's report held when no test was red. */
+function testsLine(tests: TestCounts): string {
+  return `${tests.tests} ${tests.tests === 1 ? "test" : "tests"}, ${tests.failed} failed`;
+}
+
+/** Why the test command after the test turn saw no red test, though not every test passed. */
+function notRedLine(state: RunState, exitCode: number, timedOut: boolean, tests: TestCounts | null): string {
+  const how = timedOut
+    ? `killed at its limit of ${duration(limitAt(state, "gate", state.testFirst.command ?? 0))}`
+    : `exited ${exitCode}`;
+  if (tests === null) return `${how}, and wrote no JUnit report the run names`;
+  return `${how}, ${testsLine(tests)}, none by an assertion or by missing code: a test file that does not load is not red`;
+}
+
+/** How a stop names its step with `entries` and what they are: at most MAX_NAMED_CHANGES named, the rest counted. */
+function namedStep(step: Step, entries: readonly string[], what: string): string {
+  const more = entries.length - MAX_NAMED_CHANGES;
+  const named = entries
+    .slice(0, MAX_NAMED_CHANGES)
+    .map((entry) => JSON.stringify(entry))
+    .join(", ");
+  return `${stepName(step)}: ${named}${more > 0 ? `, and ${more} more` : ""} ${what}`;
+}
+
+/**
  * How a stop on S3, E14, E15 or E16 names its step: `build (iteration 1): package.json script "test", file
  * "vitest.config.ts" changed from the base`, with at most MAX_NAMED_CHANGES entries named and the rest counted.
  */
@@ -266,7 +435,7 @@ function gateChangesStep(step: Step, changes: readonly string[]): string {
 
 /** True when an agent turn of the run was already killed at its time limit. */
 function hasTimedOutTurn(state: RunState): boolean {
-  return state.steps.some((step) => step.timedOut && (step.kind === "build" || step.kind === "fix"));
+  return state.steps.some((step) => step.timedOut && isAgentTurn(step.kind));
 }
 
 /** Why a turn after which the run's commits hold the base's tree is red (E12). */
@@ -278,7 +447,7 @@ export const EMPTY_CHANGE = "the run's commits hold no change from the base";
  * the run's `baseTree` is the base's: the run's worktree was new when it was read.
  */
 export function holdsBaseTree(state: Pick<RunState, "baseTree">, step: StepRecord): boolean {
-  return (step.kind === "build" || step.kind === "fix") && step.tree !== null && step.tree === state.baseTree;
+  return isAgentTurn(step.kind) && step.tree !== null && step.tree === state.baseTree;
 }
 
 /** The state after a red gate: a fix turn while the cap allows one, else the cap. `step` names what was red. */
@@ -302,6 +471,9 @@ export function stepName(step: Step): string {
       step.iteration === 0
         ? `entry check ${JSON.stringify(step.command)}`
         : `check ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
+    "check-tests": `check ${JSON.stringify(step.command)} against the test turn (iteration ${step.iteration})`,
+    test: "test turn",
+    "test-run": `tests ${JSON.stringify(step.command)} after the test turn`,
     build: `build (iteration ${step.iteration})`,
     fix: `fix (iteration ${step.iteration})`,
   };

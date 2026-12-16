@@ -32,6 +32,7 @@ import {
   runCli,
   stepTrace,
   TEST_COVERAGE,
+  testFirstLines,
   WRITES_COVERAGE,
   WRITES_FEATURE,
   whereLines,
@@ -389,7 +390,9 @@ describe("a squash that fails", () => {
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
     expect(state.squash).toBeNull();
     expect(result.code).toBe(EXIT_STOPPED);
-    expect(result.stdout.endsWith(`not squashed: pharn-loop resume ${id}\n${configLines(state)}`)).toBe(true);
+    expect(
+      result.stdout.endsWith(`not squashed: pharn-loop resume ${id}\n${configLines(state)}${testFirstLines(state)}`),
+    ).toBe(true);
     expect(result.stderr).toContain(
       `pharn-loop: cannot squash the iterations of run ${id}: the branch ${state.branch} is at no commit`,
     );

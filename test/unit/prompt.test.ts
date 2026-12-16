@@ -14,6 +14,8 @@ import {
   RED_OUTPUT_BYTES,
   type RedFiles,
   redResult,
+  testPrompt,
+  UNTESTABLE_LINE,
 } from "../../src/driver/prompt.js";
 import { MAX_AGENT_TIMEOUT_MS, MAX_QUESTION_CHARS, MAX_QUESTIONS } from "../../src/driver/state.js";
 import { tailText } from "../../src/driver/tail.js";
@@ -606,5 +608,65 @@ describe("the questions of an unclear task (PL1.13)", () => {
     expect(schema.properties.questions.maxItems).toBe(MAX_QUESTIONS);
     expect(schema.properties.questions.items.maxLength).toBe(MAX_QUESTION_CHARS);
     expect(buildPrompt(FACTS)).toContain(`with 1 to ${MAX_QUESTIONS} questions.\n`);
+  });
+});
+
+describe("the test turn's template (PL2.6)", () => {
+  const criteria = Array.from({ length: MAX_CRITERIA }, (_, index) => `criterion ${index} holds`);
+  const facts: PromptFacts = {
+    task: TASK,
+    replies: true,
+    criteria,
+    gates: MOST_GATES,
+    path: ["node_modules/.bin"],
+    check: CHECK,
+    iteration: 0,
+    cap: 100,
+    timeoutMs: MAX_AGENT_TIMEOUT_MS,
+    answers: null,
+  };
+  const command = "pnpm test:coverage";
+
+  test("holds the task, its criteria and the test command, within the budget", () => {
+    const prompt = testPrompt(facts, command);
+    const given = [TASK, JSON.stringify(command), ...criteria].reduce((sum, text) => {
+      expect(prompt).toContain(text);
+      return sum + Buffer.byteLength(text);
+    }, 0);
+    expect(Buffer.byteLength(prompt) - given).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("asks for the tests and nothing else, and says what must fail; it lists no step", () => {
+    const prompt = testPrompt({ ...facts, criteria: ["slug lower-cases"], path: [] }, command);
+    expect(prompt).toBe(
+      `${TASK}\n\nAcceptance criteria:\n- slug lower-cases\n\n` +
+        "Write the tests for this task, and nothing else: the code it asks for is written in the next turn. " +
+        "Change test files only: files named *.test.*, *.spec.*, test_*.py or *_test.go, or under a directory named test, tests or __tests__.\n" +
+        `After this turn the driver commits the work tree and runs ${JSON.stringify(command)}. ` +
+        "At least one of your tests must fail there, on an assertion or because the code it tests does not exist yet. " +
+        "A test file that does not load is not a failing test.\n" +
+        "The turn is killed after 596h31m24s.\n" +
+        `${UNTESTABLE_LINE}\n`,
+    );
+    // No numbered or bulleted steps beyond the criteria.
+    expect(prompt.split("\n").filter((line) => /^(\d+\.|- |\* )/.test(line))).toEqual(["- slug lower-cases"]);
+  });
+
+  test("says how to answer untestable only to an agent whose reply the port reads", () => {
+    expect(testPrompt({ ...facts, replies: false }, command)).not.toContain("untestable");
+  });
+
+  test("is the prompt of a run in its test phase, with the PATH of the gate commands", () => {
+    const state = sampleState({
+      task: TASK,
+      phase: "test",
+      iteration: 0,
+      gates: ["lint", "test"],
+      gatePath: ["node_modules/.bin"],
+      testFirst: { mode: "auto", command: 1, entryTests: 3, result: null },
+    });
+    const prompt = promptFor(state, NOTHING);
+    expect(prompt).toContain('runs "test", with "node_modules/.bin" first on the PATH.');
+    expect(prompt).not.toContain('"lint"');
   });
 });
