@@ -257,10 +257,10 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
   if (step.kind === "test") {
     if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
     if (!timedOut && exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6
-    if (outcome.untestable) return startBuild(state, { kind: "off", why: "no-behaviour" }); // T1
     if (outcome.gateChanges.length > 0) {
       return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E14
     }
+    if (outcome.untestable) return startBuild(state, { kind: "off", why: "no-behaviour" }); // T1
     if (outcome.nonTests.length > 0) {
       return stopRun(state, "non-test-change", namedStep(step, outcome.nonTests, "changed and not tests")); // T2
     }

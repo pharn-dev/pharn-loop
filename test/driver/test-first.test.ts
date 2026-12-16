@@ -215,6 +215,29 @@ describe("the test turn", () => {
   });
 });
 
+describe("a test turn that answers untestable", () => {
+  test("and changed a gate file git ignores stops the run before any build turn", async () => {
+    const repo = newRepo({ ".gitignore": `coverage.info\n${JUNIT}\nvitest.config.mjs\n` });
+    const path = scenario({
+      turns: [
+        {
+          steps: [{ write: "vitest.config.mjs", content: "export default {};\n" }, { print: '{"untestable":true}\n' }],
+        },
+        BUILDS,
+      ],
+    });
+    const fake = fakeAgents(repo.env, path, { rawMessage: true });
+    onTestFinished(fake.cleanup);
+    const argv = ["run", TASK, "--agent", "claude-code", "--gate", TEST_COMMAND, "--gate", WRITES_COVERAGE];
+    const ran = await runCli([...argv, "--junit", JUNIT], repo, fake.env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    expect(state.stop?.step).toContain("vitest.config.mjs");
+    expect(state.steps.at(-1)).toMatchObject({ kind: "test", untestable: true, commit: state.base });
+    expect(kinds(state)).not.toContain("build");
+  });
+});
+
 describe("when test-first is off", () => {
   test("a project with no test command runs without a test turn, and the summary says testFirst: off, no test command", async () => {
     const repo = newRepo();

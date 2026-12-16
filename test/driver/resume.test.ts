@@ -139,6 +139,23 @@ test("resume goes on when the driver removed a tracked coverage report and died 
   }
 });
 
+test("resume goes on when the driver died between removing the coverage report and the JUnit report", async () => {
+  const repo = driverRepo({ "lcov.info": "old\n", "junit.xml": "<testsuites/>\n" });
+  onTestFinished(repo.cleanup);
+  const ports = fixturePorts(repo);
+  const run = fixtureRun(repo, { coverage: "lcov.info", junit: ["junit.xml"], gates: ["true"] });
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 1, "at-start") })).rejects.toThrow(Killed);
+  // The work tree as the driver leaves it when it dies after the coverage report is gone and before the JUnit one is.
+  writeFileSync(join(run.root, "junit.xml"), "<testsuites/>\n");
+  expect(existsSync(join(run.root, "lcov.info"))).toBe(false);
+
+  const resumed = await resumeRun(run.id, fixturePorts(repo));
+  expect(resumed.kind).toBe("stopped");
+  if (resumed.kind === "stopped") {
+    expect(resumed.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "coverage-missing" });
+  }
+});
+
 test("resume refuses a change other than the coverage report the driver removed", async () => {
   const repo = driverRepo({ "lcov.info": "old\n" });
   onTestFinished(repo.cleanup);

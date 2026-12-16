@@ -216,7 +216,8 @@ first gate command after which a --junit report is there on the starting commit.
 when that command ran at least one test there, always whenever there is one, never not at all; the
 summary says when it is off and why. A test turn that changes another file, or whose tests all pass,
 stops the run needs-person. The build turn may edit the tests; after a green check pharn-guard
-checks the build once more against the test turn's commit, so a weakened test is red.
+checks the build once more against the test turn's commit, so a test the build deleted, skipped or
+left with no assertion is red with test integrity in block mode.
 
 --setup runs once in the new worktree before the gate, to install what the gate needs. --junit
 names a JUnit XML file the commands write, relative to the repository root; pharn-guard reports it
@@ -1285,7 +1286,7 @@ function whyUnfinished(
         `and this pharn-loop calls ${PHARN_GUARD_VERSION}`,
     };
   }
-  const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree });
+  const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree, treeWithout: git.treeWithout });
   if (blocked === null) {
     return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
   }
@@ -1317,7 +1318,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   return {
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
-    nonTestFiles: ({ root, from, commit }) => nonTestFiles(git, root, from, commit),
+    nonTestFiles: (request) => nonTestFiles(git, request),
     gate: createCommandPorts(env).gate,
     // The pinned pharn-guard is looked up when the check runs, so `clean` works without it.
     check: {
@@ -1372,13 +1373,27 @@ function whereLines(state: RunState, git: Git, root: string): string {
 }
 
 /**
- * The paths `commit` changed from `from` that are not tests, by the rules pharn-guard uses for tests. `from` is an id
- * the `tree` port gave: a tree, with the id of the checked-out submodules' own trees after a `+` when there are any. The
- * submodules are compared by the commits the trees record.
+ * What a test turn changed that is not a test, as the `nonTestFiles` port says. `from` and `to` are ids the `tree` port
+ * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. A commit holds no
+ * submodule's files, so a change inside one shows only there; it is named by the submodule's path, with a `/`, unless
+ * every file in it is a test by its directory.
  */
-export function nonTestFiles(git: Git, root: string, from: string, commit: string): string[] {
-  const tree = from.split("+", 1)[0] ?? from;
-  return git.changedPaths(root, tree, commit, [ALL_PATHS]).filter((path) => !isTestFile(path));
+export function nonTestFiles(
+  git: Git,
+  request: { root: string; base: string; from: string; to: string; commit: string },
+): string[] {
+  const { root, base, from, to, commit } = request;
+  const [fromTree = from, fromSubmodules = ""] = from.split("+");
+  const toSubmodules = to.split("+")[1] ?? "";
+  const changed = new Set(git.changedPaths(root, fromTree, commit, [ALL_PATHS]).filter((path) => !isTestFile(path)));
+  if (fromSubmodules !== toSubmodules) {
+    for (const { path } of git.gitlinks(root, commit)) {
+      const dir = `${path}/`;
+      if (existsSync(join(root, path, ".git")) && !isTestFile(dir)) changed.add(dir);
+    }
+  }
+  for (const path of git.changedPaths(root, base, commit, [`:(top,literal)${PHARN_GUARD_CONFIG}`])) changed.add(path);
+  return [...changed];
 }
 
 /** The pathspec of every path of the repository, wherever git runs in it. */

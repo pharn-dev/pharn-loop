@@ -896,6 +896,17 @@ describe("test-first (T, R, C1t)", () => {
     });
   });
 
+  test("E14 comes before T1: a test turn that answered untestable and changed an ignored gate file stops", () => {
+    const state = next(testing, {
+      ...ended(0),
+      untestable: true,
+      holdsBaseTree: true,
+      gateChanges: ['ignored file "vitest.config.mjs"'],
+    });
+    expect(state.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    expect(state.phase).toBe("stopped");
+  });
+
   test("T2: a test turn that changed a file that is not a test stops for a person, naming it", () => {
     const state = next(testing, { ...ended(0), nonTests: ["src/slug.mjs"] });
     expect(state.stop).toEqual({

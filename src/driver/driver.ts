@@ -263,7 +263,7 @@ async function agentRefusal(state: RunState, ports: Ports): Promise<string | nul
  */
 export function resumeBlocker(
   state: RunState,
-  ports: Pick<Ports, "isAlive" | "head" | "tree">,
+  ports: Pick<Ports, "isAlive" | "head" | "tree" | "treeWithout">,
 ): { reason: string; waits: boolean } | null {
   if (ports.isAlive(state.driverPid, state.driverStart)) {
     return { reason: `it is still running: its driver is process ${state.driverPid}`, waits: true };
@@ -284,7 +284,7 @@ export function resumeBlocker(
   if (now === null) return { reason: `its work tree ${state.root} cannot be read`, waits: false };
   const last = state.steps.at(-1);
   const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
-  if (now.commit !== recorded.commit || !treeLeftFor(state, recorded.tree, now.tree)) {
+  if (now.commit !== recorded.commit || !treeLeftFor(state, recorded.tree, now.tree, ports)) {
     return {
       reason:
         `its work tree ${state.root} changed since the run's last step: HEAD ${now.commit} and tree ${now.tree}, ` +
@@ -297,15 +297,26 @@ export function resumeBlocker(
 
 /**
  * Whether `now` is a tree the step in flight may resume from. `recorded` is the tree the previous step left. A step that
- * removes the coverage report names the tree that removal leaves (`workTree`): until its process starts, the report may
- * still be there, so either tree is the one the driver left. Once the process has started, the report is already gone.
+ * removes the coverage and JUnit reports names the tree that removal leaves (`workTree`): until its process starts, any
+ * of the reports may still be there, since they are removed one at a time, so a tree that is `workTree` once the reports
+ * are left out is one the driver left. Once the process has started, the reports are already gone.
  */
-function treeLeftFor(state: RunState, recorded: string | null, now: string): boolean {
+function treeLeftFor(
+  state: RunState,
+  recorded: string | null,
+  now: string,
+  ports: Pick<Ports, "treeWithout">,
+): boolean {
   if (recorded === null) return false;
   const flight = state.inFlight;
   if (flight?.workTree == null) return now === recorded;
-  if (flight.pid === null) return now === recorded || now === flight.workTree;
-  return now === flight.workTree;
+  if (flight.pid !== null) return now === flight.workTree;
+  if (now === recorded || now === flight.workTree) return true;
+  try {
+    return ports.treeWithout(state.root, [state.coverage, ...state.junit]) === flight.workTree;
+  } catch {
+    return false;
+  }
 }
 
 /** True for an agent turn whose process started: it may have changed anything, so it is not run again. */
@@ -385,8 +396,8 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     } else if (step.kind === "check" || step.kind === "check-tests") {
       const red = state.testFirst.result;
       result = await ports.check.run({
-        // The second check judges the build against the test turn's commit, which changed test files only: it reads the
-        // same configuration as the base's.
+        // The second check judges the build against the test turn's commit. pharn-guard reads its configuration from
+        // there, and that commit holds the base's: the `nonTestFiles` port names another, which stops the test turn.
         base: step.kind === "check-tests" && red?.kind === "red" ? red.commit : state.base,
         coverage: state.coverage,
         junit: state.junit,
@@ -421,14 +432,17 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const workTree = readWorkTree(ports, state.root);
     // What the step left is compared with the base, but for a check, which reads only, a command that did not start,
     // which changed nothing, and an agent turn that asked or was not committed: what it changed of the gate's definition
-    // stops the run (S3, E15, E16, E14).
-    const ran = promptPath === null ? exitCode !== null : !asked && !untestable && committed;
+    // stops the run (S3, E15, E16, E14). A test turn that answered untestable is compared all the same: it may have
+    // changed a gate file git ignores, which neither HEAD nor the tree shows, and the build turn must not start on it.
+    const ran = promptPath === null ? exitCode !== null : !asked && committed;
     const isCheck = step.kind === "check" || step.kind === "check-tests";
     const compared = !isCheck && workTree !== null && ran;
     const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
     // A committed test turn: the files its commit changed from the tree before it that are not tests.
     const nonTests =
-      step.kind === "test" && compared && workTree !== null ? readNonTests(ports, state, step, workTree.commit) : null;
+      step.kind === "test" && !untestable && compared && workTree !== null
+        ? readNonTests(ports, state, step, workTree)
+        : null;
     // The JUnit reports are counted after an entry command until the test command is found, and after the test command.
     const countsTests =
       (step.kind === "entry" && state.testFirst.mode !== "never" && state.testFirst.command === null) ||
@@ -504,15 +518,20 @@ function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string
 }
 
 /**
- * The files the test turn's commit, `commit`, changed from the tree the step before it left that are not tests, or
+ * The files the test turn's commit changed from the tree the step before it left that are not tests, or
  * "unreadable" when the port could not say: why is written to the output. The setup command and the entry round may
  * leave files in the work tree that git does not ignore, such as the coverage or a JUnit report: the turn's commit holds
  * them, and they are not the turn's change.
  */
-function readNonTests(ports: Ports, state: RunState, step: Step, commit: string): string[] | "unreadable" {
+function readNonTests(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  { commit, tree }: { commit: string; tree: string },
+): string[] | "unreadable" {
   const from = state.steps.at(-1)?.tree ?? state.baseTree;
   try {
-    return [...ports.nonTestFiles({ root: state.root, from, commit })];
+    return [...ports.nonTestFiles({ root: state.root, base: state.base, from, to: tree, commit })];
   } catch (error) {
     ports.output(`pharn-loop: cannot list the files ${stepName(step)} changed: ${message(error)}\n`);
     return "unreadable";

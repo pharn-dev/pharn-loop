@@ -184,11 +184,21 @@ export interface Ports {
   agent: AgentPort;
   tests: TestsPort;
   /**
-   * The paths that differ between `from`, an id the `tree` port gave, and `commit`, relative to the root of the work
-   * tree at `root`, that are not test files by the rules pharn-guard uses for tests. Throws when git cannot compare
-   * them. The driver never reads the entries: it stops a test turn that has one, and records them.
+   * What the test turn changed that is not a test, by the rules pharn-guard uses for tests, relative to the root of the
+   * work tree at `root`: the paths that differ between `from`, the id the `tree` port gave before the turn, and
+   * `commit`, the turn's commit; each checked-out submodule that is not under a test directory, when the submodules'
+   * own work trees differ between `from` and `to`, the id the `tree` port gave after the turn (a commit holds no
+   * submodule's files); and pharn-guard's configuration when `commit` holds another than `base`, since the second check
+   * reads it from `commit`. Throws when git cannot compare them. The driver never reads the entries: it stops a test
+   * turn that has one, and records them.
    */
-  nonTestFiles: (request: { root: string; from: string; commit: string }) => readonly string[];
+  nonTestFiles: (request: {
+    root: string;
+    base: string;
+    from: string;
+    to: string;
+    commit: string;
+  }) => readonly string[];
   gate: GatePort;
   check: CheckPort;
   store: Store;

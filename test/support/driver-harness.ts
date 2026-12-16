@@ -132,7 +132,7 @@ export function fixturePorts(
   return {
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
-    nonTestFiles: ({ root, from, commit }) => nonTestFiles(git, root, from, commit),
+    nonTestFiles: (request) => nonTestFiles(git, request),
     gate: writesCoverage
       ? {
           run: async (request) => {
