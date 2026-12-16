@@ -339,7 +339,8 @@ describe("a step that cannot be spawned", () => {
         gateFloorMs: 120_000,
         cap: 3,
       },
-      fixturePorts(repo, { head: () => "b", tree: () => "t" }),
+      // git cannot read a work tree that does not exist: its reads are played, so the command is the first to fail.
+      fixturePorts(repo, { head: () => "b", tree: () => "t", treeWithout: () => "t" }),
     );
     expect(state.stop).toEqual({ stop: "terminal", cause: "gate-error", step: 'entry gate "true"' });
     const [step] = readRunLog(repo, id);

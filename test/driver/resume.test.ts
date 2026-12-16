@@ -252,6 +252,72 @@ test("resume at a later gate command in a multi-gate round keeps the coverage re
   }
 });
 
+describe("resume at the first command of a round, which removes the reports an earlier round wrote", () => {
+  /**
+   * A run of cap 1 whose gate command appends to a marker and writes the coverage report on the base only, killed at
+   * `point` of the round's first command (step 4, after the entry command, the entry check and the build turn).
+   */
+  async function killedAtRound(point: "before-step" | "at-start") {
+    const repo = driverRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    const marks = mkdtempSync(join(tmpdir(), "pharn-loop-marks-"));
+    onTestFinished(() => rmSync(marks, { recursive: true, force: true }));
+    const marker = join(marks, "gate");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
+    const run = fixtureRun(repo, { gates: [gate], cap: 1 });
+    const ports = fixturePorts(repo, {}, { writesCoverage: false });
+    await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 4, point) })).rejects.toThrow(Killed);
+    expect(readRunState(repo, run.id).steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
+    expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    return { repo, run, gate, marker };
+  }
+
+  test.each(["before-step", "at-start"] as const)(
+    "killed %s: a pathspec variable in the resumed driver's environment keeps no old report",
+    async (point) => {
+      const { repo, run, marker } = await killedAtRound(point);
+      const globbing = { ...repo, env: { ...repo.env, GIT_GLOB_PATHSPECS: "1" } };
+      const resumed = await resumeRun(run.id, fixturePorts(globbing, {}, { writesCoverage: false }));
+      expect(resumed).toMatchObject({ kind: "stopped", ran: true });
+      if (resumed.kind !== "stopped") return;
+      expect(resumed.state.stop).toEqual({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} is missing or empty`,
+      });
+      expect(readFileSync(marker, "utf8")).toBe("ran\nran\n");
+    },
+  );
+
+  test.each(["before-step", "at-start"] as const)(
+    "killed %s: a work tree the resumed driver cannot read without the reports stops the run, the command not run",
+    async (point) => {
+      const { repo, run, gate, marker } = await killedAtRound(point);
+      const ports = fixturePorts(repo, {}, { writesCoverage: false });
+      const failing = {
+        ...ports,
+        treeWithout: () => {
+          throw new Error("fatal: forced");
+        },
+      };
+      const resumed = await resumeRun(run.id, failing);
+      expect(resumed).toMatchObject({ kind: "stopped", ran: true });
+      if (resumed.kind !== "stopped") return;
+      expect(resumed.state.stop).toEqual({
+        stop: "terminal",
+        cause: "git-error",
+        step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+      });
+      expect(resumed.state.inFlight).toBeNull();
+      expect(resumed.state.steps).toHaveLength(3);
+      expect(readFileSync(marker, "utf8")).toBe("ran\n");
+      expect(readRunLog(repo, run.id)).toEqual(resumed.state.steps);
+      expect(readRunState(repo, run.id)).toEqual(resumed.state);
+    },
+  );
+});
+
 test("an interrupted turn that wrote no transcript records none", async () => {
   const { repo, id } = await startAndKill(3, "before-result");
   rmSync(fixturePorts(repo).store.transcriptPath(id, 3));

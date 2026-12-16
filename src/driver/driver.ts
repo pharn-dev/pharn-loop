@@ -29,8 +29,9 @@ import { tailText } from "./tail.js";
 // The driver: it runs the state machine until a stop, one step at a time. Every step goes through the same four
 // writes, so a driver killed at any point leaves a state that `resumeRun` can read:
 //   1. the state with the step in flight. For the first command of a round this names the tree with the coverage
-//      report removed, and the report is then removed. The state is written again with the process id once the process
-//      has started: the command runs only after that write.
+//      report removed, and the report is then removed; when git cannot read that tree, the round does not start and the
+//      run stops terminal (git-error). The state is written again with the process id once the process has started:
+//      the command runs only after that write.
 //   2. the step runs;
 //   3. the state with the step recorded and the transition applied. The state is the source of truth;
 //   4. the step appended to the log. A log behind the state is completed from the state on resume.
@@ -52,7 +53,8 @@ import { tailText } from "./tail.js";
 // first such turn of a run goes to the gate, the second stops it terminal (agent-timeout). A gate command has one too,
 // measured at entry, and the check a fixed one; each step records the limit it ran under and its duration. The check
 // runs once at entry, after the gate commands passed on the base, and then after every green round; before each round
-// the coverage report is removed, so the check reads only the one that round wrote. The turn's usage, final message and
+// the coverage report is removed, so the check reads only the one that round wrote, and a round whose report cannot be
+// set aside does not start. The turn's usage, final message and
 // transcript, and the check's report, are recorded as the ports return them, and never read. What a red step left for
 // the next fix turn is stored before the step is recorded: the end of a red gate command's output, and the fix objects
 // the check port took from a red report, and what the check only warned about, as data for the summary. The check port
@@ -377,16 +379,18 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     // The first command of a round, and the test command after the test turn, remove the coverage report and the JUnit
     // reports, so the check and the tests port read only what that command or round wrote. The tree that removal leaves
     // is recorded first: a resume can tell it from any other change. The reports are removed before the process starts,
-    // and a resume that runs this command again removes them again.
+    // and a resume that runs this command again removes them again. When git cannot read that tree, the step does not
+    // start: the run stops terminal (git-error), and no check or tests port reads a report an earlier round left.
     const clearsReport =
       ((step.kind === "entry" || step.kind === "gate") && state.gateIndex === 0) || step.kind === "test-run";
     let reportTree: string | null = null;
     if (clearsReport) {
-      try {
-        reportTree = ports.treeWithout(state.root, [state.coverage, ...state.junit]);
-      } catch {
-        // The tree cannot be read: the report stays, and the step records the git error after it runs.
-        reportTree = null;
+      reportTree = readReportTree(ports, state, step);
+      if (reportTree === null) {
+        // A resumed driver may carry the step in flight it kept (`keptInFlight`): nothing of it ran, so none is left.
+        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        ports.store.write(state);
+        break;
       }
     }
     let inFlightState: RunState = {
@@ -615,6 +619,21 @@ function readNonTests(
   } catch (error) {
     ports.output(`pharn-loop: cannot list the files ${stepName(step)} changed: ${message(error)}\n`);
     return "unreadable";
+  }
+}
+
+/**
+ * The tree of the work tree with the coverage and JUnit reports left out, before `step` removes them, or null when git
+ * cannot read it: why is written to the output.
+ */
+function readReportTree(ports: Ports, state: RunState, step: Step): string | null {
+  try {
+    return ports.treeWithout(state.root, [state.coverage, ...state.junit]);
+  } catch (error) {
+    ports.output(
+      `pharn-loop: cannot read the work tree without its reports before ${stepName(step)}: ${message(error)}\n`,
+    );
+    return null;
   }
 }
 

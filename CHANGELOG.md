@@ -102,6 +102,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   remote and record it in the copy; once a remote-tracking ref of that copy, or a ref of your
   checkout's own copy of the submodule, reaches the commit, `clean` removes the run. `clean` without
   an id keeps and names it, and `--dry-run` says so. The check reads only and fetches nothing.
+- A round no longer starts when git cannot read the work tree without the coverage and JUnit
+  reports ([CORE-1234](https://linear.app/pharn-dev/issue/CORE-1234)). The run stops
+  `terminal (git-error)` before the round's first command, and no check reads a report an earlier
+  round left. `GIT_GLOB_PATHSPECS=1` or `GIT_ICASE_PATHSPECS=1` made that read fail, and a round
+  whose commands wrote no coverage could end green on the report the round before it wrote. The
+  driver's own git calls now run without `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`,
+  `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS`.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a

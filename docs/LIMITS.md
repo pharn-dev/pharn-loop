@@ -119,7 +119,9 @@
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
   turn is told the report was not written. `--coverage` is one file, relative to the repository and
   inside it. pharn-loop removes the report before the first command of every round, so only one that
-  round's commands wrote counts. A symbolic link does not count, and one reached through a link out
+  round's commands wrote counts. When git cannot read the work tree without the run's reports, that
+  round, or the test command after the test turn, does not start: the run stops
+  `terminal (git-error)`, and no check reads a report an earlier round left. A symbolic link does not count, and one reached through a link out
   of the worktree counts as missing and is not removed. A report git does not ignore is
   committed with the next agent turn, and with the squash, so add it to `.gitignore`.
 - **A coverage report must be written for the change, not copied from the base.** pharn-guard
@@ -519,7 +521,10 @@
   is an edit to a file marked assume-unchanged or skip-worktree. Any other file a gate command
   changes, and a HEAD it moves, stops the run (above). The setup, agent and gate commands and the driver's git run in
   the worktree without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the other variables that
-  point git at another repository. The driver's commits run no git hook
+  point git at another repository. The driver's own git calls also run without
+  `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS`, so
+  a path it names is that path; the setup, agent and gate commands, and pharn-guard, get them as the
+  environment sets them. The driver's commits run no git hook
   and are not signed, whatever the repository's configuration says. git needs a name and an email
   to commit with: without them, the run does not start. An agent or a gate command that commits,
   switches branch or resets in the worktree is not detected.

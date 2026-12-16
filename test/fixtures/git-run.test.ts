@@ -750,6 +750,40 @@ describe("changedPaths", () => {
     ]);
   });
 
+  test.each([
+    { GIT_GLOB_PATHSPECS: "1" },
+    { GIT_ICASE_PATHSPECS: "1" },
+    { GIT_NOGLOB_PATHSPECS: "1" },
+    { GIT_LITERAL_PATHSPECS: "1" },
+    { GIT_GLOB_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" },
+  ])("no git call reads a path or pathspec otherwise with %o in the environment", (vars) => {
+    const repo = createFixtureRepo({
+      ".gitignore": "ignored.info\n",
+      "tracked.info": "old\n",
+      "vitest.config.ts": "a\n",
+    });
+    onTestFinished(repo.cleanup);
+    writeFileSync(join(repo.dir, "ignored.info"), "report\n");
+    const git = createGit({ ...repo.env, ...vars });
+    const clean = createGit(repo.env);
+
+    // git refuses `--literal-pathspecs` with GLOB or ICASE set, and GLOB with NOGLOB for any pathspec.
+    const without = git.treeWithout(repo.dir, ["tracked.info", "ignored.info"]);
+    expect(without).toBe(clean.treeWithout(repo.dir, ["tracked.info", "ignored.info"]));
+    expect(without).not.toBe(clean.tree(repo.dir));
+    expect(git.tree(repo.dir)).toBe(clean.tree(repo.dir));
+    expect(readFileSync(join(repo.dir, "tracked.info"), "utf8")).toBe("old\n");
+    expect(readFileSync(join(repo.dir, "ignored.info"), "utf8")).toBe("report\n");
+
+    expect(git.ignoredPaths(repo.dir, [":(top,glob,icase)**/*.INFO"])).toEqual(["ignored.info"]);
+    const base = git.head(repo.dir);
+    writeFileSync(join(repo.dir, "vitest.config.ts"), "b\n");
+    clean.commitAll(repo.dir, "change");
+    expect(git.changedPaths(repo.dir, base, git.head(repo.dir), [":(top,glob,icase)**/VITEST.config.*"])).toEqual([
+      "vitest.config.ts",
+    ]);
+  });
+
   test("returns none for no pathspec, without asking git, and throws for a commit git does not know", () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);

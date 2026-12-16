@@ -56,7 +56,10 @@ export const LOCATION_VARIABLES = [
   "GIT_PREFIX",
 ] as const;
 
-/** The variables that change how git reads a pathspec. `changedPaths` runs without them. */
+/**
+ * The variables that change how git reads a pathspec. No git call `createGit` makes inherits them: a path or pathspec it
+ * passes means what it says, whatever the environment sets.
+ */
 const PATHSPEC_VARIABLES = [
   "GIT_LITERAL_PATHSPECS",
   "GIT_GLOB_PATHSPECS",
@@ -68,6 +71,13 @@ const PATHSPEC_VARIABLES = [
 export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
   for (const name of LOCATION_VARIABLES) delete out[name];
+  return out;
+}
+
+/** `env` without the PATHSPEC_VARIABLES. */
+function withoutPathspecVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const name of PATHSPEC_VARIABLES) delete out[name];
   return out;
 }
 
@@ -236,7 +246,10 @@ function removablePathInWorktree(cwd: string, target: string): string | null {
   return relative(root, resolved).split(sep).join("/");
 }
 
-export function createGit(env: NodeJS.ProcessEnv): Git {
+export function createGit(inherited: NodeJS.ProcessEnv): Git {
+  // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
+  // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
+  const env = withoutPathspecVariables(inherited);
   const git = (cwd: string, ...args: string[]): string =>
     execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   /**
@@ -363,9 +376,6 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       if (pathspecs.length === 0) return [];
       // The empty tree's id depends on the repository's object format, so git computes it.
       const start = from ?? git(cwd, "hash-object", "-t", "tree", devNull);
-      // The pathspecs mean what they say whatever the environment sets: GIT_LITERAL_PATHSPECS would turn their magic off.
-      const pathspecEnv = { ...env };
-      for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
       // Names come NUL-separated and untrimmed: a path may start or end with a space, or hold a line break. No external
       // diff or text conversion of the user's configuration runs; the paths are relative to the root, wherever `cwd` is.
       // A changed gitlink is named whatever `diff.ignoreSubmodules` or a submodule's `ignore` says.
@@ -385,14 +395,12 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           "--",
           ...pathspecs,
         ],
-        { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
       );
       return out.split("\0").filter((path) => path !== "");
     },
     ignoredPaths: (cwd, pathspecs) => {
       if (pathspecs.length === 0) return [];
-      const pathspecEnv = { ...env };
-      for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
       // `--directory` lists a directory ignored as a whole as one entry ending in "/", without reading what it holds.
       const out = execFileSync(
         "git",
@@ -408,7 +416,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           "--",
           ...pathspecs,
         ],
-        { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
       );
       return out.split("\0").filter((path) => path !== "" && !path.endsWith("/"));
     },
