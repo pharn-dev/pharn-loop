@@ -25,6 +25,7 @@ import { iterationsRef, runRefs } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import { lockPath } from "../../src/lock.js";
 import {
+  CI_LINES,
   type CliResult,
   configLines,
   driverRepo,
@@ -148,7 +149,7 @@ describe("the acceptance criteria", () => {
     // The task is never committed: it lives in the run's state only.
     expect(repo.git("log", "--format=%B", `${state.base}..${ref}`)).not.toContain(TASK);
     expect(ran.stdout).toBe(
-      `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-guard 0.16.0\n` +
+      `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-guard 0.16.0\n${CI_LINES}` +
         `config: none at ${state.base}: the command line's options only\n` +
         `stop: green (gate-passed): gate (iteration 2)\n${whereLines(state)}`,
     );
@@ -247,7 +248,7 @@ describe("a run's worktree and branch", () => {
     expect(state.stop?.stop).toBe("cap");
     expect(
       ran.stdout.endsWith(
-        `branch: ${state.branch}\nworktree: ${state.root}\n${testIntegrityLines(state)}${configLines(state)}`,
+        `branch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}${testIntegrityLines(state)}${configLines(state)}`,
       ),
     ).toBe(true);
     expect(readFileSync(join(state.root, "code.txt"), "utf8")).toBe("bug\n");

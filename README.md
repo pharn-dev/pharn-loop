@@ -58,6 +58,9 @@ gh issue view 42 --json body --jq .body | npx pharn-loop run -
 The task is the argument, a file or standard input, read the same way. Its checklist items
 (`- [ ] ...`) are its acceptance criteria, stated in every prompt under the task.
 
+On your own machine a run starts only with `--accept-host-execution` (see
+[Where a run executes](#where-a-run-executes)); in a job on a GitHub-hosted runner it needs none.
+
 The installed command only starts the driver. The process is code, not a prompt.
 
 ## What it is designed to do differently
@@ -148,8 +151,9 @@ command template is not an agent and is not listed.
 
 ### What each agent can reach
 
-**Until the sandbox of PL2.5 exists, run a real agent only in a container or a CI job.** Nothing
-below keeps an agent from reading your files or your credentials.
+**Run a real agent in a CI job, or in a container you trust to hold none of your credentials.**
+Nothing below keeps an agent from reading your files or your credentials, and on your own machine a
+run starts only with `--accept-host-execution` ([Where a run executes](#where-a-run-executes)).
 
 - **Claude Code.** It may read, edit and write files and run Bash; anything else that would ask is
   denied. Its file tools refuse to write outside the run's worktree. Every Bash command runs in
@@ -190,6 +194,47 @@ commit. Claude Code's sandbox lets a command write the shared git directory of a
 a Claude agent can commit, and can move any branch, yours included. The driver squashes the commits
 an agent made on the run's branch with its own; a run whose branch the agent moved is not squashed,
 and says so.
+
+## Where a run executes
+
+The gate reads the diff: the files the run's commits changed. It does not see anything else that
+happens while the run goes on. The agent's code runs, in the agent's turns and in the gate commands,
+and nothing watches what it does outside git:
+
+- **Files outside the repository.** Code that writes to your home directory, your shell profile,
+  another checkout or a system file leaves no trace in the diff.
+- **The network.** Code that downloads, uploads or calls a service is not seen.
+- **Secrets.** Code that reads a credential it can reach, an SSH key, a token in your environment or
+  the agent's own key, and sends it out, is not seen.
+
+So `run` fixes where it executes before it makes anything for the run, and prints it as
+`where: local`, `ci` or `hosted`, with `unattended: yes` or `no`. `status` and the summary at the
+end of the run print the same two lines.
+
+- **`ci`**: a job on a GitHub-hosted runner, a virtual machine GitHub gives one job and then
+  discards. The run starts with no flag. It is unattended: nobody is there to answer it.
+- **`local`**: everywhere else, your machine, a self-hosted runner and a container you start
+  included. The run executes as your user, with your files, your network and your credentials. It
+  starts only with `--accept-host-execution`; without it, `run` exits 1 and makes nothing: no
+  worktree, no branch, no setup command, no gate command, no agent session. With it, every line
+  says `where: local (host execution accepted)`. The person who started it is there to answer it,
+  so it is not unattended.
+- **`hosted`**: a runner Pharn hosts. Only the hosted entry (PL16.1) will set it, and it does not
+  exist yet.
+
+How it knows: from two variables of the environment `run` was started with, as GitHub sets them in
+every job, `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`. Not from `CI`, which people
+and tools set on their own machines, and not from any file of the repository: a run's agent starts
+after the value is fixed, and `resume` and `answer` go on with the value the run's state recorded.
+Whoever starts `run` can set those variables, and so can what they let set them, such as the `env`
+of an agent's project settings when the skill starts the run: a repository you do not trust can
+make your machine read as `ci`. The check binds an honest operator. It is not a sandbox
+([`docs/LIMITS.md`](./docs/LIMITS.md#where-a-run-executes)).
+
+`--accept-host-execution` has no key in the configuration file, and the skill `init` installs does
+not pass it: both are files of the repository, and either would accept the machine of everyone who
+runs the loop there. On your machine the skill's run stops before any agent call, and its log says
+why; ask your agent to start it again with the flag if you accept that.
 
 ## Configuration
 

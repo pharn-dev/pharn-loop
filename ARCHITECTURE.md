@@ -16,7 +16,8 @@
 > input, and is kept in the run's state. `pharn-loop init` is built: the configuration, the pinned
 > version and a skill per agent. Questions on an unclear task are built for a run a person starts and
 > answers: the build turn may reply with questions, and `pharn-loop answer` goes on with the run.
-> Every other part is not built yet. A part is described as
+> Where a run executes is built: `local`, `ci` or `hosted`, fixed at entry, and a run on a host starts
+> only with `--accept-host-execution`. Every other part is not built yet. A part is described as
 > built only after its code and tests are on `main`.
 
 ## One run
@@ -28,7 +29,13 @@ entry ──> build ──> gate ──> green
                     fix ─┘        other stops: cap, terminal, needs-person, blocked-at-entry
 ```
 
-1. **Entry.** The driver records the base commit, creates a git worktree and a branch for the run,
+1. **Entry.** Before anything is made for the run, the command line fixes where it executes, from
+   the environment it was started with: `ci` on a GitHub-hosted runner, `local` everywhere else,
+   `hosted` only from the hosted entry (PL16.1, not built). A run in a CI job or hosted is
+   unattended: nobody is there to answer it. A `local` run starts only with
+   `--accept-host-execution`; without it nothing is made and no agent starts, and the driver too
+   refuses such a run before it writes its state. Both values go into the run's state, `status` and
+   the summary, and nothing reads them again. The driver records the base commit, creates a git worktree and a branch for the run,
    and asks the agent port whether it starts the run's agent: one it does not, such as a Claude
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
    ask again before they go on, and refuse, changing nothing. The driver then
@@ -71,8 +78,8 @@ other three do not run by default.
   the cause `task-unclear`. `pharn-loop answer` keeps the answers in the run's state and runs the
   build turn again, as iteration 1, with the questions and the answers under the task in every
   later prompt. A run takes one round of questions. A clear task costs no extra session: the build
-  prompt only says how to ask, to an agent whose reply the adapter reads, and not after the answers. Planned: an unattended run does not ask; the agent states its
-  assumptions, and they go into the pull request description (PL2.5).
+  prompt only says how to ask, to an agent whose reply the adapter reads, and not after the answers. Planned: an unattended run (the run's state says which are) does
+  not ask; the agent states its assumptions, and they go into the pull request description (PL4.8).
 - **A plan for a large task.** `pharn-loop plan "<task>"` splits a task into smaller ones and puts
   them in the queue. A person runs it. The driver only suggests it, after a run hits its iteration
   cap or its diff is too large. The plan is never written to the work tree.

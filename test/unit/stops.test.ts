@@ -125,26 +125,27 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 13/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 13/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 13/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 13/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 13/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 13/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 14/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 14/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 14/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 14/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 14/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 14/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 13/,
+      /version is 10, not 14/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 13/,
+      /version is 11, not 14/,
     ],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 14/],
     [
-      "version 12, from before the check ran test integrity in block mode with a policy",
-      { version: 12 },
-      /version is 12, not 13/,
+      "version 13, from before the check ran test integrity in block mode with a policy",
+      { version: 13 },
+      /version is 13, not 14/,
     ],
     ["no checker policy", { checker: { version: "0.16.0", command: "c" } }, /checker\.policy is not a string/],
     [
