@@ -37,7 +37,7 @@
 
 `pharn-loop run` works, with interim parts that later tasks replace:
 
-- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.15.0
+- **Green means every gate command exited 0, and then `pharn-guard check` exited 0.** pharn-guard 0.16.0
   is a dependency of pharn-loop, pinned to that exact version, and a run refuses to start with any
   other; `run` prints the version, and every check in the run's log names it. A run that has not
   stopped is resumed only by a pharn-loop that pins the version it started with. pharn-guard is called
@@ -159,7 +159,7 @@
   cannot change it for its own later turns. Its values are checked against the schema before the run
   starts. An option on the command line wins over the file. `run` prints where the configuration
   came from: `config: .pharn/loop.json at <base>`, or `config: none at <base>: the command line's
-  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.15.0
+  options only`. pharn-guard reads `.pharn/ci.yml`, the only configuration file pharn-guard 0.16.0
   names, from the same commit, since every call names the base. A run that changes either file is
   reported, not stopped: the summary of `run`, `resume`, `answer` and `status` says
   `the run changed .pharn/loop.json: not read; the copy at <base> configured the run`, or the same

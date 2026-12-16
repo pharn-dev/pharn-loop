@@ -108,8 +108,8 @@ describe("the pinned pharn-guard", () => {
       needsPerson: null,
     });
     const report = JSON.parse(readFileSync(reportPath, "utf8")) as { tool: { name: string; version: string } };
-    // pharn-guard 0.15.0 still names itself pharn-gate in its report: pharn.dev's upload intake reads `tool.name`.
-    expect(report.tool).toEqual({ name: "pharn-gate", version: PHARN_GUARD_VERSION });
+    // From 0.16.0 pharn-guard names itself pharn-guard in its report (0.14.0 and 0.16.0 wrote pharn-gate).
+    expect(report.tool).toEqual({ name: "pharn-guard", version: PHARN_GUARD_VERSION });
     expect(statSync(reportPath).mode & 0o777).toBe(0o600);
     expect(output).not.toContain('"schemaVersion"');
   });
