@@ -37,8 +37,6 @@ stored. A maintainer runs `release.yml` by hand on `main`. It has four jobs, spl
    - `package.json`: `"version": "X.Y.Z"`. It is the one source: `pharn-loop --version` reads it.
    - `CHANGELOG.md`: the entries under **Unreleased** move under a new `## [X.Y.Z] - YYYY-MM-DD`
      heading with the real date, and `## [Unreleased]` stays, empty.
-   - On the first release, the lines in `README.md`, `FEATURES.md` and this file that say nothing
-     is released.
    - Run `node scripts/release-notes.mjs X.Y.Z` (it prints the notes, or why it cannot) and
      `pnpm check` before you push. Merge it with every required check green.
    - No other PR merges between it and the release run: `Release build` refuses a `HEAD` that is not
@@ -80,12 +78,13 @@ an existing GitHub Release alone, and a new run for a tagged version is refused 
 - [x] The environments `npm-publish` and `release`, each with a required reviewer and deployable from
       `main` only.
 - [x] Immutable releases, and the `release-tags` ruleset.
-- [ ] The Trusted Publisher on npmjs.com, added at most 2 days before the first release (npm drops a
-      new one that has not published within 2 days): owner `pharn-dev`, repository `pharn-loop`,
-      workflow `release.yml`, environment `npm-publish`. Under its allowed actions, tick
-      `npm publish`: a Trusted Publisher made after 2026-09-03 allows only `npm stage publish`, and
-      npm refuses the workflow's `npm publish` with a 403 otherwise.
-- [ ] After the first release, the package's publishing access set to "Require two-factor
-      authentication and disallow tokens". From then on no npm token can publish a version, and the
+- [x] The Trusted Publisher on npmjs.com, set on 2026-12-16 and validated by the 0.1.0 publish:
+      owner `pharn-dev`, repository `pharn-loop`, workflow `release.yml`, environment `npm-publish`,
+      with `npm publish` allowed. A Trusted Publisher made after 2026-09-03 allows only
+      `npm stage publish` unless `npm publish` is ticked, and npm then refuses the workflow's
+      `npm publish` with a 403. With no Trusted Publisher at all, npm refuses it with
+      `E404 Not Found - PUT https://registry.npmjs.org/pharn-loop`, as the first 0.1.0 attempt did.
+- [x] The package's publishing access set to "Require two-factor authentication and disallow bypass
+      2fa tokens", on 2026-12-16 after the 0.1.0 release. No npm token can publish a version, and the
       Trusted Publisher still can. This is a setting on npmjs.com that nothing in this repository
       checks.
