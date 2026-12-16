@@ -410,9 +410,10 @@ describe("--setup", () => {
   test("runs once in the run's worktree before the entry gate", async () => {
     const repo = newRepo();
     const out = join(markerDir(), "setup");
+    // The turn changes a file: the file setup leaves is not the agent's change, so a turn that changes nothing is red.
     const ran = await runIn(
       repo,
-      { steps: [] },
+      { steps: [FIXED] },
       ["test -e installed"],
       ["--setup", `pwd >> ${JSON.stringify(out)} && touch installed`],
     );

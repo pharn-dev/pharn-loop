@@ -1,7 +1,10 @@
 // A submodule the setup command checks out, against the check for an empty change (E12, CORE-1233). The run's commits
 // hold a submodule as the commit it records, never its files: checking it out changes no commit, so a turn that
-// changes nothing after it is red before the gate, and only a turn that moves that commit changes the run. A resume
-// still sees an edit inside the checked-out submodule, which no commit holds.
+// changes nothing after it is red before the gate, and only a turn that moves that commit changes the run. A turn whose
+// only work is an edit inside the checked-out submodule, which it did not commit there, changes nothing either. A
+// resume still sees such an edit, which no commit holds. A turn is compared with what the run held just before the
+// first agent turn, so what the setup command writes or checks out, a file git does not ignore or a submodule moved to
+// another commit, is not the agent's change.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -18,6 +21,7 @@ import {
   readRunState,
   runCli,
   WRITES_COVERAGE,
+  WRITES_FEATURE,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -178,6 +182,79 @@ describe("a submodule the setup command checks out", () => {
         });
       }
       expect(agent.sessions()).toBe(2);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a turn whose only work is an edit inside it, not committed there, changes nothing: the run stops at the cap",
+    async () => {
+      const { repo } = withLib();
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent: "printf 'edited\\n' > lib/file", cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${EMPTY}` });
+      expect(state.squash).toBeNull();
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      // The work tree's id sees the edit after the "+"; the tree a commit holds, before it, does not.
+      const check = state.steps.find((step) => step.kind === "check");
+      const build = state.steps.at(-1);
+      const [checkTree, checkFiles] = (check?.tree ?? "").split("+");
+      const [buildTree, buildFiles] = (build?.tree ?? "").split("+");
+      expect(buildTree).toBe(checkTree);
+      expect(buildFiles).toBeDefined();
+      expect(buildFiles).not.toBe(checkFiles);
+      expect(readFileSync(join(state.root, "lib", "file"), "utf8")).toBe("edited\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
+describe("what the setup command writes or checks out before the first agent turn", () => {
+  const setups = [
+    ["writes a file git does not ignore", () => "echo generated > setup.txt"],
+    ["moves the commit a submodule records", (next: string) => `${SETUP} && git -C lib checkout --quiet ${next}`],
+  ] as const;
+
+  test.each(setups)(
+    "is not the agent's change: when setup %s, a turn that changes nothing stops at the cap of one, not green",
+    async (_name, setup) => {
+      const { repo, next } = withLib();
+      const agent = noOpAgent();
+      const run = fixtureRun(repo, { task: TASK, setup: setup(next), agent: agent.command, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${EMPTY}` });
+      expect(state.squash).toBeNull();
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      expect(agent.sessions()).toBe(1);
+      // The turn's commit holds what setup left, so the branch is not the base: only the agent changed nothing.
+      const build = state.steps.at(-1);
+      const treeOf = (commit: string) => repo.git("rev-parse", `${commit}^{tree}`).trim();
+      expect(treeOf(build?.commit ?? "")).not.toBe(treeOf(state.base));
+      expect(build?.tree?.split("+")[0]).toBe(treeOf(build?.commit ?? ""));
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a turn that changes a file after it ends green, and the squash holds setup's file and the agent's change",
+    async () => {
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      const run = fixtureRun(repo, { task: TASK, setup: "echo generated > setup.txt", agent: WRITES_FEATURE, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1", "check 1"]);
+      expect(state.squash).not.toBeNull();
+      const squash = state.squash ?? "";
+      expect(repo.git("diff", "--name-only", state.base, squash)).toBe("feature.txt\nsetup.txt\n");
+      expect(repo.git("show", `${squash}:setup.txt`)).toBe("generated\n");
+      expect(repo.git("show", `${squash}:feature.txt`)).toBe("built\n");
     },
     RUN_TIMEOUT_MS,
   );

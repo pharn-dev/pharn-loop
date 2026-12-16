@@ -11,6 +11,7 @@ import {
   next,
   type StepOutcome,
   stepName,
+  treeBeforeTurns,
   withAnswers,
 } from "../../src/driver/machine.js";
 import type { RunState } from "../../src/driver/state.js";
@@ -605,6 +606,77 @@ describe("holdsBaseTree", () => {
     expect(holdsBaseTree(state, sampleStep({ kind: "build", iteration: 1, tree: `${other}+${hash}` }))).toBe(false);
     const checkedOut = { ...state, baseTree: `${state.baseTree}+${hash}` };
     expect(holdsBaseTree(checkedOut, sampleStep({ kind: "fix", iteration: 2, tree: other }))).toBe(false);
+  });
+
+  // A turn is compared with what the run held just before its first agent turn, not with the base: what the setup
+  // command and the entry round wrote or checked out, which the first turn's commit holds too, is not the agent's change.
+  const setupTree = "5".repeat(40);
+  const checkTree = "c".repeat(40);
+  const entered = sampleState({
+    steps: [
+      sampleStep({ seq: 1, kind: "setup", command: "setup", tree: setupTree }),
+      sampleStep({ seq: 2, kind: "entry", command: "lint", tree: checkTree }),
+      sampleStep({ seq: 3, kind: "check", command: "check", tree: checkTree }),
+    ],
+  });
+
+  test("is true for an agent turn whose committed tree is the one the last step before the first turn recorded", () => {
+    expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind: "build", iteration: 1, tree: checkTree }))).toBe(true);
+    expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind: "test", tree: `${checkTree}+${"a".repeat(40)}` }))).toBe(
+      true,
+    );
+  });
+
+  test("is false for an agent turn whose committed tree is the base's once a step before the first turn changed it", () => {
+    expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind: "build", iteration: 1, tree: state.baseTree }))).toBe(
+      false,
+    );
+    expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind: "test", tree: setupTree }))).toBe(false);
+  });
+
+  test("judges a later turn, and a turn already recorded, against the tree from before the first turn", () => {
+    const built = sampleStep({ seq: 4, kind: "build", iteration: 1, tree: "b".repeat(40) });
+    const gated = sampleStep({ seq: 5, kind: "gate", iteration: 1, command: "lint", tree: "b".repeat(40) });
+    const fixed = sampleStep({ seq: 6, kind: "fix", iteration: 2, tree: checkTree });
+    const later = { ...entered, steps: [...entered.steps, built, gated] };
+    expect(holdsBaseTree(later, fixed)).toBe(true);
+    expect(holdsBaseTree(later, sampleStep({ seq: 6, kind: "fix", iteration: 2, tree: "b".repeat(40) }))).toBe(false);
+    const recorded = { ...later, steps: [...later.steps, fixed] };
+    expect(holdsBaseTree(recorded, built)).toBe(false);
+    expect(holdsBaseTree(recorded, fixed)).toBe(true);
+  });
+});
+
+describe("treeBeforeTurns", () => {
+  const base = sampleState();
+
+  test("is the run's baseTree before any step", () => {
+    expect(treeBeforeTurns(base)).toBe(base.baseTree);
+  });
+
+  test("is the tree the last step recorded while no agent turn ran", () => {
+    const setup = sampleStep({ seq: 1, kind: "setup", command: "setup", tree: "5".repeat(40) });
+    expect(treeBeforeTurns({ ...base, steps: [setup] })).toBe("5".repeat(40));
+    const entry = sampleStep({ seq: 2, kind: "entry", command: "lint", tree: "e".repeat(40) });
+    expect(treeBeforeTurns({ ...base, steps: [setup, entry] })).toBe("e".repeat(40));
+  });
+
+  test("is the tree the last step before the first agent turn recorded, whatever ran after it", () => {
+    const check = sampleStep({ seq: 1, kind: "check", command: "check", tree: "c".repeat(40) });
+    const turn = sampleStep({ seq: 2, kind: "test", tree: "1".repeat(40) });
+    const run = sampleStep({ seq: 3, kind: "test-run", command: "test", tree: "2".repeat(40) });
+    const build = sampleStep({ seq: 4, kind: "build", iteration: 1, tree: "3".repeat(40) });
+    expect(treeBeforeTurns({ ...base, steps: [check, turn, run, build] })).toBe("c".repeat(40));
+  });
+
+  test("skips a step whose tree could not be read, and falls back to the baseTree", () => {
+    const setup = sampleStep({ seq: 1, kind: "setup", command: "setup", tree: "5".repeat(40) });
+    const unread = sampleStep({ seq: 2, kind: "entry", command: "lint", tree: null });
+    expect(treeBeforeTurns({ ...base, steps: [setup, unread] })).toBe("5".repeat(40));
+    expect(treeBeforeTurns({ ...base, steps: [unread] })).toBe(base.baseTree);
+    expect(
+      treeBeforeTurns({ ...base, steps: [sampleStep({ kind: "build", iteration: 1, tree: "3".repeat(40) })] }),
+    ).toBe(base.baseTree);
   });
 });
 
