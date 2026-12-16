@@ -75,8 +75,10 @@ other three do not run by default.
   edit them. pharn-guard judges the run's commits against the base, where the test turn's files are
   new, so it cannot see a build turn that deletes, skips or loosens one of them; after a green check
   the driver runs the check once more against the test turn's commit, which changed test files only
-  and so holds the base's configuration. With test integrity in `block` mode that check fails a
-  weakened test, and its red is the round's. The summary says `testFirst: red` with how many tests
+  and so holds the base's configuration (a commit that holds another `.pharn/ci.yml` stops the test
+  turn). With test integrity in `block` mode that check fails on a block-level finding, such as a
+  deleted or skipped test or one left with no assertion, and its red is the round's; a weaker
+  matcher or fewer assertions only warn, even in `block` mode. The summary says `testFirst: red` with how many tests
   were red each way, and lists every test file changed after the test turn. A red test turn is
   reported under its own name, never as `swap: proof`: the swap check has one definition, in
   pharn-guard L3.5, where `proof` needs a failed assertion on the base. It costs one more agent

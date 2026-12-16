@@ -20,7 +20,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   `always` with no test command stops it `blocked-at-entry (no-test-command)`. The agent may answer
   `{"untestable":true}` (`schema/pharn-loop-reply.v1.json`) when the task has no behaviour to test.
   The tests are not pinned: after a green check, pharn-guard checks the build again against the test
-  turn's commit, so a weakened test is red with test integrity in `block` mode. Every summary says
+  turn's commit, so with test integrity in `block` mode a block-level finding there, such as a
+  deleted or skipped test or one left with no assertion, is red; a weaker matcher only warns. Every summary says
   `testFirst: off, <why>` or `testFirst: red, <how>`, and lists the test files changed after the
   test turn. The run state is version 13: a run an earlier pharn-loop started cannot be resumed.
 

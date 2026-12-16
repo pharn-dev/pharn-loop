@@ -202,7 +202,8 @@
   from fixed markers in its message and text: an assertion error is red, a missing module, export or
   name (`TypeError`, `ReferenceError`, `ImportError`, `ERR_MODULE_NOT_FOUND`, `Cannot find module`,
   `is not a function` and the like) is red because the code under test does not exist yet, and a
-  syntax or parse error of the test file is not red. Any other failure is not red either. So:
+  syntax or parse error of the test file is not red. Native ESM reports a missing export as a
+  `SyntaxError` that says it `does not provide an export named` it: that one is red, as missing code. Any other failure is not red either. So:
   - A runner whose report does not say why a test file did not load is never red for it.
     node:test's JUnit reporter writes `test failed` for a file with a missing module and for one with
     a syntax error alike, so with node:test only an assertion is red.
@@ -221,7 +222,17 @@
     round: after a red test turn, the check runs again against the test turn's commit, since against
     the base a test file the test turn added is new, and a build turn that weakens it is not seen.
     Test integrity in `block` mode in the base's `.pharn/ci.yml` is what makes that second check
-    fail on a deleted, skipped or loosened test; in the default `warn` mode it only warns.
+    fail, and only on a block-level finding: a deleted or skipped test, a test left with no
+    assertion, a `.only`. A weaker matcher or fewer assertions only warn, even in `block` mode, and
+    the round stays green; in the default `warn` mode every finding only warns.
+  - The second check reads its configuration from the test turn's commit, so that commit must hold
+    the base's `.pharn/ci.yml`: one that holds another, whoever changed it (the setup command, say),
+    stops the test turn `needs-person (non-test-change)`.
+  - A commit holds no file inside a submodule. A test turn after which a checked-out submodule's
+    files differ stops `needs-person (non-test-change)`, naming every checked-out submodule that is
+    not under a test directory: the driver cannot tell which one changed.
+  - A test case the report marks skipped, and that did not fail, did not run: `auto` does not count
+    it, so a test command whose tests are all skipped on the base turns test-first off.
   - The test turn's red is not the swap check's proof, and is never reported as `swap: proof`.
 - **Each gate command has a time limit measured on the base commit.** On the base each runs under
   `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
