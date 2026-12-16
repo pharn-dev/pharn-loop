@@ -641,7 +641,7 @@ describe("the test turn's template (PL2.6)", () => {
     expect(prompt).toBe(
       `${TASK}\n\nAcceptance criteria:\n- slug lower-cases\n\n` +
         "Write the tests for this task, and nothing else: the code it asks for is written in the next turn. " +
-        "Change test files only: files named *.test.*, *.spec.*, test_*.py or *_test.go, or under a directory named test, tests or __tests__.\n" +
+        "Change test files only: *.test.* or *.spec.* in JavaScript or TypeScript, test_*.py, *_test.py, *_test.go, or files under a directory named test, tests or __tests__.\n" +
         `After this turn the driver commits the work tree and runs ${JSON.stringify(command)}. ` +
         "At least one of your tests must fail there, on an assertion or because the code it tests does not exist yet. " +
         "A test file that does not load is not a failing test.\n" +
