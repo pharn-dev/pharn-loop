@@ -11,10 +11,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 - A coverage report counts only when it was written for the run's change
   ([CORE-1191](https://linear.app/pharn-dev/issue/CORE-1191)). The check at entry keeps the base
   round's coverage report in the run's directory. After a round, before pharn-guard starts, a report
-  that holds the base round's records for a source file the run modified, where the change moved a
-  line the base report records or added code after its last kept line, or one that holds exactly the
-  base round's records while the run added a source file with code in a directory the base report
-  measures, makes the round red: pharn-guard does not start, the stop says `the coverage report ...
+  that holds the base round's records for a source file the run modified or renamed (under either of
+  its paths), where the change moved a line the base report records or added code after its last
+  kept line, or one that holds exactly the base round's records while the run added a source file
+  with code in a directory the base report measures, makes the round red: pharn-guard does not start, the stop says `the coverage report ...
   has no record of lines the run added`, and the fix turn gets each file and its added lines of code
   as a fix object. A gate command that copies a report the base commit holds passed before, even
   under a coverage threshold. Blank lines, comments, type-only declarations, imports and exports of

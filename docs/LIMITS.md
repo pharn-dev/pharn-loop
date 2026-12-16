@@ -81,8 +81,9 @@
   starts, pharn-loop holds the round's report against it. The round is red, pharn-guard does not
   start, and the fix turn gets each file and its added lines of code as a fix object, when:
   - the run modified a source file the base report records, the round's report holds the same
-    record for it, hits included, and the change moved a line the base report records, or added a
-    line of code after the last line of the base file it kept; or
+    record for it, hits included (for a renamed file, under its new path or its old one, which only a
+    copy still names), and the change moved a line the base report records, or added a line of
+    code after the last line of the base file it kept; or
   - the round's report holds exactly the base round's records, and the run added a source file with
     a line of code, in a directory that holds a file the base report records, or below one. The
     repository's root counts for the files directly in it only.
@@ -101,8 +102,9 @@
   statement only. So pharn-loop never asks for a record on a given line, which a report written
   afresh may not have either, and uses lines of code only to tell whether a change added any.
 
-  What it does not catch: a report that is not lcov (cobertura is not read); a run started by an
-  older pharn-loop, which kept no base report; a modified file the base report does not record, a
+  What it does not catch: a report that is not lcov (cobertura is not read); a base report that is
+  gone from the run's directory, which only something that removed it leaves, such as code the run
+  changed; a modified file the base report does not record, a
   new file outside the directories it measures, or any file the round's report records differently
   from the base report, such as a copy with one record edited: a report the run forges passes, as
   does one written by code the run changed. A copy also passes when the change only edits lines in

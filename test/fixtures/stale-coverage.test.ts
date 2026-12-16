@@ -148,6 +148,26 @@ describe("a modified file", () => {
     ]);
   });
 
+  test("a renamed file, the base report copied as it is: its record of the old path, which HEAD no longer holds", () => {
+    const repo = createFixtureRepo({ "src/area.js": AREA });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    repo.git("mv", "src/area.js", "src/shape.js");
+    writeFileSync(join(repo.dir, "src/shape.js"), `${AREA}${DOUBLE.join("\n")}`);
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "rename");
+    const scratch = scratchDir();
+    writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
+    writeFileSync(join(scratch, "base"), BASE_LCOV);
+    const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
+    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([
+      { path: "src/shape.js", lines: [10, 11] },
+    ]);
+    // A report written for the change names the new path only, with its own records: it passes.
+    writeFileSync(join(scratch, "lcov.info"), `TN:\n${record("src/shape.js", [4, 8, 11], 0)}`);
+    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([]);
+  });
+
   test("a report with absolute paths is read relative to the repository", () => {
     const { repo, stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
     const absolute = `TN:\n${record(join(repo.dir, "src/area.js"), [4, 8])}`;
@@ -184,6 +204,20 @@ describe("an added file", () => {
     expect(stale(`TN:\n${record("src/area.js", [4, 8, 12])}${record("src/scale.js", [2])}`)).toEqual([]);
   });
 
+  test("a changed path git cannot show as a file is left out, and the others are still named", () => {
+    const { repo, base } = changed({ "src/scale.js": "export const s = 1;\n" });
+    // A submodule named as a source file: `git cat-file blob` cannot show it.
+    repo.git("update-index", "--add", "--cacheinfo", `160000,${base},src/vendor.js`);
+    repo.git("commit", "--quiet", "--message", "submodule");
+    const scratch = scratchDir();
+    writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
+    writeFileSync(join(scratch, "base"), BASE_LCOV);
+    const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
+    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([
+      { path: "src/scale.js", lines: [1] },
+    ]);
+  });
+
   test("a file the run did not change counts for nothing; a file it did not touch is never named", () => {
     const { stale } = changed({ "README.md": "# changed\n" }, { "README.md": "# fixture\n" });
     expect(stale(BASE_LCOV)).toEqual([]);
@@ -191,7 +225,7 @@ describe("an added file", () => {
 });
 
 describe("what is not checked", () => {
-  test("no base report kept: a run started before the base round's report was kept", () => {
+  test("no base report kept: one removed from the run's directory", () => {
     const { repo, base } = changed({ "src/scale.js": "export const s = 1;\n" });
     const scratch = scratchDir();
     writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);

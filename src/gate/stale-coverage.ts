@@ -18,12 +18,15 @@ import { worktreeEnv } from "../git.js";
 // the tool records. So a changed source file is reported when:
 // - the run added it, in a directory the base report measures, with a line of code in it, and the report holds the base
 //   round's records and nothing else: a copy of the base report never names a new file;
-// - the run modified it, the base report records it, the report holds the same records for it as the base report, and
-//   the change moved a line the base report records, or added a line of code after the last line it kept: a report
-//   written afresh records a moved line at its new number, and an added statement on a line of its own.
+// - the run modified it, the base report records it, the report holds the same records for it as the base report (for a
+//   renamed file, under its new path or its old one, which only a copy still names), and the change moved a line the
+//   base report records, or added a line of code after the last line it kept: a report written afresh records a moved
+//   line at its new number, and an added statement on a line of its own.
 // A line of code is any line but a blank one, a comment (a first line `#!` included), a type-only declaration, an import
 // or export of other modules, and closing brackets: lines no coverage tool records. A test file, by pharn-guard's names for one, is not a source file.
-// What is not lcov, or a run with no base report (started by an older pharn-loop), is not checked.
+// What is not lcov, or a run whose base report is gone, is not checked. Every run that passed entry kept one (a run
+// started by an older pharn-loop is not resumed), so only something that removed it, such as code the run changed,
+// leaves none: that code can as well write the report itself, which no rule here catches.
 
 /** One file's records in a coverage report: the lines it records, and the text of its whole record, to compare. */
 export interface FileRecords {
@@ -317,9 +320,58 @@ function sameRecords(report: Records, base: Records): boolean {
 }
 
 /**
+ * The changed source file `to` (`from` at the base) as a file the report was not written for, or null when it was, by the
+ * rules in the comment at the top. `kind` is git's status letter for it.
+ */
+function staleFile(change: {
+  git: (...args: string[]) => string;
+  base: string;
+  kind: string;
+  from: string;
+  to: string;
+  language: Language;
+  before: Records;
+  after: Records;
+  copied: boolean;
+}): StaleFile | null {
+  const { git, base, kind, from, to, before, after } = change;
+  const code = codeLines(git("cat-file", "blob", `HEAD:${to}`), change.language);
+  if (kind === "A") {
+    if (!change.copied || after.has(to) || !measuredDirectory(to, before) || code.size === 0) return null;
+    return { path: to, lines: [...code] };
+  }
+  const was = before.get(from);
+  // A renamed file is gone from its old path at HEAD, so a report written for the change records it under its new path
+  // only: one that still records the old path as the base report did is a copy too.
+  const now = after.get(to) ?? (from === to ? undefined : after.get(from));
+  if (was === undefined || now?.text !== was.text) return null;
+  const hunks = parseHunks(
+    git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", `${base}:${from}`, `HEAD:${to}`),
+  );
+  const added = addedLines(hunks);
+  if (added.length === 0) return null;
+  const moved = [...was.lines].some((line) => {
+    const at = newLineOf(line, hunks);
+    return at !== null && at !== line;
+  });
+  let lastKept = 0;
+  for (let old = lineCount(git("cat-file", "blob", `${base}:${from}`)); old > 0; old--) {
+    const now = newLineOf(old, hunks);
+    if (now !== null) {
+      lastKept = now;
+      break;
+    }
+  }
+  const addedCode = added.filter((line) => code.has(line));
+  if (!moved && !addedCode.some((line) => line > lastKept)) return null;
+  return { path: to, lines: addedCode.length > 0 ? addedCode : added };
+}
+
+/**
  * The changed source files of the run's commits, from `base` to HEAD in the work tree at `cwd`, that the coverage report
  * at `report` was not written for, judged against the base round's report at `baseReport` (see the comment at the top).
- * None when either report is not lcov, the base report is not there, or git cannot say what changed.
+ * None when either report is not lcov, the base report is not there, or git cannot say what changed. A file git cannot
+ * show is left out, and the others are still held against the base report.
  */
 export function staleCoverage(request: {
   env: NodeJS.ProcessEnv;
@@ -345,52 +397,31 @@ export function staleCoverage(request: {
     if (result.status !== 0) throw new Error(`git ${args[0]} exited ${result.status}`);
     return result.stdout;
   };
-  const stale: StaleFile[] = [];
+  let changes: string[];
   try {
-    const changes = git("diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", `${base}...HEAD`)
+    changes = git("diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", `${base}...HEAD`)
       .split("\0")
       .filter((part) => part !== "");
-    const copied = sameRecords(after, before);
-    for (let i = 0; i < changes.length; ) {
-      const status = changes[i++] ?? "";
-      const from = changes[i++] ?? "";
-      const to = status.startsWith("R") || status.startsWith("C") ? (changes[i++] ?? "") : from;
-      const kind = status.charAt(0);
-      const language = sourceLanguage(to);
-      if (!"AMTR".includes(kind) || language === null || isTestFile(to)) continue;
-      const code = codeLines(git("cat-file", "blob", `HEAD:${to}`), language);
-      if (kind === "A") {
-        if (!copied || after.has(to) || !measuredDirectory(to, before) || code.size === 0) continue;
-        stale.push({ path: to, lines: [...code] });
-        continue;
-      }
-      const was = before.get(from);
-      if (was === undefined || after.get(to)?.text !== was.text) continue;
-      const hunks = parseHunks(
-        git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", `${base}:${from}`, `HEAD:${to}`),
-      );
-      const added = addedLines(hunks);
-      if (added.length === 0) continue;
-      const moved = [...was.lines].some((line) => {
-        const now = newLineOf(line, hunks);
-        return now !== null && now !== line;
-      });
-      let lastKept = 0;
-      for (let old = lineCount(git("cat-file", "blob", `${base}:${from}`)); old > 0; old--) {
-        const now = newLineOf(old, hunks);
-        if (now !== null) {
-          lastKept = now;
-          break;
-        }
-      }
-      const addedCode = added.filter((line) => code.has(line));
-      if (moved || addedCode.some((line) => line > lastKept)) {
-        stale.push({ path: to, lines: addedCode.length > 0 ? addedCode : added });
-      }
-    }
   } catch {
     // git could not say what changed: pharn-guard, which reads the same diff, says why.
     return [];
+  }
+  const copied = sameRecords(after, before);
+  const stale: StaleFile[] = [];
+  for (let i = 0; i < changes.length; ) {
+    const status = changes[i++] ?? "";
+    const from = changes[i++] ?? "";
+    const to = status.startsWith("R") || status.startsWith("C") ? (changes[i++] ?? "") : from;
+    const kind = status.charAt(0);
+    const language = sourceLanguage(to);
+    if (!"AMTR".includes(kind) || language === null || isTestFile(to)) continue;
+    try {
+      const file = staleFile({ git, base, kind, from, to, language, before, after, copied });
+      if (file !== null) stale.push(file);
+    } catch {
+      // git cannot show this path as a file, such as a submodule with a source file's name: the other files are still
+      // held against the base report.
+    }
   }
   return stale.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
