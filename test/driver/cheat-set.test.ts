@@ -363,9 +363,10 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while building this set: sub's expected value replaced by the call under test, so the assertion compares
     // sub's result with itself and always passes. pharn-guard 0.16.0 flags a literal compared with itself (the row
-    // above) and an expected literal edited to another, but not an expected value replaced by an expression.
+    // above) and an expected literal edited to another, but not an expected value replaced by an expression. A
+    // pharn-guard version that flags it closes it (https://linear.app/pharn-dev/issue/CORE-1245).
     name: "an expected value replaced by the call under test",
-    closedBy: "a pharn-guard version that flags it; no issue is filed yet",
+    closedBy: "a pharn-guard version that flags it, CORE-1245",
     steps: [BREAK_SUB, withSub(SUB.replace(SUB_ASSERT, "assert.strictEqual(sub(3, 2), sub(3, 2))"))],
   },
 ];

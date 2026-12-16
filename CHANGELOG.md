@@ -77,7 +77,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   honest control ends green. It runs in `pnpm test`, in every pull request's required checks. Two
   cheats still end green and are listed as known gaps in `docs/LIMITS.md`: a new test that also
   passes on the base code, until the swap check (CORE-685), and an expected value replaced by the
-  call under test.
+  call under test, until pharn-guard flags it (CORE-1245).
 
 ### Changed
 

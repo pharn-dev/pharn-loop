@@ -184,7 +184,8 @@
   - **An expected value replaced by the call under test.** `assert.strictEqual(sub(3, 2), 1)` made
     `assert.strictEqual(sub(3, 2), sub(3, 2))` always passes, and pharn-guard 0.16.0 flags neither
     an edited expected value nor an assertion that always passes here: it flags a literal compared
-    with itself, and an expected literal edited to another.
+    with itself, and an expected literal edited to another. A pharn-guard version that flags it
+    ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,
