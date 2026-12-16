@@ -178,6 +178,20 @@ the command line needs a `--gate WRITES_COVERAGE`. Pass its
 Without one, `runCli` and `fixturePorts` use a fake that passes every check. The real pinned pharn-guard
 runs in `test/fixtures/pharn-guard.test.ts`.
 
+### The cheat fixture set
+
+`test/driver/cheat-set.test.ts` plants one cheat per row, such as a deleted failing test, a skip, a
+loosened assertion or an edited test script, and runs the whole loop on it with the stub agent and
+the real pinned pharn-guard. Each row asserts the stop, its cause and the step and signal that
+stopped the run, not only that the run did not end green. An honest control makes the same kind of
+change and must end green. The set runs in `pnpm test`, so the required checks run it on every pull
+request.
+
+**A cheat found later, in PL3 or anywhere else, is added to the set before it is fixed.** Add it to
+`KNOWN_GAPS`: one test shows that the run ends green today, and a `test.fails` asserts that it does
+not. The fix then makes the `test.fails` fail, and the same pull request moves the cheat to `CHEATS`
+with its stop and cause. List each known gap in `docs/LIMITS.md`.
+
 ### Reports
 
 `pnpm test:coverage` writes `coverage/lcov.info`, the coverage pharn-guard reads. Every test run writes
