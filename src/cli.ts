@@ -642,9 +642,10 @@ function reportProblem(report: string): string | null {
   if (report.startsWith("-")) return "takes a path that does not start with -";
   if (/[*?[\]{}]/.test(report)) return "takes one file, not a glob";
   // The check port writes the strict policy at that path while the check runs and removes it after: over a report of
-  // that name, or of a name a file system that folds case takes for it. The name is the loop's, whether or not the
-  // configuration turns the policy off.
-  if (path.normalize("NFC").toLowerCase() === STRICT_POLICY_FILE) {
+  // that name, or of a name a file system that folds case takes for it. Upper then lower case folds what lower case
+  // alone does not, such as ſ, which APFS takes for s. The name is the loop's, whether or not the configuration turns
+  // the policy off.
+  if (path.normalize("NFC").toUpperCase().toLowerCase() === STRICT_POLICY_FILE) {
     return `takes another file: ${STRICT_POLICY_FILE} is where the loop writes its strict test-integrity policy for the check`;
   }
   return null;
