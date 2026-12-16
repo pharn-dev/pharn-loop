@@ -129,8 +129,11 @@ describe("codeLines: the added lines that hold code", () => {
       "const url = /https?:\\/\\//.test(s) && s;", // 5
       "const half = total / 2; // a division", // 6
       "/* a real comment */", // 7
+      "if (ok(value)) /[/*]/.test(value);", // 8
+      "const third = f(total) / 3; // a division", // 9
+      "const el = <b>bold</b>;", // 10: JSX's `/` reads as a regex to the end of the line, which holds no comment
     ];
-    expect(lines(text.join("\n"), "js")).toEqual([1, 2, 3, 5, 6]);
+    expect(lines(text.join("\n"), "js")).toEqual([1, 2, 3, 5, 6, 8, 9, 10]);
   });
 
   test("a type-only declaration with generics over several lines holds no code, up to its closing `>`", () => {

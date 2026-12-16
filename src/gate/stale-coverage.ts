@@ -148,7 +148,7 @@ const CLOSING = /^[)\]}]+[)\]};,]*$/;
 
 function scriptCode(text: string, typed: boolean): Set<number> {
   const code = new Set<number>();
-  const scan = { comment: false, quote: "" };
+  const scan: Scan = { comment: false, quote: "", parens: [], afterCondition: false };
   // A declaration that spans lines: whether it is a type, whose angle brackets count too, and how many brackets it has
   // open.
   let open: { type: boolean; depth: number } | null = null;
@@ -214,13 +214,28 @@ function bracketDepth(t: string, angles = false): number {
 }
 
 /**
- * `line` without its comments, `scan` carrying a block comment or a template string open at its end to the next line. A
- * string is kept as it is, so a `//` in one is not a comment.
+ * What `withoutComments` carries from one line to the next: a block comment or a template string open at the end of the
+ * line, the round brackets open there (true for those of an `if`, `while`, `for` or `with` condition), and whether the
+ * last thing read closed such a condition.
  */
-function withoutComments(line: string, scan: { comment: boolean; quote: string }): string {
+interface Scan {
+  comment: boolean;
+  quote: string;
+  parens: boolean[];
+  afterCondition: boolean;
+}
+
+/**
+ * `line` without its comments, `scan` carrying what is open at its end to the next line. A string or a regex literal is
+ * kept as it is, so a `//` in one is not a comment.
+ */
+function withoutComments(line: string, scan: Scan): string {
   let out = "";
   for (let i = 0; i < line.length; i++) {
     const c = line.charAt(i);
+    // Only blanks may come between a condition's `)` and the `/` of a regex literal.
+    const afterCondition = scan.afterCondition;
+    if (c !== " " && c !== "\t" && !scan.comment && scan.quote === "") scan.afterCondition = false;
     if (scan.comment) {
       if (c === "*" && line.charAt(i + 1) === "/") {
         scan.comment = false;
@@ -238,12 +253,15 @@ function withoutComments(line: string, scan: { comment: boolean; quote: string }
     } else if (c === "/" && line.charAt(i + 1) === "*") {
       scan.comment = true;
       i++;
-    } else if (c === "/" && startsRegex(out)) {
+    } else if (c === "/" && (afterCondition || startsRegex(out))) {
       // A regex literal, kept as it is: a `/*` or `//` in it starts no comment.
       const end = regexEnd(line, i);
       out += line.slice(i, end);
       i = end - 1;
     } else {
+      // The brackets of an `if`, `while`, `for` or `with` condition: a `/` right after them starts a regex literal.
+      if (c === "(") scan.parens.push(/(?:^|[^\w$.])(?:if|while|for|with)\s*$/.test(out));
+      else if (c === ")") scan.afterCondition = scan.parens.pop() === true;
       out += c;
     }
   }
