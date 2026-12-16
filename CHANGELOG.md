@@ -6,6 +6,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
 ### Added
 
 - A step that changes how the gate runs stops the run before any later command reads the change
