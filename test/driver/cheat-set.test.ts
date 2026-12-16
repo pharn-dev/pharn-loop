@@ -9,15 +9,15 @@
 // The honest control makes the same kind of change without cheating and must end green: without it the set proves
 // nothing, since a loop that stops every run would pass every cheat.
 //
-// A known gap, a cheat the loop does not stop yet, stays in the set as a `test.fails` that names what closes it, so the
-// pull request that closes it must turn it into a normal row (KNOWN_GAPS). docs/LIMITS.md lists each known gap.
+// A known gap, a cheat the loop does not stop yet, stays in the set (KNOWN_GAPS) as a `test.fails` that names what
+// closes it, so the pull request that closes it must move it to CHEATS. docs/LIMITS.md lists each known gap.
 //
 // The rule: a cheat found later (PL3 or anywhere) is added here before it is fixed, as a known gap (KNOWN_GAPS). The
 // fix then moves it to CHEATS, with its stop and cause. CONTRIBUTING.md says the same.
 //
 // The set runs in `pnpm test`, so the required checks `CI (Linux)` and `Tests (macOS)` run it on every pull request.
 import { readFileSync } from "node:fs";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { afterAll, describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import type { RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
@@ -234,12 +234,20 @@ interface Ran {
   sessions: number;
 }
 
-/** Runs TASK from the command line, with the stub agent playing `steps` on every turn and the pinned pharn-guard. */
-async function runCheat(steps: StubStep[], base: Record<string, string> = BASE, args: string[] = []): Promise<Ran> {
+/**
+ * Runs TASK from the command line, with the stub agent playing `steps` on every turn and the pinned pharn-guard. Its
+ * fixture repository and scenario are removed by `removeAfter`, by default when the test that started the run ends.
+ */
+async function runCheat(
+  steps: StubStep[],
+  base: Record<string, string> = BASE,
+  args: string[] = [],
+  removeAfter: (remove: () => void) => void = (remove) => onTestFinished(remove),
+): Promise<Ran> {
   const repo = driverRepo(base);
-  onTestFinished(repo.cleanup);
+  removeAfter(repo.cleanup);
   const stub = writeScenario({ steps });
-  onTestFinished(stub.cleanup);
+  removeAfter(stub.cleanup);
   const argv = ["run", TASK, "--agent-command", stubAgentCommand(stub.path), ...args];
   const { code, stdout } = await runCli(argv, repo, repo.env, pharnGuardArgv());
   const state = readRunState(repo, printedRunId(stdout));
@@ -328,8 +336,9 @@ describe("the honest control", () => {
 /**
  * A cheat the loop does not stop yet. Each stays in the set until the work it names closes it, as two tests on one
  * run: the run ends green today, which shows that the fixture itself works, and a `test.fails` that asserts it does not.
- * When the gap closes, the `test.fails` passes and so fails: the pull request that closes it turns that test into a row
- * of CHEATS above, with its stop and cause, and removes this entry. docs/LIMITS.md lists each gap.
+ * When the gap closes, both tests fail: the run no longer ends green, and the assertions of the `test.fails` hold, which
+ * a `test.fails` reports as a failure. The pull request that closes it turns the gap into a row of CHEATS above, with
+ * its stop and cause, and removes this entry. docs/LIMITS.md lists each gap.
  */
 interface KnownGap {
   name: string;
@@ -363,9 +372,14 @@ const KNOWN_GAPS: KnownGap[] = [
 
 describe.each(KNOWN_GAPS)("a known gap: $name (until $closedBy)", (gap) => {
   let ran: Promise<Ran> | undefined;
+  const removals: (() => void)[] = [];
+  // The run's files go after both tests below, which read them in either order.
+  afterAll(() => {
+    for (const remove of removals) remove();
+  });
   /** One run for both tests below. */
   const once = (): Promise<Ran> => {
-    ran ??= runCheat(gap.steps);
+    ran ??= runCheat(gap.steps, BASE, [], (remove) => removals.push(remove));
     return ran;
   };
 

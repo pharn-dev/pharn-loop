@@ -174,8 +174,9 @@
   read, so the base's gate runs and is red. A gate command that copies the base commit's coverage
   report is red before pharn-guard starts, when the run modifies a file the base report records and
   when it adds one. An honest run of the same kind ends green. Each cheat is planted in one form, in
-  JavaScript with `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and its
-  `docs/LIMITS.md` says which it misses. The known gaps, which end green today:
+  JavaScript with `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and
+  pharn-guard's own [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md)
+  says which it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
     something else passes before the change as after it. The swap check (PL2.3,
     [CORE-685](https://linear.app/pharn-dev/issue/CORE-685)), which runs the run's new tests on the
