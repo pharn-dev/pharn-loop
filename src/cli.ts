@@ -116,7 +116,7 @@ Usage:
                  [--accept-host-execution]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
       Prints the run id, the branch, the worktree and the pharn-guard version first, then the model
-      when one is set.
+      when one is set, then where the run executes and whether it is unattended.
       Every option but --task-file and --accept-host-execution can be set in
       .pharn/loop.json instead.
   pharn-loop init [--agent <agent> ...] [--force | --check]
@@ -507,11 +507,11 @@ async function run(
       return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GUARD_PACKAGE} ${PHARN_GUARD_VERSION}\n`);
+    io.stdout(modelLine(model));
     io.stdout(placeLines({ ...placement, hostAccepted }));
     if (acceptHost && !hostAccepted) {
       io.stderr(`pharn-loop: --accept-host-execution is not used: the run executes in ${placement.where}\n`);
     }
-    io.stdout(modelLine(model));
     io.stdout(configLine(text !== null, base));
     if (unusedModel !== null) io.stderr(`pharn-loop: model in ${CONFIG_PATH} is not used: ${unusedModel}\n`);
     for (const { flag } of CONFIG_KEYS.filter((key) => key.planned && values[key.flag] !== undefined)) {

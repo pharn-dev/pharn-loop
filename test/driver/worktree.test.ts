@@ -245,7 +245,9 @@ describe("a run's worktree and branch", () => {
     expect(ran.code).toBe(EXIT_STOPPED);
     const state = readRunState(repo, printedRunId(ran.stdout));
     expect(state.stop?.stop).toBe("cap");
-    expect(ran.stdout.endsWith(`branch: ${state.branch}\nworktree: ${state.root}\n${configLines(state)}`)).toBe(true);
+    expect(
+      ran.stdout.endsWith(`branch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}${configLines(state)}`),
+    ).toBe(true);
     expect(readFileSync(join(state.root, "code.txt"), "utf8")).toBe("bug\n");
     // Not squashed: one commit per turn, and no ref of the run yet.
     expect(repo.git("rev-list", "--count", `${state.base}..${state.branch}`).trim()).toBe("3");
