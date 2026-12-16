@@ -322,7 +322,7 @@ describe("manifestChanges", () => {
     ).toEqual([]);
   });
 
-  test("reads a byte order mark at the start of either side as npm does: dropped, and no change itself", () => {
+  test("reads a byte order mark at the start of either side as npm does, and counts one added or dropped as a change of every tool key", () => {
     const mark = (text: string): string => `\uFEFF${text}`;
     const before = JSON.stringify({ scripts: { test: "jest", pretest: "tsc" }, jest: { bail: true } });
     const edited = JSON.stringify({ scripts: { test: "exit 0", pretest: "tsc" }, jest: { bail: false } });
@@ -331,14 +331,23 @@ describe("manifestChanges", () => {
       'package.json key "jest"',
     ]);
     expect(manifestChanges(mark(before), mark(before), watched, MANIFEST_KEYS)).toEqual([]);
-    expect(manifestChanges(before, mark(before), watched, MANIFEST_KEYS)).toEqual([]);
-    expect(manifestChanges(mark(before), before, watched, MANIFEST_KEYS)).toEqual([]);
+    // A tool that reads the file without dropping the mark finds no JSON and loses its key: the scripts stay equal, as
+    // npm, pnpm and `node --run` read them, but every tool key either side holds counts as changed.
+    expect(manifestChanges(before, mark(before), watched, MANIFEST_KEYS)).toEqual(['package.json key "jest"']);
+    expect(manifestChanges(mark(before), before, watched, MANIFEST_KEYS)).toEqual(['package.json key "jest"']);
     // Two marks are not JSON, for npm too: every watched script and key the base has changed.
     expect(manifestChanges(mark(before), mark(mark(before)), watched, MANIFEST_KEYS)).toEqual([
       'package.json script "pretest"',
       'package.json script "test"',
       'package.json key "jest"',
     ]);
+  });
+
+  test("a byte order mark added or dropped alone changes nothing when neither side holds a tool key", () => {
+    const mark = (text: string): string => `\uFEFF${text}`;
+    const before = JSON.stringify({ name: "p", scripts: { test: "jest", pretest: "tsc" } });
+    expect(manifestChanges(before, mark(before), watched, MANIFEST_KEYS)).toEqual([]);
+    expect(manifestChanges(mark(before), before, watched, MANIFEST_KEYS)).toEqual([]);
   });
 
   test("a value that is not a string is compared as it is", () => {

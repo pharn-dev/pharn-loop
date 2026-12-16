@@ -217,7 +217,9 @@
   Other projects name their commands with `--gate`. `--gate` comes from the command line, and is not
   read from the base commit; the `gate` key of the configuration file is. `package.json` is read as
   npm reads it, here and in the comparison below: one byte order mark at its start is dropped, and a
-  file that starts with two is not JSON.
+  file that starts with two is not JSON. Adding or dropping the mark alone still counts as a change
+  of every listed key that either side holds (below), because some tools read the file without
+  dropping it and silently ignore their key.
 - **A run that changes how the gate runs stops.** After every step but the check (the setup
   command, each entry and gate command, and each agent turn once it is committed) the driver
   compares what the work tree then holds with the base, before any later command can read the
@@ -247,8 +249,12 @@
     script when the base has one. Yarn's bare `yarn`, which installs, names none.
   - **The settings kept in the root `package.json`**: the keys `jest`, `ava`, `mocha`, `nyc`, `c8`,
     `eslintConfig`, `eslintIgnore`, `prettier` and `stylelint`, by their JSON value, a key that is
-    absent counting as a value. A `package.json` git cannot read stops the run `terminal
-    (git-error)`; one that is not JSON counts as having none of them.
+    absent counting as a value. A byte order mark added at the start of the file, or dropped from
+    it, counts as a change of each of these keys that either side holds, even when its value is the
+    same: some tools read the file without dropping the mark and silently ignore their key. The
+    scripts are still compared by value alone, since npm, pnpm and `node --run` drop the mark. A
+    `package.json` git cannot read stops the run `terminal (git-error)`; one that is not JSON counts
+    as having none of them.
   - **The gate files**: every path added, removed, changed or renamed in or out that matches a
     pattern of the default list or of `gateFiles` (`--gate-file`, once per pattern). The default list
     is the test runners' `vitest.config.*`, `vitest.workspace.*`, `vite.config.*`, `jest.config.*`,

@@ -115,7 +115,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   script the gate runs, or a key of the gate's tools, in such a file stops the run
   `needs-person (gate-command-changed)`. Before, a run with `--gate "npm test"` compared no script
   and could end green on an edited test script. A run without `--gate` takes the file's scripts as
-  its gate commands instead of refusing the file as not JSON, and `init` takes them too.
+  its gate commands instead of refusing the file as not JSON, and `init` takes them too. A turn that
+  only adds or drops the mark stops the run too when the file holds a key of the gate's tools, which
+  some tools read without dropping the mark and then silently ignore.
 - A coverage report written afresh is no longer taken for a copy of the base round's when two
   statements that run as often trade places, or when the file's last line is edited in place: a
   recorded line counts as moved only onto a line the report does not record, or records with other

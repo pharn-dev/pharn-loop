@@ -167,6 +167,16 @@ describe("a package.json that starts with a byte order mark", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  // Some tools read package.json without dropping the mark, find no JSON and silently lose their key: a mark added
+  // alone could switch c8's thresholds off.
+  test("a mark the turn adds in front of a file with a key of the gate's tools stops the run", async () => {
+    const base = `${JSON.stringify({ name: "p", private: true, scripts: SCRIPTS, c8: { "check-coverage": true, lines: 90 } }, null, 2)}\n`;
+    const repo = newRepo({ "package.json": base });
+    const ran = await run(repo, agent({ steps: [{ write: "package.json", content: `﻿${base}` }] }));
+    expectStoppedAfterBuild(ran, 'package.json key "c8"');
+    expect(ran.state.watch.keys).toContain("c8");
+  });
+
   test.each([
     ["the scripts of package.json", []],
     ["--gate npm test", NPM_TEST],

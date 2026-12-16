@@ -1,3 +1,4 @@
+import { BOM } from "../gate/discover.js";
 import { EXACT, isNewer } from "./semver.js";
 
 // Pins pharn-loop as an exact dev dependency in a Node project's package.json, so every person and every agent of the
@@ -7,9 +8,6 @@ import { EXACT, isNewer } from "./semver.js";
 
 /** The package that is pinned. */
 export const PACKAGE = "pharn-loop";
-
-/** A byte-order mark. It is no JSON, and npm reads a package.json that starts with one. */
-const BOM = "\uFEFF";
 
 /**
  * What became of the pin. `kept` leaves the file as it is: with `conflict`, the project is not pinned to this version,

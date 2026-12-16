@@ -9,9 +9,10 @@ import { shellWord } from "./shell.js";
 // else npm adds is not reproduced: the `npm_*` variables are not set, and a script that runs `npm run <other>` itself
 // gets the work tree's `<other>`, which a run may not change: a turn that does stops the run for a person (watch.ts).
 // package.json is read as npm reads it (parseManifest), here and in watch.ts: a byte order mark at its start is dropped.
+// watch.ts still counts a mark added or dropped as a change of the tools' keys, which some tools do not read past it.
 
 /** A byte order mark. It is no JSON, and npm, pnpm and `node --run` read a package.json that starts with one. */
-const BOM = "\uFEFF";
+export const BOM = "\uFEFF";
 
 /**
  * The value of a package.json text, read as npm reads it: one byte order mark at its start is dropped, and the rest

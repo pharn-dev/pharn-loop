@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
 import type { Git } from "../git.js";
-import { parseManifest } from "./discover.js";
+import { BOM, parseManifest } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
 // its commands, but a command can call a package script by name (`npm run test:unit`) or read a file (a test runner's
@@ -20,7 +20,9 @@ import { parseManifest } from "./discover.js";
 //   package manager's command that runs scripts no command names, `npm test` or `npm install` and its `prepare`, names
 //   them too (IMPLIED_SCRIPTS), whether the base defines them or not, since adding one changes what the command runs.
 // - the settings test runners, coverage tools, linters and formatters read from the root package.json (MANIFEST_KEYS),
-//   by their JSON value.
+//   by their JSON value, and each one either side holds when a byte order mark was added at the file's start or
+//   dropped from it: npm, pnpm and `node --run` drop the mark, so the scripts are compared by value alone, but some
+//   tools read the file without dropping it and then silently lose their key.
 // - the gate files: the paths that match DEFAULT_GATE_FILES or the run's own patterns and were added, removed, changed
 //   or renamed in or out, in the tree the work tree holds after the step, and inside each checked-out submodule, in
 //   its own work tree against the commit the base records for it.
@@ -210,7 +212,10 @@ export function gateFilePathspecs(patterns: readonly string[]): string[] {
  * What differs between the package.json texts `base` and `head`: the watched scripts by their text, each as
  * `package.json script "<name>"`, then the keys of MANIFEST_KEYS that `keys` holds by their JSON value, each as
  * `package.json key "<key>"`. A file that is absent or is not JSON, or a script or key that is absent, counts as a
- * value of its own.
+ * value of its own. Both texts are read as npm reads them (parseManifest), so a byte order mark at the start of either
+ * is dropped. When one has the mark and the other does not, every key of `keys` that either side holds counts as
+ * changed too: a tool that reads the file without dropping the mark finds no JSON and silently drops its key. The
+ * scripts are still compared by value, since npm, pnpm and `node --run` all drop the mark.
  */
 export function manifestChanges(
   base: string | null,
@@ -226,11 +231,14 @@ export function manifestChanges(
   const afterScripts = scriptsOf(head) ?? {};
   const beforeTop = objectOf(base) ?? {};
   const afterTop = objectOf(head) ?? {};
+  const markMoved = base !== null && head !== null && base.startsWith(BOM) !== head.startsWith(BOM);
+  const keyChanged = (key: string): boolean =>
+    differ(beforeTop, afterTop, key) || (markMoved && (Object.hasOwn(beforeTop, key) || Object.hasOwn(afterTop, key)));
   return [
     ...scripts
       .filter((name) => differ(beforeScripts, afterScripts, name))
       .map((name) => `package.json script ${JSON.stringify(name)}`),
-    ...keys.filter((key) => differ(beforeTop, afterTop, key)).map((key) => `package.json key ${JSON.stringify(key)}`),
+    ...keys.filter(keyChanged).map((key) => `package.json key ${JSON.stringify(key)}`),
   ];
 }
 
