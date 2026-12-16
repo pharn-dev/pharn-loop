@@ -186,7 +186,7 @@ export interface Ports {
   /**
    * What the test turn changed that is not a test, by the rules pharn-guard uses for tests, relative to the root of the
    * work tree at `root`: the paths that differ between `from`, the id the `tree` port gave before the turn, and
-   * `commit`, the turn's commit; each checked-out submodule that is not under a test directory, when the submodules'
+   * `commit`, the turn's commit; each checked-out submodule, wherever it is, when the submodules'
    * own work trees differ between `from` and `to`, the id the `tree` port gave after the turn (a commit holds no
    * submodule's files); and pharn-guard's configuration when `commit` holds another than `base`, since the second check
    * reads it from `commit`. Throws when git cannot compare them. The driver never reads the entries: it stops a test

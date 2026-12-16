@@ -50,8 +50,8 @@ describe("nonTestFiles", () => {
     expect(named).toEqual(["src/app.js"]);
   });
 
-  test("names a checked-out submodule whose files changed, which no commit holds, unless it is under a test directory", () => {
-    // The port cannot tell which submodule changed: each checked-out one that is not under a test directory is named.
+  test("names every checked-out submodule when one's files changed: no commit holds them, even a test there", () => {
+    // The port cannot tell which submodule changed: each checked-out one is named.
     const repo = withSubmodules("vendor/lib", "test/support");
     expect(
       testTurn(
@@ -59,15 +59,15 @@ describe("nonTestFiles", () => {
         () => {},
         () => write(repo, "vendor/lib/lib.js", "export const x = 2;\n"),
       ),
-    ).toEqual(["vendor/lib/"]);
+    ).toEqual(["test/support/", "vendor/lib/"]);
     const tests = withSubmodules("test/support");
     expect(
       testTurn(
         tests,
         () => {},
-        () => write(tests, "test/support/lib.js", "export const x = 2;\n"),
+        () => write(tests, "test/support/lib.test.js", "test\n"),
       ),
-    ).toEqual([]);
+    ).toEqual(["test/support/"]);
   });
 
   test("names pharn-guard's configuration when the turn's commit holds another than the base, whoever changed it", () => {

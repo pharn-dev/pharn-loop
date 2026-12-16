@@ -229,8 +229,9 @@
     the base's `.pharn/ci.yml`: one that holds another, whoever changed it (the setup command, say),
     stops the test turn `needs-person (non-test-change)`.
   - A commit holds no file inside a submodule. A test turn after which a checked-out submodule's
-    files differ stops `needs-person (non-test-change)`, naming every checked-out submodule that is
-    not under a test directory: the driver cannot tell which one changed.
+    files differ stops `needs-person (non-test-change)`, naming every checked-out submodule, even one
+    under a test directory: no commit would hold a test written there, and the driver cannot tell
+    which submodule changed.
   - A test case the report marks skipped, and that did not fail, did not run: `auto` does not count
     it, so a test command whose tests are all skipped on the base turns test-first off.
   - The test turn's red is not the swap check's proof, and is never reported as `swap: proof`.

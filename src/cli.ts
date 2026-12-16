@@ -1375,8 +1375,8 @@ function whereLines(state: RunState, git: Git, root: string): string {
 /**
  * What a test turn changed that is not a test, as the `nonTestFiles` port says. `from` and `to` are ids the `tree` port
  * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. A commit holds no
- * submodule's files, so a change inside one shows only there; it is named by the submodule's path, with a `/`, unless
- * every file in it is a test by its directory.
+ * submodule's files, so a change inside one shows only there; it is named by the submodule's path, with a `/`, even under
+ * a test directory: a test there that the test command runs is in no commit, and the second check would not see it.
  */
 export function nonTestFiles(
   git: Git,
@@ -1388,8 +1388,7 @@ export function nonTestFiles(
   const changed = new Set(git.changedPaths(root, fromTree, commit, [ALL_PATHS]).filter((path) => !isTestFile(path)));
   if (fromSubmodules !== toSubmodules) {
     for (const { path } of git.gitlinks(root, commit)) {
-      const dir = `${path}/`;
-      if (existsSync(join(root, path, ".git")) && !isTestFile(dir)) changed.add(dir);
+      if (existsSync(join(root, path, ".git"))) changed.add(`${path}/`);
     }
   }
   for (const path of git.changedPaths(root, base, commit, [`:(top,literal)${PHARN_GUARD_CONFIG}`])) changed.add(path);
