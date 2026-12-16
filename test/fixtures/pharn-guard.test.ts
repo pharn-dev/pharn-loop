@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -360,6 +361,69 @@ describe("the strict policy file", () => {
     if (kind === "commit") expect(readFileSync(path, "utf8")).toBe("{}\n");
     if (kind === "link") expect(existsSync(outside)).toBe(false);
     if (kind === "dir") expect(statSync(path).isDirectory()).toBe(true);
+  });
+
+  // At entry HEAD is the base: no commit of the run holds the file yet, and the message must not say one does.
+  test("is not written over a file the base holds: the check on the base does not start, and the message names the base", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const repo = createFixtureRepo({ "README.md": "r\n", [STRICT_POLICY_FILE]: "{}\n" });
+    onTestFinished(repo.cleanup);
+    writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const { result } = await checkWithPolicy(repo, base, fake.argv);
+    expect(result).toMatchObject({
+      spawnError: `the base or the run's commits hold "${STRICT_POLICY_FILE}", where the loop writes its strict test-integrity policy for the check`,
+    });
+    expect(fake.calls()).toEqual([]);
+    expect(readFileSync(join(repo.dir, STRICT_POLICY_FILE), "utf8")).toBe("{}\n");
+  });
+
+  // git looks a path up by its exact name; macOS's default file system folds case, so the policy's path there finds the
+  // committed file under its other name. Neither file system may lose that file.
+  test("never removes a committed file whose name differs from it only in case", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const upper = STRICT_POLICY_FILE.toUpperCase();
+    writeFileSync(join(repo.dir, upper), "{}\n");
+    repo.git("add", upper);
+    repo.git("commit", "--quiet", "--message", "a file named as the policy but for case");
+    const folds = existsSync(join(repo.dir, STRICT_POLICY_FILE));
+    const { result } = await checkWithPolicy(repo, base, fake.argv);
+    if (folds) {
+      expect(result).toMatchObject({
+        spawnError: `a file whose name differs only in case or normalization is at "${STRICT_POLICY_FILE}", where the loop writes its strict test-integrity policy for the check`,
+      });
+      expect(fake.calls()).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ exitCode: 0 });
+      expect(fake.calls()).toHaveLength(1);
+    }
+    expect(readFileSync(join(repo.dir, upper), "utf8")).toBe("{}\n");
+    // No file the commits hold is gone from the work tree, and no policy is left in it.
+    expect(repo.git("ls-files", "--deleted")).toBe("");
+    expect(readdirSync(repo.dir).filter((name) => name.toLowerCase() === STRICT_POLICY_FILE)).toEqual([upper]);
+  });
+
+  // A process the check left, or one a turn left, can put something at the policy's path that rmSync does not remove.
+  test("that cannot be removed after the check leaves the check unjudged, and the port does not throw", async () => {
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const swap = `const fs = require("node:fs"); fs.rmSync(${JSON.stringify(STRICT_POLICY_FILE)}); fs.mkdirSync(${JSON.stringify(STRICT_POLICY_FILE)});`;
+    const { result } = await checkWithPolicy(repo, base, [process.execPath, "-e", swap]);
+    expect(result).toEqual({
+      spawnError: expect.stringMatching(
+        `^the check ended, and "${STRICT_POLICY_FILE.replaceAll(".", "\\.")}", where the loop writes its strict test-integrity policy for the check, cannot be removed: `,
+      ),
+      timedOut: false,
+      report: null,
+      coverageMissing: false,
+      noChange: false,
+      fixes: [],
+      needsPerson: null,
+      warnings: [],
+    });
+    expect(statSync(join(repo.dir, STRICT_POLICY_FILE)).isDirectory()).toBe(true);
   });
 });
 

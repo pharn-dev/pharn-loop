@@ -125,7 +125,8 @@ loosens the test runner, does not end green. The next fix turn gets the finding'
 pharn-guard wrote it, and a fix only a person can make (`request-review`, `split-pr`) stops the run
 for one. A strict policy is on by default: a weakened matcher and a mocked module under test block
 too. The summary says `test integrity: block` and whether the strict policy is on, and lists each
-finding the last check only warned about, with its code.
+finding the last check only warned about, with its code, unless an agent turn ran after that
+check.
 
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |

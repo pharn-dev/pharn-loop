@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort, CheckResult } from "../driver/ports.js";
@@ -33,9 +33,10 @@ import { shellWord } from "./shell.js";
 // tighten it, so neither the base nor the run's commits lower it. On top of it, unless the base's loop configuration
 // turns it off, the strict policy raises the signals that only warn in block mode to block (STRICT_POLICY). pharn-guard
 // reads a policy only from a file inside the repository, so the port writes it into the worktree just before the check
-// and removes it once the check ends: no agent turn, gate command or commit sees it. A path the run's commits hold, or
-// that is not a regular file, is never written over: the check does not start. The port also reads the findings of the
-// report that only warn (`warnings`), as data for the run's summary.
+// and removes it once the check ends: no agent turn, gate command or commit sees it. A path the base or the run's
+// commits hold, one that is not a regular file, or a file whose name differs from it only in case, is never written
+// over: the check does not start. Something at that path the port cannot remove after the check makes the check's end
+// unread. The port also reads the findings of the report that only warn (`warnings`), as data for the run's summary.
 
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
@@ -163,18 +164,9 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
         };
       }
       const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
-      if (notPlaced !== null) {
-        return {
-          spawnError: notPlaced,
-          timedOut: false,
-          report: null,
-          coverageMissing: false,
-          noChange: false,
-          ...NO_FIXES,
-          warnings: [],
-        };
-      }
+      if (notPlaced !== null) return notJudged(notPlaced);
       let outcome: Awaited<ReturnType<typeof runProcess>>;
+      let notRemoved: string | null = null;
       try {
         outcome = await runProcess({
           argv: [...argv, ...checkArgs(request.base, request.coverage, request.junit, request.policy)],
@@ -190,19 +182,11 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
         });
       } finally {
         // The policy goes as the check ends, whatever its end: the work tree is again the one the step before left.
-        if (request.policy !== null) rmSync(join(request.cwd, request.policy), { force: true });
+        if (request.policy !== null) notRemoved = removePolicy(request.cwd, request.policy);
       }
-      if (!("exitCode" in outcome)) {
-        return {
-          spawnError: outcome.spawnError,
-          timedOut: false,
-          report: null,
-          coverageMissing: false,
-          noChange: false,
-          ...NO_FIXES,
-          warnings: [],
-        };
-      }
+      // Something at the policy's path that cannot be removed leaves a work tree no step left: the check is not judged.
+      if (notRemoved !== null) return notJudged(notRemoved);
+      if (!("exitCode" in outcome)) return notJudged(outcome.spawnError);
       // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
       let report = outcome.transcript;
       if (report !== null && !hasReport(report)) {
@@ -226,29 +210,70 @@ export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, 
   };
 }
 
+/** The result of a check that did not run, or whose end is not read, for `spawnError`. */
+function notJudged(spawnError: string): CheckResult {
+  return {
+    spawnError,
+    timedOut: false,
+    report: null,
+    coverageMissing: false,
+    noChange: false,
+    ...NO_FIXES,
+    warnings: [],
+  };
+}
+
+/** How a message names the policy's path, `policy`, and what it is for. */
+function policyTaken(policy: string): string {
+  return `${JSON.stringify(policy)}, where the loop writes its strict test-integrity policy for the check`;
+}
+
 /**
- * Writes the strict policy at `policy`, relative to `cwd`, for the check to read, or says why it does not: the run's
- * commits hold that path, or something there is not a regular file. A regular file the commits do not hold is one a
- * check that was killed left there, or one git ignores: it is replaced. The file is created, never written through a
- * link.
+ * Writes the strict policy at `policy`, relative to `cwd`, for the check to read, or says why it does not: the base or
+ * the run's commits hold that path, or something there is not a regular file, or is a file whose name differs from it
+ * only in case or Unicode normalization (on a file system that folds them, it may be a file the commits hold). A
+ * regular file of that exact name the commits do not hold is one a check that was killed left there, or one git
+ * ignores: it is replaced. The file is created, never written through a link.
  */
 export function placePolicy(env: NodeJS.ProcessEnv, cwd: string, policy: string): string | null {
-  const taken = `${JSON.stringify(policy)}, where the loop writes its strict test-integrity policy for the check`;
+  const taken = policyTaken(policy);
   try {
-    if (createGit(env).showFile(cwd, "HEAD", policy) !== null) return `the run's commits hold ${taken}`;
+    // At entry HEAD is the base: the run has no commit yet.
+    if (createGit(env).showFile(cwd, "HEAD", policy) !== null) return `the base or the run's commits hold ${taken}`;
   } catch (error) {
-    return `cannot tell whether the run's commits hold ${taken}: ${error instanceof Error ? error.message : String(error)}`;
+    return `cannot tell whether the base or the run's commits hold ${taken}: ${messageOf(error)}`;
   }
   const path = join(cwd, policy);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (stat !== undefined && !stat.isFile()) return `something that is not a regular file is at ${taken}`;
+  // git looks the path up by its exact name, the file system may not: a file found under another name is not replaced.
+  if (stat !== undefined && !readdirSync(dirname(path)).includes(basename(path))) {
+    return `a file whose name differs only in case or normalization is at ${taken}`;
+  }
   try {
     rmSync(path, { force: true });
     writeFileSync(path, `${JSON.stringify(STRICT_POLICY)}\n`, { flag: "wx", mode: 0o444 });
   } catch (error) {
-    return `cannot write ${taken}: ${error instanceof Error ? error.message : String(error)}`;
+    return `cannot write ${taken}: ${messageOf(error)}`;
   }
   return null;
+}
+
+/**
+ * Removes the policy at `policy`, relative to `cwd`, after the check, or says why it cannot: something a process left
+ * running put there in its place, such as a directory.
+ */
+function removePolicy(cwd: string, policy: string): string | null {
+  try {
+    rmSync(join(cwd, policy), { force: true });
+    return null;
+  } catch (error) {
+    return `the check ended, and ${policyTaken(policy)}, cannot be removed: ${messageOf(error)}`;
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 type RedFixes = Pick<CheckResult, "fixes" | "needsPerson">;

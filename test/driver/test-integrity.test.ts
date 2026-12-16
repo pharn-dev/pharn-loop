@@ -154,6 +154,40 @@ describe("the strict policy", RUN_TIMEOUT, () => {
   });
 });
 
+describe("what the last check only warned about", RUN_TIMEOUT, () => {
+  test("is not in the summary once an agent turn ran after that check: it may not hold for the tree the turn left", async () => {
+    const config = { ".pharn/loop.json": `${JSON.stringify({ strictTestIntegrity: false })}\n` };
+    // The build turn mocks the module it changes (TI12, which only warns here) and deletes sub's test (TI02, which
+    // blocks), so the check is red. The fix turn breaks calc.js, so the test command is red and the run reaches its cap
+    // with no check after that turn.
+    const build = [
+      { write: "src/calc.js", content: CALC.replace("a + b", "b + a") },
+      {
+        write: "src/calc.test.js",
+        content: `${HEAD}if (typeof jest !== "undefined") jest.mock("./calc.js");\n${IMPORT}${ADD}`,
+      },
+    ];
+    const breakCalc = { write: "src/calc.js", content: 'throw new Error("broken");\n' };
+    const ran = await runTask({ turns: [{ steps: build }, { steps: [breakCalc] }] }, config, ["--max-iter", "2"]);
+    expect(ran.state.stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+    expect(ran.state.steps.map((step) => `${step.kind} ${step.iteration} ${step.exitCode}`).slice(-5)).toEqual([
+      "build 1 0",
+      "gate 1 0",
+      "check 1 1",
+      "fix 2 0",
+      "gate 2 1",
+    ]);
+    const check = ran.state.steps.find((step) => step.kind === "check" && step.iteration === 1);
+    expect(check?.warnings).toEqual(["TI12 src/calc.test.js:3"]);
+    const off = `test integrity: block; strict policy off: strictTestIntegrity is false in .pharn/loop.json at ${ran.state.base}\n`;
+    expect(ran.stdout).toContain(off);
+    expect(ran.stdout).not.toContain("check warning");
+    const status = await runCli(["status", ran.id], ran.repo);
+    expect(status.stdout).toContain(off);
+    expect(status.stdout).not.toContain("check warning");
+  });
+});
+
 describe("the run cannot lower the mode or the policy", RUN_TIMEOUT, () => {
   test("its own .pharn/ci.yml and .pharn/loop.json are not read: a deleted test still blocks every check", async () => {
     const lower = [

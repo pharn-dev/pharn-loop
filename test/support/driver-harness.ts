@@ -240,16 +240,26 @@ export function whereLines(state: RunState): string {
 
 /**
  * The lines of a run's summary about test integrity, as the command line writes them: the mode, whether the strict
- * policy applies, and what the last check after entry only warned about.
+ * policy applies, and what the last check after entry only warned about, unless an agent turn ran after it.
  */
 export function testIntegrityLines(state: RunState): string {
   let lines =
     state.checker.policy === null
       ? `test integrity: ${TEST_INTEGRITY_MODE}; strict policy off: strictTestIntegrity is false in ${CONFIG_PATH} at ${state.base}\n`
       : `test integrity: ${TEST_INTEGRITY_MODE}, strict policy: ${STRICT_SIGNALS.join(", ")} ${TEST_INTEGRITY_MODE}\n`;
-  const check = state.steps.findLast((step) => step.kind === "check" && step.iteration > 0);
-  for (const warning of check?.warnings ?? []) lines += `check warning: ${warning}\n`;
+  for (const warning of lastWarnings(state)) lines += `check warning: ${warning}\n`;
   return lines;
+}
+
+/**
+ * What the run's last check after entry only warned about, or none when an agent turn ran after it: its findings may
+ * not hold for the tree that turn left.
+ */
+function lastWarnings(state: RunState): readonly string[] {
+  const at = state.steps.findLastIndex((step) => step.kind === "check" && step.iteration > 0);
+  if (at === -1) return [];
+  const turnAfter = state.steps.slice(at + 1).some((step) => step.kind === "build" || step.kind === "fix");
+  return turnAfter ? [] : (state.steps[at]?.warnings ?? []);
 }
 
 /** The lines of a run's summary about its configuration, as the command line writes them. */

@@ -16,13 +16,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   The strict policy is on by default: it makes a weakened matcher (TI06) and a mocked module under
   test (TI12) block too, so a run that mocks the module it changes stops
   `needs-person (review-requested)`. The loop writes the policy to `.pharn-loop-policy.json` in the
-  run's worktree only while the check runs; a run whose commits hold that path stops
-  `terminal (check-error)`. Only the new key `strictTestIntegrity: false` in `.pharn/loop.json` at
-  the base turns the strict policy off: it has no command-line option. The summary of `run`,
-  `status`, `resume` and `answer` says `test integrity: block` and whether the strict policy is on,
-  and lists each finding the run's last check only warned about, with its code
-  (`check warning: TI12 src/a.test.ts:3`). The run state's version is 13: `clean` and `resume` do
-  not read a run an earlier version started.
+  run's worktree only while the check runs; a run whose base or commits hold that path, or a file
+  whose name differs from it only in case, stops `terminal (check-error)`. Only the new key
+  `strictTestIntegrity: false` in `.pharn/loop.json` at the base turns the strict policy off: it has
+  no command-line option. The summary of `run`, `status`, `resume` and `answer` says
+  `test integrity: block` and whether the strict policy is on, and lists each finding the run's last
+  check only warned about, with its code (`check warning: TI12 src/a.test.ts:3`), unless an agent
+  turn ran after that check. The run state's version is 13: `clean` and `resume` do not read a run
+  an earlier version started.
 
 ## [0.1.0] - 2026-12-16
 

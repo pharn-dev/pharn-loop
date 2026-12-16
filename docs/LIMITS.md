@@ -79,10 +79,13 @@
   writes it to `.pharn-loop-policy.json` in the run's worktree, read-only, just before each check, and
   removes it when the check ends, whatever its end: no agent turn, gate command or commit sees it, and
   pharn-guard reads no copy of it at the base, where there is none. A run whose commits hold that path,
-  or a symbolic link or directory there, does not start the check: the run stops
-  `terminal (check-error)`, on the base too when the base holds it. A file there that no commit holds
-  is replaced. A process that a turn left running, outside the driver's kill, can rewrite the file
-  while the check reads it: the same limit as a process that changes the work tree during the gate
+  or a symbolic link or directory there, or a file whose name differs from it only in case or Unicode
+  normalization (on a file system that folds them, that may be a file the commits hold), does not
+  start the check: the run stops `terminal (check-error)`, on the base too when the base holds it. A
+  file of that exact name that no commit holds is replaced. Something at that path the check port
+  cannot remove after the check, such as a directory a process put there, stops the run the same way.
+  A process that a turn left running, outside the driver's kill, can rewrite the file while the check
+  reads it: the same limit as a process that changes the work tree during the gate
   (below). A driver killed during the check leaves the file; `resume` does not count it as a change
   and replaces it. Only `strictTestIntegrity: false` in `.pharn/loop.json` at the base turns the
   policy off: no option of the command line does, and the run's own copy is not read. The summary
@@ -98,7 +101,9 @@
   test-integrity, policy, injection and dependency findings, as `check warning: <code> <path>:<line>`,
   at most 20 and then how many more. A finding with no path is its code alone. pharn-guard's messages
   of level `warn`, such as `TESTS_NOT_EXERCISING_CHANGES`, are not listed: the report holds them. They
-  are candidates for later signals (PL4.1); the driver never reads them.
+  are candidates for later signals (PL4.1); the driver never reads them. When an agent turn ran after
+  that check, as when the run stops on a red gate command or a turn that did not finish, nothing is
+  listed: the findings may not hold for the tree that turn left.
 - **The coverage report must be there, and not empty, before each check.** pharn-guard only warns about
   a missing report, so pharn-loop checks it first and does not start pharn-guard without one. On the
   base that stops the run `blocked-at-entry (coverage-missing)`; later the round is red and the fix
