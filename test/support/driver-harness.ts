@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { devNull } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { createAgentPort, readsReplies } from "../../src/agents/index.js";
@@ -64,6 +65,14 @@ export const WRITES_FEATURE = "printf 'built\\n' > feature.txt";
  */
 export function driverRepo(files: Readonly<Record<string, string>> = { "README.md": "# fixture\n" }): FixtureRepo {
   return createFixtureRepo({ ".gitignore": `${TEST_COVERAGE}\n`, [FIXTURE_LCOV]: TEST_LCOV, ...files });
+}
+
+/**
+ * `env` for a run whose gate command starts npm: npm reads no user configuration, writes no log file and checks for no
+ * update, so a developer's ~/.npmrc cannot change a test and nothing lands in ~/.npm, as `isolatedGitEnv()` does for git.
+ */
+export function npmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, npm_config_userconfig: devNull, npm_config_logs_max: "0", npm_config_update_notifier: "false" };
 }
 
 /**

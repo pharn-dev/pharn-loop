@@ -215,7 +215,9 @@
   npm's `npm_*` variables are not set. A script that calls `npm run <other>` itself runs the work
   tree's `<other>`: a turn that makes it differ from the base's stops the run for a person (below).
   Other projects name their commands with `--gate`. `--gate` comes from the command line, and is not
-  read from the base commit; the `gate` key of the configuration file is.
+  read from the base commit; the `gate` key of the configuration file is. `package.json` is read as
+  npm reads it, here and in the comparison below: one byte order mark at its start is dropped, and a
+  file that starts with two is not JSON.
 - **A run that changes how the gate runs stops.** After every step but the check (the setup
   command, each entry and gate command, and each agent turn once it is committed) the driver
   compares what the work tree then holds with the base, before any later command can read the

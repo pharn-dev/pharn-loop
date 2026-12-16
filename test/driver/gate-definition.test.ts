@@ -2,7 +2,7 @@
 // gate command runs, at any depth of scripts that call scripts by name, a package.json key of the gate's tools, a gate
 // file, or a gate file git ignores. The command line and the driver run in the test process, against fixture
 // repositories, with the stub agent and a fake pharn-guard.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -15,6 +15,7 @@ import {
   driverRepo,
   fixturePorts,
   fixtureRun,
+  npmEnv,
   printedRunId,
   readRunLog,
   readRunState,
@@ -68,9 +69,15 @@ interface Ran {
   state: RunState;
 }
 
-/** Runs TASK in `repo` with `agentCommand` and `extra` options, and `fake` as pharn-guard. */
-async function run(repo: FixtureRepo, agentCommand: string, extra: string[] = [], fake = newFake()): Promise<Ran> {
-  const result = await runCli(["run", TASK, "--agent-command", agentCommand, ...extra], repo, repo.env, fake.argv);
+/** Runs TASK in `repo` with `agentCommand` and `extra` options, `fake` as pharn-guard, and `env`. */
+async function run(
+  repo: FixtureRepo,
+  agentCommand: string,
+  extra: string[] = [],
+  fake = newFake(),
+  env = repo.env,
+): Promise<Ran> {
+  const result = await runCli(["run", TASK, "--agent-command", agentCommand, ...extra], repo, env, fake.argv);
   return { ...result, state: readRunState(repo, printedRunId(result.stdout)) };
 }
 
@@ -122,6 +129,61 @@ describe("a test script the turn edits to always pass", () => {
     );
     expectStoppedAfterBuild(ran, 'package.json script "test"');
     expect(ran.state.watch.scripts).toEqual(["posttest", "pretest", "test"]);
+  });
+});
+
+// npm, pnpm and `node --run` read a package.json that starts with a byte order mark as if it were not there; the gate
+// commands and the comparison read it the same way (CORE-1238).
+describe("a package.json that starts with a byte order mark", () => {
+  /** `manifest(scripts)` after one byte order mark. */
+  const marked = (scripts: Record<string, string>): string => `\uFEFF${manifest(scripts)}`;
+  const NPM_TEST = ["--gate", "npm test"];
+
+  test("gives its scripts as the gate commands, and a test script the turn edits stops the run", async () => {
+    const repo = newRepo({ "package.json": marked(SCRIPTS) });
+    const ran = await run(
+      repo,
+      agent({ steps: [{ write: "package.json", content: marked({ ...SCRIPTS, test: "exit 0" }) }] }),
+    );
+    expectStoppedAfterBuild(ran, 'package.json script "test"');
+    expect(ran.stdout).toContain(`gate commands from package.json at ${ran.state.base}: the scripts test, lint\n`);
+    expect(ran.state.watch.scripts).toEqual(["lint", "postlint", "posttest", "prelint", "pretest", "test"]);
+  });
+
+  test("a test script the turn edits stops the run before npm test runs it, with --gate npm test", async () => {
+    const marker = join(scratchDir(), "modified");
+    const repo = newRepo({ "package.json": marked(SCRIPTS) });
+    const edited = marked({ ...SCRIPTS, test: `echo modified > ${marker} && ${WRITES_COVERAGE}` });
+    const ran = await run(
+      repo,
+      agent({ steps: [{ write: "package.json", content: edited }] }),
+      NPM_TEST,
+      newFake(),
+      npmEnv(repo.env),
+    );
+    expectStoppedAfterBuild(ran, 'package.json script "test"');
+    expect(ran.state.watch.scripts).toEqual(["posttest", "pretest", "test"]);
+    // The edited script never ran.
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test.each([
+    ["the scripts of package.json", []],
+    ["--gate npm test", NPM_TEST],
+  ])("left as it is, the gate runs and the run ends green, with %s", async (_name, extra) => {
+    const repo = newRepo({ "package.json": marked(SCRIPTS) });
+    const ran = await run(
+      repo,
+      agent({ steps: [{ write: "README.md", content: "# changed\n" }] }),
+      extra,
+      newFake(),
+      npmEnv(repo.env),
+    );
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    const gates = ran.state.steps.filter((step) => step.kind === "gate" && step.iteration === 1);
+    expect(gates.length).toBeGreaterThan(0);
+    for (const step of gates) expect(step.exitCode).toBe(0);
   });
 });
 

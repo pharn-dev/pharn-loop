@@ -8,6 +8,18 @@ import { shellWord } from "./shell.js";
 // PATH, as npm puts it (DISCOVERED_PATH, which the gate port applies, so the command stays the script's text). What
 // else npm adds is not reproduced: the `npm_*` variables are not set, and a script that runs `npm run <other>` itself
 // gets the work tree's `<other>`, which a run may not change: a turn that does stops the run for a person (watch.ts).
+// package.json is read as npm reads it (parseManifest), here and in watch.ts: a byte order mark at its start is dropped.
+
+/** A byte order mark. It is no JSON, and npm, pnpm and `node --run` read a package.json that starts with one. */
+const BOM = "\uFEFF";
+
+/**
+ * The value of a package.json text, read as npm reads it: one byte order mark at its start is dropped, and the rest
+ * must be JSON. Throws as JSON.parse does when it is not, so a text with two marks is not JSON, for npm either.
+ */
+export function parseManifest(text: string): unknown {
+  return JSON.parse(text.startsWith(BOM) ? text.slice(BOM.length) : text);
+}
 
 /**
  * The scripts a run takes as gate commands, in this order, each when package.json has it. In a group the first one
@@ -33,7 +45,7 @@ export interface DiscoveredGate {
 export function discoverGates(manifest: string): { gates: DiscoveredGate[] } | { error: string } {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(manifest);
+    parsed = parseManifest(manifest);
   } catch {
     return { error: "it is not JSON" };
   }

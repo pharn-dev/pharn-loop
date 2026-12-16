@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
 import type { Git } from "../git.js";
+import { parseManifest } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
 // its commands, but a command can call a package script by name (`npm run test:unit`) or read a file (a test runner's
@@ -359,12 +360,15 @@ export function gateWatch(
   };
 }
 
-/** The top-level object of a package.json text, or null when it is absent, is not JSON or is not an object. */
+/**
+ * The top-level object of a package.json text, read as npm reads it (parseManifest), or null when it is absent, is not
+ * JSON or is not an object.
+ */
 function objectOf(manifest: string | null): Record<string, unknown> | null {
   if (manifest === null) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(manifest);
+    parsed = parseManifest(manifest);
   } catch {
     return null;
   }
