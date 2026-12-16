@@ -41,6 +41,10 @@ import { tailText } from "./tail.js";
 // on the gate files git ignores, against the record taken just before that turn. A change stops the run before any
 // later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
 // (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
+// After each entry or gate command, and the test command after the test turn, the `changedFiles` port names the files
+// the work tree then held changed from the tree the command started from, but the reports the run names: a gate command
+// judges the turn's commit, which a green run delivers, so one that changed any other file git does not ignore stops
+// the run before any later command reads it (E17), and no agent turn commits what it wrote.
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
@@ -464,6 +468,11 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const isCheck = step.kind === "check" || step.kind === "check-tests";
     const compared = !isCheck && workTree !== null && ran;
     const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
+    const gateCommand = step.kind === "entry" || step.kind === "gate" || step.kind === "test-run";
+    const changedFiles =
+      gateCommand && compared && workTree !== null
+        ? readChangedFiles(ports, state, step, reportTree, workTree.tree)
+        : null;
     // A committed test turn: the files its commit changed from the tree before it that are not tests.
     const nonTests =
       step.kind === "test" && !untestable && compared && workTree !== null
@@ -504,11 +513,16 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       untestable,
       nonTests: nonTests === "unreadable" ? null : nonTests,
       gateChanges: gateChanges === "unreadable" ? null : gateChanges,
+      changedFiles: changedFiles === "unreadable" ? null : changedFiles,
     };
     // A turn that cannot be committed, a work tree that cannot be read, or a step whose change of the gate cannot be read,
     // cannot be judged by any later step.
     const after =
-      workTree === null || !committed || gateChanges === "unreadable" || nonTests === "unreadable"
+      workTree === null ||
+      !committed ||
+      gateChanges === "unreadable" ||
+      nonTests === "unreadable" ||
+      changedFiles === "unreadable"
         ? stopRun(state, "git-error", stepName(step))
         : next(state, {
             exitCode,
@@ -524,6 +538,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
             untestable,
             nonTests: nonTests ?? [],
             gateChanges: gateChanges ?? [],
+            changedFiles: changedFiles ?? [],
           });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
@@ -542,6 +557,33 @@ function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string
     return [...ports.gateChanges(request)];
   } catch (error) {
     ports.output(`pharn-loop: cannot compare the gate with the base after ${stepName(step)}: ${message(error)}\n`);
+    return "unreadable";
+  }
+}
+
+/**
+ * The files a gate command changed in the work tree, whose tree id is now `tree`, other than the coverage and JUnit
+ * reports the run names, or "unreadable" when the port could not say: why is written to the output. The command started
+ * from the tree the previous step left, the base's before any step, or, when the driver removed the reports before it,
+ * from the tree that removal left (`cleared`): the driver's own removal is not the command's change.
+ */
+function readChangedFiles(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  cleared: string | null,
+  tree: string,
+): string[] | "unreadable" {
+  const last = state.steps.at(-1);
+  const from = cleared ?? (last === undefined ? state.baseTree : last.tree);
+  try {
+    if (from === null) throw new Error("the step before it recorded no tree");
+    const request = { root: state.root, from, to: tree, except: [state.coverage, ...state.junit] };
+    return [...ports.changedFiles(request)];
+  } catch (error) {
+    ports.output(
+      `pharn-loop: cannot compare the work tree with the one ${stepName(step)} started from: ${message(error)}\n`,
+    );
     return "unreadable";
   }
 }
@@ -680,6 +722,7 @@ function interruptedRecord(
     untestable: false,
     nonTests: null,
     gateChanges: null,
+    changedFiles: null,
   };
 }
 

@@ -33,6 +33,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     untestable: false,
     nonTests: [],
     gateChanges: [],
+    changedFiles: [],
   };
 }
 
@@ -52,6 +53,7 @@ function killed(exitCode = 143): StepOutcome {
     untestable: false,
     nonTests: [],
     gateChanges: [],
+    changedFiles: [],
   };
 }
 
@@ -70,6 +72,7 @@ const NO_CHANGE: StepOutcome = {
   untestable: false,
   nonTests: [],
   gateChanges: [],
+  changedFiles: [],
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -87,6 +90,7 @@ const NO_REPORT: StepOutcome = {
   untestable: false,
   nonTests: [],
   gateChanges: [],
+  changedFiles: [],
 };
 
 /** A check that did not start, because the coverage report holds no record of lines the run added. */
@@ -527,6 +531,84 @@ describe("a setup, entry or gate command that changed the gate's definition (S3,
   });
 });
 
+describe("an entry or gate command that changed a file of the work tree (E17)", () => {
+  const changed = (outcome: StepOutcome, ...files: string[]): StepOutcome => ({
+    ...outcome,
+    changedFiles: files.length > 0 ? files : ["a.js"],
+  });
+  const entering = sampleState({ phase: "entry", iteration: 0, gateIndex: 0, round: [] });
+  const gate = (gateIndex: number) =>
+    sampleState({
+      phase: "gate",
+      iteration: 1,
+      gateIndex,
+      round: gateIndex === 0 ? [] : [{ exitCode: 0, timedOut: false, durationMs: 5 }],
+      gateTimeoutsMs: MEASURED,
+    });
+
+  test.each([[0], [1], [143]])("at entry, a command that ends with %s stops the run blocked at entry", (code) => {
+    expect(next(entering, changed(ended(code)))).toMatchObject({
+      phase: "stopped",
+      stop: {
+        stop: "blocked-at-entry",
+        cause: "gate-changed-files-at-entry",
+        step: 'entry gate "lint": "a.js" changed by the command',
+      },
+    });
+  });
+
+  test("a command killed at its limit at entry is stopped for the file all the same", () => {
+    expect(next(entering, changed(killed())).stop?.cause).toBe("gate-changed-files-at-entry");
+  });
+
+  test("a gate command mid-round stops the run needs-person before the next command runs", () => {
+    expect(next(gate(0), ended(0))).toMatchObject({ phase: "gate", gateIndex: 1, stop: null });
+    expect(next(gate(0), changed(ended(0))).stop).toEqual({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: 'gate "lint" (iteration 1): "a.js" changed by the command',
+    });
+  });
+
+  test("the last command of a round that would end green stops the run before the check", () => {
+    expect(next(gate(1), ended(0))).toMatchObject({ phase: "check", stop: null });
+    expect(next(gate(1), changed(ended(0)))).toMatchObject({
+      phase: "stopped",
+      stop: { cause: "gate-changed-files", step: 'gate "test" (iteration 1): "a.js" changed by the command' },
+    });
+  });
+
+  test("a red or killed command stops the run, not a fix turn that would commit the change", () => {
+    expect(next(gate(1), ended(1))).toMatchObject({ phase: "fix", iteration: 2 });
+    expect(next(gate(1), changed(ended(1))).stop?.cause).toBe("gate-changed-files");
+    expect(next(gate(1), changed(killed())).stop?.cause).toBe("gate-changed-files");
+  });
+
+  test(`names the first ${MAX_NAMED_CHANGES} files and counts the rest`, () => {
+    const files = Array.from({ length: 7 }, (_, index) => `f${index}`);
+    expect(next(gate(0), changed(ended(0), ...files)).stop?.step).toBe(
+      'gate "lint" (iteration 1): "f0", "f1", "f2", "f3", "f4", and 2 more changed by the command',
+    );
+  });
+
+  test("comes after E4, and after E15 and E16, which name the gate's definition", () => {
+    expect(next(entering, changed(ended(127))).stop?.cause).toBe("gate-error");
+    expect(next(gate(0), changed(ended(null))).stop?.cause).toBe("gate-error");
+    const both = (outcome: StepOutcome) => ({ ...changed(outcome), gateChanges: ['file "tsconfig.json"'] });
+    expect(next(entering, both(ended(0))).stop?.cause).toBe("gate-changed-at-entry");
+    expect(next(gate(0), both(ended(0))).stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("is not read for a setup command, an agent turn or the check", () => {
+    const settingUp = sampleState({ phase: "setup", setup: "pnpm install" });
+    expect(next(settingUp, changed(ended(0)))).toMatchObject({ phase: "entry", stop: null });
+    const building = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
+    expect(next(building, changed(ended(0)))).toMatchObject({ phase: "gate", stop: null });
+    const checking = sampleState({ phase: "check", iteration: 1, gateTimeoutsMs: MEASURED });
+    expect(next(checking, changed(ended(0))).stop?.cause).toBe("gate-passed");
+  });
+});
+
 describe("withAnswers (A1)", () => {
   const askingStep = sampleStep({ seq: 4, kind: "build", iteration: 1, questions: ["Which route?", "Per IP?"] });
   const stopped = next(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED, steps: [askingStep] }), {
@@ -543,6 +625,7 @@ describe("withAnswers (A1)", () => {
     untestable: false,
     nonTests: [],
     gateChanges: [],
+    changedFiles: [],
   });
 
   test("sends the run back to its build turn, at the same iteration, with the questions and the answers", () => {
@@ -1114,6 +1197,16 @@ describe("test-first (T, R, C1t)", () => {
   test("E4 and E16 hold for the test command", () => {
     expect(next(running, ended(127)).stop?.cause).toBe("gate-error");
     expect(next(running, { ...ended(1), gateChanges: ['script "test"'] }).stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("E17 holds for the test command: one that changed a file stops the run, even with a test red", () => {
+    const red = { ...ended(1), tests: counts(5, 1, 1, 0), changedFiles: ["src/slug.mjs"] };
+    expect(next(running, red).stop).toEqual({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: 'tests "test" after the test turn: "src/slug.mjs" changed by the command',
+    });
+    expect(next(running, { ...red, gateChanges: ['script "test"'] }).stop?.cause).toBe("gate-command-changed");
   });
 
   test("C1t: after a red test turn a green check runs the check again against its commit; that one decides", () => {

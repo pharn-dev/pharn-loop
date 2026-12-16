@@ -122,6 +122,13 @@ base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what ch
 nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list
 and what is left out.
 
+A gate command judges the files the agent's turn committed, which a green run delivers. One that
+changes a file git does not ignore, other than the coverage and JUnit reports the run names, such as
+a code generator, a formatter that writes or a test that rewrites the code under test, stops the run
+`needs-person (gate-changed-files)` right after it, whatever its exit code, and on the base
+`blocked-at-entry (gate-changed-files-at-entry)`. The stop names the command and the files. Build
+outputs and caches the gate writes must be ignored by git.
+
 The check runs pharn-guard's test integrity in block mode: a run that deletes, skips or empties a
 test, edits an expected value to match its change, adds an assertion that always passes, or
 loosens the test runner, in the forms pharn-guard detects, does not end green. Some forms still

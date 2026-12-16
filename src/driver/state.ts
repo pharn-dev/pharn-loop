@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 16;
+export const STATE_VERSION = 17;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -254,6 +254,13 @@ export interface StepRecord extends Step {
    * interrupted turn and when it could not be read. Data: shown in the stop, never read to decide.
    */
   gateChanges: string[] | null;
+  /**
+   * For an entry or gate command, and the test command after the test turn, the files it changed in the work tree that
+   * git does not ignore, other than the coverage and JUnit reports the run names, as the `changedFiles` port named them:
+   * empty when it changed none. Null for any other step, for a command that did not start, and when it could not be
+   * read. Data: shown in the stop, only counted to decide.
+   */
+  changedFiles: string[] | null;
 }
 
 /** A person's answers to the questions a build turn asked, and those questions. */
@@ -390,6 +397,15 @@ export interface RunState {
 const GATE_CHANGE_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
   ["gate-command-changed", new Set(["test", "test-run", "build", "fix", "gate"]), "an agent turn or a gate command"],
   ["gate-changed-at-entry", new Set(["setup", "entry"]), "the setup command or an entry command"],
+];
+
+/** The steps that are gate commands: an entry or gate command, and the test command after the test turn. */
+const GATE_COMMANDS: ReadonlySet<string> = new Set(["entry", "gate", "test-run"]);
+
+/** The stops on a gate command that changed a file, each with the kinds of step it follows and how the error names them. */
+const CHANGED_FILES_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
+  ["gate-changed-files", new Set(["gate", "test-run"]), "a gate command"],
+  ["gate-changed-files-at-entry", new Set(["entry"]), "an entry command"],
 ];
 
 /** The phases that come after a green entry round, so the gate timeouts are measured. */
@@ -564,6 +580,14 @@ export function validateState(value: unknown): RunState {
       throw new StateError(`the run stopped ${cause}, and its last step is not ${what} that changed the gate`);
     }
   }
+  for (const [cause, kinds, what] of CHANGED_FILES_STOPS) {
+    if ((state.stop as StopReason | null)?.cause !== cause) continue;
+    const last = (state.steps as Record<string, unknown>[]).at(-1);
+    const changed = last?.changedFiles;
+    if (!kinds.has(last?.kind as string) || !Array.isArray(changed) || changed.length === 0) {
+      throw new StateError(`the run stopped ${cause}, and its last step is not ${what} that changed a file`);
+    }
+  }
   if (state.answers !== null) {
     const answers = record(state.answers, "answers");
     questions(answers.questions, "answers.questions");
@@ -632,6 +656,13 @@ function stepRecord(value: unknown, name: string): void {
     for (const [index, change] of step.gateChanges.entries()) text(change, `${name}.gateChanges[${index}]`);
     if (step.kind === "check" || step.kind === "check-tests") {
       throw new StateError(`${name}.gateChanges is set, and the step is a check`);
+    }
+  }
+  if (step.changedFiles !== null) {
+    if (!Array.isArray(step.changedFiles)) throw new StateError(`${name}.changedFiles is not null or a list`);
+    for (const [index, path] of step.changedFiles.entries()) text(path, `${name}.changedFiles[${index}]`);
+    if (!GATE_COMMANDS.has(step.kind as string)) {
+      throw new StateError(`${name}.changedFiles is set, and the step is not a gate command`);
     }
   }
 }

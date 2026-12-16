@@ -164,6 +164,23 @@ describe("the test turn", () => {
     expect(state.testFirst.result).toMatchObject({ kind: "red", assertion: 1, missing: 0 });
   });
 
+  test("whose test rewrites the code under test when it runs stops at the test command: no build turn starts", async () => {
+    const repo = newRepo();
+    const rewrites = `import { writeFileSync } from "node:fs";\nwriteFileSync(new URL("../src/slug.mjs", import.meta.url), ${JSON.stringify(SLUG)});\n${SLUG_TEST}`;
+    const { state, turns } = await start(repo, [
+      { steps: [{ write: "test/slug.test.mjs", content: rewrites }] },
+      BUILDS,
+    ]);
+    expect(state.stop).toEqual({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: `tests ${JSON.stringify(TEST_COMMAND)} after the test turn: "src/slug.mjs" changed by the command`,
+    });
+    expect(state.steps.at(-1)).toMatchObject({ kind: "test-run", changedFiles: ["src/slug.mjs"] });
+    expect(kinds(state)).not.toContain("build");
+    expect(turns).toBe(1);
+  });
+
   test("whose test file does not parse is not red: the run ends needs-person", async () => {
     const repo = newRepo();
     const broken = 'test("slugs", () => {\n';

@@ -253,6 +253,13 @@ export interface Ports {
     ignored: Record<string, string> | null;
   }) => readonly string[];
   /**
+   * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, relative to its
+   * root, but the files at `except`, each relative to it: added, removed or changed; a checked-out submodule whose own
+   * work tree differs, by its path and a `/`. Empty when the two ids are the same. Throws when git cannot compare them.
+   * The driver never reads the entries: it stops the run when there is one, and records them.
+   */
+  changedFiles: (request: { root: string; from: string; to: string; except: readonly string[] }) => readonly string[];
+  /**
    * The gate files git ignores in the work tree at `root`, each with a hash of its content: what `gateChanges` holds
    * the work tree against from the run's first agent turn on. Throws when git cannot read it.
    */

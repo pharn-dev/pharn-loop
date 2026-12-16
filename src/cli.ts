@@ -1363,6 +1363,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
     nonTestFiles: (request) => nonTestFiles(git, request),
+    changedFiles: (request) => changedFiles(git, request),
     gate: createCommandPorts(env).gate,
     // The pinned pharn-guard is looked up when the check runs, so `clean` works without it.
     check: {
@@ -1437,6 +1438,32 @@ export function nonTestFiles(
     }
   }
   for (const path of git.changedPaths(root, base, commit, [`:(top,literal)${PHARN_GUARD_CONFIG}`])) changed.add(path);
+  return [...changed];
+}
+
+/**
+ * What a gate command changed in the work tree, as the `changedFiles` port says. `from` and `to` are ids the `tree` port
+ * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. The files at `except`
+ * are left out by their path as git reads it from the root, so `./coverage/lcov.info` is `coverage/lcov.info`; one
+ * reached through a symbolic link to a directory is named by its real path. A change inside a checked-out submodule is
+ * named by the submodule's path, with a `/`: the port cannot tell which one changed, so each is named.
+ */
+export function changedFiles(
+  git: Git,
+  request: { root: string; from: string; to: string; except: readonly string[] },
+): string[] {
+  const { root, from, to, except } = request;
+  if (from === to) return [];
+  const [fromTree = from, fromSubmodules = ""] = from.split("+");
+  const [toTree = to, toSubmodules = ""] = to.split("+");
+  // No `top` in the exclusions: git normalizes a path read from the root, where the port runs it.
+  const pathspecs = [ALL_PATHS, ...except.map((path) => `:(literal,exclude)${path}`)];
+  const changed = new Set(git.changedPaths(root, fromTree, toTree, pathspecs));
+  if (fromSubmodules !== toSubmodules) {
+    for (const { path } of git.gitlinks(root, toTree)) {
+      if (existsSync(join(root, path, ".git"))) changed.add(`${path}/`);
+    }
+  }
   return [...changed];
 }
 

@@ -51,11 +51,13 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    is red without the gate, since an empty change is never green. What the setup command and the
    entry round wrote or checked out is not the agent's change, a turn that undoes it leaves the
    base's tree, and a submodule is in that tree as the commit it records, so checking one out
-   changes nothing. Before pharn-guard starts, the driver holds the round's
-   coverage report against the one the base round wrote at entry, which it keeps: a report that
-   still holds the base's records for a source file the run changed, where the change added or moved
-   a line a coverage tool records, was copied, not written for the change. The round is then red
-   without pharn-guard, and the fix turn gets each such file and its added lines.
+   changes nothing. A gate command that changes a file git does not ignore, other than the coverage
+   and JUnit reports the run names, stops the run right after it, whatever its exit code: the gate
+   judges the files the turn committed, which the squash delivers. Before pharn-guard starts, the
+   driver holds the round's coverage report against the one the base round wrote at entry, which it
+   keeps: a report that still holds the base's records for a source file the run changed, where the
+   change added or moved a line a coverage tool records, was copied, not written for the change. The
+   round is then red without pharn-guard, and the fix turn gets each such file and its added lines.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.
@@ -185,6 +187,11 @@ interface, and a test checks the import boundary.
   (`gateFiles`), with those git ignores held against a record taken before the first agent turn. An
   agent turn or a gate command stops it for a person; the setup command or an entry command blocks
   it at entry. A file nothing lists is not compared ([LIMITS](./docs/LIMITS.md#the-driver-today)).
+- A gate command may change only files git ignores and the reports the run names. After each entry
+  or gate command, and the test command after the test turn, the driver compares the work tree with
+  the tree the command started from; any other change stops the run before a later command or the
+  check reads it, so green is about the commit the run delivers, and no agent turn commits what a
+  gate command wrote. An entry command blocks the run at entry; any other stops it for a person.
 - Planned: after a green gate, the tests the run added or changed are run against the base code
   (the swap check, PL2.3). If all of them pass there, they do not detect the change, and the run is
   not green. After a red test turn the swap check may be skipped only when at least one test was red

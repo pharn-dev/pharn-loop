@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { createAgentPort, readsReplies } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
-import { type Context, type Io, main, nonTestFiles } from "../../src/cli.js";
+import { type Context, changedFiles, type Io, main, nonTestFiles } from "../../src/cli.js";
 import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
 import type { RunOptions } from "../../src/driver/driver.js";
@@ -150,6 +150,7 @@ export function fixturePorts(
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
     nonTestFiles: (request) => nonTestFiles(git, request),
+    changedFiles: (request) => changedFiles(git, request),
     gate: writesCoverage
       ? {
           run: async (request) => {

@@ -35,6 +35,7 @@ describe("the closed lists", () => {
       "review-requested",
       "split-requested",
       "gate-command-changed",
+      "gate-changed-files",
       "task-unclear",
       "non-test-change",
       "tests-do-not-detect-change",
@@ -52,6 +53,7 @@ describe("the closed lists", () => {
       "coverage-missing",
       "setup-failed",
       "gate-changed-at-entry",
+      "gate-changed-files-at-entry",
       "agent-unsupported",
       "no-test-command",
     ]);
@@ -129,34 +131,39 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 16/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 16/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 16/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 16/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 16/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 16/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 17/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 17/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 17/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 17/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 17/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 17/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 16/,
+      /version is 10, not 17/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 16/,
+      /version is 11, not 17/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 16/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 17/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 16/,
+      /version is 13, not 17/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 16/,
+      /version is 14, not 17/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 16/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 17/],
+    [
+      "version 16, from before a step recorded the files a gate command changed",
+      { version: 16 },
+      /version is 16, not 17/,
+    ],
     ["no checker policy", { checker: { version: "0.16.0", command: "c" } }, /checker\.policy is not a string/],
     [
       "a checker policy outside the worktree",
@@ -219,6 +226,33 @@ describe("validateState", () => {
         stop: { stop: "needs-person", cause: "gate-command-changed", step: "build (iteration 1): x changed" },
       },
       /the run stopped gate-command-changed, and its last step is not an agent turn or a gate command that changed the gate/,
+    ],
+    [
+      "a stop on a changed file whose last step changed none",
+      {
+        phase: "stopped",
+        steps: [sampleStep({ kind: "gate", iteration: 1, changedFiles: [] })],
+        stop: { stop: "needs-person", cause: "gate-changed-files", step: 'gate "x": "a.js" changed by the command' },
+      },
+      /the run stopped gate-changed-files, and its last step is not a gate command that changed a file/,
+    ],
+    [
+      "a stop at entry on a changed file whose last step is a gate command after entry",
+      {
+        phase: "stopped",
+        steps: [sampleStep({ kind: "gate", iteration: 1, changedFiles: ["a.js"] })],
+        stop: { stop: "blocked-at-entry", cause: "gate-changed-files-at-entry", step: "x" },
+      },
+      /the run stopped gate-changed-files-at-entry, and its last step is not an entry command that changed a file/,
+    ],
+    [
+      "a stop on a changed file whose last step is an agent turn",
+      {
+        phase: "stopped",
+        steps: [sampleStep({ kind: "build", iteration: 1, changedFiles: null })],
+        stop: { stop: "needs-person", cause: "gate-changed-files", step: "x" },
+      },
+      /the run stopped gate-changed-files, and its last step is not a gate command that changed a file/,
     ],
     ["a model that is not text", { model: 3 }, /model is not a string/],
     ["an empty model", { model: "" }, /model is empty/],
@@ -520,6 +554,24 @@ describe("validateState", () => {
       /gateChanges is set, and the step is a check/,
     ],
     ["a time limit that is text", { timeoutMs: "60000" }, /steps\[0\]\.timeoutMs/],
+    [
+      "changed files on an agent turn",
+      { kind: "build", iteration: 1, changedFiles: [] },
+      /steps\[0\]\.changedFiles is set, and the step is not a gate command/,
+    ],
+    [
+      "changed files on the setup command",
+      { kind: "setup", changedFiles: ["a.js"] },
+      /changedFiles is set, and the step is not a gate command/,
+    ],
+    [
+      "changed files on the check",
+      { kind: "check", changedFiles: [] },
+      /changedFiles is set, and the step is not a gate/,
+    ],
+    ["changed files that are not a list", { changedFiles: "a.js" }, /steps\[0\]\.changedFiles is not null or a list/],
+    ["a changed file that is not text", { changedFiles: [1] }, /steps\[0\]\.changedFiles\[0\] is not a string/],
+    ["no changed files field", { changedFiles: undefined }, /steps\[0\]\.changedFiles is not null or a list/],
   ])("refuses a step with %s", (_name, overrides, message) => {
     expect(() => validateState(sampleState({ steps: [{ ...sampleStep(), ...overrides } as never] }))).toThrow(message);
   });
@@ -568,6 +620,20 @@ describe("validateState", () => {
       phase: "stopped",
       steps: [step],
       stop: { stop, cause, step: "x changed from the base" },
+    });
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test.each([
+    ["a gate command", "gate", "needs-person", "gate-changed-files"],
+    ["the test command after the test turn", "test-run", "needs-person", "gate-changed-files"],
+    ["an entry command", "entry", "blocked-at-entry", "gate-changed-files-at-entry"],
+  ] as const)("accepts a run stopped on %s that changed a file", (_name, kind, stop, cause) => {
+    const step = sampleStep({ kind, iteration: kind === "gate" ? 1 : 0, changedFiles: ["a.js"] });
+    const state = sampleState({
+      phase: "stopped",
+      steps: [step],
+      stop: { stop, cause, step: '"a.js" changed by the command' },
     });
     expect(validateState(state)).toEqual(state);
   });

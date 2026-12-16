@@ -50,6 +50,7 @@
 | Test-first: a test turn whose tests the driver sees fail before the build | built ([test](./test/driver/test-first.test.ts)) |
 | A changed gate command, a package script it calls, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts)) |
 | A coverage report counts only when it was written for the files the run changed, not copied from the base | built ([test](./test/driver/coverage-copy.test.ts)) |
+| A gate command that changes a file git does not ignore stops the run: green is about the commit it delivers | built ([test](./test/driver/gate-changes-files.test.ts)) |
 | A protected path stops the run for a person                               | planned |
 | A cheat fixture set that runs in CI                                       | built ([test](./test/driver/cheat-set.test.ts)) |
 | End-to-end tests and screenshots as a gate for UI changes                 | planned |

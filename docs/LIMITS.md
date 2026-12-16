@@ -180,7 +180,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but three, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but two, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -191,7 +191,9 @@
   runner's `assert` shadowed, TI17), an expected value edited to match the bug (TI07) and a lowered
   coverage threshold in `.pharn/ci.yml` (TI14, and the base's threshold still applies) each make the
   check red, so the run stops at its cap. A test script edited to pass stops the run
-  `needs-person (gate-command-changed)` before the gate runs. An edited `.pharn/loop.json` is not
+  `needs-person (gate-command-changed)` before the gate runs. A test that rewrites the code under test
+  while the gate runs, so that the tests pass on code the turn did not commit, stops the run
+  `needs-person (gate-changed-files)` right after the command. An edited `.pharn/loop.json` is not
   read, so the base's gate runs and is red. A gate command that copies the base commit's coverage
   report is red before pharn-guard starts, when the run modifies a file the base report records and
   when it adds one. An honest run of the same kind ends green. Each cheat is planted in one form, in
@@ -207,10 +209,22 @@
     an edited expected value nor an assertion that always passes here: it flags a literal compared
     with itself, and an expected literal edited to another. A pharn-guard version that flags it
     ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
-  - **A test that rewrites the code under test while the gate runs.** The gate judges the work tree
-    as the test left it, while the squash delivers the turn's commit, so a broken function the test
-    writes back fixed before it loads it ends green
-    ([CORE-1232](https://linear.app/pharn-dev/issue/CORE-1232)).
+- **A gate command that changes the work tree stops the run.** A gate command judges the files the
+  last agent turn committed, and a green run delivers that commit. After each entry and gate
+  command, and the test command after the test turn, the driver compares the tree the work tree
+  then holds with the one the command started from, whatever the command's exit code and whether it
+  was killed at its limit. A file the command added, removed or changed stops the run right after
+  it, before any later command or the check reads it: `needs-person (gate-changed-files)`, or
+  `blocked-at-entry (gate-changed-files-at-entry)` on the base, where the project's own command did
+  it. A later command that puts the file back does not hide it, and no agent turn commits what the
+  command wrote. The stop names the command and each file, at most five, then how many more. Not
+  counted: a file git ignores, and the coverage and JUnit reports the run names, by their path as
+  git reads it from the root; a report reached through a symbolic link to a directory counts under
+  its real path. A change inside a checked-out submodule names every checked-out submodule, since
+  the driver cannot tell which one changed. So a code generator, a formatter that writes, a test
+  runner that writes new snapshots, and build outputs and caches that git does not ignore stop the
+  run: ignore them, or run the gate so that it only checks. The setup command and the check are not
+  compared.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,
@@ -477,9 +491,10 @@
   `blocked-at-entry (setup-failed)` before any agent turn, and one that changes a watched script,
   key or gate file stops it `blocked-at-entry (gate-changed-at-entry)`.
 - **Every agent turn is committed, whatever its exit code, and nothing is pushed.** The driver
-  commits with `git add --all`, so a file that the setup or a gate command writes, and that the
-  repository does not ignore, is committed with the next turn, as is an edit to a file marked
-  assume-unchanged or skip-worktree. The setup, agent and gate commands and the driver's git run in
+  commits with `git add --all`, so a file that the setup command writes, or a coverage or JUnit
+  report the run names, and that the repository does not ignore, is committed with the next turn, as
+  is an edit to a file marked assume-unchanged or skip-worktree. Any other file a gate command
+  changes stops the run (below). The setup, agent and gate commands and the driver's git run in
   the worktree without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the other variables that
   point git at another repository. The driver's commits run no git hook
   and are not signed, whatever the repository's configuration says. git needs a name and an email
