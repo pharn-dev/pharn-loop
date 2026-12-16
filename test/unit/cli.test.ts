@@ -250,6 +250,15 @@ describe("usage errors of the commands", () => {
       ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", "coverage/*.info"],
       '--coverage "coverage/*.info": takes one file, not a glob',
     ],
+    // The check port writes the strict policy there during the check, and would remove the report with it.
+    [
+      ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", ".pharn-loop-policy.json"],
+      '--coverage ".pharn-loop-policy.json": takes another file: .pharn-loop-policy.json is where the loop writes its strict test-integrity policy for the check',
+    ],
+    [
+      ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", "./.Pharn-Loop-Policy.json"],
+      '--junit "./.Pharn-Loop-Policy.json": takes another file: .pharn-loop-policy.json is where the loop writes its strict test-integrity policy for the check',
+    ],
     [
       ["run", "task", "--agent", "codex", "--gate-timeout", "0", "--coverage", "c"],
       '--gate-timeout takes a whole number of minutes, 1 to 35791: "0"',

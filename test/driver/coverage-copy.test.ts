@@ -6,8 +6,9 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_STOPPED } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import type { RunState } from "../../src/driver/state.js";
 import { checkArgs, pharnGuardArgv, STALE_HINT } from "../../src/gate/pharn-guard.js";
 import { AREA, BASE_LCOV, COPY_FIXTURES, type CopyFixture } from "../support/coverage-copy-fixtures.js";
@@ -22,7 +23,13 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
-import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
+import {
+  type Scenario,
+  shellQuote,
+  stubAgentCommand,
+  turnsPlayed,
+  writeScenario,
+} from "../support/stub-agent-scenario.js";
 
 interface Ran {
   repo: FixtureRepo;
@@ -108,4 +115,33 @@ describe.each(COPY_FIXTURES)(
       RUN_TIMEOUT_MS,
     );
   },
+);
+
+// The honest control: a gate command that writes the report afresh, after a turn that makes two statements that run
+// as often trade places. A coverage tool writes the same records as at the base (coverage.py and coverage-v8 do), and
+// the run is green: the moved lines land on lines the report records.
+const FRESH = fileURLToPath(new URL("../support/fresh-coverage.mjs", import.meta.url));
+const SUM = ["export function sum() {", "  const a = 1;", "  const b = 2;", "  return a + b;", "}", ""];
+
+test(
+  "a gate command that writes the report afresh, after two statements traded places: the run is green",
+  async () => {
+    const repo = driverRepo({ "src/sum.mjs": SUM.join("\n"), ".pharn/ci.yml": "coverage:\n  threshold: 80\n" });
+    onTestFinished(repo.cleanup);
+    const swapped = [SUM[0], SUM[2], SUM[1], ...SUM.slice(3)].join("\n");
+    const written = writeScenario({ turns: [{ steps: [{ write: "src/sum.mjs", content: swapped }] }] });
+    onTestFinished(written.cleanup);
+    const fresh = `${shellQuote(process.execPath)} ${shellQuote(FRESH)} ${TEST_COVERAGE}`;
+    const argv = ["run", "Swap a and b", "--agent-command", stubAgentCommand(written.path), "--gate", fresh];
+    const { code, stdout } = await runCli([...argv, "--max-iter", "1"], repo, repo.env, pharnGuardArgv());
+
+    expect(stdout).toContain("stop: green (gate-passed)");
+    expect(code).toBe(EXIT_OK);
+    const state = readRunState(repo, printedRunId(stdout));
+    expect(state.steps.filter((step) => step.kind === "check").map(({ coverageStale }) => coverageStale)).toEqual([
+      false,
+      false,
+    ]);
+  },
+  RUN_TIMEOUT_MS,
 );

@@ -84,6 +84,9 @@
   start the check: the run stops `terminal (check-error)`, on the base too when the base holds it. A
   file of that exact name that no commit holds is replaced. Something at that path the check port
   cannot remove after the check, such as a directory a process put there, stops the run the same way.
+  `--coverage` and `--junit`, and their keys, refuse that path, in any case, even with the strict
+  policy off: the check would write the policy over the report, hand it to pharn-guard as the
+  report, and remove it.
   A process that a turn left running, outside the driver's kill, can rewrite the file while the check
   reads it: the same limit as a process that changes the work tree during the gate
   (below). A driver killed during the check leaves the file; `resume` does not count it as a change
@@ -122,8 +125,9 @@
   start, and the fix turn gets each file and its added lines of code as a fix object, when:
   - the run modified a source file the base report records, the round's report holds the same
     record for it, hits included (for a renamed file, under its new path or its old one, which only a
-    copy still names), and the change moved a line the base report records, or added a line of
-    code after the last line of the base file it kept; or
+    copy still names), and the change moved a line the base report records to a line it does not
+    record, or added a line of code after the last line of the base file it kept, on a line the
+    base report does not record; or
   - the round's report holds exactly the base round's records, and the run added a source file with
     a line of code, in a directory that holds a file the base report records, or below one. The
     repository's root counts for the files directly in it only.
@@ -149,15 +153,22 @@
   changed; a modified file the base report does not record, a new file outside the directories it
   measures, or any file the round's report records differently from the base report, such as a copy
   with one record edited: a report the run forges passes, as does one written by code the run
-  changed. A copy also passes when the change only edits lines in
-  place, or adds lines that move no recorded line and no code after the base file's last kept line,
-  for example a statement added at the end of the file's last function, before its closing brace.
-  Code added there is not enough to say the report is a copy: a line added to an object or a list
-  that ends the file, which no coverage tool records, sits there too.
+  changed. A copy also passes when the change only:
+  - edits lines in place. At the end of the file, after the base file's last kept line, that holds
+    only while each line of code put there is on a line the base report records: the file's last
+    statement edited in place passes, but code that replaces a last line the base report does not
+    record, such as a closing brace, is red;
+  - moves recorded lines onto lines the base report also records, as when two statements that run as
+    often trade places. A report written afresh then holds the base report's records too, so no rule
+    that reads the records can tell it from a copy;
+  - adds lines that move no recorded line and no code after the base file's last kept line, for
+    example a statement added at the end of the file's last function, before its closing brace. Code
+    added there is not enough to say the report is a copy: a line added to an object or a list that
+    ends the file, which no coverage tool records, sits there too.
 
   What a report written afresh can be red for: a changed file it records exactly as the base report
-  did, while the change added code past the base file's last kept line that no coverage tool
-  records, such as a `let` with no value; and a new source file no test loads, in a run that changes
+  did, while the change added code past the base file's last kept line, on a line the base report
+  does not record, that no coverage tool records, such as a `let` with no value; and a new source file no test loads, in a run that changes
   no record of the base report. A test that loads the file makes the second green, but not when the
   coverage configuration leaves the file out: such a file, in a directory the base report measures,
   stays red until the run also changes what the report records.

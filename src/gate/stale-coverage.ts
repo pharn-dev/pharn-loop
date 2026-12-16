@@ -20,8 +20,10 @@ import { worktreeEnv } from "../git.js";
 //   round's records and nothing else: a copy of the base report never names a new file;
 // - the run modified it, the base report records it, the report holds the same records for it as the base report (for a
 //   renamed file, under its new path or its old one, which only a copy still names), and the change moved a line the
-//   base report records, or added a line of code after the last line it kept: a report written afresh records a moved
-//   line at its new number, and an added statement on a line of its own.
+//   base report records to a line it does not record, or added a line of code after the last line it kept, on a line
+//   the base report does not record: a report written afresh records a moved line at its new number, and an added
+//   statement on a line of its own. A recorded line moved onto another recorded line, as when two statements that run
+//   as often trade places, or a line edited in place, leaves a report written afresh with the base report's records.
 // A line of code is any line but a blank one, a comment (a first line `#!` included), a type-only declaration, an import
 // or export of other modules, and closing brackets: lines no coverage tool records. A test file, by pharn-guard's names for one, is not a source file.
 // What is not lcov, or a run whose base report is gone, is not checked. Every run that passed entry kept one (a run
@@ -412,9 +414,12 @@ function staleFile(change: {
   );
   const added = addedLines(hunks);
   if (added.length === 0) return null;
+  // A recorded line the change kept, now on a line the report does not record. One that lands on a line the report
+  // records is no sign of a copy: when two statements run as often trade places, a report written afresh holds the same
+  // records as the base's.
   const moved = [...was.lines].some((line) => {
     const at = newLineOf(line, hunks);
-    return at !== null && at !== line;
+    return at !== null && !was.lines.has(at);
   });
   let lastKept = 0;
   for (let old = lineCount(git("cat-file", "blob", `${base}:${from}`)); old > 0; old--) {
@@ -425,7 +430,8 @@ function staleFile(change: {
     }
   }
   const addedCode = added.filter((line) => code.has(line));
-  if (!moved && !addedCode.some((line) => line > lastKept)) return null;
+  // Code added past the last line kept, on a line the report does not record: a line edited in place keeps its record.
+  if (!moved && !addedCode.some((line) => line > lastKept && !was.lines.has(line))) return null;
   return { path: to, lines: addedCode.length > 0 ? addedCode : added };
 }
 
