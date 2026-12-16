@@ -106,7 +106,8 @@ import { type Cause, stopReason } from "./stops.js";
 // not, stops the run. E12 comes before the gate: a turn after which the run's commits hold the base's tree left no
 // change, and a run with no change is never green, whatever the gate and the check would say. The driver decides it
 // from git, the tree it records once the turn is committed against the one the run started from, never from the check,
-// whose tool may only warn about an empty change (CORE-804). E13 comes before E12: a build turn that exited 0 and replied
+// whose tool may only warn about an empty change (CORE-804). It compares the trees a commit holds, where a submodule is
+// the commit it records: a setup command that checks one out changes nothing there (CORE-1233). E13 comes before E12: a build turn that exited 0 and replied
 // with questions instead of a change, and left the work tree as the last step did, asks a person about the task. The
 // driver knows it from one validated field of the agent port and from git, never from the message; it does not commit
 // that turn. A fix turn's questions are not read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun`
@@ -458,10 +459,21 @@ export const EMPTY_CHANGE = "the run's commits hold no change from the base";
 /**
  * True when `step` is an agent turn after which the run's commits held the base's tree: it left no change (E12). The
  * driver commits a turn's whole work tree before it reads the tree it records, so that tree is the turn's commit's, and
- * the run's `baseTree` is the base's: the run's worktree was new when it was read.
+ * the run's `baseTree` is the base's: the run's worktree was new when it was read. Only the trees a commit holds are
+ * compared (`committedTree`): a submodule is in them as the commit it records, so a setup command that checks one out
+ * changes nothing there, and only a turn that moves that commit changes the run (CORE-1233).
  */
 export function holdsBaseTree(state: Pick<RunState, "baseTree">, step: StepRecord): boolean {
-  return isAgentTurn(step.kind) && step.tree !== null && step.tree === state.baseTree;
+  return isAgentTurn(step.kind) && step.tree !== null && committedTree(step.tree) === committedTree(state.baseTree);
+}
+
+/**
+ * The tree a commit of the work tree holds, from an id the `tree` port gave: the part before a "+". What follows it is a
+ * hash of the checked-out submodules' own work trees, which no commit of the run holds.
+ */
+function committedTree(tree: string): string {
+  const plus = tree.indexOf("+");
+  return plus === -1 ? tree : tree.slice(0, plus);
 }
 
 /** The state after a red gate: a fix turn while the cap allows one, else the cap. `step` names what was red. */

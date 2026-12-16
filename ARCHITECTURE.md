@@ -48,7 +48,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 3. **Gate.** The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree changed nothing: it is red without the gate, since an empty change is never
-   green. Before pharn-guard starts, the driver holds the round's coverage report against the one the
+   green. A submodule is in that tree as the commit it records, so checking one out changes nothing. Before pharn-guard starts, the driver holds the round's coverage report against the one the
    base round wrote at entry, which it keeps: a report that still holds the base's records for a
    source file the run changed, where the change added or moved a line a coverage tool records, was
    copied, not written for the change. The round is then red without pharn-guard, and the fix turn

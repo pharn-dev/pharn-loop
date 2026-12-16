@@ -581,8 +581,31 @@ describe("holdsBaseTree", () => {
     "is false for a %s step, even on the base's tree",
     (kind) => {
       expect(holdsBaseTree(state, sampleStep({ kind, tree: state.baseTree }))).toBe(false);
+      expect(holdsBaseTree(state, sampleStep({ kind, tree: `${state.baseTree}+${"a".repeat(40)}` }))).toBe(false);
     },
   );
+
+  // CORE-1233: a commit holds a submodule as the commit it records, never its files. The hash of checked-out
+  // submodules' work trees after a "+" is not part of the run's commits, so a setup command that checks one out
+  // changes nothing there.
+  test.each([["test"], ["build"], ["fix"]] as const)(
+    "is true for a %s turn whose tree differs from the base's only in the checked-out submodules' work trees",
+    (kind) => {
+      const submodules = `${state.baseTree}+${"a".repeat(40)}`;
+      expect(holdsBaseTree(state, sampleStep({ kind, tree: submodules }))).toBe(true);
+      const checkedOut = { ...state, baseTree: `${state.baseTree}+${"b".repeat(40)}` };
+      expect(holdsBaseTree(checkedOut, sampleStep({ kind, tree: submodules }))).toBe(true);
+      expect(holdsBaseTree(checkedOut, sampleStep({ kind, tree: state.baseTree }))).toBe(true);
+    },
+  );
+
+  test("is false for an agent turn whose committed tree is another, whatever the submodules' work trees hold", () => {
+    const other = "f".repeat(40);
+    const hash = "a".repeat(40);
+    expect(holdsBaseTree(state, sampleStep({ kind: "build", iteration: 1, tree: `${other}+${hash}` }))).toBe(false);
+    const checkedOut = { ...state, baseTree: `${state.baseTree}+${hash}` };
+    expect(holdsBaseTree(checkedOut, sampleStep({ kind: "fix", iteration: 2, tree: other }))).toBe(false);
+  });
 });
 
 describe("gate rounds", () => {

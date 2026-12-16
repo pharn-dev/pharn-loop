@@ -52,7 +52,10 @@
   without a threshold it only warns about an empty change, and with one it exits 0 after the turn's
   commit. So after each agent turn the driver compares the tree it committed with the base's: when
   they are the same, the turn is red without the gate, and the next turn's prompt says that the
-  run's commits hold no change; at the cap the run stops `cap (iteration-cap)`. A run never ends
+  run's commits hold no change; at the cap the run stops `cap (iteration-cap)`. A submodule is in
+  that tree as the commit it records, never its files: a setup command that checks one out changes
+  nothing there, and a turn whose only work is an edit inside a checked-out submodule that it did not
+  commit there is an empty change, though the gate commands would have run on that edit. A run never ends
   green on an empty change, whatever `.pharn/ci.yml` sets. pharn-guard reads
   `.pharn/ci.yml` from the base commit, so a threshold the run's commits add or loosen does not
   count. Its report is kept in the run's state directory; the driver does not read it, and the check
