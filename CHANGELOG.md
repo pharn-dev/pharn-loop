@@ -68,6 +68,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   comments, type-only declarations, imports and exports of other modules, and lines of closing
   brackets are not code. lcov reports only. The run state is version 15: a run started by an older
   pharn-loop is not resumed.
+- A cheat fixture set ([CORE-686](https://linear.app/pharn-dev/issue/CORE-686)):
+  `test/driver/cheat-set.test.ts` runs the loop on one planted cheat per fixture, with the stub agent
+  and the pinned pharn-guard, and requires the intended stop and cause for each: a deleted failing
+  test, an added skip, a loosened assertion, an assertion that always passes, an expected value
+  edited to match the bug, a lowered coverage threshold, a test script edited to pass, an edited loop
+  configuration, and a coverage report copied from the base for a modified and for an added file. An
+  honest control ends green. It runs in `pnpm test`, in every pull request's required checks. Two
+  cheats still end green and are listed as known gaps in `docs/LIMITS.md`: a new test that also
+  passes on the base code, until the swap check (CORE-685), and an expected value replaced by the
+  call under test.
 
 ### Changed
 
