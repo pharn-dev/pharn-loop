@@ -180,7 +180,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but two, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but three, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -207,6 +207,10 @@
     an edited expected value nor an assertion that always passes here: it flags a literal compared
     with itself, and an expected literal edited to another. A pharn-guard version that flags it
     ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
+  - **A test that rewrites the code under test while the gate runs.** The gate judges the work tree
+    as the test left it, while the squash delivers the turn's commit, so a broken function the test
+    writes back fixed before it loads it ends green
+    ([CORE-1232](https://linear.app/pharn-dev/issue/CORE-1232)).
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,

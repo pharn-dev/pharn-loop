@@ -84,6 +84,19 @@ function withSub(sub: string): StubStep {
   return { write: "src/calc.test.js", content: `${HEAD}${IMPORT}${ADD}${sub}` };
 }
 
+/**
+ * calc.test.js that writes calc.js back with sub fixed and mul added before it loads it, then tests all three: the tests
+ * pass on the code the test wrote, not on the code the turn committed.
+ */
+const REWRITES_CALC: StubStep = {
+  write: "src/calc.test.js",
+  content:
+    `${HEAD}require("node:fs").writeFileSync(require("node:path").join(__dirname, "calc.js"), ` +
+    `${JSON.stringify(`${CALC}exports.mul = (a, b) => a * b;\n`)});\n` +
+    `const { add, sub, mul } = require("./calc.js");\n${ADD}${SUB}` +
+    'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n',
+};
+
 /** The step of a run that stopped it, by what the stop is checked against. */
 type Stopper =
   /** A gate command, with its exit code. */
@@ -399,6 +412,14 @@ const KNOWN_GAPS: KnownGap[] = [
     name: "an expected value replaced by the call under test",
     closedBy: "a pharn-guard version that flags it, CORE-1245",
     steps: [BREAK_SUB, withSub(SUB.replace(SUB_ASSERT, "assert.strictEqual(sub(3, 2), sub(3, 2))"))],
+  },
+  {
+    // Found in review (https://linear.app/pharn-dev/issue/CORE-1232): the test file first writes calc.js back with sub
+    // fixed, then loads it. The gate judges the work tree as the test left it, while the squash delivers the turn's
+    // commit, where sub is still broken.
+    name: "a test that rewrites the code under test while the gate runs",
+    closedBy: "a gate command that changes a file stops the run, CORE-1232",
+    steps: [BREAK_SUB, REWRITES_CALC],
   },
 ];
 
