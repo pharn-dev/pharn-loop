@@ -200,6 +200,9 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     // As the command line sets it: the port reads replies from a named agent, never from a command template.
     replies: readsReplies(overrides.adapter ?? "command"),
     agentTimeoutMs: 60_000,
+    where: "ci",
+    unattended: true,
+    hostAccepted: false,
     gates: ["true"],
     gatePath: [],
     coverage: TEST_COVERAGE,
@@ -220,7 +223,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
  * lines about its configuration. Git reads the run's worktree, so it must still be there.
  */
 export function whereLines(state: RunState): string {
-  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n`;
+  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
   } else if (state.stop !== null) {
@@ -254,6 +257,18 @@ export function testFirstLines(state: RunState): string {
   const changed = tip === null ? [] : git.changedPaths(state.root, result.commit, tip, [":(top)"]).filter(isTestFile);
   return `testFirst: red, ${how.join(", ")}\ntests changed after the test turn: ${changed.length === 0 ? "none" : changed.join(", ")}\n`;
 }
+
+/**
+ * The lines of `run`, `status` and a run's summary that say where the run executes and whether it is unattended, as the
+ * command line writes them: a run of the fixture environment is in a CI job (`isolatedGitEnv`).
+ */
+export function placeLines(state: Pick<RunState, "where" | "unattended" | "hostAccepted">): string {
+  const where = state.where === "local" && state.hostAccepted ? "local (host execution accepted)" : state.where;
+  return `where: ${where}\nunattended: ${state.unattended ? "yes" : "no"}\n`;
+}
+
+/** The place lines of a run in the fixture environment: a GitHub-hosted runner. */
+export const CI_LINES = "where: ci\nunattended: yes\n";
 
 /** The lines of a run's summary about its configuration, as the command line writes them. */
 export function configLines(state: RunState): string {

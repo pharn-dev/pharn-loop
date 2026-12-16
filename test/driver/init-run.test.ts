@@ -14,6 +14,7 @@ import { TASK_MARKER, TASK_PLACEHOLDER } from "../../src/init/skill.js";
 import { version } from "../../src/version.js";
 import { driverRepo, readRunState, runCli, TEST_COVERAGE, WRITES_COVERAGE } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
+import { type FixtureRepo, hostEnv } from "../support/fixture-repo.js";
 import { shellQuote, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -22,7 +23,8 @@ const SKILL = ".claude/skills/pharn-loop/SKILL.md";
 /** A task the shell would expand, were it not in a quoted here-document. */
 const TASK = "Add feature.txt with \"quotes\", 'single' ones, $(touch expanded) and `touch backticked` in $HOME";
 
-test("the skill's shell block starts a run with the task as standard input, and returns at once", async () => {
+/** A Node project where `init --agent claude-code` ran, the coverage report is filled in, and its files are committed. */
+async function initializedProject(): Promise<FixtureRepo> {
   const repo = driverRepo({
     "package.json": `${JSON.stringify({ name: "app", private: true, scripts: { "test:coverage": WRITES_COVERAGE } }, null, 2)}\n`,
     ".gitignore": `${TEST_COVERAGE}\nnode_modules/\n`,
@@ -44,7 +46,21 @@ test("the skill's shell block starts a run with the task as standard input, and 
   writeFileSync(join(repo.dir, CONFIG_PATH), `${JSON.stringify({ ...config, coverage: TEST_COVERAGE }, null, 2)}\n`);
   repo.git("add", "--all");
   repo.git("commit", "--quiet", "--message", "set up pharn-loop");
+  return repo;
+}
 
+/** The skill's one shell block, with `task` in place of its placeholder line, as an agent runs it. */
+function skillScript(repo: FixtureRepo, task: string): string {
+  const skill = readFileSync(join(repo.dir, SKILL), "utf8");
+  const block = /```sh\n([\s\S]*?)```/.exec(skill)?.[1] ?? "";
+  expect(block).toContain(`<<'${TASK_MARKER}' &\n${TASK_PLACEHOLDER}\n${TASK_MARKER}\n`);
+  return block.replace(`\n${TASK_PLACEHOLDER}\n`, `\n${task}\n`);
+}
+
+// The skill's run is the fixture's: a GitHub-hosted runner, where a run starts with no flag. On a developer's host the
+// skill's run is refused, as every run there without --accept-host-execution: the test after this one.
+test("the skill's shell block starts a run with the task as standard input, and returns at once", async () => {
+  const repo = await initializedProject();
   const scenario = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
   const fake = fakeAgents(repo.env, scenario.path);
   let driverPid: number | null = null;
@@ -62,10 +78,7 @@ test("the skill's shell block starts a run with the task as standard input, and 
   });
 
   // As the agent: the skill's one shell block, with the task in place of its placeholder line.
-  const skill = readFileSync(join(repo.dir, SKILL), "utf8");
-  const block = /```sh\n([\s\S]*?)```/.exec(skill)?.[1] ?? "";
-  expect(block).toContain(`<<'${TASK_MARKER}' &\n${TASK_PLACEHOLDER}\n${TASK_MARKER}\n`);
-  const script = block.replace(`\n${TASK_PLACEHOLDER}\n`, `\n${TASK}\n`);
+  const script = skillScript(repo, TASK);
   const started = Date.now();
   // The launcher must work with no network: the pinned dependency is installed.
   const shell = spawnSync("sh", ["-c", script], {
@@ -112,6 +125,39 @@ test("the skill's shell block starts a run with the task as standard input, and 
   expect(status.code).toBe(EXIT_OK);
   expect(status.stdout).toMatch(/^stop: \S+ \(\S+\)/m);
 }, 150_000);
+
+// The skill passes no --accept-host-execution: it is a file of the repository, and a flag in it would accept the host of
+// everyone who types /pharn-loop there. On a developer's host, the run it starts is refused before any agent call, and
+// the log the skill reads says why and how to go on: the person asks their agent for the flag, or starts the run in CI.
+test("on a host, the skill's run is refused before any agent call, and its log says why", async () => {
+  const repo = await initializedProject();
+  const scenario = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
+  const fake = fakeAgents(hostEnv(repo.env), scenario.path);
+  onTestFinished(() => {
+    fake.cleanup();
+    scenario.cleanup();
+    repo.cleanup();
+  });
+  const shell = spawnSync("sh", ["-c", skillScript(repo, "Add feature.txt")], {
+    cwd: repo.dir,
+    env: { ...fake.env, npm_config_offline: "true" },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  expect(shell.status, shell.stderr).toBe(0);
+  const log = shell.stdout.trim();
+  await waitFor(
+    () => readFileSync(log, "utf8").includes("--accept-host-execution to run it here"),
+    "the refusal in the run's log",
+    30_000,
+  );
+  expect(readFileSync(log, "utf8")).toContain("pharn-loop: the run would execute on this host");
+  // The agent reads the log: it is told that the flag is its user's to give.
+  expect(readFileSync(log, "utf8")).toContain("does not give the flag on its own");
+  expect(readFileSync(log, "utf8")).not.toMatch(/^run /m);
+  expect(fake.calls().filter((call) => call.name === "claude")).toEqual([]);
+  expect(existsSync(join(repo.dir, ".git", "pharn-loop", "runs"))).toBe(false);
+}, 60_000);
 
 // A task that holds a line equal to the marker would end the here-document there, and the agent's shell would run the
 // lines after it. The skill tells the agent to change both marker lines then, to a word that no line of the task is.

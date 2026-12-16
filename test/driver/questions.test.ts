@@ -11,6 +11,7 @@ import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import {
+  CI_LINES,
   configLines,
   driverRepo,
   fixtureRunsDir,
@@ -142,7 +143,7 @@ describe("AC2: answer adds a person's answers to the run's state and runs the bu
       expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
       expect(state.answers).toEqual({ questions: QUESTIONS, text: ANSWERS });
       expect(answered.stdout).toBe(
-        `stop: green (gate-passed): gate (iteration 1)\nbranch: ${state.branch}\nworktree: ${state.root}\nsquash: ${state.squash}\n` +
+        `stop: green (gate-passed): gate (iteration 1)\nbranch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}squash: ${state.squash}\n` +
           configLines(state) +
           testFirstLines(state),
       );

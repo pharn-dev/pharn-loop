@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 13;
+export const STATE_VERSION = 14;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -19,6 +19,15 @@ export const MAX_QUESTION_CHARS = 500;
  * the timer fires at once, and the turn would be killed as it starts.
  */
 export const MAX_AGENT_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Where a run executes, one value fixed at entry and never read again: `local` on a machine a person uses, `ci` on a
+ * runner a CI service gives one job and then discards, `hosted` on a runner Pharn hosts. The command line decides it
+ * from its own environment before the run is made (src/place.ts says what it trusts); `hosted` comes only from the
+ * hosted entry (PL16.1), which does not exist yet, so no run can have it today.
+ */
+export const PLACES = ["local", "ci", "hosted"] as const;
+export type Place = (typeof PLACES)[number];
 
 export const PHASES = [
   "setup",
@@ -298,6 +307,19 @@ export interface RunState {
   agentTimeoutMs: number;
   /** Whether the run writes and sees its tests red before the build turn. */
   testFirst: TestFirst;
+  /** Where the run executes, fixed at entry (`PLACES`). */
+  where: Place;
+  /**
+   * True when no person who could answer the run is at hand while it goes on: in a CI job, or hosted, which is always
+   * unattended. A run started on a host is attended: the person who started it answers its questions (`pharn-loop
+   * answer`). Fixed at entry with `where`, and from the same facts: nothing the work tree or the agent writes.
+   */
+  unattended: boolean;
+  /**
+   * True when the run executes on a host because the person who started it said so (`--accept-host-execution`): the
+   * only way a `local` run starts. Never true for a run in a CI job or hosted.
+   */
+  hostAccepted: boolean;
   gates: string[];
   /**
    * Directories, relative to the worktree, that go first on the PATH of each gate command, in order: none for `--gate`,
@@ -372,6 +394,17 @@ const TEST_FIRST_STOPS: readonly (readonly [string, ReadonlySet<string>])[] = [
   ["tests-not-red", new Set(["test-run"])],
 ];
 
+/**
+ * Why a run cannot have this place, or null when it can: a run in a CI job or hosted is unattended, a run on a host
+ * starts only when the person who started it accepted that, and no other run records an acceptance.
+ */
+export function placeProblem(where: Place, unattended: boolean, hostAccepted: boolean): string | null {
+  if (where !== "local" && !unattended) return `where is ${where}, and the run is not unattended`;
+  if (where === "local" && !hostAccepted) return "where is local, and host execution was not accepted";
+  if (where !== "local" && hostAccepted) return `where is ${where}, and host execution is recorded as accepted`;
+  return null;
+}
+
 /** Thrown when a state file cannot be used. The message says which field is wrong. */
 export class StateError extends Error {}
 
@@ -407,6 +440,11 @@ export function validateState(value: unknown): RunState {
     text(state[field], field);
   }
   if (typeof state.replies !== "boolean") throw new StateError("replies is not a boolean");
+  if (!oneOf(PLACES, state.where)) throw new StateError("where is not a known place");
+  if (typeof state.unattended !== "boolean") throw new StateError("unattended is not a boolean");
+  if (typeof state.hostAccepted !== "boolean") throw new StateError("hostAccepted is not a boolean");
+  const misplaced = placeProblem(state.where as Place, state.unattended, state.hostAccepted);
+  if (misplaced !== null) throw new StateError(misplaced);
   if (isAbsolute(state.coverage as string)) throw new StateError("coverage is not a relative path");
   if (!Array.isArray(state.junit)) throw new StateError("junit is not a list");
   for (const [index, path] of state.junit.entries()) {

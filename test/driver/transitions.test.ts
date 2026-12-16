@@ -13,6 +13,7 @@ import { startRun } from "../../src/driver/driver.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { lockPath } from "../../src/lock.js";
 import {
+  CI_LINES,
   driverRepo,
   fixturePorts,
   fixtureRun,
@@ -77,7 +78,7 @@ async function expectStop(ran: Ran, stop: StopReason): Promise<void> {
   const state = readRunState(ran.repo, ran.id);
   const where = whereLines(state);
   expect(ran.stdout).toBe(
-    `run ${ran.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-guard 0.16.0\n` +
+    `run ${ran.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-guard 0.16.0\n${CI_LINES}` +
       `config: none at ${state.base}: the command line's options only\n${line}${where}`,
   );
   expect(state.stop).toEqual(stop);
