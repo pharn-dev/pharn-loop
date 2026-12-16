@@ -105,9 +105,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   change, and an edit inside a checked-out submodule that is not committed there is not. After setup
   checks out a submodule, a test turn that writes nothing now stops
   `needs-person (tests-do-not-detect-change)`, "no test written", without running the test command.
-  A turn is also compared with what the run held just before its first agent turn, not with the
-  base, so a setup command's own writes, a file git does not ignore or a submodule moved to another
-  commit, no longer count as the agent's change. `resume` still refuses a work tree whose submodule
+  A turn is also compared with what the run held just before its first agent turn, not only with
+  the base, so a setup command's own writes, a file git does not ignore or a submodule moved to
+  another commit, no longer count as the agent's change; a turn that undoes them, and leaves the
+  base's tree, is still red before the gate. `resume` still refuses a work tree whose submodule
   files changed.
 - A coverage report written afresh is no longer taken for a copy of the base round's when two
   statements that run as often trade places, or when the file's last line is edited in place: a

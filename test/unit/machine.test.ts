@@ -627,12 +627,33 @@ describe("holdsBaseTree", () => {
     );
   });
 
-  test("is false for an agent turn whose committed tree is the base's once a step before the first turn changed it", () => {
-    expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind: "build", iteration: 1, tree: state.baseTree }))).toBe(
+  // A turn that undoes what a step before the first turn wrote, setup's file deleted, leaves the run's commits holding
+  // the base's tree: the squash would hold no change from the base, so that turn is an empty change too.
+  test.each([["test"], ["build"], ["fix"]] as const)(
+    "is true for a %s turn whose committed tree is the base's, though a step before the first turn changed it",
+    (kind) => {
+      expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind, tree: state.baseTree }))).toBe(true);
+      expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind, tree: `${state.baseTree}+${"a".repeat(40)}` }))).toBe(
+        true,
+      );
+      const checkedOut = { ...entered, baseTree: `${state.baseTree}+${"b".repeat(40)}` };
+      expect(holdsBaseTree(checkedOut, sampleStep({ seq: 4, kind, tree: state.baseTree }))).toBe(true);
+    },
+  );
+
+  test("is false for an agent turn whose committed tree is neither the base's nor the one from before the first turn", () => {
+    expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind: "test", tree: setupTree }))).toBe(false);
+    expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind: "build", iteration: 1, tree: "f".repeat(40) }))).toBe(
       false,
     );
-    expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind: "test", tree: setupTree }))).toBe(false);
   });
+
+  test.each([["setup"], ["entry"], ["gate"], ["check"]] as const)(
+    "is false for a %s step on the base's tree, though a step before the first turn changed it",
+    (kind) => {
+      expect(holdsBaseTree(entered, sampleStep({ seq: 4, kind, tree: state.baseTree }))).toBe(false);
+    },
+  );
 
   test("judges a later turn, and a turn already recorded, against the tree from before the first turn", () => {
     const built = sampleStep({ seq: 4, kind: "build", iteration: 1, tree: "b".repeat(40) });

@@ -50,9 +50,10 @@
   on the base whose only error is that one passes; the step records exit 1 and `noChange`. After an agent
   turn the same result stays red. pharn-guard does not decide alone whether a run changed anything:
   without a threshold it only warns about an empty change, and with one it exits 0 after the turn's
-  commit. So after each agent turn the driver compares the tree it committed with the one the run
-  held just before its first agent turn, once the setup command and the entry round had run: what
-  they wrote or checked out is not the agent's change. When the two are the same, the turn is red
+  commit. So after each agent turn the driver compares the tree it committed with the base's and
+  with the one the run held just before its first agent turn, once the setup command and the entry
+  round had run: what they wrote or checked out is not the agent's change, and a turn that undoes it,
+  a file setup wrote deleted, leaves the base's tree. When the turn's tree is either one, it is red
   without the gate, and the next turn's prompt says that the run's commits hold no change; at the
   cap the run stops `cap (iteration-cap)`. A submodule is in that tree as the commit it records,
   never its files: checking one out changes nothing there, and a turn whose only work is an edit

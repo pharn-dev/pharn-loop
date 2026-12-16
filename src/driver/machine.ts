@@ -103,13 +103,13 @@ import { type Cause, stopReason } from "./stops.js";
 //
 // E11 is checked first, whatever the turn's exit code: the port says it killed the turn. The first turn of a run killed
 // at its time limit goes to the gate, which judges what it left as it judges any other turn. The second, in a row or
-// not, stops the run. E12 comes before the gate: a turn after which the run's commits hold no more than they held
-// before the first agent turn left no change, and a run with no change is never green, whatever the gate and the check
-// would say. The driver decides it from git, the tree it records once the turn is committed against the one the run
-// held just before its first agent turn, never from the check, whose tool may only warn about an empty change
-// (CORE-804): what the setup command and the entry round wrote or checked out is not the agent's change. It compares
-// the trees a commit holds, where a submodule is the commit it records: checking one out changes nothing there
-// (CORE-1233). E13 comes before E12: a build turn that exited 0 and replied with questions instead of a change, and
+// not, stops the run. E12 comes before the gate: a turn after which the run's commits hold no change from the base, or
+// none from what they held before the first agent turn, left no change, and a run with no change is never green,
+// whatever the gate and the check would say. The driver decides it from git, the tree it records once the turn is
+// committed against the base's and against the one the run held just before its first agent turn, never from the
+// check, whose tool may only warn about an empty change (CORE-804): what the setup command and the entry round wrote or
+// checked out is not the agent's change, and a turn that undoes it leaves the base's tree. It compares the trees a
+// commit holds, where a submodule is the commit it records: checking one out changes nothing there (CORE-1233). E13 comes before E12: a build turn that exited 0 and replied with questions instead of a change, and
 // left the work tree as the last step did, asks a person about the task. The driver knows it from one validated field
 // of the agent port and from git, never from the message; it does not commit that turn. A fix turn's questions are not
 // read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun` applies it to a run stopped on E13,
@@ -459,17 +459,18 @@ function hasTimedOutTurn(state: RunState): boolean {
 export const EMPTY_CHANGE = "the run's commits hold no change from the base";
 
 /**
- * True when `step` is an agent turn after which the run's commits held the tree the run held just before its first agent
- * turn: it left no change (E12, T3). The driver commits a turn's whole work tree before it reads the tree it records, so
- * that tree is the turn's commit's, and it is compared with `treeBeforeTurns`: what the setup command and the entry round
- * wrote or checked out, which the first turn's commit also holds, is not the agent's change. Only the trees a commit
- * holds are compared (`committedTree`): a submodule is in them as the commit it records, so only a turn that moves that
- * commit changes the run (CORE-1233).
+ * True when `step` is an agent turn after which the run's commits held no change from the base, or none from what the
+ * run held just before its first agent turn: it left no change (E12, T3). The driver commits a turn's whole work tree
+ * before it reads the tree it records, so that tree is the turn's commit's. It is compared with `treeBeforeTurns`: what
+ * the setup command and the entry round wrote or checked out, which the first turn's commit also holds, is not the
+ * agent's change. It is compared with the run's `baseTree` too: a turn that undoes what setup wrote leaves the base's
+ * tree, and its squash would hold no change. Only the trees a commit holds are compared (`committedTree`): a submodule
+ * is in them as the commit it records, so only a turn that moves that commit changes the run (CORE-1233).
  */
 export function holdsBaseTree(state: Pick<RunState, "baseTree" | "steps">, step: StepRecord): boolean {
-  return (
-    isAgentTurn(step.kind) && step.tree !== null && committedTree(step.tree) === committedTree(treeBeforeTurns(state))
-  );
+  if (!isAgentTurn(step.kind) || step.tree === null) return false;
+  const tree = committedTree(step.tree);
+  return tree === committedTree(treeBeforeTurns(state)) || tree === committedTree(state.baseTree);
 }
 
 /**

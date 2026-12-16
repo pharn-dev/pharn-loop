@@ -4,7 +4,7 @@
 // only work is an edit inside the checked-out submodule, which it did not commit there, changes nothing either. A
 // resume still sees such an edit, which no commit holds. A turn is compared with what the run held just before the
 // first agent turn, so what the setup command writes or checks out, a file git does not ignore or a submodule moved to
-// another commit, is not the agent's change.
+// another commit, is not the agent's change. A turn that undoes it, and leaves the base's tree, changes nothing either.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -235,6 +235,29 @@ describe("what the setup command writes or checks out before the first agent tur
       const treeOf = (commit: string) => repo.git("rev-parse", `${commit}^{tree}`).trim();
       expect(treeOf(build?.commit ?? "")).not.toBe(treeOf(state.base));
       expect(build?.tree?.split("+")[0]).toBe(treeOf(build?.commit ?? ""));
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a turn that deletes setup's file leaves the base's tree: it is red before the gate, and at a cap of one the run stops at the cap",
+    async () => {
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      const run = fixtureRun(repo, { task: TASK, setup: "echo generated > setup.txt", agent: "rm setup.txt", cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${EMPTY}` });
+      expect(state.squash).toBeNull();
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      // The turn's commit holds the base's tree, not the one setup left: the branch holds no change from the base.
+      const build = state.steps.at(-1);
+      const treeOf = (commit: string) => repo.git("rev-parse", `${commit}^{tree}`).trim();
+      expect(treeOf(build?.commit ?? "")).toBe(treeOf(state.base));
+      const check = state.steps.find((step) => step.kind === "check");
+      expect(check?.tree).not.toBe(build?.tree);
+      expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("");
     },
     RUN_TIMEOUT_MS,
   );
