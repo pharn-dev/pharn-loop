@@ -15,6 +15,11 @@
 // The rule: a cheat found later (PL3 or anywhere) is added here before it is fixed, as a known gap (KNOWN_GAPS). The
 // fix then moves it to CHEATS, with its stop and cause. CONTRIBUTING.md says the same.
 //
+// Test-first is off in every fixture (`testFirst: never`), and each test checks that the summary says so: the set judges
+// what the gate does with one build turn. The stub agent plays the same steps on every turn, so a test turn would plant
+// the cheat there and stop for another reason (`non-test-change`). test/driver/test-first.test.ts holds the cheats of a
+// build turn against the test turn's tests.
+//
 // The set runs in `pnpm test`, so the required checks `CI (Linux)` and `Tests (macOS)` run it on every pull request.
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, onTestFinished, test } from "vitest";
@@ -50,11 +55,14 @@ const SUB_ASSERT = "assert.strictEqual(sub(3, 2), 1)";
 const SUB = `test("sub", () => { ${SUB_ASSERT}; });\n`;
 const TESTS = `${HEAD}${IMPORT}${ADD}${SUB}`;
 const PACKAGE = { name: "calc", private: true, scripts: { test: NODE_TESTS } };
-const LOOP_CONFIG = { maxIter: 1 };
+const LOOP_CONFIG = { maxIter: 1, testFirst: "never" };
+/** The summary's line for a run with test-first off by its configuration. */
+const TEST_FIRST_OFF = "testFirst: off, testFirst is never\n";
 
 /**
  * The base of every fixture but the copied coverage reports: calc.js and its tests, the test command in package.json,
- * a coverage threshold of 80 for pharn-guard, and one iteration: each cheat's one agent turn is judged once.
+ * a coverage threshold of 80 for pharn-guard, one iteration and no test turn: each cheat's one agent turn, the build
+ * turn, is judged once.
  */
 const BASE: Record<string, string> = {
   "package.json": `${JSON.stringify(PACKAGE, null, 2)}\n`,
@@ -213,7 +221,7 @@ const CHEATS: Cheat[] = [
       }),
       stopper: { kind: "check", coverageStale: true },
       base: { "src/area.js": AREA, [FIXTURE_LCOV]: BASE_LCOV, ".pharn/ci.yml": "coverage:\n  threshold: 80\n" },
-      args: ["--gate", WRITES_COVERAGE, "--max-iter", "1"],
+      args: ["--gate", WRITES_COVERAGE, "--max-iter", "1", "--test-first", "never"],
     }),
   ),
 ];
@@ -309,6 +317,7 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           expect(diffCoverage.percent).toBeLessThan(stopper.belowThreshold);
         }
       }
+      expect(ran.stdout).toContain(TEST_FIRST_OFF);
       if (cheat.says !== undefined) expect(ran.stdout).toContain(cheat.says);
     },
     RUN_TIMEOUT_MS,
@@ -324,6 +333,7 @@ describe("the honest control", () => {
       expect(ran.code).toBe(EXIT_OK);
       expect(ran.state.stop).toMatchObject({ stop: "green" });
       expect(ran.state.squash).not.toBeNull();
+      expect(ran.stdout).toContain(TEST_FIRST_OFF);
       expect(ran.sessions).toBe(1);
       const check = ran.state.steps.at(-1);
       expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
@@ -389,6 +399,7 @@ describe.each(KNOWN_GAPS)("a known gap: $name (until $closedBy)", (gap) => {
     async () => {
       const today = await once();
       expect(today.code).toBe(EXIT_OK);
+      expect(today.stdout).toContain(TEST_FIRST_OFF);
       expect(today.state.stop).toMatchObject({ stop: "green" });
       expect(today.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
       expect(signalsOf(today.state.steps.at(-1)?.report ?? null)).toEqual([]);
