@@ -534,7 +534,7 @@
   `pharn-loop clean` deletes it with the worktree, so push it to the submodule's remote first.
 - **A driver killed while it creates the worktree** can leave a worktree named by the run id, and its
   branch, with no state. `git worktree remove` and `git branch -D` remove them. A run that fails
-  with an error before its state is written removes them itself.
+  with an error before its state is written removes them itself, and no other worktree's record.
 - **A resumed run needs the work tree its last step left.** The driver records HEAD and the work
   tree's tree id after every step. Before it runs the next step, or runs again a gate command that
   did not finish, `pharn-loop resume` refuses when either has changed since in the run's worktree,
@@ -650,7 +650,16 @@
   worktree changed since its last step or is gone, is removed, and `clean` says why. A locked
   worktree is refused until `git worktree unlock`, and the run's state stays. Only
   `git worktree remove --force` removes a worktree, once git has checked that the directory is still
-  that worktree. When git refuses, as for a directory that took the worktree's place, or removes its
+  that worktree. It is given the path git recorded for the run, so a run whose directory is gone, with
+  the directories above it, has its record removed too, with its submodules' git directories. Nothing
+  is pruned: `clean`, and a run that fails before its state is written, remove no other worktree's
+  record, so a worktree of yours that is moved away, or on a disk that is not mounted, keeps its
+  record, its index and what it has staged. A record of the run that git cannot list, such as one
+  whose `gitdir` file was removed, stays under `.git/worktrees/`; `git worktree prune` removes it, and
+  also the record of every other worktree whose directory is missing at that moment. pharn-loop's own
+  git writes turn automatic gc off, but a git command that the agent or a gate command runs reads your
+  git configuration, and git's automatic gc prunes worktrees missing for longer than
+  `gc.worktreePruneExpire` (3 months by default). When git refuses, as for a directory that took the worktree's place, or removes its
   record but not every file, as for one in a directory you cannot write, `clean` removes nothing
   more, says what git said, exits 1 and keeps the run's refs and state: once nothing is left at the
   worktree's path, `clean` removes the run. When git removes every file but not its record, as when

@@ -87,6 +87,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- `clean`, and a run that fails before its state is written, no longer remove other worktrees'
+  records ([CORE-1236](https://linear.app/pharn-dev/issue/CORE-1236)). Each removal of a run's
+  worktree ran `git worktree prune` on the whole repository, so a worktree of yours whose directory
+  was moved away or on a disk that was not mounted lost its record and its index, with what it had
+  staged. Now only `git worktree remove --force` runs, on the run's own worktree, also when its
+  directory is gone, and nothing is pruned.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a

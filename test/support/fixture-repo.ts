@@ -1,7 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
+import { expect } from "vitest";
 import { ACTIONS_VARIABLE, RUNNER_VARIABLE } from "../../src/place.js";
 
 /** A git repository built at test time in a temporary directory. Never committed to this repository. */
@@ -85,4 +95,44 @@ export function createFixtureRepo(
     throw error;
   }
   return { dir, stateHome, env, git, cleanup };
+}
+
+/** A second worktree of a fixture repository, whose directory was moved away, as to a disk that is not mounted. */
+export interface ParkedWorktree {
+  /** Where git records the worktree, and where `restore` puts its directory back. */
+  path: string;
+  /** Moves the directory back to `path`. */
+  restore: () => void;
+}
+
+/**
+ * Adds a worktree on a new branch `other` next to `repo`'s work tree, with `wip` staged as "only in the index" and
+ * changed after as "later working copy", then moves its directory away. git still records it, as prunable: a
+ * `git worktree prune` would drop its record and its index, with what it has staged. `repo.cleanup` removes it.
+ */
+export function parkedWorktree(repo: FixtureRepo): ParkedWorktree {
+  const top = dirname(repo.dir);
+  const path = join(top, "other");
+  const parked = join(top, "parked");
+  repo.git("worktree", "add", "--quiet", "-b", "other", path);
+  writeFileSync(join(path, "wip"), "only in the index\n");
+  repo.git("-C", path, "add", "wip");
+  writeFileSync(join(path, "wip"), "later working copy\n");
+  renameSync(path, parked);
+  return { path, restore: () => renameSync(parked, path) };
+}
+
+/**
+ * Expects the parked worktree to be as `parkedWorktree` left it: recorded, as prunable, with its index. Then restores
+ * its directory and expects git to read what it had staged and the file to hold what it held.
+ */
+export function expectParkedIntact(repo: FixtureRepo, parked: ParkedWorktree): void {
+  const records = repo.git("worktree", "list", "--porcelain").split("\n\n");
+  const record = records.find((lines) => lines.startsWith(`worktree ${parked.path}\n`));
+  expect(record ?? `no record of ${parked.path}`).toMatch(/\nprunable/);
+  expect(existsSync(join(repo.dir, ".git", "worktrees", "other", "index"))).toBe(true);
+  parked.restore();
+  expect(repo.git("-C", parked.path, "show", ":wip")).toBe("only in the index\n");
+  expect(readFileSync(join(parked.path, "wip"), "utf8")).toBe("later working copy\n");
+  expect(repo.git("-C", parked.path, "status", "--porcelain")).toBe("AM wip\n");
 }

@@ -41,7 +41,7 @@ import {
   WRITES_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
-import type { FixtureRepo } from "../support/fixture-repo.js";
+import { expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
@@ -390,6 +390,27 @@ describe("a run's worktree and branch", () => {
     },
   );
 
+  // As the test above.
+  test.skipIf(process.getuid?.() === 0)(
+    "a run that fails before its state is written removes only its own worktree: another worktree whose directory is away is left as it is",
+    async () => {
+      const repo = newRepo();
+      const parked = parkedWorktree(repo);
+      const runs = fixtureRunsDir(repo);
+      mkdirSync(runs, { recursive: true });
+      chmodSync(runs, 0o500);
+      onTestFinished(() => chmodSync(runs, 0o700));
+      const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo);
+      expect(ran.code).toBe(EXIT_STOPPED);
+      const id = printedRunId(ran.stdout);
+      const path = /^worktree: (.*)$/m.exec(ran.stdout)?.[1] as string;
+      expect(existsSync(path)).toBe(false);
+      expect(repo.git("worktree", "list", "--porcelain")).not.toContain(id);
+      expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+      expectParkedIntact(repo, parked);
+    },
+  );
+
   test("a run whose worktree cannot be created refuses, and creates nothing", async () => {
     const repo = newRepo();
     const notADir = join(repo.stateHome, "file");
@@ -558,6 +579,28 @@ describe("clean", () => {
     expect(repo.git("worktree", "list", "--porcelain")).not.toContain(state.root);
     expect(readFileSync(join(replacement, "marker"), "utf8")).toBe("unrelated\n");
   });
+
+  test.each([
+    ["the run's id", true],
+    ["no id", false],
+  ])(
+    "given %s, removes only the run's worktree: another worktree whose directory is away is left as it is",
+    async (_, byId) => {
+      const repo = newRepo();
+      const ran = await runIn(repo, { steps: [] }, ["false"]);
+      const state = readRunState(repo, printedRunId(ran.stdout));
+      expect(state.stop?.cause).toBe("base-red");
+      const parked = parkedWorktree(repo);
+
+      const cleaned = await runCli(byId ? ["clean", state.id] : ["clean"], repo);
+      expect(cleaned.code).toBe(EXIT_OK);
+      expect(cleaned.stdout).toContain(`removed the worktree ${state.root}\n`);
+      expect(existsSync(state.root)).toBe(false);
+      expect(existsSync(join(fixtureRunsDir(repo), state.id))).toBe(false);
+      expect(repo.git("worktree", "list", "--porcelain")).not.toContain(state.root);
+      expectParkedIntact(repo, parked);
+    },
+  );
 
   test("whose worktree was removed by hand still removes the rest", async () => {
     const repo = newRepo();
