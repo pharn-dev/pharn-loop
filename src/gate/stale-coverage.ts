@@ -20,19 +20,24 @@ import { worktreeEnv } from "../git.js";
 //   round's records and nothing else: a copy of the base report never names a new file;
 // - the run modified it, the base report records it, the report holds the same records for it as the base report (for a
 //   renamed file, under its new path or its old one, which only a copy still names), and the change moved a line the
-//   base report records to a line it does not record, or added a line of code after the last line it kept, on a line
-//   the base report does not record: a report written afresh records a moved line at its new number, and an added
-//   statement on a line of its own. A recorded line moved onto another recorded line, as when two statements that run
-//   as often trade places, or a line edited in place, leaves a report written afresh with the base report's records.
+//   base report records to a line it does not record or records with other hits, or added a line of code after the last
+//   line it kept, on a line the base report does not record: a report written afresh records a moved line at its new
+//   number, with its hits, and an added statement on a line of its own. A recorded line moved onto one the base report
+//   records with the same hits, as when two statements that run as often trade places, or a line edited in place,
+//   leaves a report written afresh with the base report's records.
 // A line of code is any line but a blank one, a comment (a first line `#!` included), a type-only declaration, an import
 // or export of other modules, and closing brackets: lines no coverage tool records. A test file, by pharn-guard's names for one, is not a source file.
 // What is not lcov, or a run whose base report is gone, is not checked. Every run that passed entry kept one (a run
 // started by an older pharn-loop is not resumed), so only something that removed it, such as code the run changed,
 // leaves none: that code can as well write the report itself, which no rule here catches.
 
-/** One file's records in a coverage report: the lines it records, and the text of its whole record, to compare. */
+/**
+ * One file's records in a coverage report: the lines it records, the hits it records on each (in the order the report
+ * gives them, when it records a line twice), and the text of its whole record, to compare.
+ */
 export interface FileRecords {
   lines: ReadonlySet<number>;
+  hits: ReadonlyMap<number, string>;
   text: string;
 }
 
@@ -51,8 +56,8 @@ export interface StaleFile {
  * A file with no line record is left out, as pharn-guard leaves it out. A file named twice has both records.
  */
 export function parseLcov(text: string, roots: readonly string[]): Records | null {
-  const files = new Map<string, { lines: Set<number>; text: string[] }>();
-  let current: { lines: Set<number>; text: string[] } | null = null;
+  const files = new Map<string, { lines: Set<number>; hits: Map<number, string>; text: string[] }>();
+  let current: { lines: Set<number>; hits: Map<number, string>; text: string[] } | null = null;
   let named = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -63,7 +68,7 @@ export function parseLcov(text: string, roots: readonly string[]): Records | nul
         current = null;
         continue;
       }
-      current = files.get(path) ?? { lines: new Set(), text: [] };
+      current = files.get(path) ?? { lines: new Set(), hits: new Map(), text: [] };
       files.set(path, current);
     } else if (line === "end_of_record") {
       current = null;
@@ -73,13 +78,17 @@ export function parseLcov(text: string, roots: readonly string[]): Records | nul
       const [number, hits] = line.slice(3).split(",");
       const n = Number(number);
       const h = Number(hits);
-      if (Number.isInteger(n) && n >= 1 && Number.isFinite(h) && h >= 0) current.lines.add(n);
+      if (Number.isInteger(n) && n >= 1 && Number.isFinite(h) && h >= 0) {
+        current.lines.add(n);
+        const before = current.hits.get(n);
+        current.hits.set(n, before === undefined ? String(h) : `${before},${h}`);
+      }
     }
   }
   if (!named) return null;
   const records = new Map<string, FileRecords>();
   for (const [path, file] of files) {
-    if (file.lines.size > 0) records.set(path, { lines: file.lines, text: file.text.join("\n") });
+    if (file.lines.size > 0) records.set(path, { lines: file.lines, hits: file.hits, text: file.text.join("\n") });
   }
   return records;
 }
@@ -414,12 +423,12 @@ function staleFile(change: {
   );
   const added = addedLines(hunks);
   if (added.length === 0) return null;
-  // A recorded line the change kept, now on a line the report does not record. One that lands on a line the report
-  // records is no sign of a copy: when two statements run as often trade places, a report written afresh holds the same
-  // records as the base's.
+  // A recorded line the change kept, now on a line the report does not record, or records with other hits: a report
+  // written afresh takes a line's hits with it. One that lands on a line the report records with the same hits is no
+  // sign of a copy: when two statements that run as often trade places, a report written afresh holds the base's records.
   const moved = [...was.lines].some((line) => {
     const at = newLineOf(line, hunks);
-    return at !== null && !was.lines.has(at);
+    return at !== null && was.hits.get(at) !== was.hits.get(line);
   });
   let lastKept = 0;
   for (let old = lineCount(git("cat-file", "blob", `${base}:${from}`)); old > 0; old--) {

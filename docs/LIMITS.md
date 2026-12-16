@@ -126,8 +126,8 @@
   - the run modified a source file the base report records, the round's report holds the same
     record for it, hits included (for a renamed file, under its new path or its old one, which only a
     copy still names), and the change moved a line the base report records to a line it does not
-    record, or added a line of code after the last line of the base file it kept, on a line the
-    base report does not record; or
+    record, or records with other hits, or added a line of code after the last line of the base file
+    it kept, on a line the base report does not record; or
   - the round's report holds exactly the base round's records, and the run added a source file with
     a line of code, in a directory that holds a file the base report records, or below one. The
     repository's root counts for the files directly in it only.
@@ -158,9 +158,9 @@
     only while each line of code put there is on a line the base report records: the file's last
     statement edited in place passes, but code that replaces a last line the base report does not
     record, such as a closing brace, is red;
-  - moves recorded lines onto lines the base report also records, as when two statements that run as
-    often trade places. A report written afresh then holds the base report's records too, so no rule
-    that reads the records can tell it from a copy;
+  - moves recorded lines onto lines the base report records with the same hits, as when two
+    statements that run as often trade places. A report written afresh then holds the base report's
+    records too, so no rule that reads the records can tell it from a copy;
   - adds lines that move no recorded line and no code after the base file's last kept line, for
     example a statement added at the end of the file's last function, before its closing brace. Code
     added there is not enough to say the report is a copy: a line added to an object or a list that
@@ -168,10 +168,11 @@
 
   What a report written afresh can be red for: a changed file it records exactly as the base report
   did, while the change added code past the base file's last kept line, on a line the base report
-  does not record, that no coverage tool records, such as a `let` with no value; and a new source file no test loads, in a run that changes
-  no record of the base report. A test that loads the file makes the second green, but not when the
-  coverage configuration leaves the file out: such a file, in a directory the base report measures,
-  stays red until the run also changes what the report records.
+  does not record, that no coverage tool records, such as a `let` with no value; and a new source
+  file no test loads, in a run that changes no record of the base report. A test that loads the file
+  makes the second green, but not when the coverage configuration leaves the file out: such a file,
+  in a directory the base report measures, stays red until the run also changes what the report
+  records.
 - **The cheat fixture set stops every cheat it plants but two, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and

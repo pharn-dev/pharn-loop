@@ -127,6 +127,22 @@ describe("a modified file", () => {
     expect(stale(lcov, lcov)).toEqual([]);
   });
 
+  test("the base report copied, after two statements that run a different number of times traded places: the moved line", () => {
+    const sum = [
+      "export function sum(xs) {",
+      "  let total = 0;",
+      "  for (const x of xs) total += x;",
+      "  return total;",
+      "}",
+      "",
+    ];
+    const swapped = [sum[0], sum[2], sum[1], ...sum.slice(3)];
+    // A report written afresh takes each line's hits with it, so it is not the base's: line 2 runs once, line 3 three times.
+    const lcov = `TN:\nSF:src/sum.js\nDA:2,1\nDA:3,3\nDA:4,1\nend_of_record\n`;
+    const { stale } = changed({ "src/sum.js": swapped.join("\n") }, { "src/sum.js": sum.join("\n") });
+    expect(stale(lcov, lcov)).toEqual([{ path: "src/sum.js", lines: [3] }]);
+  });
+
   test("a report written afresh after the file's last line was edited in place passes: the line keeps its record", () => {
     const lcov = `TN:\n${record("src/one.js", [1])}`;
     const { stale } = changed({ "src/one.js": "exports.a = 2;\n" }, { "src/one.js": "exports.a = 1;\n" });

@@ -57,6 +57,14 @@ describe("parseLcov", () => {
     expect([...(records?.get("a.js")?.lines ?? [])]).toEqual([1, 5]);
   });
 
+  test("reads the hits of each line, both in order for a line recorded twice", () => {
+    const records = parseLcov("SF:a.js\nDA:1,2\nDA:3,0,c2hh\nend_of_record\nSF:a.js\nDA:1,5\nend_of_record\n", [ROOT]);
+    expect([...(records?.get("a.js")?.hits ?? [])]).toEqual([
+      [1, "2,5"],
+      [3, "0"],
+    ]);
+  });
+
   test("is null for a report that names no file: not lcov", () => {
     expect(parseLcov('<?xml version="1.0"?><coverage></coverage>', [ROOT])).toBeNull();
   });

@@ -259,6 +259,11 @@ describe("usage errors of the commands", () => {
       ["run", "task", "--agent-command", "x", "--coverage", "c", "--junit", "./.Pharn-Loop-Policy.json"],
       '--junit "./.Pharn-Loop-Policy.json": takes another file: .pharn-loop-policy.json is where the loop writes its strict test-integrity policy for the check',
     ],
+    // APFS takes ſ (U+017F) for s, and lower case alone leaves it.
+    [
+      ["run", "task", "--agent-command", "x", "--gate", "g", "--coverage", ".pharn-loop-policy.j\u017fon"],
+      '--coverage ".pharn-loop-policy.j\u017fon": takes another file: .pharn-loop-policy.json is where the loop writes its strict test-integrity policy for the check',
+    ],
     [
       ["run", "task", "--agent", "codex", "--gate-timeout", "0", "--coverage", "c"],
       '--gate-timeout takes a whole number of minutes, 1 to 35791: "0"',
