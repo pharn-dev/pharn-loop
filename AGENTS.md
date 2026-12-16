@@ -18,8 +18,8 @@ that only the base's configuration turns off. The task comes from an argument, a
 standard input (`-`), and its checklist items are its acceptance criteria. Each agent turn gets one
 prompt: the task, its acceptance criteria, the gate commands and the limits. After a red gate the
 next one also gets what was red, and only that, until the gate is green or the iteration cap is
-reached. A turn after which the run's commits hold the base's tree is red
-without the gate. One configuration file, `.pharn/loop.json`, read from the base commit and checked
+reached. A turn after which the run's commits hold what they held before the first agent turn is
+red without the gate. One configuration file, `.pharn/loop.json`, read from the base commit and checked
 against `schema/pharn-loop.v1.json`, sets the same values as the command line; the command line
 wins. `pharn-loop init` writes that file once, pins the version in a Node project's `package.json`,
 and installs a skill per agent that starts `run` in the background and reads `status`.
