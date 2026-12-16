@@ -350,7 +350,7 @@ export interface RunState {
 
 /** The stops on a changed gate, each with the kinds of step it follows and how the state error names them. */
 const GATE_CHANGE_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
-  ["gate-command-changed", new Set(["build", "fix", "gate"]), "an agent turn or a gate command"],
+  ["gate-command-changed", new Set(["test", "test-run", "build", "fix", "gate"]), "an agent turn or a gate command"],
   ["gate-changed-at-entry", new Set(["setup", "entry"]), "the setup command or an entry command"],
 ];
 

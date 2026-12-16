@@ -534,6 +534,8 @@ describe("validateState", () => {
 
   test.each([
     ["a gate command", "gate", "needs-person", "gate-command-changed"],
+    ["the test turn", "test", "needs-person", "gate-command-changed"],
+    ["the test command after the test turn", "test-run", "needs-person", "gate-command-changed"],
     ["the setup command", "setup", "blocked-at-entry", "gate-changed-at-entry"],
     ["an entry command", "entry", "blocked-at-entry", "gate-changed-at-entry"],
   ] as const)("accepts a run stopped on %s that changed the gate", (_name, kind, stop, cause) => {
