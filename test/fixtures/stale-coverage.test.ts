@@ -118,6 +118,21 @@ describe("a modified file", () => {
     expect(stale(BASE_LCOV)).toEqual([]);
   });
 
+  test("a report written afresh after two statements that run as often traded places passes: its records are the base's", () => {
+    const sum = ["export function sum() {", "  const a = 1;", "  const b = 2;", "  return a + b;", "}", ""];
+    const swapped = [sum[0], sum[2], sum[1], ...sum.slice(3)];
+    // What coverage.py and coverage-v8 write for both: the same lines, each run once.
+    const lcov = `TN:\n${record("src/sum.js", [2, 3, 4])}`;
+    const { stale } = changed({ "src/sum.js": swapped.join("\n") }, { "src/sum.js": sum.join("\n") });
+    expect(stale(lcov, lcov)).toEqual([]);
+  });
+
+  test("a report written afresh after the file's last line was edited in place passes: the line keeps its record", () => {
+    const lcov = `TN:\n${record("src/one.js", [1])}`;
+    const { stale } = changed({ "src/one.js": "exports.a = 2;\n" }, { "src/one.js": "exports.a = 1;\n" });
+    expect(stale(lcov, lcov)).toEqual([]);
+  });
+
   test("added lines that hold no code do not count: blank, comment, type-only, import, closing brackets", () => {
     const typed = ["export function area(size: number): number {", "  return size * size;", "}", ""].join("\n");
     const lcov = `TN:\n${record("src/area.ts", [2])}`;

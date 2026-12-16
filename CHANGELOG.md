@@ -85,6 +85,18 @@ All notable changes to pharn-loop are recorded here. The format follows
   `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
   no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
 
+### Fixed
+
+- A coverage report written afresh is no longer taken for a copy of the base round's when two
+  statements that run as often trade places, or when the file's last line is edited in place: a
+  recorded line counts as moved only onto a line the report does not record, and code added after
+  the last kept line only on such a line
+  ([CORE-1191](https://linear.app/pharn-dev/issue/CORE-1191)). Such a round was red, and no test
+  could make it green.
+- `--coverage` and `--junit`, and their keys, refuse `.pharn-loop-policy.json`, in any case: the
+  check wrote the strict policy over such a report and removed it
+  ([CORE-684](https://linear.app/pharn-dev/issue/CORE-684)).
+
 ## [0.1.0] - 2026-12-16
 
 ### Added
