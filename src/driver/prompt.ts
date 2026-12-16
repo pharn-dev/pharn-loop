@@ -14,10 +14,15 @@ import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 // the one other outcome a build turn has: when the task is too unclear to build, it changes no file and makes its final
 // message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left out when the agent port
 // reads no reply from the agent (a command template) and once a person answered the questions: then both templates
-// hold the questions and the answers right under the task, and a run takes no second round. The templates name no step and no stage (CONSTITUTION.md,
-// rules 4 and 5), and test/unit/prompt.test.ts holds their size.
+// hold the questions and the answers right under the task, and a run takes no second round. A third template is the
+// test turn's, when test-first is on (PL2.6): the task and its criteria, and a request for its tests only, named by the
+// rules pharn-guard uses for test files, with the test command the driver runs after it and what must happen there: at
+// least one test fails, on an assertion or because the code it tests does not exist yet. Its last line, left out when
+// the agent port reads no reply, says how to answer that the task has no behaviour to test. It asks for tests and lists
+// no step. The templates name no step and no stage (CONSTITUTION.md, rules 4 and 5), and test/unit/prompt.test.ts holds
+// their size.
 
-/** What both templates state, read from the run's state. */
+/** What the templates state, read from the run's state. */
 export interface PromptFacts {
   task: string;
   /** True when the agent port reads the agent's replies: only then does a build prompt say how to ask. */
@@ -42,6 +47,27 @@ export interface PromptFacts {
  * left out when the port reads no reply from the agent, and once the run has its answers: a run takes one round.
  */
 export const ASK_LINE = `If the task is too unclear to build, change no file and make your final message only {"questions":["..."]}, with 1 to ${MAX_QUESTIONS} questions.`;
+
+/**
+ * The last line of the test prompt: what a test turn does instead of tests when the task has no behaviour to test. Left
+ * out when the port reads no reply from the agent.
+ */
+export const UNTESTABLE_LINE =
+  'If the task has no behaviour to test, such as a docs change or a rename, change no file and make your final message only {"untestable":true}.';
+
+/** The prompt of the test turn. `command` is the test command the driver runs after it. */
+export function testPrompt(facts: PromptFacts, command: string): string {
+  const first =
+    facts.path.length === 0
+      ? ""
+      : `, with ${facts.path.map((dir) => JSON.stringify(dir)).join(", ")} first on the PATH`;
+  return `${facts.task}
+
+${criteriaText(facts)}Write the tests for this task, and nothing else: the code it asks for is written in the next turn. Change test files only: *.test.* or *.spec.* in JavaScript or TypeScript, test_*.py, *_test.py, *_test.go, or files under a directory named test, tests or __tests__.
+After this turn the driver commits the work tree and runs ${JSON.stringify(command)}${first}. At least one of your tests must fail there, on an assertion or because the code it tests does not exist yet. A test file that does not load is not a failing test.
+The turn is killed after ${duration(facts.timeoutMs)}.
+${facts.replies ? `${UNTESTABLE_LINE}\n` : ""}`;
+}
 
 /** The prompt of a build turn. */
 export function buildPrompt(facts: PromptFacts): string {
@@ -137,6 +163,11 @@ export function promptFor(state: RunState, files: RedFiles): string {
     timeoutMs: state.agentTimeoutMs,
     answers: state.answers,
   };
+  if (state.phase === "test") {
+    const command = state.testFirst.command === null ? null : state.gates[state.testFirst.command];
+    if (command === undefined || command === null) throw new Error(`run ${state.id} has no test command`);
+    return testPrompt(facts, command);
+  }
   return state.phase === "fix" ? fixPrompt(facts, redResult(state, files)) : buildPrompt(facts);
 }
 
@@ -148,7 +179,9 @@ export function redResult(state: RunState, files: RedFiles): string {
   const judged = state.iteration - 1;
   const judgedSteps = state.steps.filter((step) => step.iteration === judged);
   // A turn that left no change is red before the gate (E12): no gate command and no check of its iteration ran.
-  const gated = judgedSteps.some((step) => step.kind === "gate" || step.kind === "check");
+  const gated = judgedSteps.some(
+    (step) => step.kind === "gate" || step.kind === "check" || step.kind === "check-tests",
+  );
   if (!gated && judgedSteps.some((step) => holdsBaseTree(state, step))) {
     return `The gate is red after iteration ${judged}: ${EMPTY_CHANGE}, so the gate commands did not run.\n`;
   }
@@ -177,7 +210,7 @@ export function redResult(state: RunState, files: RedFiles): string {
 
 /** True for a gate command or a check that was not green. */
 function isRed(step: StepRecord): boolean {
-  if (step.kind !== "gate" && step.kind !== "check") return false;
+  if (step.kind !== "gate" && step.kind !== "check" && step.kind !== "check-tests") return false;
   return step.coverageMissing || step.coverageStale || step.timedOut || step.exitCode !== 0;
 }
 
@@ -186,7 +219,10 @@ function redLine(state: RunState, step: StepRecord): string {
   if (step.coverageStale) {
     return `- the coverage report ${JSON.stringify(state.coverage)} has no record of lines the run added, so the check did not run`;
   }
-  const command = JSON.stringify(step.command);
+  const command =
+    step.kind === "check-tests"
+      ? `${JSON.stringify(step.command)}, run against the test turn's commit,`
+      : JSON.stringify(step.command);
   return step.timedOut ? `- ${command} timed out` : `- ${command} exited ${step.exitCode}`;
 }
 

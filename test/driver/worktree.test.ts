@@ -35,6 +35,7 @@ import {
   readRunState,
   runCli,
   TEST_COVERAGE,
+  testFirstLines,
   testIntegrityLines,
   WRITES_COVERAGE,
   whereLines,
@@ -248,7 +249,7 @@ describe("a run's worktree and branch", () => {
     expect(state.stop?.stop).toBe("cap");
     expect(
       ran.stdout.endsWith(
-        `branch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}${testIntegrityLines(state)}${configLines(state)}`,
+        `branch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}${testIntegrityLines(state)}${configLines(state)}${testFirstLines(state)}`,
       ),
     ).toBe(true);
     expect(readFileSync(join(state.root, "code.txt"), "utf8")).toBe("bug\n");

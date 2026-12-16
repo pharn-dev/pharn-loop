@@ -14,7 +14,7 @@ import {
 } from "./adapter.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
-import { loadReplySchema, questionsOf } from "./reply.js";
+import { loadReplySchema, questionsOf, untestableOf } from "./reply.js";
 import { namesPlaceholder, template } from "./template.js";
 
 // The agent port: it starts the adapter the run names, in a process group of its own, with the prompt file as standard
@@ -119,6 +119,7 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
         timedOut: outcome.timedOut,
         finalMessage,
         questions: questionsOf(finalMessage, replySchema),
+        untestable: untestableOf(finalMessage, replySchema),
         usage,
         transcriptPath: outcome.transcript,
       };
@@ -179,5 +180,5 @@ async function readVersion(
 const NOTHING_READ: AgentOutput = { finalMessage: null, usage: "unknown" };
 
 function failed(spawnError: string): AgentResult {
-  return { spawnError, timedOut: false, ...NOTHING_READ, questions: null, transcriptPath: null };
+  return { spawnError, timedOut: false, ...NOTHING_READ, questions: null, untestable: false, transcriptPath: null };
 }

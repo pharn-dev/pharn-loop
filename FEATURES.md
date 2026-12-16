@@ -47,7 +47,7 @@
 | The gate's and the loop's configuration read from the base commit         | built ([test](./test/driver/config.test.ts)) |
 | Test integrity in block mode with the strict policy: a deleted, skipped or loosened test is red | built ([test](./test/driver/test-integrity.test.ts)) |
 | Swap check: the run's new tests must fail on the base code                | planned |
-| Test-first: a test turn whose tests the driver sees fail before the build | planned |
+| Test-first: a test turn whose tests the driver sees fail before the build | built ([test](./test/driver/test-first.test.ts)) |
 | A changed gate command, a package script it calls, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts)) |
 | A coverage report counts only when it was written for the files the run changed, not copied from the base | built ([test](./test/driver/coverage-copy.test.ts)) |
 | A protected path stops the run for a person                               | planned |

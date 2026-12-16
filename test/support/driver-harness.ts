@@ -3,14 +3,15 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { createAgentPort, readsReplies } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
-import { type Context, type Io, main } from "../../src/cli.js";
+import { type Context, type Io, main, nonTestFiles } from "../../src/cli.js";
 import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
 import type { RunOptions } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
-import { parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
+import { isAgentTurn, parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
+import { clearJunit, readJunit } from "../../src/gate/junit.js";
 import {
   checkCommand,
   createCheckPort,
@@ -22,6 +23,7 @@ import {
 } from "../../src/gate/pharn-guard.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
+import { isTestFile } from "../../src/test-files.js";
 import { worktreePath } from "../../src/worktree-path.js";
 import { GREEN_PHARN_GUARD } from "./fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "./fixture-repo.js";
@@ -137,6 +139,8 @@ export function fixturePorts(
   const { gate } = createCommandPorts(env);
   return {
     agent: createAgentPort(env),
+    tests: { clear: clearJunit, read: readJunit },
+    nonTestFiles: (request) => nonTestFiles(git, request),
     gate: writesCoverage
       ? {
           run: async (request) => {
@@ -156,7 +160,7 @@ export function fixturePorts(
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
-    treeWithout: (root, path) => git.treeWithout(root, path),
+    treeWithout: (root, paths) => git.treeWithout(root, paths),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     now: () => new Date().toISOString(),
@@ -219,6 +223,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
       command: checkCommand(base, TEST_COVERAGE, []),
       policy: STRICT_POLICY_FILE,
     },
+    testFirst: "auto",
     entryTimeoutMs: 60_000,
     gateFloorMs: 120_000,
     cap: 3,
@@ -236,9 +241,34 @@ export function whereLines(state: RunState): string {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
   } else if (state.stop !== null) {
     const last = state.steps.at(-1);
-    if (last?.kind === "check" && last.report !== null) lines += `check report: ${last.report}\n`;
+    if ((last?.kind === "check" || last?.kind === "check-tests") && last.report !== null) {
+      lines += `check report: ${last.report}\n`;
+    }
   }
-  return lines + testIntegrityLines(state) + configLines(state);
+  return lines + testIntegrityLines(state) + configLines(state) + testFirstLines(state);
+}
+
+/** The lines of a run's summary about test-first, as the command line writes them. */
+export function testFirstLines(state: RunState): string {
+  const result = state.testFirst.result;
+  if (result === null) return "";
+  if (result.kind === "off") {
+    const why = {
+      never: "testFirst is never",
+      "no-test-command": "no test command",
+      "no-test-ran": "the test command ran no test",
+      "no-behaviour": "no behaviour to test, as the test turn answered",
+    }[result.why];
+    return `testFirst: off, ${why}\n`;
+  }
+  const how = [
+    ...(result.assertion > 0 ? [`${result.assertion} by an assertion`] : []),
+    ...(result.missing > 0 ? [`${result.missing} because the code under test does not exist yet`] : []),
+  ];
+  const tip = state.squash ?? state.steps.findLast((step) => step.commit !== null)?.commit ?? null;
+  const git = createGit(isolatedGitEnv());
+  const changed = tip === null ? [] : git.changedPaths(state.root, result.commit, tip, [":(top)"]).filter(isTestFile);
+  return `testFirst: red, ${how.join(", ")}\ntests changed after the test turn: ${changed.length === 0 ? "none" : changed.join(", ")}\n`;
 }
 
 /**
@@ -256,13 +286,16 @@ export function testIntegrityLines(state: RunState): string {
 
 /**
  * What the run's last check after entry only warned about, or none when an agent turn ran after it: its findings may
- * not hold for the tree that turn left.
+ * not hold for the tree that turn left. After a red test turn, what the check against the test turn's commit that
+ * followed it warned about too: pharn-guard sees a test the test turn wrote changed only from there.
  */
 function lastWarnings(state: RunState): readonly string[] {
   const at = state.steps.findLastIndex((step) => step.kind === "check" && step.iteration > 0);
   if (at === -1) return [];
-  const turnAfter = state.steps.slice(at + 1).some((step) => step.kind === "build" || step.kind === "fix");
-  return turnAfter ? [] : (state.steps[at]?.warnings ?? []);
+  const after = state.steps.slice(at + 1);
+  if (after.some((step) => isAgentTurn(step.kind))) return [];
+  const againstTests = after.find((step) => step.kind === "check-tests")?.warnings ?? [];
+  return [...new Set([...(state.steps[at]?.warnings ?? []), ...againstTests])];
 }
 
 /**

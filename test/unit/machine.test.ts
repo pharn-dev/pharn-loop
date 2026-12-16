@@ -28,6 +28,9 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     needsPerson: null,
     holdsBaseTree: false,
     asked: false,
+    tests: null,
+    untestable: false,
+    nonTests: [],
     gateChanges: [],
   };
 }
@@ -44,6 +47,9 @@ function killed(exitCode = 143): StepOutcome {
     needsPerson: null,
     holdsBaseTree: false,
     asked: false,
+    tests: null,
+    untestable: false,
+    nonTests: [],
     gateChanges: [],
   };
 }
@@ -59,6 +65,9 @@ const NO_CHANGE: StepOutcome = {
   needsPerson: null,
   holdsBaseTree: false,
   asked: false,
+  tests: null,
+  untestable: false,
+  nonTests: [],
   gateChanges: [],
 };
 
@@ -73,6 +82,9 @@ const NO_REPORT: StepOutcome = {
   needsPerson: null,
   holdsBaseTree: false,
   asked: false,
+  tests: null,
+  untestable: false,
+  nonTests: [],
   gateChanges: [],
 };
 
@@ -526,6 +538,9 @@ describe("withAnswers (A1)", () => {
     needsPerson: null,
     holdsBaseTree: true,
     asked: true,
+    tests: null,
+    untestable: false,
+    nonTests: [],
     gateChanges: [],
   });
 
@@ -817,5 +832,206 @@ describe("duration", () => {
     [3_605_000, "1h0m5s"],
   ])("%s ms -> %s", (ms, text) => {
     expect(duration(ms)).toBe(text);
+  });
+});
+
+describe("test-first (T, R, C1t)", () => {
+  const counts = (tests: number, failed: number, assertion: number, missing: number) => ({
+    tests,
+    failed,
+    assertion,
+    missing,
+  });
+  /** The run at its entry check, with `testFirst` as given. */
+  const atEntry = (testFirst: Partial<RunState["testFirst"]>) =>
+    sampleState({
+      phase: "check",
+      iteration: 0,
+      gateTimeoutsMs: MEASURED,
+      testFirst: { mode: "auto", command: null, entryTests: null, result: null, ...testFirst },
+    });
+  const testTurn = { seq: 7, kind: "test" as const, iteration: 0, commit: "c0ffee" };
+  const testing = sampleState({
+    phase: "test",
+    iteration: 0,
+    gateTimeoutsMs: MEASURED,
+    testFirst: { mode: "auto", command: 1, entryTests: 4, result: null },
+  });
+  const running = { ...testing, phase: "test-run" as const, steps: [sampleStep(testTurn)] };
+
+  test("the entry round takes the first command after which a JUnit report is there as the test command", () => {
+    const entry = sampleState();
+    const afterLint = next(entry, ended(0));
+    expect(afterLint.testFirst.command).toBeNull();
+    const afterTest = next(afterLint, { ...ended(0), tests: counts(4, 0, 0, 0) });
+    expect(afterTest.testFirst).toMatchObject({ command: 1, entryTests: 4 });
+    // A later report does not move it.
+    const found = sampleState({ testFirst: { mode: "auto", command: 0, entryTests: 2, result: null } });
+    expect(next(found, { ...ended(0), tests: counts(9, 0, 0, 0) }).testFirst).toMatchObject({
+      command: 0,
+      entryTests: 2,
+    });
+  });
+
+  test.each([
+    ["never", { mode: "never" as const, command: 1, entryTests: 4 }, "never"],
+    ["auto, no test command", { mode: "auto" as const }, "no-test-command"],
+    ["auto, a test command that ran no test", { mode: "auto" as const, command: 1, entryTests: 0 }, "no-test-ran"],
+  ])("C0: %s starts the build turn with test-first off", (_name, testFirst, why) => {
+    const state = next(atEntry(testFirst), ended(0));
+    expect(state).toMatchObject({ phase: "build", iteration: 1, stop: null });
+    expect(state.testFirst.result).toEqual({ kind: "off", why });
+  });
+
+  test.each([
+    ["auto, a test command that ran tests", { mode: "auto" as const, command: 1, entryTests: 4 }],
+    ["always, a test command that ran no test", { mode: "always" as const, command: 1, entryTests: 0 }],
+  ])("T0: %s starts the test turn at iteration 0, with the test command after it", (_name, testFirst) => {
+    const state = next(atEntry(testFirst), ended(0));
+    expect(state).toMatchObject({ phase: "test", iteration: 0, stop: null });
+    expect(currentStep(state)).toEqual({
+      kind: "test",
+      iteration: 0,
+      command: "agent --headless",
+      timeoutMs: 3_600_000,
+    });
+  });
+
+  test("T0n: always with no test command blocks the run at entry", () => {
+    expect(next(atEntry({ mode: "always" }), ended(0)).stop).toMatchObject({
+      stop: "blocked-at-entry",
+      cause: "no-test-command",
+    });
+  });
+
+  test("T1: a test turn that answered untestable starts the build turn with test-first off", () => {
+    const state = next(testing, { ...ended(0), untestable: true, holdsBaseTree: true });
+    expect(state).toMatchObject({
+      phase: "build",
+      iteration: 1,
+      testFirst: { result: { kind: "off", why: "no-behaviour" } },
+    });
+  });
+
+  test("E14 comes before T1: a test turn that answered untestable and changed an ignored gate file stops", () => {
+    const state = next(testing, {
+      ...ended(0),
+      untestable: true,
+      holdsBaseTree: true,
+      gateChanges: ['ignored file "vitest.config.mjs"'],
+    });
+    expect(state.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+    expect(state.phase).toBe("stopped");
+  });
+
+  test("T2: a test turn that changed a file that is not a test stops for a person, naming it", () => {
+    const state = next(testing, { ...ended(0), nonTests: ["src/slug.mjs"] });
+    expect(state.stop).toEqual({
+      stop: "needs-person",
+      cause: "non-test-change",
+      step: 'test turn: "src/slug.mjs" changed and not tests',
+    });
+  });
+
+  test("E14 holds for a test turn, before T2", () => {
+    const state = next(testing, {
+      ...ended(0),
+      nonTests: ["vitest.config.ts"],
+      gateChanges: ['file "vitest.config.ts"'],
+    });
+    expect(state.stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("T3: a test turn that changed nothing stops: no test was written", () => {
+    expect(next(testing, { ...ended(0), holdsBaseTree: true }).stop).toEqual({
+      stop: "needs-person",
+      cause: "tests-do-not-detect-change",
+      step: "test turn: no test written",
+    });
+  });
+
+  test("T4: a test turn that wrote tests only goes to the test command, under its measured limit", () => {
+    const state = next(testing, ended(0));
+    expect(state.phase).toBe("test-run");
+    expect(currentStep(state)).toEqual({ kind: "test-run", iteration: 0, command: "test", timeoutMs: 240_000 });
+  });
+
+  test("E6 and E11 hold for a test turn: one that fails stops terminal; the first killed one is judged", () => {
+    expect(next(testing, ended(1)).stop?.cause).toBe("agent-failed");
+    expect(next(testing, killed()).phase).toBe("test-run");
+  });
+
+  test.each([
+    ["by an assertion", counts(5, 1, 1, 0)],
+    ["because the code does not exist yet", counts(5, 2, 0, 2)],
+  ])(
+    "R1: a test red %s starts the build turn, iteration 1, with test-first red and the test turn's commit",
+    (_n, tests) => {
+      const state = next(running, { ...ended(1), tests });
+      expect(state).toMatchObject({ phase: "build", iteration: 1, stop: null });
+      expect(state.testFirst.result).toEqual({
+        kind: "red",
+        assertion: tests.assertion,
+        missing: tests.missing,
+        commit: "c0ffee",
+      });
+    },
+  );
+
+  test("R2: every test green stops the run: the tests do not detect the change", () => {
+    expect(next(running, { ...ended(0), tests: counts(5, 0, 0, 0) }).stop).toEqual({
+      stop: "needs-person",
+      cause: "tests-do-not-detect-change",
+      step: 'tests "test" after the test turn: 5 tests, 0 failed',
+    });
+  });
+
+  test.each([
+    ["a failure that is neither, such as a test file that does not parse", ended(1), counts(5, 1, 0, 0)],
+    ["no report", ended(1), null],
+    ["a time-out with no report", killed(), null],
+    ["a time-out whose report holds a red test", killed(), counts(5, 1, 1, 0)],
+  ])("R3: %s is not red", (_name, outcome, tests) => {
+    expect(next(running, { ...outcome, tests }).stop?.cause).toBe("tests-not-red");
+  });
+
+  test("E4 and E16 hold for the test command", () => {
+    expect(next(running, ended(127)).stop?.cause).toBe("gate-error");
+    expect(next(running, { ...ended(1), gateChanges: ['script "test"'] }).stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("C1t: after a red test turn a green check runs the check again against its commit; that one decides", () => {
+    const red = { kind: "red" as const, assertion: 1, missing: 0, commit: "c0ffee" };
+    const checking = sampleState({
+      phase: "check",
+      iteration: 1,
+      gateTimeoutsMs: MEASURED,
+      testFirst: { mode: "auto", command: 1, entryTests: 4, result: red },
+    });
+    const again = next(checking, ended(0));
+    expect(again.phase).toBe("check-tests");
+    expect(currentStep(again)).toEqual({
+      kind: "check-tests",
+      iteration: 1,
+      command: CHECK,
+      timeoutMs: CHECK_TIMEOUT_MS,
+    });
+    expect(next(again, ended(0)).stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+    expect(next(again, ended(1))).toMatchObject({ phase: "fix", iteration: 2 });
+    expect(next({ ...again, cap: 1 }, ended(1)).stop).toMatchObject({
+      cause: "iteration-cap",
+      step: `check against the test turn (iteration 1): ${JSON.stringify(CHECK)} exited 1`,
+    });
+    expect(next(again, ended(2)).stop?.cause).toBe("check-error");
+  });
+
+  test("stepName names the test turn, the test command after it and the check against it", () => {
+    expect(stepName({ kind: "test", iteration: 0, command: "a", timeoutMs: 1 })).toBe("test turn");
+    expect(stepName({ kind: "test-run", iteration: 0, command: "t", timeoutMs: 1 })).toBe(
+      'tests "t" after the test turn',
+    );
+    expect(stepName({ kind: "check-tests", iteration: 2, command: "c", timeoutMs: 1 })).toBe(
+      'check "c" against the test turn (iteration 2)',
+    );
   });
 });

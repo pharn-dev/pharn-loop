@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 15;
+export const STATE_VERSION = 16;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -29,11 +29,90 @@ export const MAX_AGENT_TIMEOUT_MS = 2_147_483_647;
 export const PLACES = ["local", "ci", "hosted"] as const;
 export type Place = (typeof PLACES)[number];
 
-export const PHASES = ["setup", "entry", "build", "gate", "check", "fix", "stopped"] as const;
+export const PHASES = [
+  "setup",
+  "entry",
+  "test",
+  "test-run",
+  "build",
+  "gate",
+  "check",
+  "check-tests",
+  "fix",
+  "stopped",
+] as const;
 export type Phase = (typeof PHASES)[number];
 
-export const STEP_KINDS = ["setup", "entry", "build", "gate", "check", "fix"] as const;
+/**
+ * The kinds of step. `test` is the test turn, an agent turn that writes the tests and nothing else; `test-run` is the
+ * test command the driver runs after it; `check-tests` is the check run a second time after a green check, against the
+ * test turn's commit, so that a build turn that weakens a test the test turn wrote is caught.
+ */
+export const STEP_KINDS = [
+  "setup",
+  "entry",
+  "test",
+  "test-run",
+  "build",
+  "gate",
+  "check",
+  "check-tests",
+  "fix",
+] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
+
+/** The steps that are agent turns. */
+export const AGENT_TURNS: ReadonlySet<StepKind> = new Set(["test", "build", "fix"]);
+
+/** True when `kind` is an agent turn: the test turn, the build turn or a fix turn. */
+export function isAgentTurn(kind: StepKind): boolean {
+  return AGENT_TURNS.has(kind);
+}
+
+/** The values of the `testFirst` key: on where the project can run tests, always on, or off. */
+export const TEST_FIRST_MODES = ["auto", "always", "never"] as const;
+export type TestFirstMode = (typeof TEST_FIRST_MODES)[number];
+
+/**
+ * Why a run has no test turn: the key says never; no entry command wrote a JUnit report the run names; the test command
+ * ran no test on the base; or the test turn answered that the task has no behaviour to test.
+ */
+export const TEST_FIRST_OFF = ["never", "no-test-command", "no-test-ran", "no-behaviour"] as const;
+export type TestFirstOff = (typeof TEST_FIRST_OFF)[number];
+
+/**
+ * What the JUnit reports the run names held after a step, as the tests port counted them: the test cases, those that
+ * failed, and of those, the ones red by an assertion and the ones red because the code under test does not exist yet.
+ * A failure of any other kind, such as a test file that does not parse, is in `failed` and in neither of the two.
+ */
+export interface TestCounts {
+  tests: number;
+  failed: number;
+  assertion: number;
+  missing: number;
+}
+
+/**
+ * How test-first ended for the run: off, and why; or red, with how many tests were red by an assertion and how many
+ * because the code under test does not exist yet, and the test turn's commit, which the second check runs against.
+ */
+export type TestFirstResult =
+  | { kind: "off"; why: TestFirstOff }
+  | { kind: "red"; assertion: number; missing: number; commit: string };
+
+/** The run's test-first: its mode, read from the base, the test command the entry round found, and how it ended. */
+export interface TestFirst {
+  mode: TestFirstMode;
+  /**
+   * The index of the test command in `gates`: the first entry command after which a JUnit report the run names was
+   * there. Null until one is found, and when none was.
+   */
+  command: number | null;
+  /** How many test cases its report held on the base, null when no test command was found. */
+  entryTests: number | null;
+  /** Null until the run has a test turn that was red, or is known to have none. */
+  result: TestFirstResult | null;
+}
 
 /** What only a person can do about a red check, when the check asks for it: review the change, or split it. */
 export const PERSON_FIXES = ["review", "split"] as const;
@@ -152,6 +231,23 @@ export interface StepRecord extends Step {
    */
   questions: string[] | null;
   /**
+   * For an entry command, before the test command is found, and for the test command run after the test turn, what the
+   * JUnit reports the run names held after it, as the tests port counted them; null for any other step, and when there
+   * was no report. Recorded and decided from as counts only.
+   */
+  tests: TestCounts | null;
+  /**
+   * True when the step was a test turn that exited 0, replied that the task has no behaviour to test, valid against
+   * `schema/pharn-loop-reply.v1.json`, and changed no file. False for any other step.
+   */
+  untestable: boolean;
+  /**
+   * For a committed test turn, the files it changed that are not tests, by the rules pharn-guard uses for tests, as the
+   * `nonTestFiles` port named them: empty when it changed tests only. Null for any other step. Data: shown in the stop,
+   * only counted to decide.
+   */
+  nonTests: string[] | null;
+  /**
    * For the setup command, an entry or gate command, or a committed agent turn, what the work tree then held changed of
    * the gate's definition from the base, each entry naming a package script or key, a file or an ignored file, as the
    * `gateChanges` port gave it: empty when nothing did. Null for the check, for a turn that asked questions, for an
@@ -225,6 +321,8 @@ export interface RunState {
   replies: boolean;
   /** The time limit of one agent turn. */
   agentTimeoutMs: number;
+  /** Whether the run writes and sees its tests red before the build turn. */
+  testFirst: TestFirst;
   /** Where the run executes, fixed at entry (`PLACES`). */
   where: Place;
   /**
@@ -290,12 +388,27 @@ export interface RunState {
 
 /** The stops on a changed gate, each with the kinds of step it follows and how the state error names them. */
 const GATE_CHANGE_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
-  ["gate-command-changed", new Set(["build", "fix", "gate"]), "an agent turn or a gate command"],
+  ["gate-command-changed", new Set(["test", "test-run", "build", "fix", "gate"]), "an agent turn or a gate command"],
   ["gate-changed-at-entry", new Set(["setup", "entry"]), "the setup command or an entry command"],
 ];
 
 /** The phases that come after a green entry round, so the gate timeouts are measured. */
-const MEASURED_PHASES: ReadonlySet<Phase> = new Set(["build", "gate", "check", "fix"]);
+const MEASURED_PHASES: ReadonlySet<Phase> = new Set([
+  "test",
+  "test-run",
+  "build",
+  "gate",
+  "check",
+  "check-tests",
+  "fix",
+]);
+
+/** The stops of a test turn or of the test command after it, each with the kinds of step it follows. */
+const TEST_FIRST_STOPS: readonly (readonly [string, ReadonlySet<string>])[] = [
+  ["non-test-change", new Set(["test"])],
+  ["tests-do-not-detect-change", new Set(["test", "test-run"])],
+  ["tests-not-red", new Set(["test-run"])],
+];
 
 /**
  * Why a run cannot have this place, or null when it can: a run in a CI job or hosted is unattended, a run on a host
@@ -383,6 +496,7 @@ export function validateState(value: unknown): RunState {
     }
   }
   timeout(state.agentTimeoutMs, "agentTimeoutMs");
+  testFirst(state.testFirst, (state.gates as unknown[]).length);
   const checker = record(state.checker, "checker");
   text(checker.version, "checker.version");
   text(checker.command, "checker.command");
@@ -416,6 +530,21 @@ export function validateState(value: unknown): RunState {
   if (state.phase === "setup" && state.setup === null) throw new StateError("phase is setup, and the run has no setup");
   if (MEASURED_PHASES.has(state.phase as Phase) && state.gateTimeoutsMs === null) {
     throw new StateError(`phase is ${state.phase as string}, and the run has no gate timeouts measured at entry`);
+  }
+  const tests = state.testFirst as TestFirst;
+  if (state.phase === "test-run" && tests.command === null) {
+    throw new StateError("phase is test-run, and the run found no test command");
+  }
+  if (state.phase === "check-tests" && tests.result?.kind !== "red") {
+    throw new StateError("phase is check-tests, and the run has no red test turn");
+  }
+  for (const [cause, kinds] of TEST_FIRST_STOPS) {
+    if ((state.stop as StopReason | null)?.cause !== cause) continue;
+    const last = (state.steps as Record<string, unknown>[]).at(-1);
+    if (!kinds.has(last?.kind as string)) throw new StateError(`the run stopped ${cause} after no test turn`);
+    if (cause === "non-test-change" && (!Array.isArray(last?.nonTests) || last.nonTests.length === 0)) {
+      throw new StateError("the run stopped non-test-change, and its test turn changed no file that is not a test");
+    }
   }
   textOrNull(state.squash, "squash");
   if (state.squash !== null && (state.stop as StopReason | null)?.stop !== "green") {
@@ -481,16 +610,65 @@ function stepRecord(value: unknown, name: string): void {
   if (step.warnings !== null) {
     if (!Array.isArray(step.warnings)) throw new StateError(`${name}.warnings is not null or a list`);
     for (const [index, warning] of step.warnings.entries()) text(warning, `${name}.warnings[${index}]`);
-    if (step.kind !== "check") throw new StateError(`${name}.warnings is set, and the step is not the check`);
+    if (step.kind !== "check" && step.kind !== "check-tests") {
+      throw new StateError(`${name}.warnings is set, and the step is not a check`);
+    }
   }
   if (step.questions !== null) {
     questions(step.questions, `${name}.questions`);
     if (step.kind !== "build") throw new StateError(`${name}.questions is set, and the step is not a build turn`);
   }
+  if (step.tests !== null) testCounts(step.tests, `${name}.tests`);
+  if (typeof step.untestable !== "boolean") throw new StateError(`${name}.untestable is not a boolean`);
+  if (step.untestable && step.kind !== "test")
+    throw new StateError(`${name}.untestable is set, and the step is not a test turn`);
+  if (step.nonTests !== null) {
+    if (!Array.isArray(step.nonTests)) throw new StateError(`${name}.nonTests is not null or a list`);
+    for (const [index, path] of step.nonTests.entries()) text(path, `${name}.nonTests[${index}]`);
+    if (step.kind !== "test") throw new StateError(`${name}.nonTests is set, and the step is not a test turn`);
+  }
   if (step.gateChanges !== null) {
     if (!Array.isArray(step.gateChanges)) throw new StateError(`${name}.gateChanges is not null or a list`);
     for (const [index, change] of step.gateChanges.entries()) text(change, `${name}.gateChanges[${index}]`);
-    if (step.kind === "check") throw new StateError(`${name}.gateChanges is set, and the step is the check`);
+    if (step.kind === "check" || step.kind === "check-tests") {
+      throw new StateError(`${name}.gateChanges is set, and the step is a check`);
+    }
+  }
+}
+
+/** The run's test-first, with a test command that is one of its `gates` gate commands. */
+function testFirst(value: unknown, gates: number): void {
+  const first = record(value, "testFirst");
+  if (!oneOf(TEST_FIRST_MODES, first.mode)) throw new StateError("testFirst.mode is not auto, always or never");
+  if (first.command !== null) {
+    count(first.command, "testFirst.command", 0);
+    if ((first.command as number) >= gates) throw new StateError("testFirst.command is not a gate command");
+    count(first.entryTests, "testFirst.entryTests", 0);
+  } else if (first.entryTests !== null) {
+    throw new StateError("testFirst.entryTests is set, and the run found no test command");
+  }
+  if (first.result === null) return;
+  const result = record(first.result, "testFirst.result");
+  if (result.kind === "off") {
+    if (!oneOf(TEST_FIRST_OFF, result.why)) throw new StateError("testFirst.result.why is not a known reason");
+    return;
+  }
+  if (result.kind !== "red") throw new StateError("testFirst.result.kind is not off or red");
+  count(result.assertion, "testFirst.result.assertion", 0);
+  count(result.missing, "testFirst.result.missing", 0);
+  if ((result.assertion as number) + (result.missing as number) === 0) {
+    throw new StateError("testFirst.result is red, with no test red");
+  }
+  text(result.commit, "testFirst.result.commit");
+}
+
+/** What the JUnit reports held: counts, each failure kind within the failures, the failures within the test cases. */
+function testCounts(value: unknown, name: string): void {
+  const counts = record(value, name);
+  for (const field of ["tests", "failed", "assertion", "missing"] as const) count(counts[field], `${name}.${field}`, 0);
+  const { tests, failed, assertion, missing } = counts as unknown as TestCounts;
+  if (assertion + missing > failed || failed > tests) {
+    throw new StateError(`${name} counts more failures than test cases, or more red tests than failures`);
   }
 }
 

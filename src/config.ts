@@ -33,6 +33,7 @@ export interface RunValues {
   "max-iter"?: string | undefined;
   setup?: string[] | undefined;
   model?: string | undefined;
+  "test-first"?: string | undefined;
   "allowed-path"?: string[] | undefined;
   "protected-path"?: string[] | undefined;
 }
@@ -64,6 +65,7 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
   { key: "maxIter", flag: "max-iter", multiple: false, planned: false },
   { key: "setup", flag: "setup", multiple: true, planned: false },
   { key: "model", flag: "model", multiple: false, planned: false },
+  { key: "testFirst", flag: "test-first", multiple: false, planned: false },
   { key: "allowedPaths", flag: "allowed-path", multiple: true, planned: true },
   { key: "protectedPaths", flag: "protected-path", multiple: true, planned: true },
 ];

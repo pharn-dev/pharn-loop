@@ -13,8 +13,18 @@ import { type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
-import { type Checker, MAX_AGENT_TIMEOUT_MS, MAX_QUESTIONS, type RunState } from "./driver/state.js";
+import {
+  type Checker,
+  isAgentTurn,
+  MAX_AGENT_TIMEOUT_MS,
+  MAX_QUESTIONS,
+  type RunState,
+  TEST_FIRST_MODES,
+  type TestFirstMode,
+  type TestFirstOff,
+} from "./driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
+import { clearJunit, readJunit } from "./gate/junit.js";
 import {
   checkCommand,
   clearCoverage,
@@ -47,6 +57,7 @@ import { AGENT_SKILLS } from "./init/skill.js";
 import { acquireLock, lockHolder, lockPath } from "./lock.js";
 import { ACTIONS_VARIABLE, hostRefusal, placeLines, placementOf, RUNNER_VARIABLE } from "./place.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
+import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, shown } from "./text.js";
 import { version } from "./version.js";
 import { worktreePath } from "./worktree-path.js";
@@ -115,6 +126,7 @@ Usage:
                  [--gate "<command>" ...] [--junit <report> ...] [--setup "<command>"]
                  [--agent-timeout <minutes>] [--gate-timeout <minutes>] [--gate-floor <minutes>]
                  [--max-iter <n>] [--model <model>] [--gate-file <pattern> ...]
+                 [--test-first auto|always|never]
                  [--allowed-path <path> ...] [--protected-path <path> ...]
                  [--accept-host-execution]
       Run the task in a new worktree on a new branch until the gate passes or the run stops.
@@ -210,6 +222,17 @@ needs-person (task-unclear), with no commit, and status shows the questions. ans
 answers as run reads a task, keeps them in the run's state, never in the work tree or a commit, and
 runs the build turn again with the questions and the answers under the task. A run takes one round
 of questions. The output of --agent-command is not read, so such an agent cannot ask.
+
+--test-first (default auto) puts a test turn before the build turn: the agent writes the task's
+tests and nothing else, every file it changes must be a test by pharn-guard's rules, and the driver
+runs the test command and must see at least one test fail, on an assertion or because the code it
+tests does not exist yet; a test file that does not load does not count. The test command is the
+first gate command after which a --junit report is there on the starting commit. auto turns it on
+when that command ran at least one test there, always whenever there is one, never not at all; the
+summary says when it is off and why. A test turn that changes another file, or whose tests all pass,
+stops the run needs-person. The build turn may edit the tests; after a green check pharn-guard
+checks the build once more against the test turn's commit, so a test the build deleted, skipped or
+left with no assertion is red.
 
 --setup runs once in the new worktree before the gate, to install what the gate needs. --junit
 names a JUnit XML file the commands write, relative to the repository root; pharn-guard reports it
@@ -567,6 +590,7 @@ async function run(
             // Only the configuration at the base turns the strict policy off: no option of the command line does.
             policy: fileOnly.strictTestIntegrity === false ? null : STRICT_POLICY_FILE,
           },
+          testFirst: (values["test-first"] ?? "auto") as TestFirstMode,
           entryTimeoutMs: Number(gateMinutes) * 60_000,
           gateFloorMs: Number(floorMinutes) * 60_000,
           cap: Number(maxIter),
@@ -726,6 +750,10 @@ function valueProblem(values: RunValues, label: (flag: RunFlag) => string): stri
     if (path.trim() === "") return `${label("junit")} takes a file, not an empty one`;
     const problem = reportProblem(path) ?? junitProblem(path);
     if (problem !== null) return `${label("junit")} ${shown(path)}: ${problem}`;
+  }
+  const testFirst = values["test-first"];
+  if (testFirst !== undefined && !(TEST_FIRST_MODES as readonly string[]).includes(testFirst)) {
+    return `${label("test-first")} takes one of ${TEST_FIRST_MODES.join(", ")}, not ${shown(testFirst)}`;
   }
   const model = values.model;
   if (model !== undefined && model.trim() === "") return `${label("model")} takes a model, not an empty one`;
@@ -1326,6 +1354,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   const git = createGit(env);
   return {
     agent: createAgentPort(env),
+    tests: { clear: clearJunit, read: readJunit },
+    nonTestFiles: (request) => nonTestFiles(git, request),
     gate: createCommandPorts(env).gate,
     // The pinned pharn-guard is looked up when the check runs, so `clean` works without it.
     check: {
@@ -1337,7 +1367,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     squash: (request) => git.squash(commonDir, request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
-    treeWithout: (root, path) => git.treeWithout(root, path),
+    treeWithout: (root, paths) => git.treeWithout(root, paths),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     now: () => new Date().toISOString(),
@@ -1373,9 +1403,68 @@ function whereLines(state: RunState, git: Git, root: string): string {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
   } else if (state.stop !== null) {
     const last = state.steps.at(-1);
-    if (last?.kind === "check" && last.report !== null) lines += `check report: ${last.report}\n`;
+    if ((last?.kind === "check" || last?.kind === "check-tests") && last.report !== null) {
+      lines += `check report: ${last.report}\n`;
+    }
   }
-  return lines + testIntegrityLines(state) + configLines(state, git, root);
+  return lines + testIntegrityLines(state) + configLines(state, git, root) + testFirstLines(state, git, root);
+}
+
+/**
+ * What a test turn changed that is not a test, as the `nonTestFiles` port says. `from` and `to` are ids the `tree` port
+ * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. A commit holds no
+ * submodule's files, so a change inside one shows only there; it is named by the submodule's path, with a `/`, even under
+ * a test directory: a test there that the test command runs is in no commit, and the second check would not see it.
+ */
+export function nonTestFiles(
+  git: Git,
+  request: { root: string; base: string; from: string; to: string; commit: string },
+): string[] {
+  const { root, base, from, to, commit } = request;
+  const [fromTree = from, fromSubmodules = ""] = from.split("+");
+  const toSubmodules = to.split("+")[1] ?? "";
+  const changed = new Set(git.changedPaths(root, fromTree, commit, [ALL_PATHS]).filter((path) => !isTestFile(path)));
+  if (fromSubmodules !== toSubmodules) {
+    for (const { path } of git.gitlinks(root, commit)) {
+      if (existsSync(join(root, path, ".git"))) changed.add(`${path}/`);
+    }
+  }
+  for (const path of git.changedPaths(root, base, commit, [`:(top,literal)${PHARN_GUARD_CONFIG}`])) changed.add(path);
+  return [...changed];
+}
+
+/** The pathspec of every path of the repository, wherever git runs in it. */
+const ALL_PATHS = ":(top)";
+
+/** How a run's summary says why it has no test turn. */
+const TEST_FIRST_OFF_LINES: Readonly<Record<TestFirstOff, string>> = {
+  never: "testFirst is never",
+  "no-test-command": "no test command",
+  "no-test-ran": "the test command ran no test",
+  "no-behaviour": "no behaviour to test, as the test turn answered",
+};
+
+/**
+ * The lines of a run's summary about test-first, once it is settled: off and why, or red and how, with the test files
+ * the run changed after the test turn, read up to the squash or the last commit a step recorded. Nothing before then.
+ * A red test turn is reported under its own name and never as a swap proof (PL2.3).
+ */
+function testFirstLines(state: RunState, git: Git, root: string): string {
+  const result = state.testFirst.result;
+  if (result === null) return "";
+  if (result.kind === "off") return `testFirst: off, ${TEST_FIRST_OFF_LINES[result.why]}\n`;
+  const how: string[] = [];
+  if (result.assertion > 0) how.push(`${result.assertion} by an assertion`);
+  if (result.missing > 0) how.push(`${result.missing} because the code under test does not exist yet`);
+  const line = `testFirst: red, ${how.join(", ")}\n`;
+  const tip = state.squash ?? state.steps.findLast((step) => step.commit !== null)?.commit ?? null;
+  try {
+    const changed = tip === null ? [] : git.changedPaths(root, result.commit, tip, [ALL_PATHS]).filter(isTestFile);
+    const listed = changed.length === 0 ? "none" : changed.map(escapeControlCharacters).join(", ");
+    return `${line}tests changed after the test turn: ${listed}\n`;
+  } catch (error) {
+    return `${line}tests changed after the test turn: cannot be read: ${escapeControlCharacters(messageOf(error))}\n`;
+  }
 }
 
 /**
@@ -1394,13 +1483,16 @@ function testIntegrityLines(state: RunState): string {
 
 /**
  * What the run's last check after entry only warned about, or none when an agent turn ran after it: its findings may
- * not hold for the tree that turn left.
+ * not hold for the tree that turn left. After a red test turn, what the check against the test turn's commit that
+ * followed it warned about too: pharn-guard sees a test the test turn wrote changed only from there.
  */
 function lastWarnings(state: RunState): readonly string[] {
   const at = state.steps.findLastIndex((step) => step.kind === "check" && step.iteration > 0);
   if (at === -1) return [];
-  const turnAfter = state.steps.slice(at + 1).some((step) => step.kind === "build" || step.kind === "fix");
-  return turnAfter ? [] : (state.steps[at]?.warnings ?? []);
+  const after = state.steps.slice(at + 1);
+  if (after.some((step) => isAgentTurn(step.kind))) return [];
+  const againstTests = after.find((step) => step.kind === "check-tests")?.warnings ?? [];
+  return [...new Set([...(state.steps[at]?.warnings ?? []), ...againstTests])];
 }
 
 /** The line of `run` and of a run's summary that says where its configuration came from. */

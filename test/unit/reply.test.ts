@@ -1,7 +1,7 @@
 // A build turn's reply with questions (PL1.13, CORE-791): the agent port reads the whole final message as one JSON
 // object valid against schema/pharn-loop-reply.v1.json, and nothing else of it.
 import { describe, expect, test } from "vitest";
-import { questionsOf, unfenced } from "../../src/agents/reply.js";
+import { questionsOf, unfenced, untestableOf } from "../../src/agents/reply.js";
 
 describe("questionsOf", () => {
   test("reads the questions of a whole message that is a valid reply", () => {
@@ -56,6 +56,31 @@ describe("questionsOf", () => {
     ["questions that are not a list", '{"questions":"Which route?"}'],
   ])("is null for %s", (_name, message) => {
     expect(questionsOf(message)).toBeNull();
+  });
+});
+
+describe("untestableOf (PL2.6)", () => {
+  test.each([
+    ["the object", '{"untestable":true}'],
+    ["the object in a json fence", '```json\n{"untestable": true}\n```'],
+  ])("is true for %s", (_name, message) => {
+    expect(untestableOf(message)).toBe(true);
+  });
+
+  test.each([
+    ["no message", null],
+    ["false", '{"untestable":false}'],
+    ["a string", '{"untestable":"true"}'],
+    ["a reason next to it", '{"untestable":true,"why":"a docs change"}'],
+    ["a sentence before it", 'Nothing to test: {"untestable":true}'],
+    ["prose", "This task has no behaviour to test."],
+    ["questions", '{"questions":["Which route?"]}'],
+  ])("is false for %s", (_name, message) => {
+    expect(untestableOf(message)).toBe(false);
+  });
+
+  test("a build turn's questions are read as before next to it", () => {
+    expect(questionsOf('{"questions":["Which route?"],"untestable":true}')).toEqual(["Which route?"]);
   });
 });
 

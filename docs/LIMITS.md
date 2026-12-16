@@ -273,11 +273,57 @@
   model, with only a warning. Codex's wins over the `model` of its `config.toml`. pharn-loop does
   not read which model the agent used, and no real run with `--model` is recorded yet. Without a
   model, the agent picks its own.
-- **JUnit files are passed to pharn-guard, not checked.** Each `--junit` file is given to `pharn-guard
-  check` as `--junit`, which reports it in its flaky section and only warns when it is missing. The
-  driver does not remove the files before a round, as it does the coverage report, so a file an
-  earlier round or the base left can be read again. Today that changes only what the flaky section
-  shows, never whether the run is green.
+- **JUnit files are passed to pharn-guard, and read for test-first.** Each `--junit` file is given to
+  `pharn-guard check` as `--junit`, which reports it in its flaky section and only warns when it is
+  missing. The driver removes the files before the first command of every round, as it does the
+  coverage report, and before the test command runs after the test turn, so only a file that round
+  or that command wrote is read. A JUnit file git does not ignore is committed with the next agent
+  turn: add it to `.gitignore`.
+- **Test-first runs only where a JUnit report shows the tests.** The test command is the first gate
+  command after which one of the `--junit` files is there on the base. With no `--junit`, or no
+  command that writes one, a run has no test command: `auto` turns test-first off (`testFirst: off,
+  no test command`), and `always` stops the run `blocked-at-entry (no-test-command)` before any agent
+  turn. With `auto`, a test command that ran no test on the base turns it off too (`testFirst: off,
+  the test command ran no test`). The decision, the test turn's red and every later step read the
+  JUnit report alone, never the agent's words. What counts as red is read from each failure's error
+  class (the `type` of its `<failure>` or `<error>`) and, when the runner names none that says it,
+  from fixed markers in its message and text: an assertion error is red, a missing module, export or
+  name (`TypeError`, `ReferenceError`, `ImportError`, `ERR_MODULE_NOT_FOUND`, `Cannot find module`,
+  `is not a function` and the like) is red because the code under test does not exist yet, and a
+  syntax or parse error of the test file is not red. Native ESM reports a missing export as a
+  `SyntaxError` that says it `does not provide an export named` it: that one is red, as missing code. Any other failure is not red either. So:
+  - A runner whose report does not say why a test file did not load is never red for it.
+    node:test's JUnit reporter writes `test failed` for a file with a missing module and for one with
+    a syntax error alike, so with node:test only an assertion is red.
+  - A test that fails with a `TypeError` or a `ReferenceError` of its own, such as a typo in the
+    test, counts as red because the code does not exist yet. The driver cannot tell the two apart.
+  - A test that throws an error of its own class, such as `Error("not implemented")` from a stub,
+    is not red: the run stops `needs-person (tests-not-red)`.
+  - The whole test command runs after the test turn, not only the new tests: the base was green, so
+    any failure is one the test turn's files cause. A flaky test on the base can still count.
+  - A test turn may change only test files by pharn-guard's rules (`*.test.*` and `*.spec.*` in
+    JavaScript and TypeScript, `*.e2e.ts`, `*.pw.ts`, `test_*.py`, `*_test.py`, `*_test.go`, and
+    any file under a `test`, `tests` or `__tests__` directory). A test helper elsewhere, a fixture
+    outside those directories or a snapshot next to the code counts as another file, and stops the
+    run `needs-person (non-test-change)`.
+  - Test-first costs one more agent session per task, and one more pharn-guard check per green
+    round: after a red test turn, the check runs again against the test turn's commit, since against
+    the base a test file the test turn added is new, and a build turn that weakens it is not seen.
+    Like every check of the loop, it runs test integrity in block mode, and fails on a block-level
+    finding: a deleted or skipped test, a test left with no assertion, a `.only`. With the strict
+    policy on, the default, a weaker matcher fails it too; with `strictTestIntegrity: false`, a
+    weaker matcher or fewer assertions only warn, the round stays green, and the summary lists the
+    warning (`check warning:`) with those of the check against the base.
+  - The second check reads its configuration from the test turn's commit, so that commit must hold
+    the base's `.pharn/ci.yml`: one that holds another, whoever changed it (the setup command, say),
+    stops the test turn `needs-person (non-test-change)`.
+  - A commit holds no file inside a submodule. A test turn after which a checked-out submodule's
+    files differ stops `needs-person (non-test-change)`, naming every checked-out submodule, even one
+    under a test directory: no commit would hold a test written there, and the driver cannot tell
+    which submodule changed.
+  - A test case the report marks skipped, and that did not fail, did not run: `auto` does not count
+    it, so a test command whose tests are all skipped on the base turns test-first off.
+  - The test turn's red is not the swap check's proof, and is never reported as `swap: proof`.
 - **Each gate command has a time limit measured on the base commit.** On the base each runs under
   `--gate-timeout` minutes (30 by default). After that, each gets 4 times what it took on the base,
   and at least `--gate-floor` minutes (2 by default). `--gate-floor` only lengthens a limit, and a

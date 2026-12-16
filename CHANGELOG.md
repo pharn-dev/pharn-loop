@@ -8,6 +8,23 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Added
 
+- Test-first ([CORE-795](https://linear.app/pharn-dev/issue/CORE-795)): where the project can run
+  tests, a test turn writes the task's tests before the build turn, and the driver runs the test
+  command and must see at least one fail, on an assertion or because the code under test does not
+  exist yet; a test file that does not load does not count. The new key `testFirst` (`--test-first`)
+  takes `auto` (the default), `always` or `never`, and is read from the base commit. The test command
+  is the first gate command after which a `--junit` report is there on the base; `auto` needs it to
+  have run at least one test there. A test turn that changes a file that is not a test, by
+  pharn-guard's rules, stops the run `needs-person (non-test-change)`; one whose tests all pass,
+  `needs-person (tests-do-not-detect-change)`; one with no red test, `needs-person (tests-not-red)`;
+  `always` with no test command stops it `blocked-at-entry (no-test-command)`. The agent may answer
+  `{"untestable":true}` (`schema/pharn-loop-reply.v1.json`) when the task has no behaviour to test.
+  The tests are not pinned: after a green check, pharn-guard checks the build again against the test
+  turn's commit, in block mode like every check, so a block-level finding there, such as a deleted
+  or skipped test or one left with no assertion, is red, and what it only warned about is listed
+  with the first check's warnings. Every summary says
+  `testFirst: off, <why>` or `testFirst: red, <how>`, and lists the test files changed after the
+  test turn. The run state is version 16: a run an earlier pharn-loop started cannot be resumed.
 - Test integrity runs in block mode inside the loop, and a block finding is a red gate
   ([CORE-684](https://linear.app/pharn-dev/issue/CORE-684)). Every `pharn-guard check` the loop runs
   carries `--test-integrity block`, which `.pharn/ci.yml` at the base can only tighten, so a run

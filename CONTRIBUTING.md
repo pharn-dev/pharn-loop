@@ -153,6 +153,14 @@ file that `calls()` reads, so a test can check the flags and that the prompt nev
 They run no model. Pass the returned `env` to `runCli`, or build the agent port with
 `createAgentPort(env)`.
 
+### The fake test runner
+
+`test/support/fake-test-runner.mjs` is a project's test command for test-first driver tests: `node
+fake-test-runner.mjs <junit report>` loads every `*.test.mjs` under its working directory, runs the
+tests each registers with the global `test(name, fn)`, and writes a JUnit report as vitest does: a
+file that does not load is one failed test case named after the file, and each failure's `type` is
+the error's name. Name the report with `--junit`, and ignore it in the fixture's `.gitignore`.
+
 ### The fake pharn-guard
 
 `fakePharnGuard(scenario)` in `test/support/fake-pharn-guard.ts` plays pharn-guard for driver tests. Its

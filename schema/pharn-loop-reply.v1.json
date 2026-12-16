@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop-reply.v1.json",
   "title": "pharn-loop agent reply",
-  "description": "What a build turn may reply instead of a change: its whole final message, read as one JSON object, alone or inside one code fence (``` or ```json) that is the whole message. A message that is not exactly that is not a reply, and the turn is judged as any other. A turn that replies changes no file; the run then stops needs-person (task-unclear) and shows the questions.",
+  "description": "What an agent turn may reply instead of a change: its whole final message, read as one JSON object, alone or inside one code fence (``` or ```json) that is the whole message. A message that is not exactly that is not a reply, and the turn is judged as any other. A turn that replies changes no file. A build turn replies with questions: the run then stops needs-person (task-unclear) and shows them. The test turn replies untestable: the run then goes on to the build turn without tests written first.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -16,6 +16,11 @@
         "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$",
         "maxLength": 500
       }
+    },
+    "untestable": {
+      "description": "Said by the test turn when the task has no behaviour to test, such as a docs change or a rename: true. A build turn's is not read.",
+      "type": "boolean",
+      "enum": [true]
     }
   }
 }

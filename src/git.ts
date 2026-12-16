@@ -86,10 +86,10 @@ export interface Git {
    */
   tree: (cwd: string) => string;
   /**
-   * The id `tree` would give for `cwd` if `path`, a path relative to it, were absent. The file stays. An ignored file,
+   * The id `tree` would give for `cwd` if `paths`, each relative to it, were absent. The files stay. An ignored file,
    * or one that is not there, leaves the id unchanged.
    */
-  treeWithout: (cwd: string, path: string) => string;
+  treeWithout: (cwd: string, paths: readonly string[]) => string;
   /**
    * The text of the file at `path`, relative to the root, in `commit`, which may be any commit or tree id, or null when
    * it has no file there. Throws when git cannot read `commit` itself: a read that fails is never taken for a file that
@@ -97,7 +97,7 @@ export interface Git {
    */
   showFile: (cwd: string, commit: string, path: string) => string | null;
   /**
-   * The paths, relative to the repository root, that differ between commits `from` and `to` and match one of
+   * The paths, relative to the repository root, that differ between `from` and `to`, commits or trees, and match one of
    * `pathspecs`: added, removed or changed. A rename is both its paths, so a file moved into or out of a pathspec is
    * listed. `from` null is the empty tree: every matching path of `to` is added. None when `pathspecs` is empty.
    * Throws when git cannot compare the two commits.
@@ -206,7 +206,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     });
     run(sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"]);
   };
-  const tree = (cwd: string, without: string | null = null): string => {
+  const tree = (cwd: string, without: readonly string[] = []): string => {
     // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
     // index's file stats, so git hashes only the files that changed. `without` is dropped from that copy before the
     // id is taken, and the work tree itself is not changed.
@@ -225,8 +225,8 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       stageAll(cwd, scoped);
       const run = (args: string[]): string =>
         execFileSync("git", args, { cwd, env: scoped, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-      if (without !== null) {
-        const target = removablePathInWorktree(cwd, without);
+      for (const path of without) {
+        const target = removablePathInWorktree(cwd, path);
         if (target !== null)
           run(["--literal-pathspecs", "rm", "--cached", "-q", "-f", "--ignore-unmatch", "--", target]);
       }
@@ -277,7 +277,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => git(cwd, "status", "--porcelain", "--untracked-files=all") === "",
     tree: (cwd) => tree(cwd),
-    treeWithout: (cwd, path) => tree(cwd, path),
+    treeWithout: (cwd, paths) => tree(cwd, paths),
     showFile: (cwd, commit, path) => {
       // A commit or tree git cannot read throws here, so the null below means only that the path is absent.
       git(cwd, "rev-parse", "--verify", "--quiet", `${commit}^{tree}`);

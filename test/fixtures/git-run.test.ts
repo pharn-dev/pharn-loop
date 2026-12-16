@@ -321,15 +321,15 @@ describe("removeWorktree and deleteRefs", () => {
     onTestFinished(repo.cleanup);
     const git = createGit(repo.env);
     const withFile = git.tree(repo.dir);
-    const without = git.treeWithout(repo.dir, "lcov.info");
+    const without = git.treeWithout(repo.dir, ["lcov.info"]);
     expect(without).not.toBe(withFile);
     expect(readFileSync(join(repo.dir, "lcov.info"), "utf8")).toBe("old\n");
     rmSync(join(repo.dir, "lcov.info"));
     expect(git.tree(repo.dir)).toBe(without);
-    expect(git.treeWithout(repo.dir, "no-such.info")).toBe(git.tree(repo.dir));
+    expect(git.treeWithout(repo.dir, ["no-such.info"])).toBe(git.tree(repo.dir));
     writeFileSync(join(repo.dir, ".gitignore"), "skip.info\n");
     writeFileSync(join(repo.dir, "skip.info"), "x\n");
-    expect(git.treeWithout(repo.dir, "skip.info")).toBe(git.tree(repo.dir));
+    expect(git.treeWithout(repo.dir, ["skip.info"])).toBe(git.tree(repo.dir));
   });
 
   test("treeWithout matches clearCoverage for internal directory symlinks, escaping symlinks and directories", () => {
@@ -344,12 +344,12 @@ describe("removeWorktree and deleteRefs", () => {
 
     // Escaping symlink and directory are left alone by both treeWithout and clearCoverage.
     const before = git.tree(repo.dir);
-    expect(git.treeWithout(repo.dir, "out/lcov.info")).toBe(before);
-    expect(git.treeWithout(repo.dir, "covdir")).toBe(before);
-    expect(git.treeWithout(repo.dir, join(outside, "lcov.info"))).toBe(before);
+    expect(git.treeWithout(repo.dir, ["out/lcov.info"])).toBe(before);
+    expect(git.treeWithout(repo.dir, ["covdir"])).toBe(before);
+    expect(git.treeWithout(repo.dir, [join(outside, "lcov.info")])).toBe(before);
 
     // Internal directory symlink resolves to realdir/lcov.info, matching clearCoverage.
-    const without = git.treeWithout(repo.dir, "link/lcov.info");
+    const without = git.treeWithout(repo.dir, ["link/lcov.info"]);
     expect(without).not.toBe(before);
     clearCoverage({ cwd: repo.dir, coverage: "link/lcov.info" });
     expect(existsSync(join(repo.dir, "realdir", "lcov.info"))).toBe(false);

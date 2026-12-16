@@ -36,6 +36,9 @@ describe("the closed lists", () => {
       "split-requested",
       "gate-command-changed",
       "task-unclear",
+      "non-test-change",
+      "tests-do-not-detect-change",
+      "tests-not-red",
     ]);
     expect(stopReason("review-requested", "s").stop).toBe("needs-person");
     expect(stopReason("task-unclear", "build (iteration 1)").stop).toBe("needs-person");
@@ -50,6 +53,7 @@ describe("the closed lists", () => {
       "setup-failed",
       "gate-changed-at-entry",
       "agent-unsupported",
+      "no-test-command",
     ]);
   });
 
@@ -125,33 +129,34 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 15/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 15/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 15/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 15/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 15/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 15/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 16/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 16/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 16/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 16/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 16/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 16/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 15/,
+      /version is 10, not 16/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 15/,
+      /version is 11, not 16/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 15/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 16/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 15/,
+      /version is 13, not 16/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 15/,
+      /version is 14, not 16/,
     ],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 16/],
     ["no checker policy", { checker: { version: "0.16.0", command: "c" } }, /checker\.policy is not a string/],
     [
       "a checker policy outside the worktree",
@@ -342,6 +347,89 @@ describe("validateState", () => {
     ["a driver pid of 0", { driverPid: 0 }, /driverPid/],
     ["steps that are not a list", { steps: {} }, /steps is not a list/],
     ["a stopped phase without a stop", { phase: "stopped" }, /phase and stop disagree/],
+    ["no testFirst", { testFirst: null }, /testFirst is not an object/],
+    [
+      "an unknown testFirst mode",
+      { testFirst: { mode: "sometimes", command: null, entryTests: null, result: null } },
+      /testFirst\.mode/,
+    ],
+    [
+      "a test command past the gate commands",
+      { testFirst: { mode: "auto", command: 2, entryTests: 1, result: null } },
+      /testFirst\.command is not a gate command/,
+    ],
+    [
+      "a test count with no test command",
+      { testFirst: { mode: "auto", command: null, entryTests: 3, result: null } },
+      /testFirst\.entryTests is set/,
+    ],
+    [
+      "an unknown reason it is off",
+      { testFirst: { mode: "auto", command: null, entryTests: null, result: { kind: "off", why: "tired" } } },
+      /testFirst\.result\.why/,
+    ],
+    [
+      "a red result with no red test",
+      {
+        testFirst: {
+          mode: "auto",
+          command: 1,
+          entryTests: 1,
+          result: { kind: "red", assertion: 0, missing: 0, commit: "c" },
+        },
+      },
+      /with no test red/,
+    ],
+    [
+      "a red result with no commit",
+      {
+        testFirst: {
+          mode: "auto",
+          command: 1,
+          entryTests: 1,
+          result: { kind: "red", assertion: 1, missing: 0, commit: null },
+        },
+      },
+      /testFirst\.result\.commit/,
+    ],
+    [
+      "a test-run phase with no test command",
+      { phase: "test-run", gateTimeoutsMs: [1, 1] },
+      /phase is test-run, and the run found no test command/,
+    ],
+    [
+      "a check-tests phase with no red test turn",
+      { phase: "check-tests", iteration: 1, gateTimeoutsMs: [1, 1] },
+      /phase is check-tests, and the run has no red test turn/,
+    ],
+    ["a test turn with no measured time limits", { phase: "test" }, /phase is test, and the run has no gate timeouts/],
+    [
+      "a non-test-change stop after a build turn",
+      {
+        phase: "stopped",
+        stop: { stop: "needs-person", cause: "non-test-change", step: "s" },
+        steps: [sampleStep({ kind: "build", iteration: 1 })],
+      },
+      /stopped non-test-change after no test turn/,
+    ],
+    [
+      "a non-test-change stop whose test turn changed tests only",
+      {
+        phase: "stopped",
+        stop: { stop: "needs-person", cause: "non-test-change", step: "s" },
+        steps: [sampleStep({ kind: "test", nonTests: [] })],
+      },
+      /changed no file that is not a test/,
+    ],
+    [
+      "a tests-not-red stop after a test turn",
+      {
+        phase: "stopped",
+        stop: { stop: "needs-person", cause: "tests-not-red", step: "s" },
+        steps: [sampleStep({ kind: "test" })],
+      },
+      /stopped tests-not-red after no test turn/,
+    ],
   ])("refuses %s", (_name, overrides, message) => {
     expect(() => validateState({ ...sampleState(), ...overrides })).toThrow(message);
   });
@@ -394,7 +482,7 @@ describe("validateState", () => {
     [
       "gate changes on the check",
       { kind: "check", gateChanges: ['file "a"'] },
-      /steps\[0\]\.gateChanges is set, and the step is the check/,
+      /steps\[0\]\.gateChanges is set, and the step is a check/,
     ],
     ["gate changes that are not a list", { kind: "build", gateChanges: "file" }, /steps\[0\]\.gateChanges is not null/],
     [
@@ -403,6 +491,34 @@ describe("validateState", () => {
       /steps\[0\]\.gateChanges\[0\] is not a string/,
     ],
     ["a time limit of 0", { timeoutMs: 0 }, /steps\[0\]\.timeoutMs/],
+    [
+      "test counts that are not counts",
+      { kind: "test-run", tests: { tests: 1, failed: -1, assertion: 0, missing: 0 } },
+      /steps\[0\]\.tests\.failed/,
+    ],
+    [
+      "more red tests than failures",
+      { kind: "test-run", tests: { tests: 3, failed: 1, assertion: 1, missing: 1 } },
+      /more red tests than failures/,
+    ],
+    [
+      "more failures than tests",
+      { kind: "test-run", tests: { tests: 1, failed: 2, assertion: 0, missing: 0 } },
+      /more failures than test cases/,
+    ],
+    ["untestable that is not a boolean", { untestable: 1 }, /steps\[0\]\.untestable is not a boolean/],
+    [
+      "untestable on a build turn",
+      { kind: "build", untestable: true },
+      /untestable is set, and the step is not a test turn/,
+    ],
+    ["non-tests on a build turn", { kind: "build", nonTests: [] }, /nonTests is set, and the step is not a test turn/],
+    ["a non-test that is not text", { kind: "test", nonTests: [1] }, /steps\[0\]\.nonTests\[0\] is not a string/],
+    [
+      "gate changes on the second check",
+      { kind: "check-tests", gateChanges: [] },
+      /gateChanges is set, and the step is a check/,
+    ],
     ["a time limit that is text", { timeoutMs: "60000" }, /steps\[0\]\.timeoutMs/],
   ])("refuses a step with %s", (_name, overrides, message) => {
     expect(() => validateState(sampleState({ steps: [{ ...sampleStep(), ...overrides } as never] }))).toThrow(message);
@@ -442,6 +558,8 @@ describe("validateState", () => {
 
   test.each([
     ["a gate command", "gate", "needs-person", "gate-command-changed"],
+    ["the test turn", "test", "needs-person", "gate-command-changed"],
+    ["the test command after the test turn", "test-run", "needs-person", "gate-command-changed"],
     ["the setup command", "setup", "blocked-at-entry", "gate-changed-at-entry"],
     ["an entry command", "entry", "blocked-at-entry", "gate-changed-at-entry"],
   ] as const)("accepts a run stopped on %s that changed the gate", (_name, kind, stop, cause) => {

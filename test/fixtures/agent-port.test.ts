@@ -366,6 +366,7 @@ describe("the agent port", () => {
       timedOut: false,
       finalMessage: null,
       questions: null,
+      untestable: false,
       usage: "unknown",
       transcriptPath: join(dir, "transcript.txt"),
     });
@@ -414,6 +415,7 @@ describe("the agent port", () => {
       timedOut: false,
       finalMessage: null,
       questions: null,
+      untestable: false,
       usage: "unknown",
       transcriptPath: null,
     });
@@ -434,6 +436,7 @@ describe("the agent port", () => {
       timedOut: false,
       finalMessage: null,
       questions: null,
+      untestable: false,
       usage: "unknown",
       transcriptPath: null,
     });

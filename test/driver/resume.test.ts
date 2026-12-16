@@ -14,7 +14,7 @@ import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
 import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive, processStart } from "../../src/command-ports.js";
-import { resumeRun, startRun } from "../../src/driver/driver.js";
+import { resumeBlocker, resumeRun, startRun } from "../../src/driver/driver.js";
 import { iterationsRef } from "../../src/driver/ports.js";
 import type { Store } from "../../src/driver/run-store.js";
 import type { RunState } from "../../src/driver/state.js";
@@ -32,6 +32,7 @@ import {
   runCli,
   stepTrace,
   TEST_COVERAGE,
+  testFirstLines,
   testIntegrityLines,
   WRITES_COVERAGE,
   WRITES_FEATURE,
@@ -40,6 +41,7 @@ import {
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
+import { sampleState, sampleStep } from "../support/sample-state.js";
 import { shellQuote, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -137,6 +139,60 @@ test("resume goes on when the driver removed a tracked coverage report and died 
   if (resumed.kind === "stopped") {
     expect(resumed.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "coverage-missing" });
   }
+});
+
+test("resume goes on when the driver died between removing the coverage report and the JUnit report", async () => {
+  const repo = driverRepo({ "lcov.info": "old\n", "junit.xml": "<testsuites/>\n" });
+  onTestFinished(repo.cleanup);
+  const ports = fixturePorts(repo);
+  const run = fixtureRun(repo, { coverage: "lcov.info", junit: ["junit.xml"], gates: ["true"] });
+  await expect(startRun(run, { ...ports, store: dyingStore(ports.store, 1, "at-start") })).rejects.toThrow(Killed);
+  // The work tree as the driver leaves it when it dies after the coverage report is gone and before the JUnit one is.
+  writeFileSync(join(run.root, "junit.xml"), "<testsuites/>\n");
+  expect(existsSync(join(run.root, "lcov.info"))).toBe(false);
+
+  const resumed = await resumeRun(run.id, fixturePorts(repo));
+  expect(resumed.kind).toBe("stopped");
+  if (resumed.kind === "stopped") {
+    expect(resumed.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "coverage-missing" });
+  }
+});
+
+test("resume reads the tree without the policy file a killed check against the test turn's commit left", () => {
+  const policy = ".pharn-loop-policy.json";
+  const check = sampleStep({ seq: 9, kind: "check", iteration: 1, commit: "c1", tree: "t1" });
+  const state = sampleState({
+    phase: "check-tests",
+    iteration: 1,
+    gateTimeoutsMs: [1, 1],
+    steps: [check],
+    testFirst: {
+      mode: "auto",
+      command: 1,
+      entryTests: 1,
+      result: { kind: "red", assertion: 1, missing: 0, commit: "c0" },
+    },
+    inFlight: {
+      kind: "check-tests",
+      iteration: 1,
+      command: "check",
+      timeoutMs: 1,
+      seq: 10,
+      pid: null,
+      pidStart: null,
+      startedAt: "2026-12-11T10:35:00.123Z",
+      workTree: null,
+    },
+  });
+  const ports = {
+    isAlive: () => false,
+    head: () => "c1",
+    // The work tree still holds the policy file: its tree is the recorded one once the file is left out.
+    tree: () => "t1 with the policy",
+    treeWithout: (_root: string, paths: readonly string[]) => (paths.includes(policy) ? "t1" : "t1 with the policy"),
+  };
+  expect(resumeBlocker(state, ports)).toBeNull();
+  expect(resumeBlocker({ ...state, inFlight: null }, ports)?.reason).toContain("changed since");
 });
 
 test("resume refuses a change other than the coverage report the driver removed", async () => {
@@ -392,7 +448,7 @@ describe("a squash that fails", () => {
     expect(result.code).toBe(EXIT_STOPPED);
     expect(
       result.stdout.endsWith(
-        `not squashed: pharn-loop resume ${id}\n${testIntegrityLines(state)}${configLines(state)}`,
+        `not squashed: pharn-loop resume ${id}\n${testIntegrityLines(state)}${configLines(state)}${testFirstLines(state)}`,
       ),
     ).toBe(true);
     expect(result.stderr).toContain(
