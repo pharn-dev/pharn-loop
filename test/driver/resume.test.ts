@@ -683,7 +683,9 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     const log = readRunLog(repo, id);
     expect(stepTrace(log).map((line) => line.replace(stubAgentCommand(stub.path), "AGENT"))).toEqual([
       `entry 0 ${WRITES_COVERAGE} -> 0`,
-      `check 0 ${readRunState(repo, id).checker.command} -> 0`,
+      // The real pharn-guard, in block mode: on the base there is no change to measure, an error that only the check at
+      // entry accepts (`noChange`).
+      `check 0 ${readRunState(repo, id).checker.command} -> 1`,
       "build 1 AGENT -> null",
     ]);
     expect(log[2]).toMatchObject({ seq: 3, interrupted: true, durationMs: null });
