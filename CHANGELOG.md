@@ -6,6 +6,29 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `run` states where it executes, and refuses a developer's host without an explicit flag
+  ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)). Before anything is made for a run, it
+  fixes one value, `local`, `ci` or `hosted`, and whether the run is unattended, from the
+  environment it was started with: `ci` only on a GitHub-hosted runner (`GITHUB_ACTIONS=true` and
+  `RUNNER_ENVIRONMENT=github-hosted`), `local` everywhere else, a self-hosted runner and a container
+  included; `CI` is not read, and `hosted` comes only from the hosted entry, which does not exist
+  yet. A `local` run starts only with the new `--accept-host-execution`, which has no key in the
+  configuration file: without it, `run` exits 1 before it makes a worktree, a branch or a state, and
+  before any setup command, gate command or agent session. A run in a CI job is unattended. `run`,
+  `status` and every summary print `where:` and `unattended:`; the run's state keeps both
+  (`where`, `unattended`, `hostAccepted`), and `resume` and `answer` never read them again. The
+  skill `init` installs passes no flag, so on a developer's host its run is refused and its log
+  says why, and that the flag is the person's to give, not the agent's. The run state's version is
+  now 13: a run an earlier version started is not resumed.
+
+### Changed
+
+- `run` on a developer's machine, the skill's run included, now exits 1 unless it is given
+  `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
+  no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
+
 ## [0.1.0] - 2026-12-16
 
 ### Added

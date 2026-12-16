@@ -23,6 +23,8 @@
 | A closed list of stops and causes, shown by `pharn-loop status`                 | built ([test](./test/unit/stops.test.ts)) |
 | One configuration file with a schema, and a command-line form for every key     | built ([test](./test/unit/config.test.ts)) |
 | Tasks from an argument, a file or standard input, with their acceptance criteria | built ([test](./test/driver/task-input.test.ts)) |
+| Where a run executes (`local`, `ci`, `hosted`) and whether it is unattended, fixed at entry and shown by `status` | built ([test](./test/driver/place.test.ts)) |
+| A run on a developer's host starts only with `--accept-host-execution`            | built ([test](./test/driver/place.test.ts)) |
 
 ## Agents
 
