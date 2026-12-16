@@ -178,11 +178,14 @@ export function redResult(state: RunState, files: RedFiles): string {
 /** True for a gate command or a check that was not green. */
 function isRed(step: StepRecord): boolean {
   if (step.kind !== "gate" && step.kind !== "check") return false;
-  return step.coverageMissing || step.timedOut || step.exitCode !== 0;
+  return step.coverageMissing || step.coverageStale || step.timedOut || step.exitCode !== 0;
 }
 
 function redLine(state: RunState, step: StepRecord): string {
   if (step.coverageMissing) return `- the coverage report ${JSON.stringify(state.coverage)} was not written`;
+  if (step.coverageStale) {
+    return `- the coverage report ${JSON.stringify(state.coverage)} has no record of lines the run added, so the check did not run`;
+  }
   const command = JSON.stringify(step.command);
   return step.timedOut ? `- ${command} timed out` : `- ${command} exited ${step.exitCode}`;
 }

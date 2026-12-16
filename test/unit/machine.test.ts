@@ -23,6 +23,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     timedOut: false,
     durationMs,
     coverageMissing: false,
+    coverageStale: false,
     noChange: false,
     needsPerson: null,
     holdsBaseTree: false,
@@ -38,6 +39,7 @@ function killed(exitCode = 143): StepOutcome {
     timedOut: true,
     durationMs: 1_800_000,
     coverageMissing: false,
+    coverageStale: false,
     noChange: false,
     needsPerson: null,
     holdsBaseTree: false,
@@ -52,6 +54,7 @@ const NO_CHANGE: StepOutcome = {
   timedOut: false,
   durationMs: 1_000,
   coverageMissing: false,
+  coverageStale: false,
   noChange: true,
   needsPerson: null,
   holdsBaseTree: false,
@@ -65,12 +68,16 @@ const NO_REPORT: StepOutcome = {
   timedOut: false,
   durationMs: 0,
   coverageMissing: true,
+  coverageStale: false,
   noChange: false,
   needsPerson: null,
   holdsBaseTree: false,
   asked: false,
   gateChanges: [],
 };
+
+/** A check that did not start, because the coverage report holds no record of lines the run added. */
+const STALE_REPORT: StepOutcome = { ...NO_REPORT, coverageMissing: false, coverageStale: true };
 
 /** Applies the outcomes in order, from `state`; a number or null is a step that ended with that exit code. */
 function play(state: RunState, ...outcomes: (number | null | StepOutcome)[]): RunState {
@@ -514,6 +521,7 @@ describe("withAnswers (A1)", () => {
     timedOut: false,
     durationMs: 1,
     coverageMissing: false,
+    coverageStale: false,
     noChange: false,
     needsPerson: null,
     holdsBaseTree: true,
@@ -722,6 +730,15 @@ describe("the check", () => {
       stop: "cap",
       cause: "iteration-cap",
       step: 'check (iteration 3): the coverage report "coverage/lcov.info" is missing or empty',
+    });
+  });
+
+  test("C2s: a round whose coverage report was not written for the change is red: a fix turn, never green", () => {
+    expect(next(checking(1), STALE_REPORT)).toMatchObject({ phase: "fix", iteration: 2, stop: null });
+    expect(next(checking(3), STALE_REPORT).stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: 'check (iteration 3): the coverage report "coverage/lcov.info" has no record of lines the run added',
     });
   });
 });

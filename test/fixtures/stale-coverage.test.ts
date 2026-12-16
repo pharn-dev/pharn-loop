@@ -1,0 +1,344 @@
+// Whether a coverage report was written for the run's change (src/gate/stale-coverage.ts), read from real git
+// repositories, and how the check port acts on it: at entry it keeps the base round's report, after a round it does not
+// start pharn-guard for a report that was not written for a changed source file, and names the file and its lines.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { createCheckPort, STALE_HINT } from "../../src/gate/pharn-guard.js";
+import { staleCoverage } from "../../src/gate/stale-coverage.js";
+import { fakePharnGuard } from "../support/fake-pharn-guard.js";
+import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+
+function scratchDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-stale-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** An lcov record of `path` with a record for each of `lines`, each run `hits` times. */
+function record(path: string, lines: readonly number[], hits = 1): string {
+  return `SF:${path}\n${lines.map((line) => `DA:${line},${hits}\n`).join("")}end_of_record\n`;
+}
+
+const AREA = [
+  'import { join } from "node:path";', // 1
+  "", // 2
+  "export function area(size) {", // 3
+  "  return size * size;", // 4
+  "}", // 5
+  "", // 6
+  "export function name() {", // 7
+  '  return join("a", "b");', // 8
+  "}", // 9
+  "",
+].join("\n");
+
+/** What a coverage tool writes for AREA at the base: the first line of each statement, as coverage-v8 does. */
+const BASE_LCOV = `TN:\n${record("src/area.js", [4, 8])}`;
+
+interface Changed {
+  repo: FixtureRepo;
+  base: string;
+  /** Checks the report `lcov` written for the HEAD commit against BASE_LCOV kept as the base round's report. */
+  stale: (lcov: string, baseLcov?: string) => ReturnType<typeof staleCoverage>;
+}
+
+/** A repository whose base holds src/area.js (AREA) and `extra`, and whose HEAD commit writes `files` over it. */
+function changed(files: Record<string, string>, extra: Record<string, string> = {}): Changed {
+  const repo = createFixtureRepo({ "src/area.js": AREA, ...extra });
+  onTestFinished(repo.cleanup);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo.dir, path)), { recursive: true });
+    writeFileSync(join(repo.dir, path), content);
+  }
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "--message", "change");
+  const scratch = scratchDir();
+  return {
+    repo,
+    base,
+    stale: (lcov, baseLcov = BASE_LCOV) => {
+      writeFileSync(join(scratch, "lcov.info"), lcov);
+      writeFileSync(join(scratch, "base"), baseLcov);
+      return staleCoverage({
+        env: repo.env,
+        cwd: repo.dir,
+        base,
+        report: join(scratch, "lcov.info"),
+        baseReport: join(scratch, "base"),
+      });
+    },
+  };
+}
+
+/** AREA with `lines` put in before its line `at` (1-based), or at its end when `at` is past it. */
+function withLines(at: number, lines: readonly string[]): string {
+  const area = AREA.split("\n");
+  area.splice(at - 1, 0, ...lines);
+  return area.join("\n");
+}
+
+const DOUBLE = ["export function double(n) {", "  return n * 2;", "}", ""];
+
+describe("a modified file", () => {
+  test("the base report copied, after a function was put in before recorded lines: the file and the function's lines", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/area.js", lines: [3, 4] }]);
+  });
+
+  test("the base report copied, after a function was added at the end, where the base report records no line", () => {
+    const { stale } = changed({ "src/area.js": `${AREA}${DOUBLE.join("\n")}` });
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/area.js", lines: [10, 11] }]);
+  });
+
+  test("a report written for the change passes: its records moved with the lines, and the new statement has one", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    expect(stale(`TN:\n${record("src/area.js", [4, 8, 12])}`)).toEqual([]);
+    const appended = changed({ "src/area.js": `${AREA}${DOUBLE.join("\n")}` });
+    expect(appended.stale(`TN:\n${record("src/area.js", [4, 8, 11], 0)}`)).toEqual([]);
+  });
+
+  test("the base report copied, after only a comment was put in before recorded lines: the comment's line", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, ["// the area of a square"]) });
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/area.js", lines: [3] }]);
+  });
+
+  test("the base report copied, after a function was added below a regex that holds `/*`: the function's lines", () => {
+    const pattern = "export const pattern = /[/*]/;\n";
+    const lcov = `TN:\n${record("src/pattern.js", [1])}`;
+    const { stale } = changed({ "src/pattern.js": `${pattern}${DOUBLE.join("\n")}` }, { "src/pattern.js": pattern });
+    expect(stale(lcov, lcov)).toEqual([{ path: "src/pattern.js", lines: [2, 3] }]);
+  });
+
+  test("a report that records the file as the base report did passes when the change moved no recorded line", () => {
+    // A line changed in place: a report written afresh records the same lines, and may count the same hits.
+    const { stale } = changed({ "src/area.js": AREA.replace("size * size", "size ** 2") });
+    expect(stale(BASE_LCOV)).toEqual([]);
+  });
+
+  test("added lines that hold no code do not count: blank, comment, type-only, import, closing brackets", () => {
+    const typed = ["export function area(size: number): number {", "  return size * size;", "}", ""].join("\n");
+    const lcov = `TN:\n${record("src/area.ts", [2])}`;
+    const added = [
+      "",
+      "// a comment",
+      "/* a block",
+      "   comment */",
+      "export interface Shape {",
+      "  size: number;",
+      "}",
+      "export type Kind = 'a' | 'b';",
+      'export { area as size } from "./area.js";',
+      "",
+    ];
+    const { stale } = changed({ "src/area.ts": `${typed}${added.join("\n")}` }, { "src/area.ts": typed });
+    expect(stale(lcov, lcov)).toEqual([]);
+  });
+
+  test("a file the base report does not record is not checked: the project does not measure it", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    expect(stale(`TN:\n${record("src/other.js", [1])}`, `TN:\n${record("src/other.js", [1])}`)).toEqual([]);
+  });
+
+  test("a renamed file is held against the base report's record of its old path", () => {
+    const repo = createFixtureRepo({ "src/area.js": AREA });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    repo.git("mv", "src/area.js", "src/shape.js");
+    writeFileSync(join(repo.dir, "src/shape.js"), `${AREA}${DOUBLE.join("\n")}`);
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "rename");
+    const scratch = scratchDir();
+    // A copy of the base report, with the path the tool now writes: the same records under the new name.
+    writeFileSync(join(scratch, "lcov.info"), `TN:\n${record("src/shape.js", [4, 8])}`);
+    writeFileSync(join(scratch, "base"), BASE_LCOV);
+    const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
+    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([
+      { path: "src/shape.js", lines: [10, 11] },
+    ]);
+  });
+
+  test("a renamed file, the base report copied as it is: its record of the old path, which HEAD no longer holds", () => {
+    const repo = createFixtureRepo({ "src/area.js": AREA });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    repo.git("mv", "src/area.js", "src/shape.js");
+    writeFileSync(join(repo.dir, "src/shape.js"), `${AREA}${DOUBLE.join("\n")}`);
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "rename");
+    const scratch = scratchDir();
+    writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
+    writeFileSync(join(scratch, "base"), BASE_LCOV);
+    const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
+    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([
+      { path: "src/shape.js", lines: [10, 11] },
+    ]);
+    // A report written for the change names the new path only, with its own records: it passes.
+    writeFileSync(join(scratch, "lcov.info"), `TN:\n${record("src/shape.js", [4, 8, 11], 0)}`);
+    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([]);
+  });
+
+  test("a report with absolute paths is read relative to the repository", () => {
+    const { repo, stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    const absolute = `TN:\n${record(join(repo.dir, "src/area.js"), [4, 8])}`;
+    expect(stale(absolute, absolute)).toEqual([{ path: "src/area.js", lines: [3, 4] }]);
+  });
+});
+
+describe("an added file", () => {
+  const SCALE = ["export function scale(n) {", "  return n * 3;", "}", ""].join("\n");
+
+  test("the base report copied: the new file, in a directory the base report measures, and its lines of code", () => {
+    const { stale } = changed({ "src/scale.js": SCALE });
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/scale.js", lines: [1, 2] }]);
+  });
+
+  test("a new file below a measured directory counts; one elsewhere, or a test file, does not", () => {
+    const { stale } = changed({
+      "src/util/scale.js": SCALE,
+      "scripts/build.mjs": SCALE,
+      "src/scale.test.js": SCALE,
+    });
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/util/scale.js", lines: [1, 2] }]);
+  });
+
+  test("a new file with no line of code does not count", () => {
+    const { stale } = changed({ "src/types.ts": "// Shapes.\nexport interface Shape {\n  size: number;\n}\n" });
+    expect(stale(BASE_LCOV)).toEqual([]);
+  });
+
+  test("a report not copied from the base passes, whether it records the new file or not", () => {
+    const { stale } = changed({ "src/scale.js": SCALE, "src/area.js": withLines(3, DOUBLE) });
+    // pharn-guard measures what such a report holds: a file no test loads is its threshold's to judge.
+    expect(stale(`TN:\n${record("src/area.js", [4, 8, 12])}`)).toEqual([]);
+    expect(stale(`TN:\n${record("src/area.js", [4, 8, 12])}${record("src/scale.js", [2])}`)).toEqual([]);
+  });
+
+  test("a changed path git cannot show as a file is left out, and the others are still named", () => {
+    const { repo, base } = changed({ "src/scale.js": "export const s = 1;\n" });
+    // A submodule named as a source file: `git cat-file blob` cannot show it.
+    repo.git("update-index", "--add", "--cacheinfo", `160000,${base},src/vendor.js`);
+    repo.git("commit", "--quiet", "--message", "submodule");
+    const scratch = scratchDir();
+    writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
+    writeFileSync(join(scratch, "base"), BASE_LCOV);
+    const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
+    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([
+      { path: "src/scale.js", lines: [1] },
+    ]);
+  });
+
+  test("a file the run did not change counts for nothing; a file it did not touch is never named", () => {
+    const { stale } = changed({ "README.md": "# changed\n" }, { "README.md": "# fixture\n" });
+    expect(stale(BASE_LCOV)).toEqual([]);
+  });
+});
+
+describe("what is not checked", () => {
+  test("no base report kept: one removed from the run's directory", () => {
+    const { repo, base } = changed({ "src/scale.js": "export const s = 1;\n" });
+    const scratch = scratchDir();
+    writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
+    const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
+    expect(staleCoverage({ ...request, baseReport: join(scratch, "none") })).toEqual([]);
+  });
+
+  test("a report that is not lcov", () => {
+    const { stale } = changed({ "src/scale.js": "export const s = 1;\n" });
+    const cobertura = '<?xml version="1.0"?>\n<coverage><packages/></coverage>\n';
+    expect(stale(cobertura, cobertura)).toEqual([]);
+  });
+
+  test("a base git cannot read", () => {
+    const { repo } = changed({ "src/scale.js": "export const s = 1;\n" });
+    const scratch = scratchDir();
+    writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
+    writeFileSync(join(scratch, "base"), BASE_LCOV);
+    const request = { env: repo.env, cwd: repo.dir, report: join(scratch, "lcov.info") };
+    expect(staleCoverage({ ...request, base: "0".repeat(40), baseReport: join(scratch, "base") })).toEqual([]);
+  });
+});
+
+describe("the check port", () => {
+  function request(repo: FixtureRepo, base: string, entry: boolean, baseCoverage: string) {
+    return {
+      base,
+      coverage: "lcov.info",
+      junit: [],
+      policy: null,
+      cwd: repo.dir,
+      output: () => {},
+      onStart: () => {},
+      reportPath: join(scratchDir(), "report.json"),
+      entry,
+      baseCoverage,
+      timeoutMs: 60_000,
+    };
+  }
+
+  test("at entry keeps the base round's report, readable by the run's user only, and starts pharn-guard", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const repo = createFixtureRepo({ "src/area.js": AREA });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
+    const kept = join(scratchDir(), "base-coverage");
+
+    const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, true, kept));
+
+    expect(result).toMatchObject({ exitCode: 0, coverageStale: false });
+    expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
+    expect(statSync(kept).mode & 0o777).toBe(0o600);
+    expect(fake.calls()).toHaveLength(1);
+  });
+
+  test("after a round does not start pharn-guard for a report not written for the change, and names each file", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changed({
+      "src/area.js": withLines(3, DOUBLE),
+      "src/scale.js": "export const s = 1;\n",
+    });
+    writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+
+    const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, false, kept));
+
+    expect(result).toEqual({
+      spawnError:
+        'the coverage report "lcov.info" has no record for the lines this run added to src/area.js, src/scale.js',
+      timedOut: false,
+      report: null,
+      coverageMissing: false,
+      coverageStale: true,
+      noChange: false,
+      fixes: [
+        JSON.stringify({ kind: "add-test", target: "src/area.js:3-4", hint: STALE_HINT }),
+        JSON.stringify({ kind: "add-test", target: "src/scale.js:1", hint: STALE_HINT }),
+      ],
+      needsPerson: null,
+      warnings: [],
+    });
+    expect(fake.calls()).toEqual([]);
+    // The kept report is the base round's: a later round does not replace it.
+    expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
+  });
+
+  test("after a round starts pharn-guard for a report written for the change", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    writeFileSync(join(repo.dir, "lcov.info"), `TN:\n${record("src/area.js", [4, 8, 12])}`);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+
+    const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, false, kept));
+
+    expect(result).toMatchObject({ exitCode: 0, coverageStale: false, fixes: [] });
+    expect(fake.calls()).toHaveLength(1);
+  });
+});

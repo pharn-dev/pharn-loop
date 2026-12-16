@@ -396,6 +396,8 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
         output: ports.output,
         onStart,
         reportPath: ports.store.reportPath(state.id, seq),
+        entry: step.iteration === 0,
+        baseCoverage: ports.store.baseCoveragePath(state.id),
         timeoutMs: step.timeoutMs ?? CHECK_TIMEOUT_MS,
       });
     } else {
@@ -409,6 +411,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const exitCode = "exitCode" in result ? result.exitCode : null;
     const timedOut = result.timedOut;
     const coverageMissing = result.coverageMissing === true;
+    const coverageStale = result.coverageStale === true;
     const noChange = result.noChange === true;
     const needsPerson = result.needsPerson ?? null;
     const durationMs = Math.max(0, Math.round(ports.monotonicMs() - started));
@@ -426,7 +429,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
     const red = timedOut || (exitCode !== null && exitCode !== 0);
     const tail = red && step.kind === "gate" ? tailText(Buffer.from(result.tail ?? ""), RED_OUTPUT_BYTES) : "";
-    const fixes = red && step.kind === "check" && step.iteration > 0 ? (result.fixes ?? []) : [];
+    const fixes = (red || coverageStale) && step.kind === "check" && step.iteration > 0 ? (result.fixes ?? []) : [];
     const record: StepRecord = {
       ...step,
       seq,
@@ -443,6 +446,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       transcript: result.transcriptPath ?? null,
       report: result.report ?? null,
       coverageMissing,
+      coverageStale,
       noChange,
       output: tail === "" ? null : ports.store.writeOutput(state.id, seq, tail),
       fixes: fixes.length === 0 ? null : ports.store.writeFixes(state.id, seq, fixes),
@@ -461,6 +465,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
             timedOut,
             durationMs,
             coverageMissing,
+            coverageStale,
             noChange,
             needsPerson,
             holdsBaseTree: holdsBaseTree(state, record),
@@ -590,6 +595,7 @@ function interruptedRecord(
     transcript,
     report: null,
     coverageMissing: false,
+    coverageStale: false,
     noChange: false,
     output: null,
     fixes: null,

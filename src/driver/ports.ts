@@ -130,6 +130,10 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
   policy: string | null;
   /** Where the check's report goes. */
   reportPath: string;
+  /** True for the check at entry, on the base: the port keeps the round's coverage report at `baseCoverage`. */
+  entry: boolean;
+  /** Where the base round's coverage report is kept, which later checks hold the round's report against. */
+  baseCoverage: string;
   /** The check's time limit. A check past it is killed with every process it started. */
   timeoutMs: number;
 }
@@ -141,6 +145,8 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
  * as at entry, where the work tree is the base.
  * `coverageMissing` is true when the round's commands left no coverage report, or an empty one: the check then did not
  * start, and the result holds no exit code.
+ * `coverageStale` is true when the report was not written for a source file the run changed: it holds no record of the
+ * lines the run added there. The check then did not start either, and `fixes` names each such file and its lines.
  * `fixes` holds the fix objects of what made the check exit 1, each validated by the port and written as one line of
  * JSON: the driver hands them to a fix turn and never parses them. `needsPerson` says which of them only a person can do,
  * or null: the driver decides from this field alone.
@@ -150,6 +156,7 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
 export type CheckResult = CommandResult & {
   report: string | null;
   coverageMissing: boolean;
+  coverageStale: boolean;
   noChange: boolean;
   fixes: readonly string[];
   needsPerson: PersonFix | null;

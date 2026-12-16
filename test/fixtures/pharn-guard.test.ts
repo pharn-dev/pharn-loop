@@ -74,6 +74,8 @@ async function check(
     },
     onStart: () => {},
     reportPath,
+    entry: false,
+    baseCoverage: join(scratchDir(), "base-coverage"),
     timeoutMs: 120_000,
   });
   return { result, reportPath, output };
@@ -110,6 +112,7 @@ describe("the pinned pharn-guard", () => {
       timedOut: false,
       report: reportPath,
       coverageMissing: false,
+      coverageStale: false,
       noChange: false,
       fixes: [],
       needsPerson: null,
@@ -178,6 +181,7 @@ describe("the pinned pharn-guard", () => {
         timedOut: false,
         report: reportPath,
         coverageMissing: false,
+        coverageStale: false,
         noChange: true,
         // The check's own words for an empty change: no work an agent could be given.
         fixes: [expect.stringMatching(/^\{"kind":"none","hint":".+"\}$/)],
@@ -308,6 +312,8 @@ describe("the strict policy file", () => {
         seen = JSON.parse(readFileSync(join(repo.dir, STRICT_POLICY_FILE), "utf8"));
       },
       reportPath: join(scratchDir(), "report.json"),
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 300,
     });
     expect(result).toMatchObject({ timedOut: true });
@@ -351,6 +357,7 @@ describe("the strict policy file", () => {
       timedOut: false,
       report: null,
       coverageMissing: false,
+      coverageStale: false,
       noChange: false,
       fixes: [],
       needsPerson: null,
@@ -418,6 +425,7 @@ describe("the strict policy file", () => {
       timedOut: false,
       report: null,
       coverageMissing: false,
+      coverageStale: false,
       noChange: false,
       fixes: [],
       needsPerson: null,
@@ -490,6 +498,7 @@ describe("the check port", () => {
       timedOut: false,
       report: null,
       coverageMissing: true,
+      coverageStale: false,
       noChange: false,
       fixes: [],
       needsPerson: null,
@@ -536,6 +545,8 @@ describe("the check port", () => {
       output: () => {},
       onStart: () => {},
       reportPath,
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 300,
     });
     expect(result).toMatchObject({ exitCode: 143, timedOut: true });
@@ -558,6 +569,8 @@ describe("the check port", () => {
       output: () => {},
       onStart: () => {},
       reportPath,
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 60_000,
     });
     expect(result).toEqual({
@@ -565,6 +578,7 @@ describe("the check port", () => {
       timedOut: false,
       report: null,
       coverageMissing: false,
+      coverageStale: false,
       noChange: false,
       fixes: [],
       needsPerson: null,
@@ -605,6 +619,8 @@ describe("the check port", () => {
       output: () => {},
       onStart: () => {},
       reportPath: join(scratchDir(), "report.json"),
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 60_000,
     });
     expect(result).toMatchObject({ coverageMissing: true });
@@ -652,6 +668,8 @@ describe("the check port", () => {
       output: () => {},
       onStart: () => {},
       reportPath: join(scratchDir(), "report.json"),
+      entry: false,
+      baseCoverage: join(scratchDir(), "base-coverage"),
       timeoutMs: 60_000,
     });
     expect(result).toMatchObject({ coverageMissing: true });
