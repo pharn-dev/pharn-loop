@@ -94,7 +94,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   state and refs with it. Now only git removes a worktree, once it has checked that the directory is
   still that worktree. When git refuses, or cannot remove every file, `clean` removes nothing more,
   exits 1 with what git said, and keeps the run's refs and state; a run that fails to start says
-  what git said too. A worktree with checked-out submodules is removed by git itself.
+  what git said too. A worktree with checked-out submodules is removed by git itself. A run whose
+  repository was moved after it started is refused the same way, and is removed once its worktree's
+  directory is.
 - A coverage report written afresh is no longer taken for a copy of the base round's when two
   statements that run as often trade places, or when the file's last line is edited in place: a
   recorded line counts as moved only onto a line the report does not record, or records with other

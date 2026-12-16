@@ -593,7 +593,13 @@
   that worktree. When git refuses, as for a directory that took the worktree's place, or removes its
   record but not every file, as for one in a directory you cannot write, `clean` removes nothing
   more, says what git said, exits 1 and keeps the run's refs and state: once nothing is left at the
-  worktree's path, `clean` removes the run. Without an id,
+  worktree's path, `clean` removes the run. When git removes every file but not its record, as when
+  its own directory for the worktree under `.git/worktrees/` cannot be written, `clean` says so and
+  removes the run once git can remove the record. A repository moved after a run started is refused
+  the same way: the worktree's `.git` names the repository's old location, so git does not take the
+  directory for its worktree. That directory is the run's, and removing it lets `clean` remove the
+  run. Do not run `git worktree repair` for it: repair writes a `.git` into whatever directory is at a
+  worktree's recorded path, and git then removes that directory as the worktree. Without an id,
   `clean` does the same for every run of the repository, oldest first, one at a time under its
   lock, but removes only the runs that have stopped: it keeps and names every other, with why, and
   names `clean <id>` for a run that no resume can go on with. It goes on past a run it cannot read

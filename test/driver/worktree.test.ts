@@ -541,7 +541,7 @@ describe("clean", () => {
     expect(cleaned.code).toBe(EXIT_STOPPED);
     expect(cleaned.stdout).toBe("");
     expect(cleaned.stderr).toContain(
-      `pharn-loop: git refused to remove the worktree ${state.root}, and nothing of it was removed: `,
+      `pharn-loop: git refused to remove the worktree ${state.root}, and nothing more was removed: `,
     );
     expect(readFileSync(join(state.root, "marker"), "utf8")).toBe("unrelated\n");
     expect(readFileSync(join(original, "code.txt"), "utf8")).toBe("fixed\n");

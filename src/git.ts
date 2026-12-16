@@ -134,7 +134,9 @@ export interface Git {
    * Removes the run's worktree at `path`, whose name must be a run id, and its record in the repository at `root`. Only
    * git removes the directory, once it has checked that it is still the worktree. A worktree whose directory is gone has
    * its record removed; a directory git does not know as a worktree, and a locked worktree, are refused. When git fails,
-   * nothing more is removed, and it throws with what git said. Throws when git still records the worktree afterwards.
+   * nothing more is removed, and it throws with what git said and with what lets clean remove the run, chosen from
+   * whether git still records the worktree and whether anything is at `path`. Throws when git still records the worktree
+   * afterwards.
    */
   removeWorktree: (root: string, path: string) => void;
   /** Deletes every ref under `prefix`, which ends with a slash, and returns their names. */
@@ -427,14 +429,26 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           stdio: ["ignore", "ignore", "pipe"],
         });
         if (removed.status !== 0) {
-          const said = removed.stderr
-            .trim()
+          // What git said, or why it said nothing: it did not start, or a signal ended it.
+          const said = (
+            removed.error?.message ||
+            removed.stderr?.trim() ||
+            `git exited with ${removed.status ?? removed.signal}`
+          )
             .split(/\s*\n\s*/)
             .join(" ");
+          // The advice is chosen from what is left, not from git's text: whether git still records the worktree, and
+          // whether anything is at its path.
           if (record() !== undefined) {
+            if (!existsSync(path)) {
+              throw new Error(
+                `git removed the worktree ${path} but not its record, and nothing more was removed: ${said}; ` +
+                  "once git can remove its record, clean removes the run",
+              );
+            }
             throw new Error(
-              `git refused to remove the worktree ${path}, and nothing of it was removed: ${said}; ` +
-                `moving ${path} away lets clean remove the run`,
+              `git refused to remove the worktree ${path}, and nothing more was removed: ${said}; ` +
+                `once nothing is at ${path}, clean removes the run`,
             );
           }
           throw new Error(
@@ -443,7 +457,9 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           );
         }
       } else if (existsSync(path)) {
-        throw new Error(`${path} is not a worktree of this repository`);
+        throw new Error(
+          `${path} is not a worktree of this repository; once nothing is at ${path}, clean removes the run`,
+        );
       }
       write(root, "worktree", "prune");
       // A worktree git still records is not removed, whatever the steps above returned.
