@@ -670,16 +670,16 @@ describe("resume refuses", () => {
     if (result.kind === "refused") expect(result.reason).toMatch(/changed since the run's last step: HEAD /);
   });
 
-  test("a work tree git cannot read", async () => {
+  test("a work tree git cannot read, and says what git said", async () => {
     const { repo, id } = await startAndKill(1, "before-step");
     const ports = fixturePorts(repo, {
       head: () => {
-        throw new Error("fatal: not a git repository");
+        throw new Error("Command failed: git rev-parse HEAD\nfatal: not a git repository\n");
       },
     });
     expect(await resumeRun(id, ports)).toEqual({
       kind: "refused",
-      reason: `its work tree ${readRunState(repo, id).root} cannot be read`,
+      reason: `its work tree ${readRunState(repo, id).root} cannot be read: Command failed: git rev-parse HEAD\nfatal: not a git repository`,
     });
   });
 
@@ -762,6 +762,23 @@ describe("pharn-loop resume, in process", () => {
     });
     const unknown = "20261211T103500123Z-a1b2c3";
     expect((await runCli(["resume", unknown], repo)).stderr).toBe(`pharn-loop: no run ${unknown} in this repository\n`);
+  });
+
+  test("names what git said when it cannot read the work tree, and changes nothing", async () => {
+    const { repo, id } = await startAndKill(1, "before-step");
+    const root = readRunState(repo, id).root;
+    const index = repo.git("-C", root, "rev-parse", "--path-format=absolute", "--git-path", "index").trim();
+    writeFileSync(index, "not an index\n");
+    const before = readFileSync(statePath(repo, id), "utf8");
+    const result = await runCli(["resume", id], repo);
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stdout).toBe("");
+    // A literal prefix: a temporary directory's name may hold characters a regular expression reads as syntax.
+    const refused = `pharn-loop: cannot resume run ${id}: its work tree ${root} cannot be read: Command failed: git `;
+    expect(result.stderr.startsWith(refused)).toBe(true);
+    // git's own lines follow on the refusal's line, their line breaks shown as text.
+    expect(result.stderr.slice(refused.length)).toMatch(/^[^\n]*\\u000afatal: [^\n]+\n$/);
+    expect(readFileSync(statePath(repo, id), "utf8")).toBe(before);
   });
 
   test("names a state it cannot read, and changes nothing", async () => {

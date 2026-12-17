@@ -552,9 +552,34 @@ describe("a work tree git cannot read after a step", () => {
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, { ...ports, head });
     expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(ports.collected()).toBe(
+      "pharn-loop: cannot read the work tree after build (iteration 1): fatal: bad object HEAD\n",
+    );
     expect(state.inFlight).toBeNull();
     const last = readRunLog(repo, run.id).at(-1);
     expect(last).toMatchObject({ kind: "build", exitCode: 0, commit: null, tree: null });
+  });
+});
+
+describe("a tree git cannot read after a step", () => {
+  test("stops the run terminal (git-error), names the step, and says why on the output", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const ports = fixturePorts(repo);
+    let reads = 0;
+    // The base's tree at the start, then after the entry gate and the entry check; not after the build turn.
+    const tree = (root: string): string => {
+      reads++;
+      if (reads > 3) throw new Error("fatal: index file smaller than expected");
+      return ports.tree(root);
+    };
+    const run = fixtureRun(repo, { task: "t" });
+    const state = await startRun(run, { ...ports, tree });
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(ports.collected()).toBe(
+      "pharn-loop: cannot read the work tree after build (iteration 1): fatal: index file smaller than expected\n",
+    );
+    expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: null, tree: null });
   });
 });
 

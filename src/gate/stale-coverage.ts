@@ -29,7 +29,10 @@ import { worktreeEnv } from "../git.js";
 // or export of other modules, and closing brackets: lines no coverage tool records. A test file, by pharn-guard's names for one, is not a source file.
 // What is not lcov, or a run whose base report is gone, is not checked. Every run that passed entry kept one (a run
 // started by an older pharn-loop is not resumed), so only something that removed it, such as code the run changed,
-// leaves none: that code can as well write the report itself, which no rule here catches.
+// leaves none: that code can as well write the report itself, which no rule here catches. A changed path that is a
+// submodule (a gitlink) is a commit, not a file: it is left out by its mode. When git cannot say what changed, or
+// cannot show a changed source file, the rules cannot tell whether the report was written for the change: `staleCoverage`
+// throws with git's message, and the check does not pass.
 
 /**
  * One file's records in a coverage report: the lines it records, the hits it records on each (in the order the report
@@ -338,6 +341,9 @@ export interface Hunk {
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+/** The mode git records for a submodule: a commit, not a file. */
+const GITLINK = "160000";
+
 /** The hunks of `diff`, a diff written with `--unified=0`. */
 export function parseHunks(diff: string): Hunk[] {
   const hunks: Hunk[] = [];
@@ -408,10 +414,12 @@ function staleFile(change: {
   copied: boolean;
 }): StaleFile | null {
   const { git, base, kind, from, to, before, after } = change;
-  const code = codeLines(git("cat-file", "blob", `HEAD:${to}`), change.language);
+  // git is asked about the file only once the reports leave the answer to it.
+  const codeOf = (): Set<number> => codeLines(git("cat-file", "blob", `HEAD:${to}`), change.language);
   if (kind === "A") {
-    if (!change.copied || after.has(to) || !measuredDirectory(to, before) || code.size === 0) return null;
-    return { path: to, lines: [...code] };
+    if (!change.copied || after.has(to) || !measuredDirectory(to, before)) return null;
+    const code = codeOf();
+    return code.size === 0 ? null : { path: to, lines: [...code] };
   }
   const was = before.get(from);
   // A renamed file is gone from its old path at HEAD, so a report written for the change records it under its new path
@@ -438,6 +446,7 @@ function staleFile(change: {
       break;
     }
   }
+  const code = codeOf();
   const addedCode = added.filter((line) => code.has(line));
   // Code added past the last line kept, on a line the report does not record: a line edited in place keeps its record.
   if (!moved && !addedCode.some((line) => line > lastKept && !was.lines.has(line))) return null;
@@ -447,8 +456,8 @@ function staleFile(change: {
 /**
  * The changed source files of the run's commits, from `base` to HEAD in the work tree at `cwd`, that the coverage report
  * at `report` was not written for, judged against the base round's report at `baseReport` (see the comment at the top).
- * None when either report is not lcov, the base report is not there, or git cannot say what changed. A file git cannot
- * show is left out, and the others are still held against the base report.
+ * None when either report is not lcov or the base report is not there. A submodule is left out. Throws, with git's
+ * message, when git cannot say what changed or cannot show a changed source file.
  */
 export function staleCoverage(request: {
   env: NodeJS.ProcessEnv;
@@ -471,34 +480,29 @@ export function staleCoverage(request: {
   const env = worktreeEnv(request.env);
   const git = (...args: string[]): string => {
     const result = spawnSync("git", args, { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-    if (result.status !== 0) throw new Error(`git ${args[0]} exited ${result.status}`);
-    return result.stdout;
+    if (result.status === 0) return result.stdout;
+    // What git said, or why it said nothing: it did not start, its output passed the buffer, or a signal ended it.
+    const said = result.error?.message || result.stderr?.trim() || `exited with ${result.status ?? result.signal}`;
+    throw new Error(`git ${args[0]}: ${said.split(/\s*\n\s*/).join(" ")}`);
   };
-  let changes: string[];
-  try {
-    changes = git("diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", `${base}...HEAD`)
-      .split("\0")
-      .filter((part) => part !== "");
-  } catch {
-    // git could not say what changed: pharn-guard, which reads the same diff, says why.
-    return [];
-  }
+  // The raw diff: each change is `:<old mode> <new mode> <old id> <new id> <status>`, then its path, and a rename's new
+  // path. Its modes tell a submodule from a file.
+  const changes = git("diff", "--raw", "-z", "--find-renames", "--no-ext-diff", `${base}...HEAD`)
+    .split("\0")
+    .filter((part) => part !== "");
   const copied = sameRecords(after, before);
   const stale: StaleFile[] = [];
   for (let i = 0; i < changes.length; ) {
-    const status = changes[i++] ?? "";
+    const [oldMode = "", newMode = "", , , status = ""] = (changes[i++] ?? "").slice(1).split(" ");
     const from = changes[i++] ?? "";
     const to = status.startsWith("R") || status.startsWith("C") ? (changes[i++] ?? "") : from;
     const kind = status.charAt(0);
     const language = sourceLanguage(to);
     if (!"AMTR".includes(kind) || language === null || isTestFile(to)) continue;
-    try {
-      const file = staleFile({ git, base, kind, from, to, language, before, after, copied });
-      if (file !== null) stale.push(file);
-    } catch {
-      // git cannot show this path as a file, such as a submodule with a source file's name: the other files are still
-      // held against the base report.
-    }
+    // A submodule is recorded by its commit: there is no file to read on that side.
+    if (oldMode === GITLINK || newMode === GITLINK) continue;
+    const file = staleFile({ git, base, kind, from, to, language, before, after, copied });
+    if (file !== null) stale.push(file);
   }
   return stale.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }

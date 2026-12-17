@@ -159,6 +159,16 @@
   So pharn-loop never asks for a record on a given line, which a report written afresh may not have
   either, and uses lines of code only to tell whether a change added any.
 
+  When git cannot say what the run changed, or cannot show a changed source file the rules must
+  read, the check cannot tell whether the report was written for the change, and does not pass:
+  pharn-guard does not start, the run stops `terminal (check-error)`, and the output says
+  `pharn-loop: cannot tell whether the coverage report "<path>" was written for the run's change:
+  <git's message>`, which the check's step records too. git is asked about a file only when the
+  report holds the base report's record for it, or is the base round's copy and the run added it. A
+  changed path that is a submodule is a commit, not a file, and is left out. A changed source file
+  whose path is not valid UTF-8 cannot be named to git: when git must be asked about it, the run
+  stops the same way.
+
   What it does not catch: a report that is not lcov (cobertura is not read); a base report that is
   gone from the run's directory, which only something that removed it leaves, such as code the run
   changed; a modified file the base report does not record, a new file outside the directories it

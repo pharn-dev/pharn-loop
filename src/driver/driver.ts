@@ -306,11 +306,15 @@ export function resumeBlocker(
   // left its policy file, which the check port writes again: the tree is read as if it were not there. Any other change
   // is not this run's.
   const policy = inFlight?.kind === "check" || inFlight?.kind === "check-tests" ? state.checker.policy : null;
-  const now = readWorkTree(
-    policy === null ? ports : { head: ports.head, tree: (root) => ports.treeWithout(root, [policy]) },
-    state.root,
-  );
-  if (now === null) return { reason: `its work tree ${state.root} cannot be read`, waits: false };
+  const read =
+    policy === null ? ports : { head: ports.head, tree: (root: string) => ports.treeWithout(root, [policy]) };
+  let now: { commit: string; tree: string };
+  try {
+    now = { commit: read.head(state.root), tree: read.tree(state.root) };
+  } catch (error) {
+    // What git said: the command line shows it as text, its line breaks escaped, on the refusal's line.
+    return { reason: `its work tree ${state.root} cannot be read: ${message(error).trim()}`, waits: false };
+  }
   const last = state.steps.at(-1);
   const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
   if (now.commit !== recorded.commit || !treeLeftFor(state, recorded.tree, now.tree, ports)) {
@@ -468,7 +472,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const untestable =
       step.kind === "test" && exitCode === 0 && !timedOut && result.untestable === true && leftAsWas(ports, state);
     const committed = promptPath === null || asked || untestable || commitTurn(ports, state, step);
-    const workTree = readWorkTree(ports, state.root);
+    const workTree = readWorkTreeAfter(ports, state, step);
     // What the step left is compared with the base, but for a check, which reads only, a command that did not start,
     // which changed nothing, and an agent turn that asked or was not committed: what it changed of the gate's definition
     // stops the run (S3, E15, E16, E14). A test turn that answered untestable is compared all the same: it may have
@@ -723,6 +727,16 @@ function readWorkTree(ports: Pick<Ports, "head" | "tree">, root: string): { comm
   try {
     return { commit: ports.head(root), tree: ports.tree(root) };
   } catch {
+    return null;
+  }
+}
+
+/** HEAD and the tree id of the work tree after `step`, or null when git cannot read them: why is written to the output. */
+function readWorkTreeAfter(ports: Ports, state: RunState, step: Step): { commit: string; tree: string } | null {
+  try {
+    return { commit: ports.head(state.root), tree: ports.tree(state.root) };
+  } catch (error) {
+    ports.output(`pharn-loop: cannot read the work tree after ${stepName(step)}: ${message(error)}\n`);
     return null;
   }
 }
