@@ -2,6 +2,7 @@
 // codes the driver decides from. Driver tests use a fake pharn-guard (test/support/fake-pharn-guard.mjs); this file proves
 // the fake answers as the real one does.
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
-import { clearJunit } from "../../src/gate/junit.js";
+import { clearJunit, readJunit } from "../../src/gate/junit.js";
 import {
   clearCoverage,
   createCheckPort,
@@ -667,6 +668,45 @@ describe("the check port", () => {
     clearJunit({ cwd: repo.dir, junit: ["cov/junit.xml", "cov/lcov.info"] });
     expect(readFileSync(join(repo.dir, "cov"), "utf8")).toBe("x\n");
   });
+
+  // Root searches any directory, so the error cannot be made as root; CI runners are not root.
+  test.skipIf(process.getuid?.() === 0)(
+    "a report below a directory that cannot be searched is not read: the check and the tests port say it is missing",
+    async () => {
+      const fake = fakePharnGuard();
+      onTestFinished(fake.cleanup);
+      const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+      const above = join(repo.dir, "artifacts");
+      mkdirSync(join(above, "cov"), { recursive: true });
+      writeFileSync(join(above, "cov", "lcov.info"), COVERED);
+      writeFileSync(
+        join(above, "cov", "junit.xml"),
+        '<testsuite name="s" tests="1"><testcase classname="c" name="a"/></testsuite>',
+      );
+      chmodSync(above, 0o000);
+      onTestFinished(() => chmodSync(above, 0o755));
+      // Neither throws: a report that cannot be read counts as one that is not there.
+      expect(readJunit({ cwd: repo.dir, junit: ["artifacts/cov/junit.xml"] })).toBeNull();
+      const result = await createCheckPort(repo.env, fake.argv).run({
+        cwd: repo.dir,
+        coverage: "artifacts/cov/lcov.info",
+        base,
+        junit: [],
+        policy: null,
+        output: () => {},
+        onStart: () => {},
+        reportPath: join(scratchDir(), "report.json"),
+        entry: false,
+        baseCoverage: join(scratchDir(), "base-coverage"),
+        timeoutMs: 60_000,
+      });
+      expect(result).toMatchObject({ coverageMissing: true });
+      expect(fake.calls()).toEqual([]);
+      // Searchable again, the same report is read.
+      chmodSync(above, 0o755);
+      expect(readJunit({ cwd: repo.dir, junit: ["artifacts/cov/junit.xml"] })).toMatchObject({ tests: 1, failed: 0 });
+    },
+  );
 
   test("an absolute coverage path is no report and is not removed", async () => {
     const fake = fakePharnGuard();

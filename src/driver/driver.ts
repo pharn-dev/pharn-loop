@@ -399,9 +399,12 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       inFlight: { ...step, seq, pid: null, pidStart: null, startedAt, workTree: reportTree },
     };
     ports.store.write(inFlightState);
-    if (reportTree !== null) {
-      ports.check.clear({ cwd: state.root, coverage: state.coverage });
-      ports.tests.clear({ cwd: state.root, junit: state.junit });
+    if (reportTree !== null && !clearReports(ports, state, step)) {
+      // A report that cannot be removed, as when a directory above it stopped being searchable after the tree was
+      // read, stops the run as a tree git cannot read does: the step does not run.
+      state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+      ports.store.write(state);
+      break;
     }
 
     const onStart = (pid: number): void => {
@@ -635,6 +638,18 @@ function readReportTree(ports: Ports, state: RunState, step: Step): string | nul
       `pharn-loop: cannot read the work tree without its reports before ${stepName(step)}: ${message(error)}\n`,
     );
     return null;
+  }
+}
+
+/** Removes the coverage and JUnit reports before `step`. False when one cannot be removed: why is written out. */
+function clearReports(ports: Ports, state: RunState, step: Step): boolean {
+  try {
+    ports.check.clear({ cwd: state.root, coverage: state.coverage });
+    ports.tests.clear({ cwd: state.root, junit: state.junit });
+    return true;
+  } catch (error) {
+    ports.output(`pharn-loop: cannot remove the reports before ${stepName(step)}: ${message(error)}\n`);
+    return false;
   }
 }
 

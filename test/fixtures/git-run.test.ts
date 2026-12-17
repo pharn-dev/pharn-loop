@@ -646,6 +646,25 @@ describe("removeWorktree and deleteRefs", () => {
     },
   );
 
+  // Root searches any directory, so the error cannot be made as root; CI runners are not root.
+  test.skipIf(process.getuid?.() === 0)(
+    "treeWithout and clearCoverage throw when a directory above the report's cannot be searched",
+    () => {
+      const repo = createFixtureRepo({ "README.md": "r\n", ".gitignore": "artifacts/\n" });
+      onTestFinished(repo.cleanup);
+      const above = join(repo.dir, "artifacts");
+      mkdirSync(join(above, "cov"), { recursive: true });
+      writeFileSync(join(above, "cov", "lcov.info"), "old\n");
+      chmodSync(above, 0o000);
+      onTestFinished(() => chmodSync(above, 0o755));
+      // realpath of artifacts/cov fails with EACCES: that is no missing directory, and neither says there is no report.
+      expect(() => createGit(repo.env).treeWithout(repo.dir, ["artifacts/cov/lcov.info"])).toThrow(/EACCES/);
+      expect(() => clearCoverage({ cwd: repo.dir, coverage: "artifacts/cov/lcov.info" })).toThrow(/EACCES/);
+      chmodSync(above, 0o755);
+      expect(readFileSync(join(above, "cov", "lcov.info"), "utf8")).toBe("old\n");
+    },
+  );
+
   test("showFile reads a blob at a commit and returns null for missing paths or directories", () => {
     const repo = createFixtureRepo({ "package.json": '{"name":"p"}\n', "dir/file.txt": "inside\n" });
     onTestFinished(repo.cleanup);

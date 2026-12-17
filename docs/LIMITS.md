@@ -120,9 +120,9 @@
   turn is told the report was not written. `--coverage` is one file, relative to the repository and
   inside it. pharn-loop removes the report before the first command of every round, so only one that
   round's commands wrote counts. When git cannot read the work tree without the run's reports, or a
-  report's directory cannot be searched, that round, or the test command after the test turn, does
-  not start: the run stops `terminal (git-error)`, and no check reads a report an earlier round left.
-  A file where the report's directory should be counts as no report. A symbolic link does not count,
+  report's directory or a directory above it cannot be searched, that round, or the test command
+  after the test turn, does not start: the run stops `terminal (git-error)`, and no check reads a
+  report an earlier round left. A file where the report's directory should be counts as no report. A symbolic link does not count,
   and one reached through a link out of the worktree counts as missing and is not removed. A report
   git does not ignore is committed with the next agent turn, and with the squash, so add it to
   `.gitignore`.

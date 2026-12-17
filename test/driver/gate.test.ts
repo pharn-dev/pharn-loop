@@ -709,6 +709,82 @@ describe("the reports before a round", () => {
       `pharn-loop: cannot read the work tree without its reports before gate ${JSON.stringify(gate)} (iteration 1): fatal: forced\n`,
     );
   });
+
+  test("a directory above a report that cannot be searched stops the run before the round's first command", async () => {
+    // Root searches any directory, so the error is played: realpath of artifacts/cov fails as it does when artifacts/
+    // is mode 000. That is no missing directory, so the report an earlier round wrote cannot be set aside.
+    const repo = newRepo();
+    const marks = mkdtempSync(join(tmpdir(), "pharn-loop-marks-"));
+    onTestFinished(() => rmSync(marks, { recursive: true, force: true }));
+    const marker = join(marks, "gate");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
+    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1 });
+    const ports = fixturePorts(repo, {}, { writesCoverage: false });
+    const above = join(run.root, "artifacts");
+    const failing = {
+      ...ports,
+      treeWithout: (root: string, paths: readonly string[]) => {
+        if (existsSync(join(root, TEST_COVERAGE))) {
+          throw Object.assign(new Error(`EACCES: permission denied, lstat '${above}'`), { code: "EACCES" });
+        }
+        return ports.treeWithout(root, paths);
+      },
+    };
+
+    const state = await startRun(run, failing);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+    });
+    expect(state.inFlight).toBeNull();
+    expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
+    // The command ran at entry only, and the report entry wrote is still there: no check read it.
+    expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    expect(existsSync(join(run.root, TEST_COVERAGE))).toBe(true);
+    expect(readRunState(repo, run.id)).toEqual(state);
+    expect(ports.collected()).toBe(
+      `pharn-loop: cannot read the work tree without its reports before gate ${JSON.stringify(gate)} (iteration 1): EACCES: permission denied, lstat '${above}'\n`,
+    );
+  });
+
+  test("a report that cannot be removed stops the run before the round's first command", async () => {
+    // The tree was read, then a directory above the report stopped being searchable: the removal throws.
+    const repo = newRepo();
+    const marks = mkdtempSync(join(tmpdir(), "pharn-loop-marks-"));
+    onTestFinished(() => rmSync(marks, { recursive: true, force: true }));
+    const marker = join(marks, "gate");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
+    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1 });
+    const ports = fixturePorts(repo, {}, { writesCoverage: false });
+    const failing = {
+      ...ports,
+      check: {
+        ...ports.check,
+        clear: (request: { cwd: string; coverage: string }) => {
+          if (existsSync(join(request.cwd, TEST_COVERAGE))) throw new Error("EACCES: forced");
+          ports.check.clear(request);
+        },
+      },
+    };
+
+    const state = await startRun(run, failing);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+    });
+    expect(state.inFlight).toBeNull();
+    expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
+    expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    expect(readRunLog(repo, run.id)).toEqual(state.steps);
+    expect(readRunState(repo, run.id)).toEqual(state);
+    expect(ports.collected()).toBe(
+      `pharn-loop: cannot remove the reports before gate ${JSON.stringify(gate)} (iteration 1): EACCES: forced\n`,
+    );
+  });
 });
 
 describe("resume", () => {

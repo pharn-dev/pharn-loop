@@ -186,6 +186,21 @@ export function lstatIfPresent(path: string): Stats | undefined {
   }
 }
 
+/**
+ * The real path of `path`, its symbolic links resolved, or undefined when nothing is there: no entry, or a file where a
+ * directory of the path should be (ENOTDIR). Any other error, such as a directory above it that cannot be searched,
+ * throws.
+ */
+export function realpathIfPresent(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
 /** The symbolic links placeOf follows at most, as many as Linux follows in one path. A loop of links ends there. */
 const MAX_LINKS = 40;
 
@@ -240,19 +255,15 @@ function there(path: string): boolean {
 
 /**
  * The path inside `cwd` that removing `target` removes (directory symbolic links resolved), relative to `cwd` with
- * forward slashes, or null when `target` is absolute, escapes `cwd`, is absent or names a directory.
+ * forward slashes, or null when `target` is absolute, escapes `cwd`, is absent or names a directory. A directory on the
+ * way to it that cannot be searched throws: whether `target` is there cannot be told.
  */
 function removablePathInWorktree(cwd: string, target: string): string | null {
   if (isAbsolute(target)) return null;
   const full = join(cwd, target);
-  let root: string;
-  let dir: string;
-  try {
-    root = realpathSync(cwd);
-    dir = realpathSync(dirname(full));
-  } catch {
-    return null;
-  }
+  const root = realpathIfPresent(cwd);
+  const dir = realpathIfPresent(dirname(full));
+  if (root === undefined || dir === undefined) return null;
   const inside = relative(root, dir);
   // Outside only when the first component is `..`: a directory named `..cache` is inside.
   if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;

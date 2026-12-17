@@ -1,20 +1,11 @@
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  copyFileSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort, CheckResult } from "../driver/ports.js";
 import { FILE_MODE } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
-import { createGit, lstatIfPresent, withoutPathspecVariables } from "../git.js";
+import { createGit, lstatIfPresent, realpathIfPresent, withoutPathspecVariables } from "../git.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
 import { staleCoverage } from "./stale-coverage.js";
@@ -169,7 +160,7 @@ export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [st
   return {
     clear: clearCoverage,
     run: async (request) => {
-      const coverage = reportInside(request.cwd, request.coverage);
+      const coverage = readableReportInside(request.cwd, request.coverage);
       if (coverage === null || !hasReport(coverage)) {
         return {
           spawnError: `the coverage report ${JSON.stringify(request.coverage)} is missing or empty`,
@@ -548,23 +539,31 @@ export function clearCoverage(request: { cwd: string; coverage: string }): void 
 
 /**
  * The path of the coverage report at `coverage`, relative to `cwd`, with its directory's symbolic links resolved, when
- * that directory is inside `cwd`; null when it is not, or does not exist, so there is no report there.
+ * that directory is inside `cwd`; null when it is not, or does not exist, so there is no report there. A directory above
+ * the report that cannot be searched throws: whether a report is there cannot be told.
  */
 export function reportInside(cwd: string, coverage: string): string | null {
   if (isAbsolute(coverage)) return null;
   const path = join(cwd, coverage);
-  let root: string;
-  let dir: string;
-  try {
-    root = realpathSync(cwd);
-    dir = realpathSync(dirname(path));
-  } catch {
-    return null;
-  }
+  const root = realpathIfPresent(cwd);
+  const dir = realpathIfPresent(dirname(path));
+  if (root === undefined || dir === undefined) return null;
   const inside = relative(root, dir);
   // Outside only when the first component is `..`: a directory named `..cache` is inside.
   if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
   return join(dir, basename(path));
+}
+
+/**
+ * The report at `coverage`, as `reportInside` says, or null when a directory above it cannot be searched: a report that
+ * cannot be read counts as one that is not there, as `hasReport` counts it.
+ */
+function readableReportInside(cwd: string, coverage: string): string | null {
+  try {
+    return reportInside(cwd, coverage);
+  } catch {
+    return null;
+  }
 }
 
 /**
