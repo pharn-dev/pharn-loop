@@ -108,7 +108,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   round left. `GIT_GLOB_PATHSPECS=1` or `GIT_ICASE_PATHSPECS=1` made that read fail, and a round
   whose commands wrote no coverage could end green on the report the round before it wrote. The
   driver's own git calls now run without `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`,
-  `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS`.
+  `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS`. pharn-guard now runs without them too: with
+  `GIT_LITERAL_PATHSPECS=1` it read no tracked file, and with GLOB and NOGLOB set together every
+  check stopped the run `terminal (check-error)`.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a

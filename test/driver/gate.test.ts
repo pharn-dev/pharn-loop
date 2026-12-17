@@ -29,6 +29,7 @@ import {
 } from "../../src/gate/pharn-guard.js";
 import {
   driverRepo,
+  FIXTURE_LCOV,
   fixturePorts,
   fixtureRun,
   fixtureRunsDir,
@@ -651,6 +652,27 @@ describe("the reports before a round", () => {
     expect(green.code).toBe(EXIT_OK);
     expect(readRunState(other, printedRunId(green.stdout)).stop).toMatchObject({ stop: "green", cause: "gate-passed" });
     expect(fresh.calls()).toHaveLength(2);
+  });
+
+  test("a file where the report's directory should be is no report, and not a git error", async () => {
+    // lstat of cov/lcov.info fails with ENOTDIR once the agent puts a file at cov: the round has no report to set aside.
+    const repo = newRepo();
+    const coverage = "cov/lcov.info";
+    const gate = `if [ ! -e cov ] || [ -d cov ]; then mkdir -p cov && cp ${FIXTURE_LCOV} ${coverage}; fi`;
+    const fake = newFake();
+    const argv = ["run", TASK, "--agent-command", "rm -rf cov; echo x > cov", "--gate", gate, "--max-iter", "1"];
+    const result = await runCli([...argv, "--coverage", coverage], repo, repo.env, fake.argv);
+    expect(result.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(result.stdout));
+    expect(state.stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `check (iteration 1): the coverage report ${JSON.stringify(coverage)} is missing or empty`,
+    });
+    expect(state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, coverageMissing: true, exitCode: null });
+    expect(result.stderr).not.toContain("cannot read the work tree without its reports");
+    // pharn-guard judged the base only.
+    expect(fake.calls()).toHaveLength(1);
   });
 
   test("a work tree git cannot read without the reports stops the run before the round's first command", async () => {

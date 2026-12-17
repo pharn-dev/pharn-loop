@@ -387,7 +387,8 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     if (clearsReport) {
       reportTree = readReportTree(ports, state, step);
       if (reportTree === null) {
-        // A resumed driver may carry the step in flight it kept (`keptInFlight`): nothing of it ran, so none is left.
+        // The step does not run. A resumed driver may carry the step in flight it kept (`keptInFlight`), whose command
+        // the dead driver may have started: it is not run again, so none is in flight.
         state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
         ports.store.write(state);
         break;

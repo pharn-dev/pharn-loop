@@ -12,6 +12,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  type Stats,
   statSync,
   utimesSync,
 } from "node:fs";
@@ -57,8 +58,9 @@ export const LOCATION_VARIABLES = [
 ] as const;
 
 /**
- * The variables that change how git reads a pathspec. No git call `createGit` makes inherits them: a path or pathspec it
- * passes means what it says, whatever the environment sets.
+ * The variables that change how git reads a pathspec. No git call `createGit` makes inherits them, and neither does
+ * pharn-guard nor the check's own git calls: a path or pathspec they pass means what it says, whatever the environment
+ * sets. Only the setup, agent and gate commands get them as the environment sets them.
  */
 const PATHSPEC_VARIABLES = [
   "GIT_LITERAL_PATHSPECS",
@@ -75,7 +77,7 @@ export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /** `env` without the PATHSPEC_VARIABLES. */
-function withoutPathspecVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function withoutPathspecVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
   for (const name of PATHSPEC_VARIABLES) delete out[name];
   return out;
@@ -170,6 +172,20 @@ export interface Git {
   onlyCopies: (root: string, request: { worktree: string; base: string; tips: readonly string[] }) => OnlyCopy[];
 }
 
+/**
+ * What lstat says of `path`, or undefined when nothing is there: no entry, or a file where a directory of the path should
+ * be (ENOTDIR). Any other error, such as a directory on the path that cannot be searched, throws.
+ */
+export function lstatIfPresent(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
 /** The symbolic links placeOf follows at most, as many as Linux follows in one path. A loop of links ends there. */
 const MAX_LINKS = 40;
 
@@ -241,7 +257,7 @@ function removablePathInWorktree(cwd: string, target: string): string | null {
   // Outside only when the first component is `..`: a directory named `..cache` is inside.
   if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
   const resolved = join(dir, basename(full));
-  const stat = lstatSync(resolved, { throwIfNoEntry: false });
+  const stat = lstatIfPresent(resolved);
   if (stat === undefined || stat.isDirectory()) return null;
   return relative(root, resolved).split(sep).join("/");
 }

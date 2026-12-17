@@ -617,6 +617,35 @@ describe("removeWorktree and deleteRefs", () => {
     expect(git.tree(repo.dir)).toBe(without);
   });
 
+  test("treeWithout is the tree when a file stands where the report's directory should be", () => {
+    const repo = createFixtureRepo({ "README.md": "r\n", ".gitignore": "cov\n" });
+    onTestFinished(repo.cleanup);
+    writeFileSync(join(repo.dir, "cov"), "x\n");
+    const git = createGit(repo.env);
+    // lstat of cov/lcov.info fails with ENOTDIR: there is no report, so nothing is left out and git is not asked to.
+    expect(git.treeWithout(repo.dir, ["cov/lcov.info"])).toBe(git.tree(repo.dir));
+    expect(readFileSync(join(repo.dir, "cov"), "utf8")).toBe("x\n");
+  });
+
+  // Root searches any directory, so the error cannot be made as root; CI runners are not root.
+  test.skipIf(process.getuid?.() === 0)(
+    "treeWithout and clearCoverage throw when the report's directory cannot be searched",
+    () => {
+      const repo = createFixtureRepo({ "README.md": "r\n", ".gitignore": "cov/\n" });
+      onTestFinished(repo.cleanup);
+      const dir = join(repo.dir, "cov");
+      mkdirSync(dir);
+      writeFileSync(join(dir, "lcov.info"), "old\n");
+      chmodSync(dir, 0o000);
+      onTestFinished(() => chmodSync(dir, 0o755));
+      // Whether a report is there cannot be told: neither says there is none.
+      expect(() => createGit(repo.env).treeWithout(repo.dir, ["cov/lcov.info"])).toThrow(/EACCES/);
+      expect(() => clearCoverage({ cwd: repo.dir, coverage: "cov/lcov.info" })).toThrow(/EACCES/);
+      chmodSync(dir, 0o755);
+      expect(readFileSync(join(dir, "lcov.info"), "utf8")).toBe("old\n");
+    },
+  );
+
   test("showFile reads a blob at a commit and returns null for missing paths or directories", () => {
     const repo = createFixtureRepo({ "package.json": '{"name":"p"}\n', "dir/file.txt": "inside\n" });
     onTestFinished(repo.cleanup);

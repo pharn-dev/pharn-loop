@@ -14,7 +14,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort, CheckResult } from "../driver/ports.js";
 import { FILE_MODE } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
-import { createGit } from "../git.js";
+import { createGit, lstatIfPresent, withoutPathspecVariables } from "../git.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
 import { staleCoverage } from "./stale-coverage.js";
@@ -162,7 +162,10 @@ export function installedVersion(argv: readonly [string, ...string[]], env: Node
  * input. Its standard output, the JSON report, goes to the report file only, which the step's record names; its
  * standard error goes to the output.
  */
-export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, ...string[]]): CheckPort {
+export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [string, ...string[]]): CheckPort {
+  // pharn-guard's own git calls, and the check's, read a pathspec as it is written: GIT_LITERAL_PATHSPECS would make
+  // pharn-guard list no tracked file, and GIT_GLOB_PATHSPECS with GIT_NOGLOB_PATHSPECS would make its git fail.
+  const env = withoutPathspecVariables(inherited);
   return {
     clear: clearCoverage,
     run: async (request) => {
@@ -537,8 +540,9 @@ function keepBaseCoverage(coverage: string, kept: string): void {
 export function clearCoverage(request: { cwd: string; coverage: string }): void {
   const path = reportInside(request.cwd, request.coverage);
   if (path === null) return;
-  // lstat: a symbolic link is removed itself, never what it points to.
-  const stat = lstatSync(path, { throwIfNoEntry: false });
+  // lstat: a symbolic link is removed itself, never what it points to. A file where the report's directory should be
+  // means there is no report; a directory that cannot be searched throws.
+  const stat = lstatIfPresent(path);
   if (stat !== undefined && !stat.isDirectory()) rmSync(path, { force: true });
 }
 

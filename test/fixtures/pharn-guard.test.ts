@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
+import { clearJunit } from "../../src/gate/junit.js";
 import {
   clearCoverage,
   createCheckPort,
@@ -123,6 +124,18 @@ describe("the pinned pharn-guard", () => {
     expect(report.tool).toEqual({ name: "pharn-guard", version: PHARN_GUARD_VERSION });
     expect(statSync(reportPath).mode & 0o777).toBe(0o600);
     expect(output).not.toContain('"schemaVersion"');
+  });
+
+  // pharn-guard lists the tracked files with `git ls-files -- :/`, which these pairs make git refuse: the check port
+  // starts it without them.
+  test.each([
+    [{ GIT_GLOB_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" }],
+    [{ GIT_LITERAL_PATHSPECS: "1", GIT_ICASE_PATHSPECS: "1" }],
+  ])("exits 0 on a covered change whatever pathspec variables the environment sets: %o", async (pathspecs) => {
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const { result, output } = await check({ ...repo, env: { ...repo.env, ...pathspecs } }, base);
+    expect(output).not.toContain("git ls-files failed");
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false, coverageMissing: false, coverageStale: false });
   });
 
   test("exits 1 on a change below the threshold the base commit's .pharn/ci.yml sets", async () => {
@@ -644,6 +657,15 @@ describe("the check port", () => {
     mkdirSync(join(repo.dir, "lcov.info"));
     clearCoverage({ cwd: repo.dir, coverage: "lcov.info" });
     expect(statSync(join(repo.dir, "lcov.info")).isDirectory()).toBe(true);
+  });
+
+  test("before a round, a file where the report's directory should be is no report, and stays", () => {
+    const { repo } = changedRepo({ "README.md": "r\n" }, COVERED);
+    writeFileSync(join(repo.dir, "cov"), "x\n");
+    // lstat of cov/lcov.info fails with ENOTDIR: nothing is there to remove, and neither port throws.
+    clearCoverage({ cwd: repo.dir, coverage: "cov/lcov.info" });
+    clearJunit({ cwd: repo.dir, junit: ["cov/junit.xml", "cov/lcov.info"] });
+    expect(readFileSync(join(repo.dir, "cov"), "utf8")).toBe("x\n");
   });
 
   test("an absolute coverage path is no report and is not removed", async () => {
