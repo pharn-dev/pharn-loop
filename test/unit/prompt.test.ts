@@ -496,6 +496,52 @@ describe("the agent prompt", () => {
     expect(ownBytes(prompt, MOST_GATES)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
+  test("of a fix turn after a turn that left files in a submodule names it, and says the gate commands did not run", () => {
+    const steps = [
+      sampleStep({ seq: 1, kind: "entry", iteration: 0, command: "lint", exitCode: 0 }),
+      sampleStep({ seq: 2, kind: "check", iteration: 0, command: CHECK, exitCode: 0 }),
+      sampleStep({ seq: 3, kind: "build", iteration: 1, command: "agent", unrecordedSubmodules: ["lib"] }),
+    ];
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    const prompt = promptFor(state, NOTHING);
+    expect(prompt).toBe(
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1: the submodule "lib" holds files the run's commits ` +
+        "do not record, so the gate commands did not run.\n",
+    );
+    expect(ownBytes(prompt, state.gates, ['"lib"'])).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("of a fix turn after a turn whose only work is in submodules names them, not that the run's commits hold no change", () => {
+    const paths = ["a", "b", "c", "d", "e", "f", "g"];
+    const turn = sampleStep({
+      seq: 40,
+      kind: "fix",
+      iteration: 99,
+      command: "agent",
+      tree: sampleState().baseTree,
+      unrecordedSubmodules: paths,
+    });
+    const prompt = promptFor(longest({ gates: MOST_GATES, steps: [turn] }), NOTHING);
+    expect(prompt).toContain(
+      'The gate is red after iteration 99: the submodules "a", "b", "c", "d", "e", and 2 more hold files the run\'s ' +
+        "commits do not record, so the gate commands did not run.\n",
+    );
+    expect(prompt).not.toContain("hold no change from the base");
+    const named = paths.slice(0, 5).map((path) => JSON.stringify(path));
+    expect(ownBytes(prompt, MOST_GATES, named)).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("of a fix turn names the red commands of a gate that ran after a turn with no submodule left unrecorded", () => {
+    const steps = [
+      sampleStep({ seq: 3, kind: "build", iteration: 1, command: "agent", unrecordedSubmodules: [] }),
+      sampleStep({ seq: 4, kind: "gate", iteration: 1, command: "lint", exitCode: 1 }),
+    ];
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    expect(promptFor(state, NOTHING)).toBe(
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1. These commands failed:\n- "lint" exited 1\n`,
+    );
+  });
+
   test("of a fix turn names the red commands of a round that ran, whatever tree the turn before it left", () => {
     const steps = [
       sampleStep({ seq: 3, kind: "build", iteration: 1, command: "agent", exitCode: 0, tree: sampleState().baseTree }),

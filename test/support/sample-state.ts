@@ -26,6 +26,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     coverage: "coverage/lcov.info",
     watch: { scripts: [], keys: [], files: [] },
     ignoredGateFiles: null,
+    submodulesBeforeTurns: null,
     junit: [],
     checker: {
       version: "0.16.0",
@@ -86,6 +87,7 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     nonTests: null,
     gateChanges: null,
     changedFiles: null,
+    unrecordedSubmodules: null,
     ...overrides,
   };
 }

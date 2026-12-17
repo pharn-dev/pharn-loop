@@ -266,6 +266,17 @@ export interface Ports {
    * the work tree against from the run's first agent turn on. Throws when git cannot read it.
    */
   ignoredGateFiles: (request: { root: string; watch: GateWatch }) => Record<string, string>;
+  /**
+   * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds
+   * other files than the commit recorded for it, each by its path relative to the root with an id of the recorded commit
+   * and what it holds: an edit or an untracked file not committed inside a checked-out submodule, a commit inside it
+   * that `treeish` does not record, or any file in the directory of one that is not checked out. The same files held
+   * against another recorded commit get another id. Empty when every one holds what `treeish` records. Throws when git
+   * cannot read it. The driver records it just before the run's first agent turn, against the tree the work tree's
+   * commit would then hold, and after a build or fix turn, against the turn's commit, counts only the paths whose id
+   * differs from that record; it never reads the paths or the ids.
+   */
+  unrecordedSubmodules: (request: { root: string; treeish: string }) => Record<string, string>;
   /** The current time as an ISO string. */
   now: () => string;
   /** A monotonic clock in milliseconds, for durations. */

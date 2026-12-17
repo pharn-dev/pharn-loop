@@ -1,4 +1,4 @@
-import { duration, EMPTY_CHANGE, holdsBaseTree } from "./machine.js";
+import { duration, EMPTY_CHANGE, holdsBaseTree, unrecordedLine } from "./machine.js";
 import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
@@ -10,17 +10,18 @@ import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 // fix prompt ends with the red result of the round before it: the gate commands that were red with the end of their
 // output, or the check with the fix objects of its report, each with its exit code, that it timed out or that the
 // coverage report was not written; after a turn that left no change, which the gate does not run on, that the run's
-// commits hold none. Nothing a green command printed is in it, and nothing of an earlier round. The build prompt ends with
-// the one other outcome a build turn has: when the task is too unclear to build, it changes no file and makes its final
-// message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left out when the agent port
-// reads no reply from the agent (a command template) and once a person answered the questions: then both templates
-// hold the questions and the answers right under the task, and a run takes no second round. A third template is the
-// test turn's, when test-first is on (PL2.6): the task and its criteria, and a request for its tests only, named by the
-// rules pharn-guard uses for test files, with the test command the driver runs after it and what must happen there: at
-// least one test fails, on an assertion or because the code it tests does not exist yet. Its last line, left out when
-// the agent port reads no reply, says how to answer that the task has no behaviour to test. It asks for tests and lists
-// no step. The templates name no step and no stage (CONSTITUTION.md, rules 4 and 5), and test/unit/prompt.test.ts holds
-// their size.
+// commits hold none; after a turn that left files in a submodule that no commit of the run records, which the gate does
+// not run on either, which submodules. Nothing a green command printed is in it, and nothing of an earlier round. The
+// build prompt ends with the one other outcome a build turn has: when the task is too unclear to build, it changes no
+// file and makes its final message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left
+// out when the agent port reads no reply from the agent (a command template) and once a person answered the questions:
+// then both templates hold the questions and the answers right under the task, and a run takes no second round. A third
+// template is the test turn's, when test-first is on (PL2.6): the task and its criteria, and a request for its tests
+// only, named by the rules pharn-guard uses for test files, with the test command the driver runs after it and what
+// must happen there: at least one test fails, on an assertion or because the code it tests does not exist yet. Its last
+// line, left out when the agent port reads no reply, says how to answer that the task has no behaviour to test. It asks
+// for tests and lists no step. The templates name no step and no stage (CONSTITUTION.md, rules 4 and 5), and
+// test/unit/prompt.test.ts holds their size.
 
 /** What the templates state, read from the run's state. */
 export interface PromptFacts {
@@ -182,6 +183,13 @@ export function redResult(state: RunState, files: RedFiles): string {
   const gated = judgedSteps.some(
     (step) => step.kind === "gate" || step.kind === "check" || step.kind === "check-tests",
   );
+  // A turn that left files in a submodule the run's commits do not record is red before the gate too (E18), and before
+  // E12, as the machine judges it.
+  const unrecorded = gated ? undefined : judgedSteps.find((step) => (step.unrecordedSubmodules ?? []).length > 0);
+  if (unrecorded?.unrecordedSubmodules != null) {
+    const line = unrecordedLine(unrecorded.unrecordedSubmodules);
+    return `The gate is red after iteration ${judged}: ${line}, so the gate commands did not run.\n`;
+  }
   if (!gated && judgedSteps.some((step) => holdsBaseTree(state, step))) {
     return `The gate is red after iteration ${judged}: ${EMPTY_CHANGE}, so the gate commands did not run.\n`;
   }

@@ -51,9 +51,13 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    is red without the gate, since an empty change is never green. What the setup command and the
    entry round wrote or checked out is not the agent's change, a turn that undoes it leaves the
    base's tree, and a submodule is in that tree as the commit it records, so checking one out
-   changes nothing. A gate command that leaves a file git does not ignore changed when it exits,
-   other than the coverage and JUnit reports the run names, or leaves HEAD moved, stops the run
-   right after it, whatever its exit code, unless it could not start or changed the gate's
+   changes nothing. A turn after which a submodule's directory holds other files than the commit the
+   turn's commit records for it, a change not committed inside a checked-out submodule or a file in
+   one that is not checked out, is red without the gate too, unless it held them just before the
+   first agent turn and the turn's commit records the same commit for it: the squash would not hold
+   what the gate judged. A gate command that leaves a file git does not ignore changed when it
+   exits, other than the coverage and JUnit reports the run names, or leaves HEAD moved, stops the
+   run right after it, whatever its exit code, unless it could not start or changed the gate's
    definition, which stop the run first: the gate judges the files the turn committed, which the
    squash delivers. Before
    pharn-guard starts, the driver holds the round's coverage report against the one the base round

@@ -173,6 +173,7 @@ export function fixturePorts(
     treeWithout: (root, paths) => git.treeWithout(root, paths),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
+    unrecordedSubmodules: ({ root, treeish }) => git.unrecordedSubmodules(root, treeish),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
     isAlive,
