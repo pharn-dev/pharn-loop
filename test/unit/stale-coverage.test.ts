@@ -9,6 +9,7 @@ import {
   newLineOf,
   parseHunks,
   parseLcov,
+  reportText,
   sourceLanguage,
 } from "../../src/gate/stale-coverage.js";
 
@@ -67,6 +68,32 @@ describe("parseLcov", () => {
 
   test("is null for a report that names no file: not lcov", () => {
     expect(parseLcov('<?xml version="1.0"?><coverage></coverage>', [ROOT])).toBeNull();
+  });
+});
+
+describe("reportText", () => {
+  test("a UTF-8 report is its text as before", () => {
+    const text = "TN:\nSF:src/ż.ts\r\nDA:1,1\nend_of_record\n";
+    expect(reportText(Buffer.from(text))).toBe(text);
+  });
+
+  test("a line that is not UTF-8 keeps its bytes as pathText does, and the other lines are as before", () => {
+    // `src/café.js` with its é written in Latin-1, beside `src/ż.js` in UTF-8.
+    const bytes = Buffer.concat([
+      Buffer.from("SF:src/ż.js\nDA:1,1\nend_of_record\nSF:src/caf"),
+      Buffer.of(0xe9),
+      Buffer.from(".js\nDA:2,1\nend_of_record\n"),
+    ]);
+    const records = parseLcov(reportText(bytes), [ROOT]);
+    expect([...(records?.keys() ?? [])]).toEqual(["src/ż.js", "src/caf\udce9.js"]);
+  });
+
+  test("an absolute path that is not UTF-8 is read relative to a root whose name is not ASCII, both byte by byte", () => {
+    const root = "/work/żółw";
+    const bytes = Buffer.concat([Buffer.from(`SF:${root}/src/caf`), Buffer.of(0xe9), Buffer.from(".js\nDA:2,1\n")]);
+    const rawRoot = [...Buffer.from(root)].map((byte) => String.fromCharCode(byte < 0x80 ? byte : 0xdc00 + byte));
+    expect([...(parseLcov(reportText(bytes), [root])?.keys() ?? [])]).toEqual([]);
+    expect([...(parseLcov(reportText(bytes), [root, rawRoot.join("")])?.keys() ?? [])]).toEqual(["src/caf\udce9.js"]);
   });
 });
 

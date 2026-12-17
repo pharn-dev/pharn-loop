@@ -1,7 +1,8 @@
 // Whether a coverage report was written for the run's change (src/gate/stale-coverage.ts), read from real git
 // repositories, and how the check port acts on it: at entry it keeps the base round's report, after a round it does not
 // start pharn-guard for a report that was not written for a changed source file, and names the file and its lines.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -217,6 +218,13 @@ describe("a modified file", () => {
     expect(stale(absolute, absolute)).toEqual([{ path: "src/area.js", lines: [3, 4] }]);
   });
 
+  test("a .gitattributes that marks the file -diff does not hide its added lines: git is asked by blob id", () => {
+    // With the path named, git diff reads the attribute and says only "Binary files differ": no hunk, no added line.
+    // pharn-guard flags such a file itself (DIFF_BINARY_COVERED_FILE); the check no longer depends on it.
+    const { stale } = changed({ "src/area.js": `${AREA}${DOUBLE.join("\n")}`, ".gitattributes": "*.js -diff\n" });
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/area.js", lines: [10, 11] }]);
+  });
+
   test("a source file git stores under a decomposed (NFD) name is read by that name", () => {
     // `é` as `e` and a combining accent: git on macOS turns a path it is given to NFC, which such a tree does not hold.
     const name = "src/café.js";
@@ -244,6 +252,94 @@ describe("a modified file", () => {
     expect(stale(AREA.replace("size * size", "size ** 2"))).toEqual([]);
     // A function added at the end, the base report copied: its lines.
     expect(stale(`${AREA}${DOUBLE.join("\n")}`)).toEqual([{ path: name, lines: [10, 11] }]);
+  });
+});
+
+// CORE-1270: `src/café.js` with its é written in Latin-1, a name a Linux file system takes and macOS refuses. The commits
+// hold it in the index only, so these run on every system, and each report writes the name as its bytes, as a coverage
+// tool that reads it from the file system does. The check reads the file by its blob id and holds its path against the
+// reports' byte for byte: a copy is named as for any other file, and a report written for the change passes.
+describe("a source file whose name is not UTF-8", () => {
+  const NAME = Buffer.from("src/café.js", "latin1");
+  /** The name as the check gives it: each byte above 0x7F as a lone surrogate, which JSON shows as `\udce9`. */
+  const SHOWN = "src/caf\udce9.js";
+
+  /** An lcov record of the path whose bytes are `name`, with a record for each of `lines`, each run once. */
+  function recordOf(name: Buffer, lines: readonly number[]): Buffer {
+    return Buffer.concat([
+      Buffer.from("SF:"),
+      name,
+      Buffer.from(`\n${lines.map((line) => `DA:${line},1\n`).join("")}end_of_record\n`),
+    ]);
+  }
+
+  /** A report: `TN:` and `records`. */
+  const report = (...records: Buffer[]): Buffer => Buffer.concat([Buffer.from("TN:\n"), ...records]);
+
+  /** Commits `content` at the path whose bytes are `name`, through the index: no file is written. */
+  function commitAt(repo: FixtureRepo, name: Buffer, content: string, message: string): string {
+    const run = (args: string[], input: Buffer | string) =>
+      execFileSync("git", args, { cwd: repo.dir, env: repo.env, input }).toString().trim();
+    const blob = run(["hash-object", "-w", "--stdin"], content);
+    run(
+      ["update-index", "--add", "--index-info"],
+      Buffer.concat([Buffer.from(`100644 ${blob}\t`), name, Buffer.from("\n")]),
+    );
+    repo.git("commit", "--quiet", "--message", message);
+    return repo.git("rev-parse", "HEAD").trim();
+  }
+
+  /** Checks the report `lcov` for a run that changed the file at NAME from `was` (absent when null) to `now`. */
+  function stale(was: string | null, now: string, lcov: Buffer, baseLcov: Buffer, cwd?: (dir: string) => string) {
+    const repo = createFixtureRepo({ "src/area.js": AREA });
+    onTestFinished(repo.cleanup);
+    const base = was === null ? repo.git("rev-parse", "HEAD").trim() : commitAt(repo, NAME, was, "base");
+    commitAt(repo, NAME, now, "change");
+    const scratch = scratchDir();
+    writeFileSync(join(scratch, "lcov.info"), lcov);
+    writeFileSync(join(scratch, "base"), baseLcov);
+    const request = { env: repo.env, cwd: cwd?.(repo.dir) ?? repo.dir, base, report: join(scratch, "lcov.info") };
+    return staleCoverage({ ...request, baseReport: join(scratch, "base") });
+  }
+
+  test("modified, the base report copied, after a function was added at the end: the file and the function's lines", () => {
+    const baseLcov = report(recordOf(NAME, [4, 8]));
+    expect(stale(AREA, `${AREA}${DOUBLE.join("\n")}`, baseLcov, baseLcov)).toEqual([{ path: SHOWN, lines: [10, 11] }]);
+  });
+
+  test("modified, a line edited in place, a report that records it as the base report did: it passes", () => {
+    // What a report written afresh holds after an edit in place: the base's records.
+    const baseLcov = report(recordOf(NAME, [4, 8]));
+    expect(stale(AREA, AREA.replace("size * size", "size ** 2"), baseLcov, baseLcov)).toEqual([]);
+  });
+
+  test("modified, a report written for the change: it passes", () => {
+    const baseLcov = report(recordOf(NAME, [4, 8]));
+    expect(stale(AREA, withLines(3, DOUBLE), report(recordOf(NAME, [4, 8, 12])), baseLcov)).toEqual([]);
+  });
+
+  test("added, the base report copied: the new file and its lines of code", () => {
+    expect(stale(null, DOUBLE.join("\n"), Buffer.from(BASE_LCOV), Buffer.from(BASE_LCOV))).toEqual([
+      { path: SHOWN, lines: [1, 2] },
+    ]);
+  });
+
+  test("added, a report written for the change that records it: it passes", () => {
+    const lcov = Buffer.concat([Buffer.from(BASE_LCOV), recordOf(NAME, [2])]);
+    expect(stale(null, DOUBLE.join("\n"), lcov, Buffer.from(BASE_LCOV))).toEqual([]);
+  });
+
+  test("absolute paths under a root whose name is UTF-8 but not ASCII are read byte by byte too", () => {
+    // The check runs in the repository through a symbolic link named in UTF-8, and the reports name the file through it.
+    const link = join(scratchDir(), "żółw");
+    const at = (dir: string): string => {
+      symlinkSync(dir, link);
+      return link;
+    };
+    const baseLcov = report(recordOf(Buffer.concat([Buffer.from(`${link}/`), NAME]), [4, 8]));
+    expect(stale(AREA, `${AREA}${DOUBLE.join("\n")}`, baseLcov, baseLcov, at)).toEqual([
+      { path: SHOWN, lines: [10, 11] },
+    ]);
   });
 });
 
@@ -435,6 +531,38 @@ describe("the check port", () => {
     writeFileSync(join(repo.dir, "lcov.info"), `TN:\n${record("src/area.js", [4, 8, 12])}`);
     const kept = join(scratchDir(), "base-coverage");
     writeFileSync(kept, BASE_LCOV);
+
+    const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, false, kept));
+
+    expect(result).toMatchObject({ exitCode: 0, coverageStale: false, fixes: [] });
+    expect(fake.calls()).toHaveLength(1);
+  });
+
+  test("after a round starts pharn-guard for a report written for an edit in place of a file whose name is not UTF-8", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    // `src/café.js` with its é written in Latin-1, committed through the index: macOS refuses the name on disk.
+    const name = Buffer.from("src/café.js", "latin1");
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const commitAt = (content: string): string => {
+      const run = (args: string[], input: Buffer | string) =>
+        execFileSync("git", args, { cwd: repo.dir, env: repo.env, input }).toString().trim();
+      const blob = run(["hash-object", "-w", "--stdin"], content);
+      run(
+        ["update-index", "--add", "--index-info"],
+        Buffer.concat([Buffer.from(`100644 ${blob}\t`), name, Buffer.from("\n")]),
+      );
+      repo.git("commit", "--quiet", "--message", "commit");
+      return repo.git("rev-parse", "HEAD").trim();
+    };
+    const base = commitAt(AREA);
+    commitAt(AREA.replace("size * size", "size ** 2"));
+    // The report written afresh after an edit in place holds the base round's records, with the name as its bytes.
+    const lcov = Buffer.concat([Buffer.from("TN:\nSF:"), name, Buffer.from("\nDA:4,1\nDA:8,1\nend_of_record\n")]);
+    writeFileSync(join(repo.dir, "lcov.info"), lcov);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, lcov);
 
     const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, false, kept));
 

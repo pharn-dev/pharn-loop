@@ -1,7 +1,7 @@
 // CORE-1270: the text of a path git gives, and its bytes again.
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { pathBytes, pathText, startablePath } from "../../src/git.js";
+import { byteText, pathBytes, pathText, startablePath } from "../../src/git.js";
 
 const CAFE = Buffer.from("café.txt", "latin1");
 
@@ -37,6 +37,13 @@ describe("pathText and pathBytes", () => {
     const texts = paths.map(pathText);
     expect(new Set(texts).size).toBe(paths.length);
     for (const [index, text] of texts.entries()) expect(pathBytes(text)).toEqual(paths[index]);
+  });
+
+  test("byteText reads any bytes byte by byte, as pathText reads a path that is not UTF-8", () => {
+    expect(byteText(CAFE)).toBe(pathText(CAFE));
+    // A UTF-8 path too: its ż is two bytes, each a lone surrogate, so it matches a path that is not UTF-8 read the same way.
+    expect(byteText(Buffer.from("/tmp/ż"))).toBe("/tmp/\udcc5\udcbc");
+    expect(byteText(Buffer.from("a.txt"))).toBe("a.txt");
   });
 
   test("a path joined to a directory gives the directory's bytes and the path's", () => {
