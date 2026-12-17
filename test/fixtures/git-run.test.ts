@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
@@ -662,6 +663,29 @@ describe("removeWorktree and deleteRefs", () => {
       expect(() => clearCoverage({ cwd: repo.dir, coverage: "artifacts/cov/lcov.info" })).toThrow(/EACCES/);
       chmodSync(above, 0o755);
       expect(readFileSync(join(above, "cov", "lcov.info"), "utf8")).toBe("old\n");
+    },
+  );
+
+  // Root writes any directory, so the error cannot be made as root; CI runners are not root. The driver's stop on it is
+  // shown as root too, with a port that throws (test/driver/gate.test.ts).
+  test.skipIf(process.getuid?.() === 0)(
+    "treeWithout reads, and clearCoverage and clearJunit throw, when the report's directory cannot be written",
+    () => {
+      const repo = createFixtureRepo({ "README.md": "r\n", ".gitignore": "cov/\n" });
+      onTestFinished(repo.cleanup);
+      const dir = join(repo.dir, "cov");
+      mkdirSync(dir);
+      writeFileSync(join(dir, "lcov.info"), "old\n");
+      const git = createGit(repo.env);
+      const before = git.tree(repo.dir);
+      chmodSync(dir, 0o555);
+      onTestFinished(() => chmodSync(dir, 0o755));
+      // Git reads the tree without the report, so the round gets as far as removing it, and only that fails.
+      expect(git.treeWithout(repo.dir, ["cov/lcov.info"])).toBe(before);
+      expect(() => clearCoverage({ cwd: repo.dir, coverage: "cov/lcov.info" })).toThrow(/EACCES/);
+      expect(() => clearJunit({ cwd: repo.dir, junit: ["cov/lcov.info"] })).toThrow(/EACCES/);
+      chmodSync(dir, 0o755);
+      expect(readFileSync(join(dir, "lcov.info"), "utf8")).toBe("old\n");
     },
   );
 

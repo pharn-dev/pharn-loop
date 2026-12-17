@@ -113,6 +113,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   check stopped the run `terminal (check-error)`. A directory above a report that cannot be searched
   also stops the run `terminal (git-error)` before the round: it was taken for a missing directory,
   and the report an earlier round wrote stayed.
+- A coverage or JUnit report the driver cannot remove before a round, such as one in a directory the
+  run's user cannot write, now stops the run `terminal (report-error)` before the round's first
+  command, or the test command after the test turn, starts
+  ([CORE-1267](https://linear.app/pharn-dev/issue/CORE-1267)). The stop names the report and the
+  error code, such as `EACCES`. The driver crashed there with the step in flight: `resume` crashed
+  the same way every time, `status` said to resume the run, and `clean` kept it. The run state is
+  version 18: a run an earlier pharn-loop started cannot be resumed.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a

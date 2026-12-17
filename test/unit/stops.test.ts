@@ -62,6 +62,20 @@ describe("the closed lists", () => {
     ]);
   });
 
+  test("terminal has a cause for each error the run cannot go on after", () => {
+    const causes = Object.entries(CAUSES).filter(([, stop]) => stop === "terminal");
+    expect(causes.map(([cause]) => cause)).toEqual([
+      "agent-failed",
+      "agent-timeout",
+      "gate-error",
+      "check-error",
+      "git-error",
+      "report-error",
+      "interrupted-agent-turn",
+    ]);
+    expect(stopReason("report-error", "gate (iteration 1)").stop).toBe("terminal");
+  });
+
   test("a stop reason takes its stop from the cause", () => {
     expect(stopReason("base-red", "entry gate")).toEqual({
       stop: "blocked-at-entry",
@@ -134,39 +148,40 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 17/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 17/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 17/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 17/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 17/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 17/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 18/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 18/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 18/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 18/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 18/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 18/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 17/,
+      /version is 10, not 18/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 17/,
+      /version is 11, not 18/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 17/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 18/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 17/,
+      /version is 13, not 18/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 17/,
+      /version is 14, not 18/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 17/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 18/],
     [
       "version 16, from before a step recorded the files a gate command changed",
       { version: 16 },
-      /version is 16, not 17/,
+      /version is 16, not 18/,
     ],
+    ["version 17, from before a run could stop on a report it cannot remove", { version: 17 }, /version is 17, not 18/],
     ["no checker policy", { checker: { version: "0.16.0", command: "c" } }, /checker\.policy is not a string/],
     [
       "a checker policy outside the worktree",
@@ -679,6 +694,74 @@ describe("validateState", () => {
   ] as const)("accepts a run stopped on %s that moved HEAD and changed no file", (_name, steps, stop) => {
     const state = sampleState({ phase: "stopped", steps: [...steps], stop: { ...stop } });
     expect(validateState(state)).toEqual(state);
+  });
+
+  /** A run stopped report-error after `steps`, before the step that removes the reports. */
+  function reportError(steps: ReturnType<typeof sampleStep>[], overrides: Parameters<typeof sampleState>[0] = {}) {
+    return sampleState({
+      phase: "stopped",
+      gateTimeoutsMs: [1, 1],
+      steps,
+      stop: {
+        stop: "terminal",
+        cause: "report-error",
+        step: 'gate "test" (iteration 1): the coverage report "coverage/lcov.info" cannot be removed: EACCES',
+      },
+      ...overrides,
+    });
+  }
+
+  test.each([
+    ["no step: the entry round's first command", [], {}],
+    [
+      "the setup command: the entry round's first command",
+      [sampleStep({ kind: "setup", timeoutMs: null })],
+      { setup: "npm ci" },
+    ],
+    ["the test turn: the test command", [sampleStep({ kind: "test", iteration: 1 })], {}],
+    ["a build turn: the round's first command", [sampleStep({ kind: "build", iteration: 1 })], {}],
+    ["a fix turn: the round's first command", [sampleStep({ kind: "fix", iteration: 2 })], {}],
+  ] as const)("accepts a run stopped report-error after %s", (_name, steps, overrides) => {
+    const state = reportError([...steps], overrides);
+    expect(validateState(state)).toEqual(state);
+  });
+
+  test.each([
+    ["an entry command", [sampleStep({ kind: "entry" })], {}],
+    ["a gate command", [sampleStep({ kind: "gate", iteration: 1 })], {}],
+    ["the check", [sampleStep({ kind: "check", iteration: 1 })], {}],
+    ["the check of a red test turn", [sampleStep({ kind: "check-tests", iteration: 1 })], {}],
+    ["the test command", [sampleStep({ kind: "test-run", iteration: 1 })], {}],
+    // With a setup command, the setup command is the entry round's first step, and it removes no report.
+    ["no step, with a setup command", [], { setup: "npm ci" }],
+    // A test turn that says it cannot test is not followed by the test command.
+    ["a test turn that cannot test", [sampleStep({ kind: "test", iteration: 1, untestable: true })], {}],
+    // A build turn that asked questions stops the run task-unclear.
+    ["a build turn that asked questions", [sampleStep({ kind: "build", iteration: 1, questions: ["q?"] })], {}],
+  ] as const)(
+    "refuses a run stopped report-error after %s, which no step that removes the reports follows",
+    (_name, steps, overrides) => {
+      expect(() => validateState(reportError([...steps], overrides))).toThrow(
+        /the run stopped report-error, and its last step is not one the first command of a round or the test command follows/,
+      );
+    },
+  );
+
+  test("refuses a run stopped report-error with a step in flight", () => {
+    const inFlight = {
+      seq: 2,
+      kind: "gate" as const,
+      iteration: 1,
+      command: "test",
+      timeoutMs: 60_000,
+      pid: null,
+      pidStart: null,
+      startedAt: "t",
+      workTree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    };
+    expect(() => validateState(reportError([sampleStep({ kind: "build", iteration: 1 })], { inFlight }))).toThrow(
+      /the run stopped report-error, and a step is in flight/,
+    );
   });
 
   test("accepts a run with acceptance criteria", () => {

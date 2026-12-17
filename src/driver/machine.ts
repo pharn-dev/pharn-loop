@@ -149,10 +149,12 @@ import { type Cause, stopReason } from "./stops.js";
 // stops the run before any agent turn. A round that leaves no coverage report is never green: the report is removed
 // before each round, the port says so without starting the tool, on the base it blocks the run, later it is red.
 //
-// Two stops do not come from an exit code. When the driver cannot commit an agent turn, or HEAD or the work tree cannot
+// Three stops do not come from an exit code. When the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
-// When the agent port says, before a run's first step, that it does not start the run's agent, `startRun` stops the run
-// blocked-at-entry (agent-unsupported), not `next`.
+// When the driver cannot remove a coverage or JUnit report before the first command of a round, or before the test
+// command after the test turn, the step does not start, and the driver stops the run terminal (report-error), naming the
+// report and the error code. When the agent port says, before a run's first step, that it does not start the run's agent,
+// `startRun` stops the run blocked-at-entry (agent-unsupported), not `next`.
 
 /** How the step that just finished ended. */
 export interface StepOutcome {
