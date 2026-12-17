@@ -83,10 +83,116 @@ describe("addWorktree", () => {
   });
 
   test("refuses a branch that exists, and creates no worktree", () => {
-    const { repo, git, base } = withWorktree();
+    const { repo, git, base, path } = withWorktree();
     const other = join(repo.stateHome, "other");
     expect(() => git.addWorktree(repo.dir, other, BRANCH, base)).toThrow();
     expect(existsSync(join(other, "README.md"))).toBe(false);
+    // The branch was there before the call: it is kept, at the base, with the worktree that has it checked out.
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
+    expect(repo.git("-C", path, "branch", "--show-current").trim()).toBe(BRANCH);
+  });
+
+  test("keeps a branch of that name that was there before, at the base and checked out nowhere", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    repo.git("branch", BRANCH, base);
+    expect(() => git.addWorktree(repo.dir, join(repo.stateHome, RUN), BRANCH, base)).toThrow(/already exists/);
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
+  });
+
+  test("leaves no branch and no worktree when the checkout fails: a required smudge filter that exits 1", () => {
+    const repo = createFixtureRepo({ ".gitattributes": "code.txt filter=broken\n", "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "filter.broken.clean", "cat");
+    repo.git("config", "filter.broken.smudge", "false");
+    repo.git("config", "filter.broken.required", "true");
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    expect(() => git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir))).toThrow(/smudge filter broken failed/);
+    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("throws what git said, and nothing more, when git fails before it creates the branch", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    // A branch below the run's name blocks it: git fails before it creates the run's branch.
+    repo.git("branch", `${BRANCH}/below`, base);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    let thrown: unknown;
+    try {
+      git.addWorktree(repo.dir, path, BRANCH, base);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(String(thrown)).toMatch(/worktree add/);
+    expect(String(thrown)).not.toContain("is kept");
+    expect(repo.git("for-each-ref", "--format=%(refname)", "refs/heads/pharn-loop/").trim()).toBe(
+      `refs/heads/${BRANCH}/below`,
+    );
+  });
+
+  test("leaves no branch when the path is already there, and leaves what is there as it was", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "mine.txt"), "mine\n");
+    expect(() => git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir))).toThrow(/already exists/);
+    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(readFileSync(join(path, "mine.txt"), "utf8")).toBe("mine\n");
+  });
+
+  test("keeps the branch it created, and says so, when git fails and still records a worktree on it", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    // A git that adds the worktree and then fails, as one killed before it removes what it made.
+    const bin = join(repo.stateHome, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\n"${real}" "$@" || exit $?\ncase " $* " in *" worktree add "*) exit 1 ;; esac\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
+    const base = git.head(repo.dir);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    let thrown: unknown;
+    try {
+      git.addWorktree(repo.dir, path, BRANCH, base);
+    } catch (error) {
+      thrown = error;
+    }
+    const message = thrown instanceof Error ? thrown.message : String(thrown);
+    expect(message).toContain(`; the branch ${BRANCH} is kept: git still records the worktree `);
+    expect(message).toMatch(new RegExp(`/${RUN} on it$`));
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
+    expect(repo.git("-C", path, "branch", "--show-current").trim()).toBe(BRANCH);
+  });
+
+  test("keeps the branch it created, and says so, when git cannot delete it", () => {
+    const repo = createFixtureRepo({ ".gitattributes": "code.txt filter=broken\n", "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "filter.broken.clean", "cat");
+    repo.git("config", "filter.broken.smudge", "false");
+    repo.git("config", "filter.broken.required", "true");
+    // git holds this lock while it rewrites the packed refs: a ref cannot be deleted meanwhile.
+    const packedLock = join(repo.dir, ".git", "packed-refs.lock");
+    writeFileSync(packedLock, "");
+    onTestFinished(() => rmSync(packedLock, { force: true }));
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    expect(() => git.addWorktree(repo.dir, join(repo.stateHome, RUN), BRANCH, base)).toThrow(
+      new RegExp(`smudge filter broken failed; the branch ${BRANCH} is kept: Command failed: git `),
+    );
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
   });
 });
 
