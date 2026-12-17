@@ -3,6 +3,7 @@
 // directory holds other files than the commit records for it, at any depth, so the driver can tell a turn whose gate
 // would run on files the squash does not hold.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -249,4 +250,80 @@ describe("the submodules a tree records", () => {
 test("throws when git cannot read the commit", () => {
   const { repo } = withLib();
   expect(() => createGit(repo.env).unrecordedSubmodules(repo.dir, "no-such-commit")).toThrow();
+});
+
+// CORE-1270: a name that is not UTF-8, such as `café` with its é written in Latin-1, is read as its bytes. Linux takes
+// such a name on disk and macOS refuses it, so a row that needs the file is skipped elsewhere with `runIf`.
+describe("a path that is not UTF-8", () => {
+  /** `name` with its é written in Latin-1: the byte 0xE9, which is not UTF-8. */
+  const latin1 = (name: string): Buffer => Buffer.from(name, "latin1");
+
+  test("a UTF-8 name gives the id it gave when names were read as text", () => {
+    const { repo } = withLib();
+    const path = bareWorktree(repo);
+    // ａ (U+FF41) sorts after 𐂀 (U+10080) as text and before it as bytes: the id keeps the order as text.
+    writeFileSync(join(path, "lib", "\uff41.js"), "a\n");
+    writeFileSync(join(path, "lib", "\u{10080}.js"), "b\n");
+    for (const name of ["\uff41.js", "\u{10080}.js"]) chmodSync(join(path, "lib", name), 0o644);
+    const sha1 = (data: string): string => createHash("sha1").update(data).digest("hex");
+    const entries = [`\u{10080}.js\0f:644:${sha1("b\n")}`, `\uff41.js\0f:644:${sha1("a\n")}`];
+    expect(createGit(repo.env).unrecordedSubmodules(path, head(repo))).toEqual({
+      lib: `${recorded(repo, head(repo), "lib")} files:${sha1(entries.join("\0"))}`,
+    });
+  });
+
+  test("a submodule recorded at such a path and absent from the work tree is read as that path, and not named", () => {
+    const { repo, lib } = withLib();
+    const commit = lib.git("rev-parse", "HEAD").trim();
+    const entry = Buffer.concat([Buffer.from(`160000 ${commit}\t`), latin1("sub-café"), Buffer.from("\n")]);
+    execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: repo.dir, env: repo.env, input: entry });
+    repo.git("commit", "--quiet", "--message", "a submodule at a Latin-1 path");
+    const git = createGit(repo.env);
+    expect(git.gitlinks(repo.dir, head(repo))).toContainEqual({ path: "sub-caf\udce9", commit });
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({});
+    // The name the path had when it was decoded: a directory there is another one.
+    mkdirSync(join(repo.dir, "sub-caf\ufffd"));
+    writeFileSync(join(repo.dir, "sub-caf\ufffd", "mul.js"), "mul\n");
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({});
+  });
+
+  test.runIf(process.platform === "linux")(
+    "a submodule that is not checked out and holds only a file whose name is not UTF-8 is named, by that name's bytes",
+    () => {
+      const { repo } = withLib();
+      const path = bareWorktree(repo);
+      const git = createGit(repo.env);
+      const lib = join(path, "lib");
+      writeFileSync(Buffer.concat([Buffer.from(`${lib}/`), latin1("café.js")]), "a\n");
+      const first = git.unrecordedSubmodules(path, head(repo));
+      expect(Object.keys(first)).toEqual(["lib"]);
+      // Another name that is not UTF-8, the same content: another file, so another id.
+      renameSync(
+        Buffer.concat([Buffer.from(`${lib}/`), latin1("café.js")]),
+        Buffer.concat([Buffer.from(`${lib}/`), latin1("cafë.js")]),
+      );
+      expect(Object.keys(git.unrecordedSubmodules(path, head(repo)))).toEqual(["lib"]);
+      expect(git.unrecordedSubmodules(path, head(repo)).lib).not.toBe(first.lib);
+    },
+  );
+
+  test.runIf(process.platform === "linux")(
+    "a submodule at such a path that is not checked out and holds a file is named by that path, as pathText gives it",
+    () => {
+      const { repo, lib } = withLib();
+      const commit = lib.git("rev-parse", "HEAD").trim();
+      const entry = Buffer.concat([Buffer.from(`160000 ${commit}\t`), latin1("sub-café"), Buffer.from("\n")]);
+      execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: repo.dir, env: repo.env, input: entry });
+      repo.git("commit", "--quiet", "--message", "a submodule at a Latin-1 path");
+      const dir = Buffer.concat([Buffer.from(`${repo.dir}/`), latin1("sub-café")]);
+      mkdirSync(dir);
+      writeFileSync(Buffer.concat([dir, Buffer.from("/mul.js")]), "mul\n");
+      const unrecorded = createGit(repo.env).unrecordedSubmodules(repo.dir, head(repo));
+      expect(Object.keys(unrecorded)).toEqual(["sub-caf\udce9"]);
+      expect(unrecorded["sub-caf\udce9"]).toMatch(new RegExp(`^${commit} files:[0-9a-f]{40}$`));
+      // Checked out, it stops the read, as it stops `tree`: git cannot be started there.
+      mkdirSync(Buffer.concat([dir, Buffer.from("/.git")]));
+      expect(() => createGit(repo.env).unrecordedSubmodules(repo.dir, head(repo))).toThrow("its path is not UTF-8");
+    },
+  );
 });

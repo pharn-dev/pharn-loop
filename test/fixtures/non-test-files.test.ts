@@ -101,3 +101,36 @@ describe("nonTestFiles", () => {
     expect(named).toEqual([".pharn/ci.yml"]);
   });
 });
+
+// CORE-1270: a submodule recorded at `sub-café` with its é written in Latin-1, the byte 0xE9, which is not UTF-8. The two
+// ids differ in their submodule part only, so the port names each submodule that is checked out.
+describe("nonTestFiles, with a submodule at a path that is not UTF-8", () => {
+  const NAME = Buffer.from("sub-café", "latin1");
+
+  /** A fixture repository whose HEAD records a submodule at NAME, held in the index only, and the port's answer. */
+  function recorded(): { repo: FixtureRepo; named: () => string[] } {
+    const repo = withSubmodules();
+    const git = createGit(repo.env);
+    const entry = Buffer.concat([Buffer.from(`160000 ${git.head(repo.dir)}\t`), NAME, Buffer.from("\n")]);
+    execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: repo.dir, env: repo.env, input: entry });
+    repo.git("commit", "--quiet", "--message", "a submodule at a Latin-1 path");
+    const commit = git.head(repo.dir);
+    const tree = repo.git("rev-parse", "HEAD^{tree}").trim();
+    const request = { root: repo.dir, base: commit, from: `${tree}+before`, to: `${tree}+after`, commit };
+    return { repo, named: () => nonTestFiles(git, request) };
+  }
+
+  test("does not take a directory named with U+FFFD in place of its byte for it", () => {
+    const { repo, named } = recorded();
+    // The name the path had when it was decoded: a repository there is not the submodule.
+    mkdirSync(join(repo.dir, "sub-caf\ufffd", ".git"), { recursive: true });
+    expect(named()).toEqual([]);
+  });
+
+  // Linux takes the name on disk; macOS refuses it.
+  test.runIf(process.platform === "linux")("names it when it is checked out", () => {
+    const { repo, named } = recorded();
+    mkdirSync(Buffer.concat([Buffer.from(`${repo.dir}/`), NAME, Buffer.from("/.git")]), { recursive: true });
+    expect(named()).toEqual(["sub-caf\udce9/"]);
+  });
+});

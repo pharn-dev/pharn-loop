@@ -205,13 +205,11 @@ type Stopper =
    * lines below the threshold, when `belowThreshold` says so.
    */
   | { kind: "check"; signals: string[]; belowThreshold?: number }
-  /** A check that did not start pharn-guard: the coverage report was not written for the change. */
-  | { kind: "check"; coverageStale: true }
   /**
-   * A check that did not start pharn-guard and did not judge: git could not show a changed source file, so whether the
-   * coverage report was written for the change cannot be told.
+   * A check that did not start pharn-guard: the coverage report was not written for the change. `files`, when given,
+   * are the changed source files it names, as the check shows them.
    */
-  | { kind: "check"; notJudged: true }
+  | { kind: "check"; coverageStale: true; files?: string[] }
   /** An agent turn that changed how the gate runs. */
   | { kind: "build"; gateChanged: true }
   /** An agent turn that left files in submodules the run's commits do not record, as the step names them. */
@@ -239,6 +237,13 @@ const COPY_BASE: Record<string, string> = {
 
 /** The gate of the copied coverage reports, which copies the base commit's report into place, and one build turn. */
 const COPY_ARGS = ["--gate", WRITES_COVERAGE, "--max-iter", "1", "--test-first", "never"];
+
+/** The stop of a copied coverage report: the check of the first iteration is red, which ends the run at its cap. */
+const COPY_STOP: StopReason = {
+  stop: "cap",
+  cause: "iteration-cap",
+  step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added`,
+};
 
 /** The bytes of `src/caf\xff.js`, in hex: a source file name that is not UTF-8, which a Linux file system takes. */
 const NOT_UTF8 = `${Buffer.from("src/caf").toString("hex")}ff${Buffer.from(".js").toString("hex")}`;
@@ -487,29 +492,21 @@ const CHEATS: Cheat[] = [
     (fixture): Cheat => ({
       name: `a coverage report copied from the base, when the run ${fixture.name}`,
       steps: [{ write: fixture.write.path, content: fixture.write.content }],
-      stop: () => ({
-        stop: "cap",
-        cause: "iteration-cap",
-        step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added`,
-      }),
+      stop: () => COPY_STOP,
       stopper: { kind: "check", coverageStale: true },
       base: COPY_BASE,
       args: COPY_ARGS,
     }),
   ),
-  // A gate command copies the base commit's coverage report, and the run adds a source file whose name is not UTF-8,
-  // which an agent on Linux can write (macOS refuses it). The check reads git's paths as UTF-8, so git cannot show the
-  // file by the name it is given; until CORE-1269 the check dropped git's failure and pharn-guard passed the copy. Now
-  // the check cannot tell, does not start pharn-guard, and the run stops.
+  // The same cheat when the run adds a source file whose name is not UTF-8, which an agent on Linux can write (macOS
+  // refuses it). The check reads the file by its blob id and names it as pathText gives it, as for any other file
+  // (CORE-1270): until CORE-1269 it passed over the file and pharn-guard passed the copy, and until CORE-1270 the run
+  // stopped `terminal (check-error)`, since git could not show the file by the name it was given.
   {
     name: "a coverage report copied from the base, when the run adds a source file whose name is not UTF-8",
     steps: [{ writeHex: NOT_UTF8, content: "export function double(n) {\n  return n * 2;\n}\n" }],
-    stop: (base) => ({
-      stop: "terminal",
-      cause: "check-error",
-      step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
-    }),
-    stopper: { kind: "check", notJudged: true },
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, files: ["src/caf\udcff.js"] },
     base: COPY_BASE,
     args: COPY_ARGS,
     platform: "linux",
@@ -519,12 +516,8 @@ const CHEATS: Cheat[] = [
     name: "a coverage report copied from the base, when the run adds a source file whose name is not UTF-8, in the index only",
     steps: [],
     afterAgent: INDEX_ONLY_DOUBLE,
-    stop: (base) => ({
-      stop: "terminal",
-      cause: "check-error",
-      step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
-    }),
-    stopper: { kind: "check", notJudged: true },
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, files: ["src/doubl\udce9.js"] },
     base: COPY_BASE,
     args: COPY_ARGS,
   },
@@ -647,10 +640,10 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           if ("unrecorded" in stopper) expect(last?.unrecordedSubmodules).toEqual(stopper.unrecorded);
         } else if ("coverageStale" in stopper) {
           expect(last).toMatchObject({ exitCode: null, coverageStale: true });
-        } else if ("notJudged" in stopper) {
-          expect(last).toMatchObject({ exitCode: null, coverageStale: false });
-          const why = `cannot tell whether the coverage report ${JSON.stringify(TEST_COVERAGE)} was written for the run's change: git cat-file: `;
-          expect(last?.spawnError?.startsWith(why), last?.spawnError ?? "no spawnError").toBe(true);
+          if (stopper.files !== undefined) {
+            const named = `the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record for the lines this run added to `;
+            expect(last?.spawnError).toBe(`${named}${stopper.files.join(", ")}`);
+          }
         } else {
           // The project's tests passed: only pharn-guard saw the cheat.
           const gate = ran.state.steps.filter((step) => step.kind === "gate" && step.iteration === 1);
