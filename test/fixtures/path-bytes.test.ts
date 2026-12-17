@@ -1,7 +1,7 @@
 // CORE-1270: a path that is not UTF-8, such as `café.txt` written in Latin-1, is given back to git and to the file system
 // as git gave its bytes. macOS's APFS refuses such a name (EILSEQ), so a row that needs the file on disk names the
-// platform whose file system takes it, Linux, and runs there only. The others hold the path in the index only, and run
-// everywhere.
+// platform whose file system takes it, Linux, and is skipped elsewhere with `runIf`, so the skip shows in the test
+// report. The others hold the path in the index only, and run everywhere.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -145,7 +145,7 @@ interface OnDisk {
   check: () => void;
 }
 
-/** True when a row runs on this platform. */
+/** True when a row runs on this platform: the one it names. */
 function runsHere(row: { platform: NodeJS.Platform }): boolean {
   return row.platform === process.platform;
 }
@@ -242,6 +242,8 @@ const ON_DISK: OnDisk[] = [
   },
 ];
 
-// The rows of another platform are left out, not skipped: macOS's file system refuses the name, so none of these cases
-// can happen there. Not in a describe of their own, which would hold no test on macOS and fail.
-for (const row of ON_DISK.filter(runsHere)) test(`a path that is not UTF-8, on disk: ${row.name}`, row.check);
+// Every row is declared on every platform; one of another platform is skipped: macOS's file system refuses the name, so
+// none of these cases can happen there.
+describe("a path that is not UTF-8, on disk", () => {
+  for (const row of ON_DISK) test.runIf(runsHere(row))(row.name, row.check);
+});
