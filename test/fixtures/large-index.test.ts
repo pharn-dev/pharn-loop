@@ -86,7 +86,7 @@ describe("an index whose listings are longer than 1 MiB", () => {
       mkdirSync(dirname(join(repo.dir, path)), { recursive: true });
       writeFileSync(join(repo.dir, path), "");
     }
-    expect(gitOutputBytes(repo, "status", "--porcelain", "--untracked-files=all")).toBeGreaterThan(MIB);
+    expect(gitOutputBytes(repo, "status", "--porcelain", "-z", "--untracked-files=all")).toBeGreaterThan(MIB);
 
     expect(createGit(repo.env).isClean(repo.dir)).toBe(false);
   });

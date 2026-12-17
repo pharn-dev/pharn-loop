@@ -218,8 +218,9 @@ export function readRecords(fd: number, each: (record: string) => void, block = 
 
 /**
  * Runs git with `args` in `cwd` and gives each NUL-terminated record of its standard output to `each`. git writes to a
- * file, not to memory, so no listing is too long to read. The file's name is removed before git starts: nothing else
- * can open it, and a driver killed meanwhile leaves nothing behind. Throws when git fails, with what it said.
+ * file, not to memory, so no listing is too long to read. The file's name goes before git starts where the file system
+ * allows it, otherwise once git is done: nothing else can open it, and a driver killed meanwhile leaves nothing behind
+ * where the name went first. Throws when git fails, with what it said.
  */
 function eachRecord(
   cwd: string,
@@ -228,28 +229,34 @@ function eachRecord(
   each: (record: string) => void,
 ): void {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-list-"));
-  let fd: number;
   try {
-    fd = openSync(join(dir, "out"), "w+", 0o600);
+    const fd = openSync(join(dir, "out"), "w+", 0o600);
+    try {
+      // The name goes before git starts. A file system that keeps the name of an open file, such as NFS, refuses: the
+      // directory is then removed below, once the file is closed.
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Removed below.
+      }
+      const result = spawnSync("git", args, {
+        cwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", fd, "pipe"],
+        maxBuffer: GIT_BUFFER,
+      });
+      if (result.error !== undefined) throw result.error;
+      if (result.status !== 0) {
+        const said = result.stderr.trim() || `git exited with ${result.status ?? result.signal}`;
+        throw new Error(`git ${args.join(" ")} failed: ${said}`);
+      }
+      readRecords(fd, each);
+    } finally {
+      closeSync(fd);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-  try {
-    const result = spawnSync("git", args, {
-      cwd,
-      env,
-      encoding: "utf8",
-      stdio: ["ignore", fd, "pipe"],
-      maxBuffer: GIT_BUFFER,
-    });
-    if (result.error !== undefined) throw result.error;
-    if (result.status !== 0) {
-      const said = result.stderr.trim() || `git exited with ${result.status ?? result.signal}`;
-      throw new Error(`git ${args.join(" ")} failed: ${said}`);
-    }
-    readRecords(fd, each);
-  } finally {
-    closeSync(fd);
   }
 }
 

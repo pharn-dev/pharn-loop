@@ -138,9 +138,10 @@ export function expectParkedIntact(repo: FixtureRepo, parked: ParkedWorktree): v
 }
 
 /**
- * `count` empty files whose paths are 357 bytes long, each with a two-byte character: with the default 3,000, both of
- * git's listings of their index, `ls-files -v -z` and `ls-files --stage -z`, are longer than Node's default 1 MiB
- * buffer, and characters fall across the blocks the driver reads them in. Paths that sort after `samples/` come last.
+ * `count` empty files whose paths are 354 to 357 bytes long, each with a two-byte character: with the default 3,000,
+ * both of git's listings of their index, `ls-files -v -z` and `ls-files --stage -z`, are longer than Node's default
+ * 1 MiB buffer. Paths that sort after `samples/` come last. `readRecords`' own test covers a character split across the
+ * blocks the driver reads in.
  */
 export function largeIndexFiles(count = 3000): Record<string, string> {
   const dir = `samples/${"a-directory-name-of-ordinary-length/".repeat(8)}`;
@@ -155,6 +156,7 @@ export function largeIndexFiles(count = 3000): Record<string, string> {
  */
 export function gitOutputBytes(repo: FixtureRepo, ...args: string[]): number {
   const result = spawnSync("git", args, { cwd: repo.dir, env: repo.env, maxBuffer: Number.POSITIVE_INFINITY });
+  if (result.error !== undefined) throw result.error;
   if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString().trim()}`);
   return result.stdout.length;
 }

@@ -43,7 +43,7 @@ import {
   WRITES_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
-import { expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
+import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
@@ -423,6 +423,25 @@ describe("a run's worktree and branch", () => {
     expect(ran.stderr).toMatch(/^pharn-loop: cannot create the run's worktree /);
     expect(existsSync(fixtureRunsDir(repo))).toBe(false);
     expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+  });
+
+  test("a run whose checkout git cannot give the status of stops before its worktree is made, and creates nothing", async () => {
+    const sub = createFixtureRepo({ "inside.txt": "x\n" });
+    onTestFinished(sub.cleanup);
+    const repo = newRepo();
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub.dir, "sub");
+    repo.git("commit", "--quiet", "-m", "submodule");
+    // git status reads the submodule and fails; rev-parse and worktree add do not.
+    writeFileSync(join(repo.dir, "sub", ".git"), "gitdir: /nonexistent\n");
+
+    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toMatch(/^pharn-loop: git status --porcelain -z --untracked-files=all failed: fatal: /);
+    expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
   });
 });
 

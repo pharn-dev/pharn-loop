@@ -543,6 +543,9 @@ async function run(
   const hostAccepted = placement.where === "local" && acceptHost;
   const mismatch = pharnGuardMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
+  // Read before the lock and the worktree, the first things made for the run: a status git cannot give stops it here,
+  // with nothing to undo.
+  const clean = git.isClean(root);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
   try {
@@ -576,7 +579,7 @@ async function run(
       const from = fromFile.has("gate-file") ? `gateFiles in ${CONFIG_PATH}` : "--gate-file";
       io.stdout(`gate files: the default list and ${gateFiles.length} from ${from}\n`);
     }
-    if (!git.isClean(root)) {
+    if (!clean) {
       io.stderr(
         `pharn-loop: the run starts from HEAD ${base}: the changes not committed in this checkout are not in it\n`,
       );
