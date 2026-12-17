@@ -1,5 +1,5 @@
 import { type BigIntStats, lstatSync, realpathSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
+import { posix, relative, sep } from "node:path";
 import type { FileStats } from "../driver/ports.js";
 import type { Git } from "../git.js";
 import { reportInside } from "./pharn-guard.js";
@@ -37,7 +37,7 @@ export function reportPaths(root: string, paths: readonly string[]): Set<string>
 }
 
 /** What `lstat` says of the file at `path`, or null when nothing is there. Throws when it cannot be read otherwise. */
-function lstatOf(path: string): BigIntStats | null {
+function lstatOf(path: Buffer): BigIntStats | null {
   try {
     return lstatSync(path, { bigint: true });
   } catch (error) {
@@ -53,21 +53,29 @@ function keyOf(stat: BigIntStats | null): string {
   return `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
+/** The bytes of the path of the file at `path`, the bytes git named it by, in the work tree at `root`. */
+function under(root: string, path: Buffer): Buffer {
+  return Buffer.concat([Buffer.from(`${root}${sep}`), path]);
+}
+
 /**
  * The stat of each file git does not ignore in the work tree at `root`, as the `fileStats` port says: its files and
- * those of its checked-out submodules, by their path from the root, but the file at exactly a path of `except`, the
- * reports, as `changedFiles` leaves them out. A directory is not taken. Throws when git cannot list the files, or a file
- * cannot be read for another reason than that it is not there.
+ * those of its checked-out submodules, by the bytes of their path from the root, but the file at exactly a path of
+ * `except`, the reports, as `changedFiles` leaves them out. A directory is not taken. Each file is read by the bytes git
+ * names it by, so a name that is not UTF-8 is read too. Throws when git cannot list the files, or a file cannot be read
+ * for another reason than that it is not there.
  */
 export function fileStats(git: Pick<Git, "files">, request: { root: string; except: readonly string[] }): FileStats {
   const { root, except } = request;
   const reports = reportPaths(root, except);
-  // A Map, not an object: a path may be `__proto__`.
+  // A Map, not an object: a path may be `__proto__`. Keyed by the path's bytes, one character per byte: two names that
+  // are not UTF-8 may decode to the same text.
   const stats = new Map<string, string>();
   for (const path of git.files(root)) {
-    if (reports.has(path)) continue;
-    const stat = lstatOf(join(root, path));
-    if (stat?.isDirectory() !== true) stats.set(path, keyOf(stat));
+    // The reports are text, as the run names them.
+    if (reports.has(path.toString("utf8"))) continue;
+    const stat = lstatOf(under(root, path));
+    if (stat?.isDirectory() !== true) stats.set(path.toString("latin1"), keyOf(stat));
   }
   return stats;
 }
@@ -75,17 +83,20 @@ export function fileStats(git: Pick<Git, "files">, request: { root: string; exce
 /**
  * The paths of `before`, which `fileStats` took for the work tree at `root`, whose stat is not the same now: the files
  * the command wrote, removed or replaced, whatever they hold now. A path `named` already names is left out, and so is
- * every path under an entry of it that ends with `/`, a submodule: `named` is what `changedFiles` returned. Sorted by
- * path, byte by byte, as git sorts the paths it names. No git process runs.
+ * every path under an entry of it that ends with `/`, a submodule: `named` is what `changedFiles` returned, as text, so
+ * each path is compared with it decoded as UTF-8. Each path is named decoded so, and sorted by its bytes, as git sorts
+ * the paths it names. No git process runs.
  */
 export function writtenFiles(request: { root: string; before: FileStats; named: readonly string[] }): string[] {
   const { root, before, named } = request;
   const files = new Set(named.filter((entry) => !entry.endsWith("/")));
   const directories = named.filter((entry) => entry.endsWith("/"));
-  const written: string[] = [];
-  for (const [path, stat] of before) {
+  const written: Buffer[] = [];
+  for (const [key, stat] of before) {
+    const bytes = Buffer.from(key, "latin1");
+    const path = bytes.toString("utf8");
     if (files.has(path) || directories.some((directory) => path.startsWith(directory))) continue;
-    if (keyOf(lstatOf(join(root, path))) !== stat) written.push(path);
+    if (keyOf(lstatOf(under(root, bytes))) !== stat) written.push(bytes);
   }
-  return written.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  return written.sort(Buffer.compare).map((bytes) => bytes.toString("utf8"));
 }

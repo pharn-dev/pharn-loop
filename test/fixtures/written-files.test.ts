@@ -4,11 +4,14 @@
 // which E17 compares, does not change for any write that puts the bytes back: only the stat shows it.
 import { execFileSync } from "node:child_process";
 import {
+  type BigIntStats,
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -113,16 +116,6 @@ describe("writtenFiles names a tracked file the command wrote, whose bytes are a
       },
     ],
     [
-      "rewritten and put back with its modification time, to the nanosecond",
-      (repo: FixtureRepo) => {
-        const saved = join(repo.dir, "..", "a.js.times");
-        sh(repo, `cp -p a.js ${JSON.stringify(saved)}`);
-        write(repo, "a.js", "export const a = 2;\n");
-        write(repo, "a.js", A);
-        sh(repo, `touch -r ${JSON.stringify(saved)} a.js`);
-      },
-    ],
-    [
       "renamed away, replaced, and renamed back",
       (repo: FixtureRepo) => {
         renameSync(path(repo), `${path(repo)}.bak`);
@@ -154,6 +147,25 @@ describe("writtenFiles names a tracked file the command wrote, whose bytes are a
   ])("%s", (_name, command) => {
     const repo = newRepo();
     expect(gateCommand(repo, () => command(repo))).toEqual({ written: ["a.js"], sameTree: true });
+  });
+
+  test("rewritten and put back with its modification time, to the nanosecond: only the change time differs", () => {
+    const repo = newRepo();
+    const file = join(repo.dir, "a.js");
+    const saved = join(repo.dir, "..", "a.js.times");
+    let before: BigIntStats | undefined;
+    const ran = gateCommand(repo, () => {
+      before = lstatSync(file, { bigint: true });
+      sh(repo, `cp -p a.js ${JSON.stringify(saved)}`);
+      write(repo, "a.js", "export const a = 2;\n");
+      write(repo, "a.js", A);
+      sh(repo, `touch -r ${JSON.stringify(saved)} a.js`);
+    });
+    const after = lstatSync(file, { bigint: true });
+    // The command put the modification time back, so only the change time can show the write.
+    expect(after.mtimeNs).toBe(before?.mtimeNs);
+    expect(after.ctimeNs).not.toBe(before?.ctimeNs);
+    expect(ran).toEqual({ written: ["a.js"], sameTree: true });
   });
 
   test("written in the second of its last change, which a comparison of whole seconds misses", () => {
@@ -276,6 +288,41 @@ describe("which files writtenFiles compares", () => {
     expect(gateCommand(repo, () => sh(repo, "cat a.js > /dev/null")).written).toEqual([]);
   });
 
+  // Linux takes any byte but `/` and NUL in a name; APFS, on macOS, refuses a name that is not UTF-8.
+  test.runIf(process.platform === "linux")("reads a name that is not UTF-8 by its bytes, once per file", () => {
+    const repo = newRepo();
+    // Both decode to "b\uFFFD.js" as UTF-8: read so, they would be one name that leads to no file.
+    const named = (name: string): Buffer => Buffer.concat([Buffer.from(`${repo.dir}/`), Buffer.from(name, "latin1")]);
+    const ff = named("b\xff.js");
+    writeFileSync(named("b\xfe.js"), "x\n");
+    writeFileSync(ff, "y\n");
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "add them");
+    expect(gateCommand(repo, () => writeFileSync(ff, readFileSync(ff)))).toEqual({
+      written: ["b\uFFFD.js"],
+      sameTree: true,
+    });
+    expect(gateCommand(repo, () => sh(repo, "cat a.js > /dev/null")).written).toEqual([]);
+  });
+
+  test("lists two tracked names that are not UTF-8 by their bytes, as two, on every filesystem", () => {
+    const repo = newRepo();
+    // Recorded in the index alone, since APFS refuses such a name: the files are gone from the work tree.
+    const blob = repo.git("rev-parse", "HEAD:a.js").trim();
+    const entry = (name: string): Buffer => Buffer.from(`100644 ${blob}\t${name}\0`, "latin1");
+    execFileSync("git", ["update-index", "-z", "--index-info"], {
+      cwd: repo.dir,
+      env: repo.env,
+      input: Buffer.concat([entry("b\xfe.js"), entry("b\xff.js")]),
+    });
+    const listed = createGit(repo.env)
+      .files(repo.dir)
+      .map((path) => path.toString("hex"));
+    expect(listed).toContain(Buffer.from("b\xfe.js", "latin1").toString("hex"));
+    expect(listed).toContain(Buffer.from("b\xff.js", "latin1").toString("hex"));
+    expect(gateCommand(repo, () => sh(repo, "cat a.js > /dev/null")).written).toEqual([]);
+  });
+
   test("names a file that the command removed", () => {
     const repo = newRepo();
     expect(gateCommand(repo, () => rmSync(join(repo.dir, "b.js"))).written).toEqual(["b.js"]);
@@ -300,6 +347,6 @@ test.runIf(existsSync("/dev/shm"))("names a file written with the same bytes on 
     if (tmp === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = tmp;
   }
-  expect(repo.dir.startsWith("/dev/shm/")).toBe(true);
+  expect(repo.dir.startsWith(`${realpathSync("/dev/shm")}/`)).toBe(true);
   expect(gateCommand(repo, () => write(repo, "a.js", A))).toEqual({ written: ["a.js"], sameTree: true });
 });

@@ -196,9 +196,10 @@ export interface TestsPort {
 }
 
 /**
- * The stat of the files of a work tree, by their path, as the `fileStats` port took it. Opaque: the driver holds it in
- * memory from just before a gate command until it has exited, hands it back to the `writtenFiles` port, and never reads
- * it.
+ * The stat of the files of a work tree, as the `fileStats` port took it, by the bytes of each path, one character per
+ * byte (`latin1`): a name need not be UTF-8, and two that are not would decode to the same text. Opaque: the driver
+ * holds it in memory from just before a gate command until it has exited, hands it back to the `writtenFiles` port, and
+ * never reads it.
  */
 export type FileStats = ReadonlyMap<string, string>;
 

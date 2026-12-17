@@ -64,6 +64,9 @@ const PATHSPEC_VARIABLES = [
 /** The pathspec of every path of the repository, wherever git runs in it. */
 const ALL_PATHS = ":(top)";
 
+/** The byte of `/`. */
+const SLASH = 0x2f;
+
 /** `env` without the LOCATION_VARIABLES, for git and every command that runs in a run's worktree. */
 export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
@@ -122,9 +125,12 @@ export interface Git {
    * The paths, relative to the root of the work tree at `cwd`, of its files git does not ignore, tracked or not: what
    * `tree` reads. A checked-out submodule, or a repository nested in the work tree, is not itself listed: its own files
    * are, by their path from the root, read the same way. Any other directory git lists, such as a submodule that is not
-   * checked out, is left out. A tracked file that is gone is listed. Throws when git fails.
+   * checked out, is left out. A tracked file that is gone is listed. Each path is its bytes as git names it, which need
+   * not be UTF-8 (Linux takes any byte but `/` and NUL in a name), so two names are never decoded into one. Throws when
+   * git fails, or when the path of a checked-out submodule or nested repository is not UTF-8, since git cannot be
+   * started in it.
    */
-  files: (cwd: string) => string[];
+  files: (cwd: string) => Buffer[];
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
@@ -161,7 +167,7 @@ export interface Git {
  * True when a directory is at `path`, itself and not through a symbolic link: a link is a file of its own. False when
  * nothing is there, or a file is where a directory of the path should be.
  */
-function isDirectory(path: string): boolean {
+function isDirectory(path: string | Buffer): boolean {
   try {
     return lstatSync(path).isDirectory();
   } catch (error) {
@@ -319,29 +325,42 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       rmSync(dir, { recursive: true, force: true });
     }
   };
-  const files = (cwd: string): string[] => {
+  const files = (cwd: string): Buffer[] => {
     const pathspecEnv = { ...env };
     for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
-    // Names come NUL-separated and untrimmed. A repository nested in the work tree, untracked, is one entry ending in
-    // "/"; a submodule is its path; each of them, checked out, is read as `tree` reads it.
+    // Names come NUL-separated and untrimmed, as bytes: decoded as UTF-8, a byte that is not would become U+FFFD, and
+    // the name would lead to no file. A repository nested in the work tree, untracked, is one entry ending in "/"; a
+    // submodule is its path; each of them, checked out, is read as `tree` reads it.
     const out = execFileSync(
       "git",
       ["ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", ALL_PATHS],
-      { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+      { cwd, env: pathspecEnv, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
     );
-    const listed = new Set<string>();
-    for (const entry of out.split("\0")) {
-      if (entry === "") continue;
-      const path = entry.endsWith("/") ? entry.slice(0, -1) : entry;
-      const full = join(cwd, path);
+    const root = Buffer.from(`${cwd}${sep}`);
+    // By the name's bytes, one character per byte: an unmerged path is listed once per stage.
+    const listed = new Map<string, Buffer>();
+    let start = 0;
+    for (let end = out.indexOf(0); end !== -1; start = end + 1, end = out.indexOf(0, start)) {
+      const entry = out.subarray(start, end);
+      if (entry.length === 0) continue;
+      const slash = entry[entry.length - 1] === SLASH;
+      const path = slash ? entry.subarray(0, -1) : entry;
+      const full = Buffer.concat([root, path]);
       if (isDirectory(full)) {
-        if (existsSync(join(full, ".git"))) for (const file of files(full)) listed.add(`${path}/${file}`);
-      } else if (path === entry) {
-        // An unmerged path is listed once per stage.
-        listed.add(path);
+        if (!existsSync(Buffer.concat([full, Buffer.from(`${sep}.git`)]))) continue;
+        const name = path.toString("utf8");
+        if (!Buffer.from(name, "utf8").equals(path)) {
+          throw new Error(`git cannot be started in ${JSON.stringify(name)}: its path is not UTF-8`);
+        }
+        for (const file of files(join(cwd, name))) {
+          const nested = Buffer.concat([path, Buffer.from("/"), file]);
+          listed.set(nested.toString("latin1"), nested);
+        }
+      } else if (!slash) {
+        listed.set(path.toString("latin1"), path);
       }
     }
-    return [...listed];
+    return [...listed.values()];
   };
   const write = (cwd: string, ...args: string[]): string => git(cwd, ...WRITE_CONFIG, ...args);
   /** The worktrees of the repository at `root`, each as the lines of its `git worktree list --porcelain` record. */
