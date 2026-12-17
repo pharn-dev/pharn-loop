@@ -1,7 +1,6 @@
 // Where a run's worktree may go: never inside the checkout, the main worktree or the git directory, however the path
 // reaches there (CORE-1241). That `run` refuses such a place before it makes anything is in test/driver/worktree.test.ts.
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createGit } from "../../src/git.js";
@@ -22,15 +21,20 @@ function refusal(repo: FixtureRepo, home: string, checkout = repo.dir): string |
   return placeRefusal({ XDG_STATE_HOME: home }, join(home, ...TAIL), { checkout, gitDir });
 }
 
+/** The refusal of a worktree under the state home `home`, which XDG_STATE_HOME names, inside `label` `dir`. */
+function refused(home: string, label: string, dir: string): string {
+  return (
+    `the run's worktree would be ${join(home, ...TAIL)}, inside ${label} ${dir}; it must be outside the ` +
+    `repository's work tree and its git directory. XDG_STATE_HOME is ${home}: set XDG_STATE_HOME to an absolute ` +
+    "directory outside both"
+  );
+}
+
 describe("placeRefusal refuses a worktree", () => {
   test("in the checkout, under a state home that does not exist yet, and creates nothing", () => {
     const repo = newRepo();
     const home = join(repo.dir, ".state", "deeper");
-    expect(refusal(repo, home)).toBe(
-      `the run's worktree would be ${join(home, ...TAIL)}, inside this checkout ${repo.dir}; it must be outside ` +
-        `the repository's work tree and its git directory. XDG_STATE_HOME is ${home}: set XDG_STATE_HOME to an ` +
-        "absolute directory outside both",
-    );
+    expect(refusal(repo, home)).toBe(refused(home, "this checkout", repo.dir));
     expect(existsSync(join(repo.dir, ".state"))).toBe(false);
   });
 
@@ -63,10 +67,13 @@ describe("placeRefusal refuses a worktree", () => {
     expect(refusal(repo, join(linked, ".state"), linked)).toContain(`inside this checkout ${linked};`);
   });
 
-  // The temporary directory in upper case exists only on a case-insensitive file system, such as macOS's default.
-  test.runIf(existsSync(tmpdir().toUpperCase()))("in the checkout by a path in another case", () => {
+  // On a case-insensitive file system, such as macOS's default, the checkout in upper case is the checkout; on a
+  // case-sensitive one it is no directory at all, so the worktree would be elsewhere.
+  test("in the checkout by a path in another case, where the file system ignores case", () => {
     const repo = newRepo();
-    expect(refusal(repo, join(repo.dir.toUpperCase(), ".state"))).toContain(`inside this checkout ${repo.dir};`);
+    const upper = repo.dir.toUpperCase();
+    const home = join(upper, ".state");
+    expect(refusal(repo, home)).toBe(existsSync(upper) ? refused(home, "this checkout", repo.dir) : null);
   });
 
   test("and says where the state home came from when XDG_STATE_HOME is not set", () => {
