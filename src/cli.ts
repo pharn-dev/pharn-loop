@@ -1611,8 +1611,8 @@ function configLines(state: RunState, git: Git, root: string): string {
 
 /**
  * Removes what `run` made before the driver failed, when it failed before the run's state was written: the worktree,
- * the branch and the run's directory. With no state, no `clean` could find them. A run whose state was written keeps
- * everything, for `resume` and `clean`.
+ * the branch and the run's directory. Only the run's own worktree record is removed. With no state, no `clean` could
+ * find them. A run whose state was written keeps everything, for `resume` and `clean`.
  */
 function undoStart(
   git: Git,

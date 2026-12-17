@@ -93,7 +93,9 @@ environment fails instead of writing a worktree into your own state home. `fixtu
 test that calls `startRun` itself. Every git call runs with your global
 and system git configuration turned off (`isolatedGitEnv()`), so your commit signing, hooks or
 templates cannot change a test. Fixture repositories are built at test time. Never commit one as a
-nested repository.
+nested repository. `parkedWorktree(repo)` adds a second worktree with a staged file and moves its
+directory away, as to a disk that is not mounted; `expectParkedIntact(repo, parked)` checks that git
+still records it with its index, restores it and checks what it had staged.
 
 `isolatedGitEnv()` also sets `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`, whatever
 the test runner has, so a run in a test executes in `ci` and starts with no flag, on your machine as
