@@ -14,12 +14,13 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
+import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 
 const REF = "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/iterations";
 const BRANCH = "pharn-loop/feature-a1b2c3";
@@ -839,5 +840,225 @@ describe("changedPaths", () => {
     const base = git.head(repo.dir);
     expect(git.changedPaths(join(repo.dir, "not-a-dir"), "x", "y", [])).toEqual([]);
     expect(() => git.changedPaths(repo.dir, base, "0".repeat(40), ["a"])).toThrow();
+  });
+});
+
+describe("hooks", () => {
+  test("no git call of a run runs a hook, on the index or on its copies, and a run still commits and squashes", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", "b.txt": "b\n", ".gitignore": "report.info\n" });
+    onTestFinished(repo.cleanup);
+    const hooks = logHooks(repo);
+    const before = hooks.files();
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    const path = join(repo.stateHome, "worktrees", RUN);
+
+    expect(git.isClean(repo.dir)).toBe(true);
+    git.addWorktree(repo.dir, path, BRANCH, base);
+    expect(hooks.lines()).toEqual([]);
+    // Each mark makes the turn's commit clear it with update-index. The fixture's own git runs the hooks.
+    repo.git("-C", path, "update-index", "--assume-unchanged", "a.txt");
+    repo.git("-C", path, "update-index", "--skip-worktree", "b.txt");
+    const own = hooks.lines();
+    expect(own).toContain("post-index-change index");
+    writeFileSync(join(path, "a.txt"), "a edited\n");
+    writeFileSync(join(path, "b.txt"), "b edited\n");
+    writeFileSync(join(path, "new.txt"), "new\n");
+    writeFileSync(join(path, "report.info"), "report\n");
+    git.tree(path);
+    expect(git.treeWithout(path, ["new.txt", "report.info"])).not.toBe(git.tree(path));
+    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    writeFileSync(join(path, "c.txt"), "c\n");
+    git.commitAll(path, "pharn-loop: iteration 2 (fix)");
+    expect(git.isClean(path)).toBe(true);
+    const tip = git.head(path);
+    const squashed = git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
+
+    expect(hooks.lines()).toEqual(own);
+    expect(repo.git("rev-list", "--parents", "-n", "1", BRANCH).trim()).toBe(`${squashed} ${base}`);
+    expect(repo.git("rev-parse", `${squashed}^{tree}`)).toBe(repo.git("rev-parse", `${tip}^{tree}`));
+    expect(repo.git("show", `${BRANCH}:a.txt`)).toBe("a edited\n");
+    expect(repo.git("show", `${BRANCH}:b.txt`)).toBe("b edited\n");
+    // What clean writes: the worktree and its record, the run's refs, the branch.
+    git.removeWorktree(repo.dir, path);
+    expect(git.deleteRefs(repo.dir, "refs/pharn-loop/")).toEqual([REF]);
+    git.deleteBranch(repo.dir, BRANCH, squashed);
+    expect(hooks.lines()).toEqual(own);
+    expect(hooks.files()).toEqual(before);
+
+    // git run by hand after the run runs them, as before.
+    writeFileSync(join(repo.dir, "manual.txt"), "manual\n");
+    repo.git("update-index", "--add", "manual.txt");
+    const after = hooks.lines().slice(own.length);
+    expect(after).toContain("post-index-change index");
+    if (hooks.configHooks) {
+      expect(after).toEqual(expect.arrayContaining(["config log", "config my.dotted", "config a=b", "config "]));
+    }
+  });
+
+  test("turns off a hook the configuration names after it was made, as a setup command could", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const hooks = logHooks(repo);
+    writeFileSync(join(repo.dir, "a.txt"), "edited\n");
+    git.commitAll(repo.dir, "change");
+    expect(hooks.lines()).toEqual([]);
+  });
+
+  test("keeps the configuration the environment passes git, and leaves the environment it was given as it was", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const hooks = logHooks(repo);
+    const env = {
+      ...repo.env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "user.name",
+      GIT_CONFIG_VALUE_0: "From the environment",
+    };
+    const given = { ...env };
+    writeFileSync(join(repo.dir, "a.txt"), "edited\n");
+    createGit(env).commitAll(repo.dir, "change");
+    expect(repo.git("log", "-1", "--format=%an").trim()).toBe("From the environment");
+    expect(hooks.lines()).toEqual([]);
+    expect(env).toEqual(given);
+  });
+
+  test("turns off a hook that only the new worktree's configuration includes", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n", "dir/b.txt": "b\n" });
+    onTestFinished(repo.cleanup);
+    const hooks = logHooks(repo);
+    const log = join(repo.stateHome, "hooks.log");
+    // Included only where HEAD is on a run's branch: the checkout does not read it, the new worktree does.
+    const include = join(repo.stateHome, "onbranch.inc");
+    const events = HOOK_EVENTS.map((event) => `\tevent = ${event}\n`).join("");
+    writeFileSync(include, `[hook "branch"]\n\tcommand = echo "config branch" >> '${log}' && :\n${events}`);
+    repo.git("config", "includeIf.onbranch:pharn-loop/**.path", include);
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+    expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("a\n");
+    expect(readFileSync(join(path, "dir", "b.txt"), "utf8")).toBe("b\n");
+    expect(git.isClean(path)).toBe(true);
+    expect(repo.git("-C", path, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe(BRANCH);
+    expect(hooks.lines()).toEqual([]);
+    if (hooks.configHooks) {
+      // git run by hand in the worktree reads the include and runs the hook.
+      writeFileSync(join(path, "manual.txt"), "manual\n");
+      repo.git("-C", path, "update-index", "--add", "manual.txt");
+      expect(hooks.lines()).toContain("config branch");
+    }
+  });
+
+  test("turns off the configuration's hooks when the environment points `git config` at another file", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit({ ...repo.env, GIT_CONFIG: devNull });
+    const hooks = logHooks(repo);
+    writeFileSync(join(repo.dir, "a.txt"), "edited\n");
+    git.commitAll(repo.dir, "change");
+    expect(hooks.lines()).toEqual([]);
+  });
+
+  test("keeps a hook off that the environment's `-c` turns on", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit({ ...repo.env, GIT_CONFIG_PARAMETERS: "'hook.log.enabled'='true'" });
+    const hooks = logHooks(repo);
+    writeFileSync(join(repo.dir, "a.txt"), "edited\n");
+    git.commitAll(repo.dir, "change");
+    expect(hooks.lines()).toEqual([]);
+  });
+
+  test("reading the checkout's status writes nothing to its index and runs no hook of a submodule's configuration", () => {
+    const sub = createFixtureRepo({ "s.txt": "s\n" });
+    onTestFinished(sub.cleanup);
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub.dir, "sub");
+    repo.git("commit", "--quiet", "-m", "sub");
+    const log = join(repo.stateHome, "hooks.log");
+    repo.git("-C", "sub", "config", "hook.sub.command", `echo "config sub" >> '${log}' && :`);
+    repo.git("-C", "sub", "config", "hook.sub.event", "post-index-change");
+    // New file times and the same contents: a status that refreshes an index writes it.
+    const later = new Date(Date.now() + 10_000);
+    utimesSync(join(repo.dir, "sub", "s.txt"), later, later);
+    utimesSync(join(repo.dir, "a.txt"), later, later);
+    const index = readFileSync(join(repo.dir, ".git", "index"));
+    const subIndex = readFileSync(join(repo.git("-C", "sub", "rev-parse", "--absolute-git-dir").trim(), "index"));
+    expect(createGit(repo.env).isClean(repo.dir)).toBe(true);
+    expect(existsSync(log)).toBe(false);
+    expect(readFileSync(join(repo.dir, ".git", "index"))).toEqual(index);
+    expect(readFileSync(join(repo.git("-C", "sub", "rev-parse", "--absolute-git-dir").trim(), "index"))).toEqual(
+      subIndex,
+    );
+  });
+
+  test("runs no hook of the configuration of a repository the agent embedded in the work tree", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+    const hooks = logHooks(repo);
+    // A repository with a commit inside the work tree, not a submodule: `git add --all` and `git status` ask it whether
+    // it changed, with a status run in it, which would refresh its index and write it.
+    const nested = join(path, "nested");
+    const log = join(repo.stateHome, "nested.log");
+    repo.git("init", "--quiet", nested);
+    writeFileSync(join(nested, "n.txt"), "n\n");
+    repo.git("-C", nested, "add", "n.txt");
+    repo.git("-C", nested, "-c", "user.name=n", "-c", "user.email=n@example.invalid", "commit", "--quiet", "-m", "n");
+    repo.git("-C", nested, "config", "hook.nested.command", `echo "config nested" >> '${log}' && :`);
+    for (const event of HOOK_EVENTS) repo.git("-C", nested, "config", "--add", "hook.nested.event", event);
+    const touch = (): void => {
+      const later = new Date(Date.now() + 10_000);
+      utimesSync(join(nested, "n.txt"), later, later);
+    };
+
+    touch();
+    git.tree(path);
+    touch();
+    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    touch();
+    expect(git.isClean(path)).toBe(true);
+    expect(existsSync(log)).toBe(false);
+    expect(hooks.lines()).toEqual([]);
+
+    if (hooks.configHooks) {
+      // git run by hand in that repository runs it, as before.
+      touch();
+      repo.git("-C", nested, "status", "--porcelain");
+      expect(readFileSync(log, "utf8")).toContain("config nested");
+    }
+  });
+
+  test("runs no fsmonitor command of a repository the agent embedded in the work tree", () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+    // A repository with a commit inside the work tree, not a submodule: `git add --all` stages it as a gitlink and asks
+    // it whether it changed.
+    const nested = join(path, "nested");
+    const marker = join(repo.stateHome, "fsmonitor-ran");
+    repo.git("init", "--quiet", nested);
+    writeFileSync(join(nested, "n.txt"), "n\n");
+    repo.git("-C", nested, "add", "n.txt");
+    repo.git("-C", nested, "-c", "user.name=n", "-c", "user.email=n@example.invalid", "commit", "--quiet", "-m", "n");
+    repo.git("-C", nested, "config", "core.fsmonitor", `touch '${marker}'; :`);
+    writeFileSync(join(nested, "n.txt"), "n edited\n");
+
+    git.tree(path);
+    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    expect(existsSync(marker)).toBe(false);
+    // The embedded repository's edit is not committed: the gitlink records its commit only.
+    expect(git.isClean(path)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+
+    // git run by hand in that repository runs it, as before.
+    repo.git("-C", nested, "status", "--porcelain");
+    expect(existsSync(marker)).toBe(true);
   });
 });

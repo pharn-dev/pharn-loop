@@ -102,6 +102,18 @@ All notable changes to pharn-loop are recorded here. The format follows
   remote and record it in the copy; once a remote-tracking ref of that copy, or a ref of your
   checkout's own copy of the submodule, reaches the commit, `clean` removes the run. `clean` without
   an id keeps and names it, and `--dry-run` says so. The check reads only and fetches nothing.
+- The driver's own git calls no longer run your repository's hooks
+  ([CORE-1240](https://linear.app/pharn-dev/issue/CORE-1240)). Staging a turn, each copy of the index a
+  tree id is taken from, and the status `run` reads of your checkout ran `post-index-change`: 18 times
+  in a run of one turn. Every git call of the driver now runs with no hook of the hooks directory, and
+  each operation that writes with every hook your git configuration names (`hook.<name>.command`, git
+  2.54 and later) turned off, commits included, where `--no-verify` had left `prepare-commit-msg`,
+  `post-commit`, `post-index-change` and `reference-transaction` running. They also run no
+  `core.fsmonitor` command, which `git add --all` ran for a repository an agent turn left inside the
+  worktree, nor a hook that such a repository's own configuration names
+  ([CORE-1274](https://linear.app/pharn-dev/issue/CORE-1274)), and the status `run` reads of your
+  checkout no longer writes its index. Your configuration and hook files are not changed, and git you
+  run, and the setup, agent and gate commands, run your hooks as before.
 - A round no longer starts when git cannot read the work tree without the coverage and JUnit
   reports ([CORE-1234](https://linear.app/pharn-dev/issue/CORE-1234)). The run stops
   `terminal (git-error)` before the round's first command, and no check reads a report an earlier

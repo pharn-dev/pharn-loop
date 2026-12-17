@@ -44,6 +44,7 @@ import {
   whereLines,
 } from "../support/driver-harness.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
+import { logHooks } from "../support/hook-log.js";
 import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
@@ -285,6 +286,20 @@ describe("a run's worktree and branch", () => {
     expect(state.squash).toBeNull();
     expect(ran.stdout + ran.stderr).toContain(`cannot squash the iterations of run ${state.id}`);
     expect(repo.git("rev-parse", state.branch).trim()).toBe(state.base);
+  });
+
+  test("runs no git hook of the repository or of its configuration, and git run by hand after it still does", async () => {
+    const repo = newRepo();
+    const hooks = logHooks(repo);
+    const before = hooks.files();
+    const ran = await runIn(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    expect(ran.code).toBe(EXIT_OK);
+    expectSquashed(repo, readRunState(repo, printedRunId(ran.stdout)));
+    expect(hooks.lines()).toEqual([]);
+    expect(hooks.files()).toEqual(before);
+    writeFileSync(join(repo.dir, "manual.txt"), "manual\n");
+    repo.git("update-index", "--add", "manual.txt");
+    expect(hooks.lines()).toContain("post-index-change index");
   });
 
   test("nothing is pushed: a remote's refs are the same after a run", async () => {

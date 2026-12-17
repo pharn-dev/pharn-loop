@@ -1,4 +1,4 @@
-import { execFileSync, type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -29,13 +29,17 @@ import { DIR_MODE } from "./driver/run-store.js";
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
 // string. Nothing here pushes or talks to a remote. A listing of the index, of a tree or of a checkout's status grows
 // with the repository: git writes it to a file, read a record at a time. Any other output is read whole, up to
-// GIT_BUFFER.
+// GIT_BUFFER. Every git call goes through spawnGit, and none runs a hook of the repository or of its configuration.
 
 /**
- * What every write runs with: no hook of the repository runs, no commit is signed (publishing decides that, PL4.2), and
- * no background maintenance starts in the user's repository.
+ * What every git call here runs with: no hook of the hooks directory runs, no commit is signed (publishing decides that,
+ * PL4.2), no background maintenance starts in the user's repository, and no fsmonitor command runs, the one
+ * `core.fsmonitor` names in the repository or in one an agent turn left inside the work tree, which git asks about
+ * while it stages or reads the status. git's documentation gives `/dev/null` as the hooks path that turns them all off.
+ * A hook the configuration names (`hook.<name>.command`, git 2.54 and later) is not in that directory: `hooksOff` turns
+ * it off by its name. `-c` reaches the git that a call starts in an embedded repository too.
  */
-const WRITE_CONFIG = [
+const DRIVER_CONFIG = [
   "-c",
   `core.hooksPath=${devNull}`,
   "-c",
@@ -44,6 +48,10 @@ const WRITE_CONFIG = [
   "gc.auto=0",
   "-c",
   "maintenance.auto=false",
+  // Empty, not `false`: before git 2.36 the value is a command path, so `false` would run a command named false. The
+  // empty value turns it off on every version.
+  "-c",
+  "core.fsmonitor=",
 ];
 
 /**
@@ -189,6 +197,81 @@ export interface Git {
  */
 const GIT_BUFFER = 64 * 1024 * 1024;
 
+/**
+ * The name of each hook that a listing of `git config --null --name-only --get-regexp ^hook\\.` defines: the part of
+ * each `hook.<name>.<key>` between its first dot and its last, which may be empty (`[hook ""]`, `hook..command`). A key
+ * with only one dot, such as `hook.jobs`, names none.
+ */
+export function hookNames(listing: string): string[] {
+  const names = new Set<string>();
+  for (const key of listing.split("\0")) {
+    const last = key.lastIndexOf(".");
+    if (key.startsWith("hook.") && last >= "hook.".length) names.add(key.slice("hook.".length, last));
+  }
+  return [...names];
+}
+
+/**
+ * `env` with each hook of `names` turned off (`hook.<name>.enabled=false`), appended to GIT_CONFIG_PARAMETERS, the
+ * variable `git -c` passes on. git reads it after GIT_CONFIG_COUNT and after what `env` already passes in it, so an
+ * inherited `-c hook.<name>.enabled=true` cannot turn a hook back on. Each key and value is quoted, a `'` written as
+ * `'\''`, which `-c` does not do: it cuts a name at its first "=". git names a hook in its configuration from 2.54.
+ */
+export function withHooksOff(env: NodeJS.ProcessEnv, names: readonly string[]): NodeJS.ProcessEnv {
+  if (names.length === 0) return env;
+  const quote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+  const pairs = names.map((name) => `${quote(`hook.${name}.enabled`)}=${quote("false")}`);
+  const given = env.GIT_CONFIG_PARAMETERS ?? "";
+  return { ...env, GIT_CONFIG_PARAMETERS: [given, ...pairs].filter((part) => part !== "").join(" ") };
+}
+
+/** How a git call runs besides its arguments. */
+interface GitCall {
+  /** `createGit`'s environment, or one built from it, such as with GIT_INDEX_FILE. */
+  env: NodeJS.ProcessEnv;
+  /** Standard input; none by default. */
+  input?: string | undefined;
+  /** Where standard output goes: a pipe by default, read whole up to GIT_BUFFER. */
+  stdout?: "pipe" | "ignore" | number;
+}
+
+/**
+ * Runs git with `args` in `cwd`, with DRIVER_CONFIG first. Every git call here goes through this. A call that writes
+ * runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup command or an
+ * agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one git starts in a
+ * repository inside the work tree to ask whether it changed, from refreshing that repository's index and writing it:
+ * the write would run a hook that repository's configuration names. The writes a call is asked for still happen.
+ */
+function spawnGit(cwd: string, args: readonly string[], call: GitCall): SpawnSyncReturns<string> {
+  return spawnSync("git", [...DRIVER_CONFIG, ...args], {
+    cwd,
+    env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
+    encoding: "utf8",
+    input: call.input,
+    stdio: [call.input === undefined ? "ignore" : "pipe", call.stdout ?? "pipe", "pipe"],
+    maxBuffer: GIT_BUFFER,
+  });
+}
+
+/** The standard output of `result`, git's run of `args`; throws with what git said when it failed. */
+function outputOf(args: readonly string[], result: SpawnSyncReturns<string>): string {
+  if (result.error !== undefined) throw result.error;
+  if (result.status !== 0) {
+    const said = result.stderr.trim() || `git exited with ${result.status ?? result.signal}`;
+    throw new Error(`git ${args.join(" ")} failed: ${said}`);
+  }
+  return result.stdout;
+}
+
+/** `env` with every hook that the configuration at `cwd` names turned off: see hookNames and withHooksOff. */
+function hooksOff(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const args = ["config", "--null", "--name-only", "--get-regexp", "^hook\\."];
+  const listed = spawnGit(cwd, args, { env });
+  // 1: no key matched.
+  if (listed.status === 1 && listed.error === undefined) return env;
+  return withHooksOff(env, hookNames(outputOf(args, listed)));
+}
+
 /** The bytes readRecords reads at a time. */
 const RECORD_BLOCK = 64 * 1024;
 
@@ -222,12 +305,7 @@ export function readRecords(fd: number, each: (record: string) => void, block = 
  * allows it, otherwise once git is done: nothing else can open it, and a driver killed meanwhile leaves nothing behind
  * where the name went first. Throws when git fails, with what it said.
  */
-function eachRecord(
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  args: readonly string[],
-  each: (record: string) => void,
-): void {
+function eachRecord(cwd: string, args: readonly string[], call: GitCall, each: (record: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-list-"));
   try {
     const fd = openSync(join(dir, "out"), "w+", 0o600);
@@ -239,18 +317,7 @@ function eachRecord(
       } catch {
         // Removed below.
       }
-      const result = spawnSync("git", args, {
-        cwd,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", fd, "pipe"],
-        maxBuffer: GIT_BUFFER,
-      });
-      if (result.error !== undefined) throw result.error;
-      if (result.status !== 0) {
-        const said = result.stderr.trim() || `git exited with ${result.status ?? result.signal}`;
-        throw new Error(`git ${args.join(" ")} failed: ${said}`);
-      }
+      outputOf(args, spawnGit(cwd, args, { ...call, stdout: fd }));
       readRecords(fd, each);
     } finally {
       closeSync(fd);
@@ -365,14 +432,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
   const env = withoutPathspecVariables(inherited);
-  const git = (cwd: string, ...args: string[]): string =>
-    execFileSync("git", args, {
-      cwd,
-      env,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: GIT_BUFFER,
-    }).trim();
+  // GIT_CONFIG makes `git config`, and no other command, read only the file it names: hooksOff would miss the hooks.
+  delete env.GIT_CONFIG;
+  const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
   /**
    * Stages every change in the work tree at `cwd` into the index that `indexEnv` names, untracked files included. `tree`
    * stages into a copy of the index and a turn's commit into the index itself, the same way, so the commit holds what
@@ -380,21 +442,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
    */
   const stageAll = (cwd: string, indexEnv: NodeJS.ProcessEnv): void => {
     const run = (args: string[], input?: string): string =>
-      execFileSync("git", args, {
-        cwd,
-        env: indexEnv,
-        encoding: "utf8",
-        input,
-        stdio: ["pipe", "pipe", "pipe"],
-        maxBuffer: GIT_BUFFER,
-      });
+      outputOf(args, spawnGit(cwd, args, { env: indexEnv, input }));
     // A file marked assume-unchanged, or skip-worktree and present on disk, would keep the index's old contents: the
     // marks are cleared. A skip-worktree file absent from a sparse checkout stays as it is.
     // git applies one of these marks' options per call, so each mark is cleared on its own.
     // A lowercase `s` is both marks at once and goes in both lists.
     const assumed: string[] = [];
     const skipped: string[] = [];
-    eachRecord(cwd, indexEnv, ["ls-files", "-v", "-z"], (entry) => {
+    eachRecord(cwd, ["ls-files", "-v", "-z"], { env: indexEnv }, (entry) => {
       if (entry.length <= 2) return;
       const path = entry.slice(2);
       if (/^[a-z]/.test(entry)) assumed.push(path);
@@ -405,11 +460,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
     // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
     // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
-    const sparse = spawnSync("git", ["config", "--type=bool", "--get", "core.sparseCheckout"], {
-      cwd,
-      env,
-      encoding: "utf8",
-    });
+    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], { env });
     run(sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"]);
   };
   const tree = (cwd: string, without: readonly string[] = []): string => {
@@ -427,16 +478,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         const { atime, mtime } = statSync(index);
         utimesSync(copy, atime, mtime);
       }
-      const scoped = { ...env, GIT_INDEX_FILE: copy };
+      // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it.
+      const scoped = { ...hooksOff(cwd, env), GIT_INDEX_FILE: copy };
       stageAll(cwd, scoped);
-      const run = (args: string[]): string =>
-        execFileSync("git", args, {
-          cwd,
-          env: scoped,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-          maxBuffer: GIT_BUFFER,
-        });
+      const run = (args: string[]): string => outputOf(args, spawnGit(cwd, args, { env: scoped }));
       for (const path of without) {
         const target = removablePathInWorktree(cwd, path);
         if (target !== null)
@@ -446,7 +491,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is
       // added, so an edit inside one changes the result too.
       const gitlinkPaths: string[] = [];
-      eachRecord(cwd, scoped, ["ls-files", "--stage", "-z"], (entry) => {
+      eachRecord(cwd, ["ls-files", "--stage", "-z"], { env: scoped }, (entry) => {
         if (entry.startsWith("160000 ")) gitlinkPaths.push(entry.slice(entry.indexOf("\t") + 1));
       });
       const submodules = gitlinkPaths
@@ -458,7 +503,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       rmSync(dir, { recursive: true, force: true });
     }
   };
-  const write = (cwd: string, ...args: string[]): string => git(cwd, ...WRITE_CONFIG, ...args);
+  /** Runs a write with `quiet`, `env` with the configuration's hooks off for the operation it is part of. */
+  const write = (cwd: string, quiet: NodeJS.ProcessEnv, ...args: string[]): string =>
+    outputOf(args, spawnGit(cwd, args, { env: quiet })).trim();
   /** The records of `git worktree list --porcelain` output `text`, whose lines end with `separator`, each as its lines. */
   const recordsOf = (text: string, separator: string): string[][] => {
     const records: string[][] = [[]];
@@ -472,14 +519,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   const worktreeRecords = (root: string): string[][] =>
     recordsOf(git(root, "worktree", "list", "--porcelain", "-z"), "\0");
   const succeeds = (cwd: string, ...args: string[]): boolean =>
-    spawnSync("git", args, { cwd, env, stdio: "ignore" }).status === 0;
+    spawnGit(cwd, args, { env, stdout: "ignore" }).status === 0;
   /** The commit `name` names, or null when it names none. */
   const commitOf = (cwd: string, name: string): string | null => {
-    const result = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], {
-      cwd,
-      env,
-      encoding: "utf8",
-    });
+    const result = spawnGit(cwd, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], { env });
     return result.status === 0 ? result.stdout.trim() : null;
   };
   return {
@@ -490,25 +533,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     worktrees: (root) => {
       // `-z` keeps a path with a newline in it on one line, but git before 2.36 does not know it and refuses it: there
       // the records are read from the newline form, where such a path is read as its part before the newline.
-      const nul = spawnSync("git", ["worktree", "list", "--porcelain", "-z"], {
-        cwd: root,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
+      const nul = spawnGit(root, ["worktree", "list", "--porcelain", "-z"], { env });
       const records =
         nul.status === 0 ? recordsOf(nul.stdout, "\0") : recordsOf(git(root, "worktree", "list", "--porcelain"), "\n");
       return records.flatMap(([first = "", ...rest]) =>
         first.startsWith("worktree ") ? [{ path: first.slice("worktree ".length), bare: rest.includes("bare") }] : [],
       );
     },
-    hasCommit: (cwd) =>
-      spawnSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd, env, stdio: "ignore" }).status ===
-      0,
+    hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => {
       let clean = true;
-      eachRecord(cwd, env, ["status", "--porcelain", "-z", "--untracked-files=all"], () => {
+      // Read with hooksOff all the same: GIT_OPTIONAL_LOCKS keeps status from writing the index, and a git that writes
+      // it anyway runs none of the configuration's hooks.
+      eachRecord(cwd, ["status", "--porcelain", "-z", "--untracked-files=all"], { env: hooksOff(cwd, env) }, () => {
         clean = false;
       });
       return clean;
@@ -519,20 +557,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // A commit or tree git cannot read throws here, so the null below means only that the path is absent.
       git(cwd, "rev-parse", "--verify", "--quiet", `${commit}^{tree}`);
       const object = `${commit}:${path}`;
-      const type = spawnSync("git", ["cat-file", "-t", object], {
-        cwd,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
+      const type = spawnGit(cwd, ["cat-file", "-t", object], { env });
       if (type.status !== 0 || type.stdout.trim() !== "blob") return null;
-      return execFileSync("git", ["cat-file", "blob", object], {
-        cwd,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        maxBuffer: GIT_BUFFER,
-      });
+      const blob = ["cat-file", "blob", object];
+      return outputOf(blob, spawnGit(cwd, blob, { env }));
     },
     changedPaths: (cwd, from, to, pathspecs) => {
       if (pathspecs.length === 0) return [];
@@ -541,51 +569,45 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // Names come NUL-separated and untrimmed: a path may start or end with a space, or hold a line break. No external
       // diff or text conversion of the user's configuration runs; the paths are relative to the root, wherever `cwd` is.
       // A changed gitlink is named whatever `diff.ignoreSubmodules` or a submodule's `ignore` says.
-      const out = execFileSync(
-        "git",
-        [
-          "diff",
-          "--no-ext-diff",
-          "--no-textconv",
-          "--no-relative",
-          "--no-renames",
-          "--ignore-submodules=none",
-          "--name-only",
-          "-z",
-          start,
-          to,
-          "--",
-          ...pathspecs,
-        ],
-        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GIT_BUFFER },
-      );
+      const args = [
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--name-only",
+        "-z",
+        start,
+        to,
+        "--",
+        ...pathspecs,
+      ];
+      const out = outputOf(args, spawnGit(cwd, args, { env }));
       return out.split("\0").filter((path) => path !== "");
     },
     ignoredPaths: (cwd, pathspecs) => {
       if (pathspecs.length === 0) return [];
       // `--directory` lists a directory ignored as a whole as one entry ending in "/", without reading what it holds.
-      const out = execFileSync(
-        "git",
-        [
-          "ls-files",
-          "--others",
-          "--ignored",
-          "--exclude-standard",
-          "--directory",
-          "--no-empty-directory",
-          "--full-name",
-          "-z",
-          "--",
-          ...pathspecs,
-        ],
-        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GIT_BUFFER },
-      );
+      const args = [
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "--no-empty-directory",
+        "--full-name",
+        "-z",
+        "--",
+        ...pathspecs,
+      ];
+      const out = outputOf(args, spawnGit(cwd, args, { env }));
       return out.split("\0").filter((path) => path !== "" && !path.endsWith("/"));
     },
     gitlinks: (cwd, treeish) => {
       const links: { path: string; commit: string }[] = [];
       // Each entry is "<mode> <type> <object>\t<path>"; a submodule is mode 160000, type commit.
-      eachRecord(cwd, env, ["ls-tree", "-r", "-z", "--full-tree", treeish], (entry) => {
+      eachRecord(cwd, ["ls-tree", "-r", "-z", "--full-tree", treeish], { env }, (entry) => {
         if (!entry.startsWith("160000 commit ")) return;
         const tab = entry.indexOf("\t");
         links.push({ path: entry.slice(tab + 1), commit: entry.slice("160000 commit ".length, tab) });
@@ -595,21 +617,34 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
-      write(root, "worktree", "add", "--quiet", "-b", branch, path, base);
+      const quiet = hooksOff(root, env);
+      write(root, quiet, "worktree", "add", "--quiet", "--no-checkout", "-b", branch, path, base);
+      // The checkout `worktree add` would make, with the hooks off that only the new worktree's configuration names, such
+      // as one an `includeIf "onbranch:..."` includes. In the worktree's environment: GIT_DIR or GIT_WORK_TREE naming the
+      // checkout would make the reset act on the checkout.
+      const inWorktree = worktreeEnv(env);
+      try {
+        write(path, hooksOff(path, inWorktree), "reset", "--hard", "--quiet", "--no-recurse-submodules");
+      } catch (error) {
+        spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
+        throw error;
+      }
     },
     commitAll: (cwd, message) => {
-      stageAll(cwd, env);
-      write(cwd, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
+      const quiet = hooksOff(cwd, env);
+      stageAll(cwd, quiet);
+      write(cwd, quiet, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
     },
     squash: (root, { branch, base, tip, ref, message }) => {
       const head = `refs/heads/${branch}`;
+      const quiet = hooksOff(root, env);
       const current = commitOf(root, head);
       if (current === tip) {
         // The iterations are kept first: a squash cut short leaves them reachable, and the branch at `tip`.
-        write(root, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
-        const squashed = write(root, "commit-tree", `${tip}^{tree}`, "-p", base, "-m", message);
+        write(root, quiet, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
+        const squashed = write(root, quiet, "commit-tree", `${tip}^{tree}`, "-p", base, "-m", message);
         // Moved only from `tip`: a branch that moved meanwhile is left as it is, and the call throws.
-        write(root, "update-ref", "-m", "pharn-loop: squash the iterations", head, squashed, tip);
+        write(root, quiet, "update-ref", "-m", "pharn-loop: squash the iterations", head, squashed, tip);
         return squashed;
       }
       if (current !== null && commitOf(root, ref) === tip) {
@@ -619,12 +654,21 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       }
       // Kept all the same: the run's last commit stays reachable whatever the branch holds, even once its worktree, and
       // with it a detached HEAD that held the commit, is removed.
-      write(root, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
+      write(root, quiet, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
       throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
     },
     deleteBranch: (root, branch, at) => {
       // Deleted only from `at`, so a branch that someone moved meanwhile is kept.
-      write(root, "update-ref", "-m", "pharn-loop: the run did not start", "-d", `refs/heads/${branch}`, at);
+      write(
+        root,
+        hooksOff(root, env),
+        "update-ref",
+        "-m",
+        "pharn-loop: the run did not start",
+        "-d",
+        `refs/heads/${branch}`,
+        at,
+      );
     },
     removeWorktree: (root, path) => {
       // Only a worktree of this repository named by a run id is removed: a path from a state file that names anything
@@ -672,11 +716,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const [first = ""] = known;
       const recorded = first.slice("worktree ".length);
       const present = there(path);
-      const removed = spawnSync("git", [...WRITE_CONFIG, "worktree", "remove", "--force", recorded], {
-        cwd: root,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", "ignore", "pipe"],
+      const removed = spawnGit(root, ["worktree", "remove", "--force", recorded], {
+        env: hooksOff(root, env),
+        stdout: "ignore",
       });
       if (removed.status !== 0) {
         // What git said, or why it said nothing: it did not start, or a signal ended it.
@@ -726,7 +768,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const refs = git(root, "for-each-ref", "--format=%(refname)", prefix)
         .split("\n")
         .filter((name) => name !== "");
-      for (const name of refs) write(root, "update-ref", "-d", name);
+      const quiet = hooksOff(root, env);
+      for (const name of refs) write(root, quiet, "update-ref", "-d", name);
       return refs;
     },
     onlyCopies: (root, request) => onlyCopiesOf(env, root, request),
@@ -878,7 +921,7 @@ function onlyCopiesOf(
   { worktree, base, tips }: { worktree: string; base: string; tips: readonly string[] },
 ): OnlyCopy[] {
   // The root's common git directory is found as `commonDir` finds it, with the environment `createGit` was given.
-  const commonDir = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd: root, env, encoding: "utf8" });
+  const commonDir = spawnGit(root, ["rev-parse", "--git-common-dir"], { env });
   if (commonDir.status !== 0) throw new Error(`cannot read ${root}: ${saidBy(commonDir)}`);
   const common = resolve(root, commonDir.stdout.trim());
   // Every other read runs with this environment, and reads a repository by its git directory alone: a submodule's
@@ -896,13 +939,8 @@ function onlyCopiesOf(
   const inRepository =
     (repository: string): GitIn =>
     (args) =>
-      spawnSync("git", [`--git-dir=${repository}`, `--work-tree=${repository}`, ...args], {
-        cwd: repository,
-        env: read,
-        encoding: "utf8",
-        // Read whole: a comparison of two commits lists every path that differs, up to GIT_BUFFER.
-        maxBuffer: GIT_BUFFER,
-      });
+      // Read whole: a comparison of two commits lists every path that differs, up to GIT_BUFFER.
+      spawnGit(repository, [`--git-dir=${repository}`, `--work-tree=${repository}`, ...args], { env: read });
   const inRoot = inRepository(common);
   /** The commit `name` names in the repository `run` reads, or null when it names none. */
   const commitIn = (run: GitIn, name: string): string | null => {
@@ -959,11 +997,7 @@ function onlyCopiesOf(
   /** The git directory of the repository checked out at `checkout`, or null when none is. */
   const checkedOutAt = (checkout: string): string | null => {
     if (!existsSync(join(checkout, ".git"))) return null;
-    const result = spawnSync("git", ["rev-parse", "--absolute-git-dir"], {
-      cwd: checkout,
-      env: read,
-      encoding: "utf8",
-    });
+    const result = spawnGit(checkout, ["rev-parse", "--absolute-git-dir"], { env: read });
     if (result.status !== 0) throw new Error(`cannot read ${checkout}: ${saidBy(result)}`);
     return result.stdout.trim();
   };
