@@ -125,14 +125,13 @@ describe("a path that is not UTF-8, held in the index only, on every file system
     expect(before).toBe(repo.git("rev-parse", `${BRANCH}^{tree}`).trim());
   });
 
-  test("a submodule recorded there and not checked out: tree reads past it, and gitlinks and changedPaths give its text", () => {
+  test("a submodule recorded there: gitlinks and changedPaths give its text", () => {
     const { repo, git, path } = withWorktree();
     const base = git.head(path);
     const entry = Buffer.concat([Buffer.from(`160000 ${base}\t`), latin1("sub-café"), Buffer.from("\n")]);
     gitBytes(repo, path, ["update-index", "--add", "--index-info"], entry);
     repo.git("-C", path, "commit", "--quiet", "-m", "a submodule at a Latin-1 path");
 
-    expect(git.tree(path)).not.toContain("+");
     // The byte 0xE9 is the lone surrogate U+DCE9: the text names this path and no other, and JSON shows it escaped.
     expect(git.gitlinks(path, "HEAD")).toEqual([{ path: "sub-caf\udce9", commit: base }]);
     expect(git.changedPaths(path, base, "HEAD", [":(top)"])).toEqual(["sub-caf\udce9"]);
@@ -196,10 +195,28 @@ const ON_DISK: OnDisk[] = [
       const { repo, git, path } = withWorktree();
       const entry = Buffer.concat([Buffer.from(`160000 ${git.head(path)}\t`), latin1("sub-café"), Buffer.from("\n")]);
       gitBytes(repo, path, ["update-index", "--add", "--index-info"], entry);
+      // Checked out: its .git file points at a repository, at an ASCII path, so git stages the submodule and tree goes
+      // on to read its work tree. With an ASCII name, tree gives the submodule's hash after a "+".
+      const sub = createFixtureRepo({ "x.txt": "x\n" });
+      onTestFinished(sub.cleanup);
       mkdirSync(under(path, latin1("sub-café")));
-      writeFileSync(under(path, latin1("sub-café/.git")), "gitdir: elsewhere\n");
+      writeFileSync(under(path, latin1("sub-café/.git")), `gitdir: ${join(sub.dir, ".git")}\n`);
 
       expect(() => git.tree(path)).toThrow('git cannot be started in "sub-caf\\udce9": its path is not UTF-8');
+    },
+  },
+  {
+    name: "a submodule recorded there and not checked out is read past by tree",
+    platform: "linux",
+    check: () => {
+      const { repo, git, path } = withWorktree();
+      const entry = Buffer.concat([Buffer.from(`160000 ${git.head(path)}\t`), latin1("sub-café"), Buffer.from("\n")]);
+      gitBytes(repo, path, ["update-index", "--add", "--index-info"], entry);
+      repo.git("-C", path, "commit", "--quiet", "-m", "a submodule at a Latin-1 path");
+      // An empty directory, as git leaves a submodule it has not checked out.
+      mkdirSync(under(path, latin1("sub-café")));
+
+      expect(git.tree(path)).toBe(repo.git("-C", path, "rev-parse", "HEAD^{tree}").trim());
     },
   },
   {
