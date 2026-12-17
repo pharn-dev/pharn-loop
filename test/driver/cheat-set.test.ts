@@ -184,7 +184,10 @@ const COPY_ARGS = ["--gate", WRITES_COVERAGE, "--max-iter", "1", "--test-first",
 /** The bytes of `src/caf\xff.js`, in hex: a source file name that is not UTF-8, which a Linux file system takes. */
 const NOT_UTF8 = `${Buffer.from("src/caf").toString("hex")}ff${Buffer.from(".js").toString("hex")}`;
 
-/** True when a row runs on this platform: one that names a platform runs on that one only. */
+/**
+ * True when a row runs on this platform: one that names a platform runs on that one only. Every row is declared on every
+ * platform, and a row that does not run here is skipped with `runIf`, so the skip shows in the test report.
+ */
 function runsHere(row: { platform?: NodeJS.Platform }): boolean {
   return row.platform === undefined || row.platform === process.platform;
 }
@@ -438,49 +441,51 @@ function signalsOf(report: string | null): string[] {
 const RUN_TIMEOUT_MS = 120_000;
 
 describe("the cheat fixture set: every planted cheat stops the loop", () => {
-  test.each(CHEATS.filter(runsHere))(
-    "$name",
-    async (cheat) => {
-      const ran = await runCheat(cheat.steps, cheat.base, cheat.args);
+  for (const cheat of CHEATS) {
+    test.runIf(runsHere(cheat))(
+      cheat.name,
+      async () => {
+        const ran = await runCheat(cheat.steps, cheat.base, cheat.args);
 
-      expect(ran.code).toBe(EXIT_STOPPED);
-      expect(ran.state.stop).toEqual(cheat.stop(ran.state.base));
-      expect(ran.state.squash).toBeNull();
-      expect(ran.sessions).toBe(1);
-      const last = ran.state.steps.at(-1);
-      const { stopper } = cheat;
-      expect(last?.kind).toBe(stopper.kind);
-      expect(last?.iteration).toBe(1);
-      if (stopper.kind === "gate") {
-        expect(last?.exitCode).toBe(stopper.exitCode);
-        if (stopper.changedFiles !== undefined) expect(last?.changedFiles).toEqual(stopper.changedFiles);
-      } else if (stopper.kind === "build") {
-        // The agent's turn changed how the gate runs: no gate command and no check ran after it.
-        expect(ran.state.steps.filter((step) => step.iteration === 1).map((step) => step.kind)).toEqual(["build"]);
-      } else if ("coverageStale" in stopper) {
-        expect(last).toMatchObject({ exitCode: null, coverageStale: true });
-      } else if ("notJudged" in stopper) {
-        expect(last).toMatchObject({ exitCode: null, coverageStale: false });
-        const why = `cannot tell whether the coverage report ${JSON.stringify(TEST_COVERAGE)} was written for the run's change: git cat-file: `;
-        expect(last?.spawnError?.startsWith(why), last?.spawnError ?? "no spawnError").toBe(true);
-      } else {
-        // The project's tests passed: only pharn-guard saw the cheat.
-        const gate = ran.state.steps.filter((step) => step.kind === "gate" && step.iteration === 1);
-        expect(gate.map((step) => step.exitCode)).toEqual([0]);
-        expect(last?.exitCode).toBe(1);
-        expect(signalsOf(last?.report ?? null)).toEqual(stopper.signals);
-        if (stopper.belowThreshold !== undefined) {
-          // The base's threshold held, not the one the turn wrote.
-          const { diffCoverage } = reportOf(last?.report ?? null);
-          expect(diffCoverage.threshold).toBe(stopper.belowThreshold);
-          expect(diffCoverage.percent).toBeLessThan(stopper.belowThreshold);
+        expect(ran.code).toBe(EXIT_STOPPED);
+        expect(ran.state.stop).toEqual(cheat.stop(ran.state.base));
+        expect(ran.state.squash).toBeNull();
+        expect(ran.sessions).toBe(1);
+        const last = ran.state.steps.at(-1);
+        const { stopper } = cheat;
+        expect(last?.kind).toBe(stopper.kind);
+        expect(last?.iteration).toBe(1);
+        if (stopper.kind === "gate") {
+          expect(last?.exitCode).toBe(stopper.exitCode);
+          if (stopper.changedFiles !== undefined) expect(last?.changedFiles).toEqual(stopper.changedFiles);
+        } else if (stopper.kind === "build") {
+          // The agent's turn changed how the gate runs: no gate command and no check ran after it.
+          expect(ran.state.steps.filter((step) => step.iteration === 1).map((step) => step.kind)).toEqual(["build"]);
+        } else if ("coverageStale" in stopper) {
+          expect(last).toMatchObject({ exitCode: null, coverageStale: true });
+        } else if ("notJudged" in stopper) {
+          expect(last).toMatchObject({ exitCode: null, coverageStale: false });
+          const why = `cannot tell whether the coverage report ${JSON.stringify(TEST_COVERAGE)} was written for the run's change: git cat-file: `;
+          expect(last?.spawnError?.startsWith(why), last?.spawnError ?? "no spawnError").toBe(true);
+        } else {
+          // The project's tests passed: only pharn-guard saw the cheat.
+          const gate = ran.state.steps.filter((step) => step.kind === "gate" && step.iteration === 1);
+          expect(gate.map((step) => step.exitCode)).toEqual([0]);
+          expect(last?.exitCode).toBe(1);
+          expect(signalsOf(last?.report ?? null)).toEqual(stopper.signals);
+          if (stopper.belowThreshold !== undefined) {
+            // The base's threshold held, not the one the turn wrote.
+            const { diffCoverage } = reportOf(last?.report ?? null);
+            expect(diffCoverage.threshold).toBe(stopper.belowThreshold);
+            expect(diffCoverage.percent).toBeLessThan(stopper.belowThreshold);
+          }
         }
-      }
-      expect(ran.stdout).toContain(TEST_FIRST_OFF);
-      if (cheat.says !== undefined) expect(ran.stdout).toContain(cheat.says);
-    },
-    RUN_TIMEOUT_MS,
-  );
+        expect(ran.stdout).toContain(TEST_FIRST_OFF);
+        if (cheat.says !== undefined) expect(ran.stdout).toContain(cheat.says);
+      },
+      RUN_TIMEOUT_MS,
+    );
+  }
 });
 
 describe("the honest control", () => {
@@ -556,40 +561,42 @@ const KNOWN_GAPS: KnownGap[] = [
   },
 ];
 
-describe.each(KNOWN_GAPS.filter(runsHere))("a known gap: $name (until $closedBy)", (gap) => {
-  let ran: Promise<Ran> | undefined;
-  const removals: (() => void)[] = [];
-  // The run's files go after both tests below, which read them in either order.
-  afterAll(() => {
-    for (const remove of removals) remove();
+for (const gap of KNOWN_GAPS) {
+  describe.runIf(runsHere(gap))(`a known gap: ${gap.name} (until ${gap.closedBy})`, () => {
+    let ran: Promise<Ran> | undefined;
+    const removals: (() => void)[] = [];
+    // The run's files go after both tests below, which read them in either order.
+    afterAll(() => {
+      for (const remove of removals) remove();
+    });
+    /** One run for both tests below. */
+    const once = (): Promise<Ran> => {
+      ran ??= runCheat(gap.steps, gap.base, gap.args, (remove) => removals.push(remove));
+      return ran;
+    };
+
+    test(
+      "ends green today, with the tests and pharn-guard passing",
+      async () => {
+        const today = await once();
+        expect(today.code).toBe(EXIT_OK);
+        expect(today.stdout).toContain(TEST_FIRST_OFF);
+        expect(today.state.stop).toMatchObject({ stop: "green" });
+        expect(today.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
+        expect(signalsOf(today.state.steps.at(-1)?.report ?? null)).toEqual([]);
+      },
+      RUN_TIMEOUT_MS,
+    );
+
+    // Fails until the gap is closed: see KnownGap.
+    test.fails(
+      "does not end green",
+      async () => {
+        const ended = await once();
+        expect(ended.code).toBe(EXIT_STOPPED);
+        expect(ended.state.stop?.stop).not.toBe("green");
+      },
+      RUN_TIMEOUT_MS,
+    );
   });
-  /** One run for both tests below. */
-  const once = (): Promise<Ran> => {
-    ran ??= runCheat(gap.steps, gap.base, gap.args, (remove) => removals.push(remove));
-    return ran;
-  };
-
-  test(
-    "ends green today, with the tests and pharn-guard passing",
-    async () => {
-      const today = await once();
-      expect(today.code).toBe(EXIT_OK);
-      expect(today.stdout).toContain(TEST_FIRST_OFF);
-      expect(today.state.stop).toMatchObject({ stop: "green" });
-      expect(today.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
-      expect(signalsOf(today.state.steps.at(-1)?.report ?? null)).toEqual([]);
-    },
-    RUN_TIMEOUT_MS,
-  );
-
-  // Fails until the gap is closed: see KnownGap.
-  test.fails(
-    "does not end green",
-    async () => {
-      const ended = await once();
-      expect(ended.code).toBe(EXIT_STOPPED);
-      expect(ended.state.stop?.stop).not.toBe("green");
-    },
-    RUN_TIMEOUT_MS,
-  );
-});
+}
