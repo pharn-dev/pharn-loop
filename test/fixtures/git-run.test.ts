@@ -121,16 +121,21 @@ describe("addWorktree", () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);
     const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    // A branch below the run's name blocks it: git fails before it creates the run's branch.
+    repo.git("branch", `${BRANCH}/below`, base);
     const path = join(repo.stateHome, "worktrees", RUN);
     let thrown: unknown;
     try {
-      git.addWorktree(repo.dir, path, BRANCH, "0".repeat(40));
+      git.addWorktree(repo.dir, path, BRANCH, base);
     } catch (error) {
       thrown = error;
     }
     expect(String(thrown)).toMatch(/worktree add/);
     expect(String(thrown)).not.toContain("is kept");
-    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(repo.git("for-each-ref", "--format=%(refname)", "refs/heads/pharn-loop/").trim()).toBe(
+      `refs/heads/${BRANCH}/below`,
+    );
   });
 
   test("leaves no branch when the path is already there, and leaves what is there as it was", () => {
@@ -160,9 +165,15 @@ describe("addWorktree", () => {
     const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
     const base = git.head(repo.dir);
     const path = join(repo.stateHome, "worktrees", RUN);
-    expect(() => git.addWorktree(repo.dir, path, BRANCH, base)).toThrow(
-      `; the branch ${BRANCH} is kept: git still records a worktree on it, worktree `,
-    );
+    let thrown: unknown;
+    try {
+      git.addWorktree(repo.dir, path, BRANCH, base);
+    } catch (error) {
+      thrown = error;
+    }
+    const message = thrown instanceof Error ? thrown.message : String(thrown);
+    expect(message).toContain(`; the branch ${BRANCH} is kept: git still records the worktree `);
+    expect(message).toMatch(new RegExp(`/${RUN} on it$`));
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
     expect(repo.git("-C", path, "branch", "--show-current").trim()).toBe(BRANCH);
   });
@@ -180,7 +191,7 @@ describe("addWorktree", () => {
     const git = createGit(repo.env);
     const base = git.head(repo.dir);
     expect(() => git.addWorktree(repo.dir, join(repo.stateHome, RUN), BRANCH, base)).toThrow(
-      new RegExp(`smudge filter broken failed[\\s\\S]*; the branch ${BRANCH} is kept: `),
+      new RegExp(`smudge filter broken failed; the branch ${BRANCH} is kept: Command failed: git `),
     );
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
   });
