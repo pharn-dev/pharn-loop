@@ -413,7 +413,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     // and a resume that runs this command again removes them again. When git cannot read that tree, the step does not
     // start: the run stops terminal (git-error), and no check or tests port reads a report an earlier round left. When a
     // report cannot be removed, the step does not start either: the run stops terminal (report-error), with nothing in
-    // flight, and the stop names the report and the error.
+    // flight, and the stop names the report and the error code.
     const clearsReport =
       ((step.kind === "entry" || step.kind === "gate") && state.gateIndex === 0) || step.kind === "test-run";
     let reportTree: string | null = null;
@@ -750,10 +750,27 @@ function clearReports(ports: Ports, state: RunState): string | null {
     try {
       clear();
     } catch (error) {
-      return `${report} cannot be removed: ${message(error)}`;
+      return `${report} cannot be removed: ${errorCode(error) ?? message(error)}`;
     }
   }
   return null;
+}
+
+/**
+ * The error's system error code, such as `EACCES`, or null when it has none. A stop names a report's removal error by
+ * its code, not its message: the message holds the report's real path, which an agent turn can name through a symbolic
+ * link, and status prints the stop for the outer agent to relay. Read character by character: the core matches no
+ * text with a pattern.
+ */
+function errorCode(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code !== "string" || code.length < 2 || code[0] !== "E") return null;
+  for (const char of code) {
+    const upper = char >= "A" && char <= "Z";
+    const digit = char >= "0" && char <= "9";
+    if (!upper && !digit) return null;
+  }
+  return code;
 }
 
 /** The ignored gate files of the work tree before `step`, or null when they cannot be read: why is written out. */

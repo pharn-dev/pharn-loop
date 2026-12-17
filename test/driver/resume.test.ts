@@ -323,8 +323,8 @@ describe("resume at the first command of a round, which removes the reports an e
     async (point) => {
       const { repo, run, gate, marker } = await killedAtRound(point);
       if (point === "at-start") {
-        // The step in flight with no process id and the report still there: what a driver that crashed on the report
-        // left, before a run could stop on it.
+        // The step in flight with no process id and the report still there: a driver killed after it wrote the step in
+        // flight and before it wrote the stop, the report not yet removed.
         expect(readRunState(repo, run.id).inFlight).toMatchObject({ seq: 4, kind: "gate", pid: null });
         writeFileSync(join(run.root, TEST_COVERAGE), TEST_LCOV);
       }
