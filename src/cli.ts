@@ -438,8 +438,7 @@ async function run(
   if (givenPairing !== null) return usageError(io, givenPairing);
 
   const git = createGit(context.env);
-  // The oldest git the driver runs is read before git is asked anything else: a run never starts on one that would
-  // fail later.
+  // git's version is read before git is asked anything else: no run starts on a git older than the driver needs.
   const oldGit = gitVersionProblem(context.env);
   if (oldGit !== null) return refuse(io, oldGit);
   let root: string;
@@ -1047,6 +1046,8 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
   if (id === undefined || extra.length > 0) return usageError(io, "resume takes one run id");
   if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
   const git = createGit(context.env);
+  const oldGit = gitVersionProblem(context.env);
+  if (oldGit !== null) return refuse(io, oldGit);
   const root = git.toplevel(context.cwd);
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
@@ -1091,6 +1092,8 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
   const source = answerSource(sources, files);
   if ("error" in source) return usageError(io, source.error);
   const git = createGit(context.env);
+  const oldGit = gitVersionProblem(context.env);
+  if (oldGit !== null) return refuse(io, oldGit);
   const root = git.toplevel(context.cwd);
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);
@@ -1196,6 +1199,8 @@ function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Contex
   if (extra.length > 0) return usageError(io, "clean takes at most one run id");
   if (id !== undefined && !isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
   const git = createGit(context.env);
+  const oldGit = gitVersionProblem(context.env);
+  if (oldGit !== null) return refuse(io, oldGit);
   const root = git.toplevel(context.cwd);
   const commonDir = git.commonDir(root);
   const store = createStore(commonDir);

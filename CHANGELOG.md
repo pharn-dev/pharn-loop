@@ -84,11 +84,14 @@ All notable changes to pharn-loop are recorded here. The format follows
 - `run` on a developer's machine, the skill's run included, now exits 1 unless it is given
   `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
   no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
-- `run` refuses a git older than 2.36.0 before it makes anything, naming the version it found
-  ([CORE-1281](https://linear.app/pharn-dev/issue/CORE-1281)). `clean`, and a run that cannot
-  start, read `git worktree list --porcelain -z`, which git 2.36 added: on an older git a run
-  could start and then never be cleaned. A git whose version cannot be read, or that is not on
-  the PATH, is refused too. The README and `docs/LIMITS.md` name the minimum.
+- `run`, `resume`, `answer` and `clean` refuse a git older than 2.36.0 before they change
+  anything, naming the version they found
+  ([CORE-1281](https://linear.app/pharn-dev/issue/CORE-1281)). `run` reads `git worktree list
+  --porcelain -z`, which git 2.36 added, to place the run's worktree, and `clean` and a run that
+  cannot start read it to find the worktree. On an older git, `clean` squashed a green run and
+  then failed with git's usage text. A git whose version cannot be read, or that is not on the
+  PATH, is refused too; `status` reads no version. The README and `docs/LIMITS.md` name the
+  minimum.
 
 ### Fixed
 

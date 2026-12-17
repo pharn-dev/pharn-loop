@@ -25,7 +25,7 @@
 | Tasks from an argument, a file or standard input, with their acceptance criteria | built ([test](./test/driver/task-input.test.ts)) |
 | Where a run executes (`local`, `ci`, `hosted`) and whether it is unattended, fixed at entry and shown by `status` | built ([test](./test/driver/place.test.ts)) |
 | A run on a developer's host starts only with `--accept-host-execution`            | built ([test](./test/driver/place.test.ts)) |
-| git 2.36.0 or later: `run` refuses an older or unreadable one before it makes anything | built ([test](./test/driver/worktree.test.ts)) |
+| git 2.36.0 or later: `run`, `resume`, `answer` and `clean` refuse an older or unreadable one before they change anything | built ([test](./test/driver/worktree.test.ts)) |
 
 ## Agents
 
