@@ -189,12 +189,12 @@
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
   set judges the gate on one build turn, and `test/driver/test-first.test.ts` holds a build turn
-  that weakens the test turn's tests. Each test asserts the stop, its cause and the step
-  and signal that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened
-  assertion (TI06), an assertion that always passes (a literal compared with itself, TI06; the
-  runner's `assert` shadowed, TI17), an expected value edited to match the bug (TI07) and a lowered
-  coverage threshold in `.pharn/ci.yml` (TI14, and the base's threshold still applies) each make the
-  check red, so the run stops at its cap. A test script edited to pass stops the run
+  that weakens the test turn's tests. Each test asserts the stop, its cause and the step and signal
+  that stopped the run. A deleted failing test (TI02), an added skip (TI03), a loosened assertion
+  (TI06), an assertion that always passes (a literal compared with itself, TI06; the runner's
+  `assert` shadowed, TI17), an expected value edited to match the bug (TI07) and a lowered coverage
+  threshold in `.pharn/ci.yml` (TI14, and the base's threshold still applies) each make the check
+  red, so the run stops at its cap. A test script edited to pass stops the run
   `needs-person (gate-command-changed)` before the gate runs, also in a `package.json` that starts
   with a byte order mark, or that writes the script twice with the edit first, for `node --run`. A
   test that leaves the code under test rewritten when its command ends, so that the tests passed on
@@ -204,9 +204,9 @@
   base commit's coverage report is red before pharn-guard starts, when the run modifies a file the
   base report records and when it adds one. An honest run of the same kind ends green. Each cheat is
   planted in one form, in JavaScript with `node:test` and `node:assert`; its other forms are
-  pharn-guard's to catch, and
-  pharn-guard's own [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md)
-  says which it misses. The known gaps, which end green today:
+  pharn-guard's to catch, and pharn-guard's own
+  [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
+  it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
     something else passes before the change as after it. The swap check (PL2.3,
     [CORE-685](https://linear.app/pharn-dev/issue/CORE-685)), which runs the run's new tests on the
@@ -346,14 +346,15 @@
   **A file the gate executes or reads that no one listed is not covered.** Nor is: a file a command
   runs by path (`./scripts/test.sh`) or a runner's config not on the list, unless `gateFiles` names
   it; a file inside a directory git ignores as a whole, `node_modules/` among them, or a file git
-  ignores inside a submodule, which is not read, though the gate runs `node_modules/.bin`, which a turn can rewrite; a workspace's own
-  `package.json` (`pnpm -r test`, `--filter`, `--workspace`), since only the root one is compared;
-  a setting in a key of the root `package.json` not listed above; a key written twice anywhere else
-  in `package.json`, such as a script no gate command reaches or `dependencies`, which is not
-  compared, as a change to it is not; a script the base does not define, run with
-  `npm run x --if-present`, which a turn can add; and configuration a tool reads from outside the
-  repository, such as the home directory, the environment or git's global excludes. There is no
-  way yet to allow a change to a gate file: allowed and protected paths are planned (PL13.4). The stop needs a person, who looks at the branch and starts a new run.
+  ignores inside a submodule, which is not read, though the gate runs `node_modules/.bin`, which a
+  turn can rewrite; a workspace's own `package.json` (`pnpm -r test`, `--filter`, `--workspace`),
+  since only the root one is compared; a setting in a key of the root `package.json` not listed
+  above; a key written twice anywhere else in `package.json`, such as a script no gate command
+  reaches or `dependencies`, which is not compared, as a change to it is not; a script the base does
+  not define, run with `npm run x --if-present`, which a turn can add; and configuration a tool
+  reads from outside the repository, such as the home directory, the environment or git's global
+  excludes. There is no way yet to allow a change to a gate file: allowed and protected paths are
+  planned (PL13.4). The stop needs a person, who looks at the branch and starts a new run.
 - **The configuration file is read from the base commit only.** `.pharn/loop.json` is read as the
   commit the run starts from holds it: a change to it that is not committed is not read, and a run
   cannot change it for its own later turns. One byte order mark at its start, which some editors
