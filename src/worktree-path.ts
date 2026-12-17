@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isRunId } from "./driver/run-id.js";
+import { escapeControlCharacters } from "./text.js";
 
 // Where a run's worktree lives: `<state home>/pharn-loop/worktrees/<repository>-<key>/<run id>`, outside the developer's
-// checkout and outside the git directory. Inside the checkout it would be a change in the developer's work tree; inside
-// the git directory, tools that skip any path holding `/.git/`, such as Jest, would find no file in it. The state home is
-// `$XDG_STATE_HOME`, or `~/.local/state`. The key is taken from the repository's git common directory, so two
-// repositories with the same name do not share a directory.
+// checkout, the repository's other worktrees and the git directory, which `run` checks before it makes anything
+// (`placeRefusal`). Inside a work tree it would be a change in the developer's files; inside the git directory, tools
+// that skip any path holding `/.git/`, such as Jest, would find no file in it. The state home is `$XDG_STATE_HOME`, or `~/.local/state`. The key
+// is taken from the repository's git common directory, so two repositories with the same name do not share a directory.
 
 /** The directory for state that outlives a process: `$XDG_STATE_HOME` when it is an absolute path, else `~/.local/state`. */
 export function stateHome(env: NodeJS.ProcessEnv): string {
@@ -33,6 +34,96 @@ export function worktreesDir(env: NodeJS.ProcessEnv, commonDir: string): string 
 export function worktreePath(env: NodeJS.ProcessEnv, commonDir: string, id: string): string {
   if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
   return join(worktreesDir(env, commonDir), id);
+}
+
+/**
+ * Why `run` does not put a run's worktree at `path`, or null when it may: `path` is in, or once created would be in,
+ * the checkout, its git directory, or a worktree of `repo.worktrees`, what `git worktree list` names, the main one
+ * first. A bare repository it lists is no work tree and is not guarded, nor is a worktree whose directory cannot be
+ * read (gone, or on a file system that is not mounted). The part of `path` that exists is resolved, symbolic links
+ * included, and each directory from there up to the root is compared with those by device and inode, so a path that
+ * differs only in case on a case-insensitive file system, or that reaches a directory by another name (a macOS
+ * firmlink), is in it too. The innermost of them names the refusal, and the checkout before the git directory before
+ * the worktrees when they are one directory. When the state home itself is outside them all, a symbolic link under it
+ * leads there, and the refusal says so. Nothing is created.
+ */
+export function placeRefusal(
+  env: NodeJS.ProcessEnv,
+  path: string,
+  repo: { checkout: string; gitDir: string; worktrees: readonly { path: string; bare: boolean }[] },
+): string | null {
+  const guarded = [
+    { dir: repo.checkout, label: "this checkout" },
+    { dir: repo.gitDir, label: "the git directory" },
+    ...repo.worktrees.flatMap((worktree, index) =>
+      worktree.bare ? [] : [{ dir: worktree.path, label: index === 0 ? "the main worktree" : "the worktree" }],
+    ),
+  ];
+  const ids = guarded.flatMap((entry) => {
+    const id = identity(entry.dir);
+    return id === null ? [] : [{ ...entry, id }];
+  });
+  const inside = guardOf(path, ids);
+  if (inside === null) return null;
+  const xdg = env.XDG_STATE_HOME;
+  const home = stateHome(env);
+  const from =
+    xdg !== undefined && isAbsolute(xdg)
+      ? `XDG_STATE_HOME is ${xdg}`
+      : `XDG_STATE_HOME is not set to an absolute path, so the state home is ${home}`;
+  const advice =
+    guardOf(home, ids) === null
+      ? `${from}, which is outside both, but the path under it resolves to ${existingRealPath(path)}: remove the ` +
+        "symbolic link that leads there, or set XDG_STATE_HOME to another absolute directory outside both"
+      : `${from}: set XDG_STATE_HOME to an absolute directory outside both`;
+  return escapeControlCharacters(
+    `the run's worktree would be ${path}, inside ${inside.label} ${inside.dir}; it must be outside the repository's ` +
+      `work tree and its git directory. ${advice}`,
+  );
+}
+
+/**
+ * The innermost of `guarded` that `path` is in, or would be in once created: the part of `path` that exists is
+ * resolved, and it and each directory above it is compared with them by device and inode. Null when it is in none.
+ */
+function guardOf<T extends { id: string }>(path: string, guarded: readonly T[]): T | null {
+  for (let at = existingRealPath(path); ; at = dirname(at)) {
+    const id = identity(at);
+    const inside = guarded.find((entry) => entry.id === id);
+    if (inside !== undefined) return inside;
+    if (dirname(at) === at) return null;
+  }
+}
+
+/**
+ * The deepest of `path` and its ancestors that exists, with its symbolic links resolved. A dangling symbolic link is
+ * walked past: `mkdir -p` cannot create through it, so making the worktree fails there.
+ */
+function existingRealPath(path: string): string {
+  let at = resolve(path);
+  for (;;) {
+    try {
+      return realpathSync(at);
+    } catch (error) {
+      if (dirname(at) === at) throw error;
+      at = dirname(at);
+    }
+  }
+}
+
+/**
+ * The device and inode of what is at `path`, symbolic links followed: one directory has one, whatever its name. Null
+ * when nothing is there or it cannot be read, as a worktree whose directory was removed or is not mounted.
+ */
+function identity(path: string): string | null {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "EACCES") return null;
+    throw error;
+  }
 }
 
 /** The path without symbolic links, so one repository has one key whichever way it is reached; as given when it is gone. */

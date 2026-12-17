@@ -14,13 +14,15 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
 import { iterationsRef, runRefs } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
@@ -421,6 +423,92 @@ describe("a run's worktree and branch", () => {
     expect(ran.stderr).toMatch(/^pharn-loop: cannot create the run's worktree /);
     expect(existsSync(fixtureRunsDir(repo))).toBe(false);
     expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+  });
+});
+
+describe("a state home inside the repository (CORE-1241)", () => {
+  /** `text` as a regular expression that matches it alone. */
+  const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  // The issue's example: XDG_STATE_HOME in the checkout made the run's worktree an untracked directory there.
+  test.each([
+    ["the checkout", (repo: FixtureRepo) => join(repo.dir, ".state"), "this checkout", (repo: FixtureRepo) => repo.dir],
+    [
+      "the git directory",
+      (repo: FixtureRepo) => join(repo.dir, ".git", "state"),
+      "the git directory",
+      (repo: FixtureRepo) => join(repo.dir, ".git"),
+    ],
+    [
+      "the checkout through a symbolic link",
+      (repo: FixtureRepo) => {
+        const link = join(repo.stateHome, "link");
+        symlinkSync(repo.dir, link);
+        return join(link, ".state");
+      },
+      "this checkout",
+      (repo: FixtureRepo) => repo.dir,
+    ],
+  ])("in %s: run refuses before it makes anything, and the checkout keeps its changes", async (_, home, label, dir) => {
+    const repo = newRepo({ "code.txt": "ok\n", "notes.txt": "notes\n" });
+    writeFileSync(join(repo.dir, "notes.txt"), "unstaged\n");
+    writeFileSync(join(repo.dir, "draft.txt"), "untracked\n");
+    const files = ["code.txt", "notes.txt", "draft.txt"];
+    const before = checkoutSnapshot(repo, files);
+    const stateHome = home(repo);
+    const stub = writeScenario({ steps: [FIXED] });
+    onTestFinished(stub.cleanup);
+    const ran = await runCli(
+      ["run", TASK, "--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE],
+      repo,
+      { ...repo.env, XDG_STATE_HOME: stateHome },
+    );
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.stdout).toBe("");
+    const worktree = `${literal(stateHome)}/pharn-loop/worktrees/repo-[0-9a-f]{8}/[0-9]{8}T[0-9]{9}Z-[0-9a-f]{6}`;
+    expect(ran.stderr).toMatch(
+      new RegExp(
+        `^pharn-loop: the run's worktree would be ${worktree}, inside ${label} ${literal(dir(repo))}; it must be ` +
+          `outside the repository's work tree and its git directory\\. XDG_STATE_HOME is ${literal(stateHome)}: set ` +
+          "XDG_STATE_HOME to an absolute directory outside both\n$",
+      ),
+    );
+    expect(turnsPlayed(stub.path)).toBe(0);
+    expect(checkoutSnapshot(repo, files)).toEqual(before);
+    expect(repo.git("status", "--porcelain", "--untracked-files=all")).toBe(" M notes.txt\n?? draft.txt\n");
+    const worktrees = repo
+      .git("worktree", "list", "--porcelain")
+      .split("\n\n")
+      .filter((record) => record.trim() !== "");
+    expect(worktrees).toHaveLength(1);
+    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(existsSync(stateHome)).toBe(false);
+    expect(existsSync(join(repo.dir, ".git", "pharn-loop"))).toBe(false);
+  });
+
+  test("run refuses before it reads the task from standard input", async () => {
+    const repo = newRepo();
+    const stateHome = join(repo.dir, ".state");
+    // Standard input that never ends: read first, it would hold the run until the test times out.
+    const stdin = new PassThrough();
+    onTestFinished(() => {
+      stdin.destroy();
+    });
+    let stdout = "";
+    let stderr = "";
+    const code = await main(
+      ["run", "-", "--agent-command", "true", "--gate", WRITES_COVERAGE, "--coverage", TEST_COVERAGE],
+      { stdout: (text) => (stdout += text), stderr: (text) => (stderr += text) },
+      { cwd: repo.dir, env: { ...repo.env, XDG_STATE_HOME: stateHome }, stdin },
+    );
+    expect(code).toBe(EXIT_STOPPED);
+    expect(stdout).toBe("");
+    expect(stderr).toMatch(
+      new RegExp(
+        `^pharn-loop: the run's worktree would be ${literal(stateHome)}/.*, inside this checkout ${literal(repo.dir)}; `,
+      ),
+    );
+    expect(existsSync(stateHome)).toBe(false);
   });
 });
 
