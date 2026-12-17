@@ -1,12 +1,18 @@
 // How text from outside (arguments, files, git output) is shown: as text, never as terminal control sequences.
 
-/** True when the character at the start of `char` is a C0 or C1 control character, or DEL. */
+/**
+ * True when the character at the start of `char` is a C0 or C1 control character, DEL, or a lone surrogate: a byte of a
+ * path that is not UTF-8, as pathText keeps it.
+ */
 function isControl(char: string): boolean {
   const code = char.charCodeAt(0);
-  return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || (char.length === 1 && code >= 0xd800 && code <= 0xdfff);
 }
 
-/** Replaces each C0 and C1 control character and DEL with its `\uXXXX` escape, so text from outside is shown as text. */
+/**
+ * Replaces each C0 and C1 control character, DEL and lone surrogate with its `\uXXXX` escape, so text from outside is
+ * shown as text.
+ */
 export function escapeControlCharacters(text: string): string {
   let escaped = "";
   for (const char of text) {
