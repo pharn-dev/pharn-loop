@@ -599,25 +599,23 @@ const LISTING_BUFFER = 64 * 1024 * 1024;
 /** The refs a repository keeps a commit by: every ref under `refs/`, not a detached HEAD, which the next checkout drops. */
 const LOCAL_REFS = "--glob=refs/*";
 
-/** `path` with the symbolic links of its deepest existing directory resolved, so a path that is gone still compares. */
-function placeOfPath(path: string): string {
-  const rest: string[] = [];
-  let at = resolve(path);
-  for (;;) {
-    try {
-      return join(realpathSync(at), ...rest);
-    } catch {
-      const parent = dirname(at);
-      if (parent === at) return resolve(path);
-      rest.unshift(basename(at));
-      at = parent;
-    }
+/**
+ * Where `path` leads: as placeOf finds it, but a symbolic link at `path` itself is followed too when its target is
+ * there. What removing a worktree deletes is found this way: git removes a symbolic link in the worktree, never what it
+ * names, so an object directory a link in the worktree names survives, and one that an alternates entry names through a
+ * link elsewhere does not.
+ */
+function realPlaceOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return placeOf(path);
   }
 }
 
 /** True when `path` is `dir` or inside it. */
 function isWithin(dir: string, path: string): boolean {
-  const inside = relative(placeOfPath(dir), placeOfPath(path));
+  const inside = relative(realPlaceOf(dir), realPlaceOf(path));
   return !(inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside));
 }
 
@@ -663,7 +661,9 @@ function ownGitDirs(common: string, worktree: string): string[] {
     if (isMissing(error)) return [];
     throw error;
   }
-  const target = placeOfPath(worktree);
+  // Compared as removeWorktree finds the run's record: a symbolic link above the worktree is followed, even when its
+  // target is gone, and one at the worktree's own path is not.
+  const target = placeOf(worktree);
   const name = basename(resolve(worktree));
   return names
     .map((entry) => join(dir, entry))
@@ -672,8 +672,9 @@ function ownGitDirs(common: string, worktree: string): string[] {
       if (recorded === "") return false;
       const at = dirname(resolve(own, recorded));
       // A run's worktree is named by its run id, which no other worktree has. The name alone still matches when a
-      // directory above the worktree moved, or is a symbolic link whose target did, so the two paths no longer compare.
-      return placeOfPath(at) === target || basename(at) === name;
+      // directory above the worktree moved, or a symbolic link above it now names another directory, so the two paths
+      // no longer compare.
+      return placeOf(at) === target || basename(at) === name;
     });
 }
 
@@ -817,7 +818,7 @@ function onlyCopiesOf(
     return modules;
   };
   const doomed = (path: string): boolean => owns.some((own) => isWithin(own, path)) || isWithin(worktree, path);
-  const same = (a: string, b: string): boolean => placeOfPath(a) === placeOfPath(b);
+  const same = (a: string, b: string): boolean => realPlaceOf(a) === realPlaceOf(b);
   /**
    * True when removing the worktree leaves every object directory `repository` reads: its own, and its alternates,
    * followed from one to the next, a relative one read from the directory that names it. Throws when an alternates file
@@ -847,7 +848,7 @@ function onlyCopiesOf(
   /** The checkout's own repository of the submodule whose copy is `repository`, under the common git directory. */
   const checkoutsOwn = (repository: string): string | null => {
     const own = owns.find((dir) => isWithin(dir, repository));
-    return own === undefined ? null : join(common, relative(placeOfPath(own), placeOfPath(repository)));
+    return own === undefined ? null : join(common, relative(realPlaceOf(own), realPlaceOf(repository)));
   };
   /** True when a ref of a repository that removing the worktree leaves, with every object it reads, keeps `commit`. */
   const keptBy = (repository: string, commit: string): boolean =>

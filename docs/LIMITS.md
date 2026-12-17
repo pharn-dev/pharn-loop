@@ -652,8 +652,9 @@
   worktree is refused until `git worktree unlock`, and the run's state stays. Only
   `git worktree remove --force` removes a worktree, once git has checked that the directory is still
   that worktree. It is given the path git recorded for the run, so a run whose directory is gone, with
-  the directories above it, has its record removed too, with its submodules' git directories. This
-  also holds when a symbolic link above the path names a directory that is gone. Nothing
+  the directories above it, has its record removed too, with its submodules' git directories, once
+  none holds the only copy of a submodule commit its branch records (below). This also holds when a
+  symbolic link above the path names a directory that is gone. Nothing
   is pruned: `clean`, and a run that fails before its state is written, remove no other worktree's
   record, so a worktree of yours that is moved away, or on a disk that is not mounted, keeps its
   record, its index and what it has staged. A run's worktree on a disk that is not mounted counts as
@@ -694,9 +695,9 @@
   than 32 levels deep, in directories or in nested submodules, makes the check fail. To drop the
   commit instead, remove the worktree yourself (`git worktree remove --force <root>`); `clean` then
   removes the rest of the run. When git cannot finish this check, `clean` keeps the run, says why and
-  exits 1. `git gc` prunes the record of a worktree whose directory has been gone for longer than
-  `gc.worktreePruneExpire` (3 months by default), and the submodule copies in it with it: `clean`
-  cannot keep a commit git already removed. When git removes every file but not its record, as when
+  exits 1. When `git gc`, or git's automatic gc, prunes the record of a run's worktree (above), the
+  submodule copies in it go with it: `clean` cannot keep a commit git already removed. When git
+  removes every file but not its record, as when
   its own directory for the worktree under `.git/worktrees/` cannot be written, `clean` says so and
   removes the run once git can remove the record. A repository moved after a run started is refused
   the same way: the worktree's `.git` names the repository's old location, so git does not take the

@@ -512,6 +512,21 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request).map((copy) => copy.commit)).toEqual([commit]);
   });
 
+  test("does not count the checkout's own repository when its alternates entry is a symbolic link to the run's copy", () => {
+    const run = withRun();
+    const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
+    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const own = join(run.repo.dir, ".git", "modules", "lib");
+    // The entry names a link outside the worktree; the objects it leads to are the run's copy's, which go with it.
+    const link = join(run.repo.stateHome, "borrowed");
+    symlinkSync(join(run.admin, "modules", "lib", "objects"), link);
+    writeFileSync(join(own, "objects", "info", "alternates"), `${link}\n`);
+    run.repo.git("--git-dir", own, "update-ref", "refs/heads/kept", commit);
+    expect(run.repo.git("--git-dir", own, "cat-file", "-t", commit).trim()).toBe("commit");
+
+    expect(run.git.onlyCopies(run.repo.dir, request).map((copy) => copy.commit)).toEqual([commit]);
+  });
+
   test("throws when an alternates file it follows holds a quoted entry, which git reads and it does not", () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
