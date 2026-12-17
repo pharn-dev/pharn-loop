@@ -39,6 +39,7 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
+import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "./gate/watch.js";
 import { createGit, type Git, type OnlyCopy, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
@@ -149,8 +150,9 @@ Usage:
       Remove a stopped run's worktree, its refs and its state, squashing a green run first. Its
       branch is kept. Without an id, every run that has stopped; a run that has not stopped is
       kept and named. A run whose worktree holds the only copy of a submodule commit its branch
-      records is kept until that commit is pushed. --dry-run says what clean would remove and
-      keep, and changes no ref, worktree, run state or lock.
+      records is kept until a remote-tracking ref of that copy reaches it: clean names the git
+      push and git fetch that do so. --dry-run says what clean would remove and keep, and
+      changes no ref, worktree, run state or lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
@@ -1242,7 +1244,7 @@ function cleanOne(
     } catch (error) {
       return { kind: "failed", why: `cannot tell whether ${ONLY_COPY}: ${escapeControlCharacters(messageOf(error))}` };
     }
-    if (copies.length > 0) return { kind: "kept", why: onlyCopiesWhy(copies, state.branch) };
+    if (copies.length > 0) return { kind: "kept", why: onlyCopiesWhy(copies, state.branch, state.root) };
     if (options.dryRun) {
       const why =
         state.stop === null
@@ -1283,22 +1285,33 @@ function cleanOne(
 const ONLY_COPY = "its worktree holds the only copy of a submodule commit its branch records";
 
 /**
- * Why `clean` keeps a run whose worktree holds `copies`: each submodule, its commit and the push that puts it on the
- * submodule's remote, as a branch named like the run's. A copy whose checkout is gone is named by its git directory,
- * which git reads alone.
+ * Why `clean` keeps a run whose worktree holds `copies`: each submodule, its commit and the commands that put it on the
+ * submodule's remote, as a branch named like the run's, and fetch it back, so a remote-tracking ref of the copy reaches
+ * it even when the copy tracks one branch only, as a shallow clone does. With several copies, each branch also carries
+ * the start of its commit, so two submodules of one remote do not push to the same branch. A copy whose checkout is
+ * gone is named by its git directory, which git reads alone. A copy with no remote to push to can only be dropped, with
+ * the run's worktree at `root`. Every argument is quoted for sh, and control characters are shown as escapes.
  */
-export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string): string {
-  const each = copies.map(({ path, commit, repository, checkout }) => {
-    const at = checkout === null ? `git --git-dir=${repository} --work-tree=${repository}` : `git -C ${checkout}`;
-    return escapeControlCharacters(`${path} at ${commit} (${at} push origin ${commit}:refs/heads/${branch})`);
+export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string, root: string): string {
+  const each = copies.map(({ path, commit, repository, checkout, remote }) => {
+    if (remote === null) {
+      return `${path} at ${commit} (its repository has no remote: git worktree remove --force ${shellWord(root)} drops it)`;
+    }
+    const at =
+      checkout === null
+        ? `git ${shellWord(`--git-dir=${repository}`)} ${shellWord(`--work-tree=${repository}`)}`
+        : `git -C ${shellWord(checkout)}`;
+    const name = copies.length === 1 ? branch : `${branch}-${commit.slice(0, 12)}`;
+    const push = `${at} push ${shellWord(remote)} ${shellWord(`${commit}:refs/heads/${name}`)}`;
+    const fetch = `${at} fetch ${shellWord(remote)} ${shellWord(`refs/heads/${name}:refs/remotes/${remote}/${name}`)}`;
+    return `${path} at ${commit} (${push} && ${fetch})`;
   });
-  if (copies.length === 1) {
-    return `${ONLY_COPY}: ${each.join("")}; once it is on the submodule's remote, clean removes the run`;
-  }
-  return (
-    `its worktree holds the only copy of ${copies.length} submodule commits its branch records: ${each.join(", ")}; ` +
-    "once they are on their submodules' remotes, clean removes the run"
-  );
+  const why =
+    copies.length === 1
+      ? `${ONLY_COPY}: ${each.join("")}; once a remote-tracking ref of its copy reaches it, clean removes the run`
+      : `its worktree holds the only copy of ${copies.length} submodule commits its branch records: ${each.join(", ")}; ` +
+        "once a remote-tracking ref of each one's copy reaches its commit, clean removes the run";
+  return escapeControlCharacters(why);
 }
 
 /**

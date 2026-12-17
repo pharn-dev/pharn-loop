@@ -7,7 +7,7 @@
 // another commit, is not the agent's change. A turn that undoes it, and leaves the base's tree, changes nothing either.
 // A commit the agent makes inside the checked-out submodule exists only in the worktree's own copy of it: `clean` keeps
 // the run until that commit is pushed (CORE-1263).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
@@ -315,9 +315,10 @@ describe("clean after an agent's commit inside a submodule", () => {
       const origin = repo.git("config", "-f", ".gitmodules", "submodule.lib.url").trim();
       const lib = join(state.root, "lib");
       const push = `git -C ${lib} push origin ${commit}:refs/heads/${state.branch}`;
+      const fetch = `git -C ${lib} fetch origin refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`;
       const why =
         "its worktree holds the only copy of a submodule commit its branch records: " +
-        `lib at ${commit} (${push}); once it is on the submodule's remote, clean removes the run`;
+        `lib at ${commit} (${push} && ${fetch}); once a remote-tracking ref of its copy reaches it, clean removes the run`;
       const refused = { code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: cannot clean run ${state.id}: ${why}\n` };
       const unknown = () => repo.git("-C", origin, "rev-parse", "--verify", "--quiet", `${commit}^{commit}`);
 
@@ -334,7 +335,16 @@ describe("clean after an agent's commit inside a submodule", () => {
       expect(repo.git("for-each-ref", "--format=%(refname)", runRefs(state.id))).toBe(`${iterationsRef(state.id)}\n`);
       expect(unknown).toThrow();
 
+      // The two commands it names, as named.
       repo.git("-C", lib, "push", "--quiet", "origin", `${commit}:refs/heads/${state.branch}`);
+      repo.git(
+        "-C",
+        lib,
+        "fetch",
+        "--quiet",
+        "origin",
+        `refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`,
+      );
       expect(await runCli(["clean", state.id], repo)).toEqual({
         code: EXIT_OK,
         stdout:
@@ -393,6 +403,9 @@ describe("clean after an agent's commit inside a submodule", () => {
       const junk = join(repo.dir, ".git", "worktrees", state.id, "modules", "junk");
       mkdirSync(join(junk, "objects"), { recursive: true });
       writeFileSync(join(junk, "HEAD"), "not a ref\n");
+      // With no checkout to read first, every repository under the worktree's own git directory is read.
+      const moved = `${state.root}-moved`;
+      renameSync(state.root, moved);
 
       const cleaned = await runCli(["clean", state.id], repo);
       expect(cleaned.code).toBe(EXIT_STOPPED);
@@ -404,7 +417,10 @@ describe("clean after an agent's commit inside a submodule", () => {
             `submodule commit its branch records: cannot read ${junk}: `,
         ),
       ).toBe(true);
-      expect(holds(repo, join(state.root, "lib"), commit)).toBe(true);
+      // The copy's core.worktree names the worktree's old path: git reads it by its git directory alone.
+      const copy = join(repo.dir, ".git", "worktrees", state.id, "modules", "lib");
+      expect(repo.git(`--git-dir=${copy}`, `--work-tree=${copy}`, "cat-file", "-t", commit).trim()).toBe("commit");
+      expect(existsSync(join(moved, "lib", "file"))).toBe(true);
       expect(existsSync(join(fixtureRunsDir(repo), state.id, "state.json"))).toBe(true);
     },
     RUN_TIMEOUT_MS,
