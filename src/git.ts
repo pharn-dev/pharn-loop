@@ -454,15 +454,16 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         // or a checkout that fails, such as a required smudge filter that exits 1 or a file name the file system
         // refuses. With no state, no `clean` could find it, so it is deleted here: only from `base`, and only once no
         // worktree has it checked out.
-        const said = error instanceof Error ? error.message : String(error);
+        const said = (error instanceof Error ? error.message : String(error)).trimEnd();
         try {
           const holder = worktreeRecords(root).find((lines) => lines.includes(`branch ${ref}`));
-          if (holder !== undefined) throw new Error(`git still records a worktree on it, ${holder[0]}`);
+          if (holder !== undefined) {
+            throw new Error(`git still records the worktree ${holder[0]?.slice("worktree ".length)} on it`);
+          }
           deleteBranch(root, branch, base);
         } catch (undo) {
-          throw new Error(
-            `${said}; the branch ${branch} is kept: ${undo instanceof Error ? undo.message : String(undo)}`,
-          );
+          const why = (undo instanceof Error ? undo.message : String(undo)).trimEnd();
+          throw new Error(`${said}; the branch ${branch} is kept: ${why}`);
         }
         throw error;
       }

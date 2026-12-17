@@ -539,7 +539,8 @@ async function run(
   let stateless = false;
   try {
     const branch = branchName(task, id);
-    // When addWorktree throws, it leaves nothing of the run: no worktree, and no branch but one it says it keeps.
+    // When addWorktree throws, nothing of the run is left but what its error says is kept: the branch, and a worktree
+    // git still records on it.
     try {
       git.addWorktree(root, path, branch, base);
     } catch (error) {

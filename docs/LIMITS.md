@@ -540,7 +540,8 @@
   name the file system refuses or on a required smudge filter: git removes the worktree and keeps
   the branch it created, and the run deletes that branch. A branch of that name that was already
   there is kept, and so is the run's when git still records a worktree on it or cannot delete it;
-  `run` then says so, and `git branch -D` removes it.
+  `run` then says so and names that worktree; `git worktree remove` and then `git branch -D` remove
+  them, as above.
 - **A resumed run needs the work tree its last step left.** The driver records HEAD and the work
   tree's tree id after every step. Before it runs the next step, or runs again a gate command that
   did not finish, `pharn-loop resume` refuses when either has changed since in the run's worktree,
