@@ -507,6 +507,19 @@ async function run(
     gates = found.gates.map((gate) => gate.command);
     discovered = found.gates.map((gate) => gate.script);
   }
+  // A worktree in a work tree of the repository would be a change in the developer's files (CORE-1241): refused before
+  // the task is read and before the lock. The path is the run's own, not one like it: the run id is not made from the
+  // task, and only the branch name is.
+  const commonDir = git.commonDir(root);
+  const store = createStore(commonDir);
+  const id = newRunId();
+  const path = worktreePath(context.env, commonDir, id);
+  const misplaced = placeRefusal(context.env, path, {
+    checkout: root,
+    gitDir: commonDir,
+    worktrees: git.worktrees(root),
+  });
+  if (misplaced !== null) return refuse(io, misplaced);
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
   // on: stored in the run's state and written into prompts. No process gets it as an argument: git gets only the
   // branch name, whose slug is made from it.
@@ -530,17 +543,6 @@ async function run(
   const hostAccepted = placement.where === "local" && acceptHost;
   const mismatch = pharnGuardMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
-  const commonDir = git.commonDir(root);
-  const store = createStore(commonDir);
-  const id = newRunId();
-  const path = worktreePath(context.env, commonDir, id);
-  // A worktree in the checkout would be a change in the developer's work tree (CORE-1241): refused before the lock.
-  const misplaced = placeRefusal(context.env, path, {
-    checkout: root,
-    gitDir: commonDir,
-    worktrees: git.worktrees(root),
-  });
-  if (misplaced !== null) return refuse(io, misplaced);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
   try {

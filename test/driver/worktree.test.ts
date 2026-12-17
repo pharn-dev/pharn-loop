@@ -19,9 +19,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE, main } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
 import { iterationsRef, runRefs } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
@@ -483,6 +484,31 @@ describe("a state home inside the repository (CORE-1241)", () => {
     expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
     expect(existsSync(stateHome)).toBe(false);
     expect(existsSync(join(repo.dir, ".git", "pharn-loop"))).toBe(false);
+  });
+
+  test("run refuses before it reads the task from standard input", async () => {
+    const repo = newRepo();
+    const stateHome = join(repo.dir, ".state");
+    // Standard input that never ends: read first, it would hold the run until the test times out.
+    const stdin = new PassThrough();
+    onTestFinished(() => {
+      stdin.destroy();
+    });
+    let stdout = "";
+    let stderr = "";
+    const code = await main(
+      ["run", "-", "--agent-command", "true", "--gate", WRITES_COVERAGE, "--coverage", TEST_COVERAGE],
+      { stdout: (text) => (stdout += text), stderr: (text) => (stderr += text) },
+      { cwd: repo.dir, env: { ...repo.env, XDG_STATE_HOME: stateHome }, stdin },
+    );
+    expect(code).toBe(EXIT_STOPPED);
+    expect(stdout).toBe("");
+    expect(stderr).toMatch(
+      new RegExp(
+        `^pharn-loop: the run's worktree would be ${literal(stateHome)}/.*, inside this checkout ${literal(repo.dir)}; `,
+      ),
+    );
+    expect(existsSync(stateHome)).toBe(false);
   });
 });
 
