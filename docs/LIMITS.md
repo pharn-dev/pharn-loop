@@ -651,10 +651,13 @@
   worktree is refused until `git worktree unlock`, and the run's state stays. Only
   `git worktree remove --force` removes a worktree, once git has checked that the directory is still
   that worktree. It is given the path git recorded for the run, so a run whose directory is gone, with
-  the directories above it, has its record removed too, with its submodules' git directories. Nothing
+  the directories above it, has its record removed too, with its submodules' git directories. This
+  also holds when a symbolic link above the path names a directory that is gone. Nothing
   is pruned: `clean`, and a run that fails before its state is written, remove no other worktree's
   record, so a worktree of yours that is moved away, or on a disk that is not mounted, keeps its
-  record, its index and what it has staged. A record of the run that git cannot list, such as one
+  record, its index and what it has staged. A run's worktree on a disk that is not mounted counts as
+  gone: its record is removed, and once the disk is back its files are still there, with a `.git`
+  that names no record; deleting that directory removes them. A record of the run that git cannot list, such as one
   whose `gitdir` file was removed, stays under `.git/worktrees/`; `git worktree prune` removes it, and
   also the record of every other worktree whose directory is missing at that moment. pharn-loop's own
   git writes turn automatic gc off, but a git command that the agent or a gate command runs reads your
