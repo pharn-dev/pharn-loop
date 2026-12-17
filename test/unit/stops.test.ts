@@ -712,26 +712,40 @@ describe("validateState", () => {
   }
 
   test.each([
-    ["no step: the entry round's first command", []],
-    ["the setup command: the entry round's first command", [sampleStep({ kind: "setup", timeoutMs: null })]],
-    ["the test turn: the test command", [sampleStep({ kind: "test", iteration: 1 })]],
-    ["a build turn: the round's first command", [sampleStep({ kind: "build", iteration: 1 })]],
-    ["a fix turn: the round's first command", [sampleStep({ kind: "fix", iteration: 2 })]],
-  ])("accepts a run stopped report-error after %s", (_name, steps) => {
-    const state = reportError(steps);
+    ["no step: the entry round's first command", [], {}],
+    [
+      "the setup command: the entry round's first command",
+      [sampleStep({ kind: "setup", timeoutMs: null })],
+      { setup: "npm ci" },
+    ],
+    ["the test turn: the test command", [sampleStep({ kind: "test", iteration: 1 })], {}],
+    ["a build turn: the round's first command", [sampleStep({ kind: "build", iteration: 1 })], {}],
+    ["a fix turn: the round's first command", [sampleStep({ kind: "fix", iteration: 2 })], {}],
+  ] as const)("accepts a run stopped report-error after %s", (_name, steps, overrides) => {
+    const state = reportError([...steps], overrides);
     expect(validateState(state)).toEqual(state);
   });
 
   test.each([
-    ["an entry command", sampleStep({ kind: "entry" })],
-    ["a gate command", sampleStep({ kind: "gate", iteration: 1 })],
-    ["the check", sampleStep({ kind: "check", iteration: 1 })],
-    ["the test command", sampleStep({ kind: "test-run", iteration: 1 })],
-  ])("refuses a run stopped report-error after %s, which no step that removes the reports follows", (_name, step) => {
-    expect(() => validateState(reportError([step]))).toThrow(
-      /the run stopped report-error, and its last step is not one the first command of a round or the test command follows/,
-    );
-  });
+    ["an entry command", [sampleStep({ kind: "entry" })], {}],
+    ["a gate command", [sampleStep({ kind: "gate", iteration: 1 })], {}],
+    ["the check", [sampleStep({ kind: "check", iteration: 1 })], {}],
+    ["the check of a red test turn", [sampleStep({ kind: "check-tests", iteration: 1 })], {}],
+    ["the test command", [sampleStep({ kind: "test-run", iteration: 1 })], {}],
+    // With a setup command, the setup command is the entry round's first step, and it removes no report.
+    ["no step, with a setup command", [], { setup: "npm ci" }],
+    // A test turn that says it cannot test is not followed by the test command.
+    ["a test turn that cannot test", [sampleStep({ kind: "test", iteration: 1, untestable: true })], {}],
+    // A build turn that asked questions stops the run task-unclear.
+    ["a build turn that asked questions", [sampleStep({ kind: "build", iteration: 1, questions: ["q?"] })], {}],
+  ] as const)(
+    "refuses a run stopped report-error after %s, which no step that removes the reports follows",
+    (_name, steps, overrides) => {
+      expect(() => validateState(reportError([...steps], overrides))).toThrow(
+        /the run stopped report-error, and its last step is not one the first command of a round or the test command follows/,
+      );
+    },
+  );
 
   test("refuses a run stopped report-error with a step in flight", () => {
     const inFlight = {

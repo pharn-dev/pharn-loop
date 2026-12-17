@@ -153,7 +153,7 @@ import { type Cause, stopReason } from "./stops.js";
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
 // When the driver cannot remove a coverage or JUnit report before the first command of a round, or before the test
 // command after the test turn, the step does not start, and the driver stops the run terminal (report-error), naming the
-// report and the error. When the agent port says, before a run's first step, that it does not start the run's agent,
+// report and the error code. When the agent port says, before a run's first step, that it does not start the run's agent,
 // `startRun` stops the run blocked-at-entry (agent-unsupported), not `next`.
 
 /** How the step that just finished ended. */

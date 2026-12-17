@@ -124,10 +124,10 @@
   after the test turn, does not start: the run stops `terminal (git-error)`, and no check reads a
   report an earlier round left. When a report cannot be removed, as one in a directory the run's user
   cannot write, that command does not start either: the run stops `terminal (report-error)`, and the
-  stop names the report and the error. Make the directory writable before `pharn-loop clean`: git
-  cannot remove the worktree's files from it either, and once git has removed its record of the
-  worktree, `clean` removes the run only after what is left is removed by hand. An agent turn can
-  stop a run this way, but not end one green: no check runs.
+  stop names the report and the error code, such as `EACCES`. Make the directory writable before
+  `pharn-loop clean`: git cannot remove the worktree's files from it either, and once git has removed
+  its record of the worktree, `clean` removes the run only after what is left is removed by hand. An
+  agent turn can stop a run this way, but not end one green: no check runs.
   A file where the report's directory should be counts as no report. A symbolic link does not count,
   and one reached through a link out of the worktree counts as missing and is not removed. A report
   git does not ignore is committed with the next agent turn, and with the squash, so add it to

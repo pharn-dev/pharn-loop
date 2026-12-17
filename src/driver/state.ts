@@ -606,7 +606,14 @@ export function validateState(value: unknown): RunState {
   }
   if ((state.stop as StopReason | null)?.cause === "report-error") {
     const last = (state.steps as Record<string, unknown>[]).at(-1);
-    if (last !== undefined && !REPORT_CLEARED_AFTER.has(last.kind as string)) {
+    // Only the steps the driver removes the reports after: no step when the entry round's first command is a gate
+    // command, not the setup command; a test turn that runs the test command, not one that said it cannot test; a turn
+    // that did not ask questions, which stops the run task-unclear instead.
+    const ok =
+      last === undefined
+        ? state.setup === null
+        : REPORT_CLEARED_AFTER.has(last.kind as string) && last.untestable !== true && last.questions === null;
+    if (!ok) {
       throw new StateError(
         "the run stopped report-error, and its last step is not one the first command of a round or the test command follows",
       );
