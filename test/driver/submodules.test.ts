@@ -1,14 +1,16 @@
-// A submodule the setup command checks out, against the check for an empty change (E12, CORE-1233). The run's commits
-// hold a submodule as the commit it records, never its files: checking it out changes no commit, so a turn that
-// changes nothing after it is red before the gate, and only a turn that moves that commit changes the run. A turn whose
-// only work is an edit inside the checked-out submodule, which it did not commit there, changes nothing either. A
-// resume still sees such an edit, which no commit holds. A turn is compared with what the run held just before the
-// first agent turn, so what the setup command writes or checks out, a file git does not ignore or a submodule moved to
-// another commit, is not the agent's change. A turn that undoes it, and leaves the base's tree, changes nothing either.
-// A commit the agent makes inside the checked-out submodule exists only in the worktree's own copy of it: `clean` keeps
-// the run until that commit is pushed (CORE-1263).
+// A submodule the setup command checks out, against the check for an empty change (E12, CORE-1233) and the check for
+// files a submodule holds that the run's commits do not record (E18, CORE-1262). The run's commits hold a submodule as
+// the commit it records, never its files: checking it out changes no commit, so a turn that changes nothing after it is
+// red before the gate, and only a turn that moves that commit changes the run. A turn that leaves an edit inside the
+// checked-out submodule, which it did not commit there, is red before the gate too, whatever else it changed: the gate
+// would run on files the squash does not hold. So is a turn that writes into the directory of a submodule with no
+// repository in it. A resume still sees such an edit, which no commit holds. A turn is compared with what the run held
+// just before the first agent turn, so what the setup command writes or checks out, a file git does not ignore, a
+// submodule moved to another commit or a file left inside a submodule, is not the agent's change. A turn that undoes
+// it, and leaves the base's tree, changes nothing either. A commit the agent makes inside the checked-out submodule
+// exists only in the worktree's own copy of it: `clean` keeps the run until that commit is pushed (CORE-1263).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { resumeRun, startRun } from "../../src/driver/driver.js";
@@ -38,6 +40,13 @@ const SETUP = "git -c protocol.file.allow=always submodule update --init --quiet
 /** The empty-change reason the next fix turn gets after a turn that left no change. */
 const EMPTY = "the run's commits hold no change from the base";
 
+/** The reason a turn that left files in `lib` that the run's commits do not record is red (E18). */
+const UNRECORDED = `the submodule "lib" holds files the run's commits do not record`;
+
+/** Commits inside `lib`, with an identity of its own: the clone `submodule update` makes has none. */
+const COMMIT_IN_LIB =
+  "git -C lib -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message mul";
+
 /**
  * The real driver and the real pharn-guard each start several processes, a few seconds where the machine is busy: past
  * the default limit of a test.
@@ -62,6 +71,24 @@ function withLib(): { repo: FixtureRepo; first: string; next: string } {
   repo.git("add", "lib");
   repo.git("commit", "--quiet", "--message", "add the submodule lib");
   return { repo, first, next };
+}
+
+/**
+ * A fixture repository whose submodule `lib` records its own submodule `vendor`, both at their one commit. Checking lib
+ * out with SETUP leaves vendor's directory empty: SETUP does not recurse.
+ */
+function withNestedLib(): FixtureRepo {
+  const vendor = createFixtureRepo({ "v.js": "vendor\n" });
+  onTestFinished(vendor.cleanup);
+  const lib = createFixtureRepo({ file: "library\n" });
+  onTestFinished(lib.cleanup);
+  lib.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", vendor.dir, "vendor");
+  lib.git("commit", "--quiet", "--message", "add the submodule vendor");
+  const repo = driverRepo({ "code.txt": "ok\n" });
+  onTestFinished(repo.cleanup);
+  repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "lib");
+  repo.git("commit", "--quiet", "--message", "add the submodule lib");
+  return repo;
 }
 
 /** The stub agent playing a turn that changes nothing, and how many turns it played. */
@@ -190,14 +217,15 @@ describe("a submodule the setup command checks out", () => {
   );
 
   test(
-    "a turn whose only work is an edit inside it, not committed there, changes nothing: the run stops at the cap",
+    "a turn whose only work is an edit inside it, not committed there, is red for that submodule: the run stops at the cap",
     async () => {
       const { repo } = withLib();
       const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent: "printf 'edited\\n' > lib/file", cap: 1 });
 
       const state = await startRun(run, fixturePorts(repo));
 
-      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${EMPTY}` });
+      // E18 comes before E12: the turn's commit holds no change, and the reason names the submodule that holds one.
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${UNRECORDED}` });
       expect(state.squash).toBeNull();
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
       // The work tree's id sees the edit after the "+"; the tree a commit holds, before it, does not.
@@ -209,6 +237,125 @@ describe("a submodule the setup command checks out", () => {
       expect(buildFiles).toBeDefined();
       expect(buildFiles).not.toBe(checkFiles);
       expect(readFileSync(join(state.root, "lib", "file"), "utf8")).toBe("edited\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
+describe("a turn that leaves files in a submodule the run's commits do not record (E18)", () => {
+  test(
+    "an edit inside a checked-out submodule, beside a change the commit holds, is red before the gate: the run stops at the cap",
+    async () => {
+      const { repo, first } = withLib();
+      const agent = "printf 'edited\\n' > lib/file && echo x > code.txt";
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${UNRECORDED}` });
+      expect(state.squash).toBeNull();
+      // No gate command and no check ran on the edit.
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      const build = state.steps.at(-1);
+      expect(build?.unrecordedSubmodules).toEqual(["lib"]);
+      // The turn's commit holds code.txt and records lib at the base's commit: not the edit.
+      expect(repo.git("diff", "--name-only", state.base, build?.commit ?? "")).toBe("code.txt\n");
+      expect(repo.git("rev-parse", `${build?.commit}:lib`).trim()).toBe(first);
+      expect(state.submodulesBeforeTurns).toEqual({});
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "with turns left, the next fix turn is told which submodule, and that the gate commands did not run",
+    async () => {
+      const { repo } = withLib();
+      const agent = "printf 'edited\\n' > lib/file && echo x > code.txt";
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 2 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `fix (iteration 2): ${UNRECORDED}` });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "fix 2"]);
+      const fix = state.steps.find((step) => step.kind === "fix");
+      expect(readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${fix?.seq}.txt`), "utf8")).toBe(
+        `${expectedHead(state, 2, "1m0s")}\nThe gate is red after iteration 1: ${UNRECORDED}, so the gate commands did not run.\n`,
+      );
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "the same edit committed inside the submodule counts: the gate judges it, and the squash records the new commit",
+    async () => {
+      const { repo } = withLib();
+      const agent = `printf 'library, mul\\n' > lib/file && ${COMMIT_IN_LIB} && echo x > code.txt`;
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1", "check 1"]);
+      expect(state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules).toEqual([]);
+      const squash = state.squash ?? "";
+      expect(repo.git("diff", "--name-only", state.base, squash)).toBe("code.txt\nlib\n");
+      const libHead = repo.git("-C", join(state.root, "lib"), "rev-parse", "HEAD").trim();
+      expect(repo.git("rev-parse", `${squash}:lib`).trim()).toBe(libHead);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "an edit in a submodule whose repository the turn moved away is red, naming the submodule",
+    async () => {
+      const { repo } = withLib();
+      const away = join(dirname(repo.dir), "lib-git");
+      const agent = `mv lib/.git ${JSON.stringify(away)} && printf 'edited\\n' > lib/file && echo x > code.txt`;
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${UNRECORDED}` });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "code written into the directory of a submodule that is not checked out is red, naming the submodule",
+    async () => {
+      const { repo } = withLib();
+      const agent = "printf 'mul\\n' > lib/mul.js && echo x > code.txt";
+      const run = fixtureRun(repo, { task: TASK, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${UNRECORDED}` });
+      expect(trace(state)).toEqual(["entry 0", "check 0", "build 1"]);
+      // The turn's commit holds no file of lib: git sees none in a directory that holds no repository.
+      const build = state.steps.at(-1);
+      expect(repo.git("diff", "--name-only", state.base, build?.commit ?? "")).toBe("code.txt\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a gate command that edits inside a checked-out submodule stops the run after it, naming the submodule (E17)",
+    async () => {
+      const { repo } = withLib();
+      // Only after the turn, so the command passes the entry round on the base.
+      const gate = "if [ -f feature.txt ]; then printf 'edited\\n' > lib/file; fi";
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent: WRITES_FEATURE, gates: [gate], cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({
+        stop: "needs-person",
+        cause: "gate-changed-files",
+        step: `gate ${JSON.stringify(gate)} (iteration 1): "lib/" changed by the command`,
+      });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1"]);
+      expect(state.squash).toBeNull();
     },
     RUN_TIMEOUT_MS,
   );
@@ -281,6 +428,111 @@ describe("what the setup command writes or checks out before the first agent tur
       expect(repo.git("diff", "--name-only", state.base, squash)).toBe("feature.txt\nsetup.txt\n");
       expect(repo.git("show", `${squash}:setup.txt`)).toBe("generated\n");
       expect(repo.git("show", `${squash}:feature.txt`)).toBe("built\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a file setup leaves inside a submodule is not the agent's: a turn that changes another file ends green without it",
+    async () => {
+      const { repo, first } = withLib();
+      const setup = `${SETUP} && echo built > lib/build.out`;
+      const run = fixtureRun(repo, { task: TASK, setup, agent: WRITES_FEATURE, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      expect(state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules).toEqual([]);
+      const squash = state.squash ?? "";
+      expect(repo.git("diff", "--name-only", state.base, squash)).toBe("feature.txt\n");
+      expect(repo.git("rev-parse", `${squash}:lib`).trim()).toBe(first);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a turn that commits inside a submodule setup left a file in, and leaves its files as they were, is red, naming it",
+    async () => {
+      const { repo, first } = withLib();
+      const setup = `${SETUP} && echo built > lib/build.out`;
+      // A commit inside lib with another tree, made from objects alone, and lib's HEAD moved to it with `reset --soft`:
+      // lib's files are as setup left them, and the turn's commit records the new commit.
+      const agent =
+        "(cd lib && tree=$(printf '100644 blob %s\\tfile\\n' $(echo moved | git hash-object -w --stdin) | git mktree) && " +
+        "commit=$(git -c user.name=agent -c user.email=agent@example.invalid commit-tree $tree -p HEAD -m moved) && " +
+        "git reset --quiet --soft $commit) && echo x > code.txt";
+      const run = fixtureRun(repo, { task: TASK, setup, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${UNRECORDED}` });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      const build = state.steps.at(-1);
+      expect(build?.unrecordedSubmodules).toEqual(["lib"]);
+      const moved = repo.git("rev-parse", `${build?.commit}:lib`).trim();
+      expect(moved).not.toBe(first);
+      expect(state.submodulesBeforeTurns?.lib?.startsWith(`${first} `)).toBe(true);
+      expect(readFileSync(join(state.root, "lib", "file"), "utf8")).toBe("library\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a submodule setup moved to another commit and left a file in is exempt against that commit: the run ends green",
+    async () => {
+      const { repo, next } = withLib();
+      const setup = `${SETUP} && git -C lib checkout --quiet ${next} && echo built > lib/build.out`;
+      const run = fixtureRun(repo, { task: TASK, setup, agent: "echo x > code.txt", cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1", "check 1"]);
+      // Read against the commit setup moved lib to, which the turn's commit records too.
+      expect(state.submodulesBeforeTurns?.lib?.startsWith(`${next} `)).toBe(true);
+      expect(state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules).toEqual([]);
+      const squash = state.squash ?? "";
+      expect(repo.git("diff", "--name-only", state.base, squash)).toBe("code.txt\nlib\n");
+      expect(repo.git("rev-parse", `${squash}:lib`).trim()).toBe(next);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a file written into the directory of a submodule inside one setup left a file in is red, naming the inner one",
+    async () => {
+      const repo = withNestedLib();
+      const setup = `${SETUP} && echo built > lib/build.out`;
+      const agent = "printf 'mul\\n' > lib/vendor/mul.js && echo x > code.txt";
+      const run = fixtureRun(repo, { task: TASK, setup, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: `build (iteration 1): the submodule "lib/vendor" holds files the run's commits do not record`,
+      });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      expect(state.steps.at(-1)?.unrecordedSubmodules).toEqual(["lib/vendor"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a turn that also edits a submodule setup left a file in is red, naming the submodule",
+    async () => {
+      const { repo } = withLib();
+      const setup = `${SETUP} && echo built > lib/build.out`;
+      const agent = `${WRITES_FEATURE} && printf 'edited\\n' > lib/file`;
+      const run = fixtureRun(repo, { task: TASK, setup, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${UNRECORDED}` });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
     },
     RUN_TIMEOUT_MS,
   );
@@ -450,6 +702,63 @@ describe("clean after an agent's commit inside a submodule", () => {
       expect(existsSync(state.root)).toBe(true);
       expect(holds(repo, join(state.root, "lib"), commit)).toBe(true);
       expect(existsSync(join(fixtureRunsDir(repo), state.id, "state.json"))).toBe(true);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
+describe("the submodules port, when git cannot read them", () => {
+  test(
+    "before the first agent turn: the run stops terminal (git-error) at the build turn, which never starts, and says why",
+    async () => {
+      const { repo } = withLib();
+      const agent = noOpAgent();
+      const ports = fixturePorts(repo, {
+        unrecordedSubmodules: () => {
+          throw new Error("bad object");
+        },
+      });
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent: agent.command, cap: 1 });
+
+      const state = await startRun(run, ports);
+
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0"]);
+      expect(agent.sessions()).toBe(0);
+      expect(state.submodulesBeforeTurns).toBeNull();
+      expect(state.squash).toBeNull();
+      expect(ports.collected()).toContain(
+        "pharn-loop: cannot read the submodules before build (iteration 1): bad object\n",
+      );
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "after a build turn: the run stops terminal (git-error) at that turn, which records no submodules, and says why",
+    async () => {
+      const { repo } = withLib();
+      let calls = 0;
+      const ports = fixturePorts(repo);
+      const read = ports.unrecordedSubmodules;
+      ports.unrecordedSubmodules = (request) => {
+        calls += 1;
+        if (calls === 2) throw new Error("bad object");
+        return read(request);
+      };
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent: "echo x > code.txt", cap: 1 });
+
+      const state = await startRun(run, ports);
+
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      expect(calls).toBe(2);
+      expect(state.submodulesBeforeTurns).toEqual({});
+      expect(state.steps.at(-1)).toMatchObject({ kind: "build", unrecordedSubmodules: null });
+      expect(state.squash).toBeNull();
+      expect(ports.collected()).toContain(
+        "pharn-loop: cannot compare the submodules with the commit of build (iteration 1): bad object\n",
+      );
     },
     RUN_TIMEOUT_MS,
   );

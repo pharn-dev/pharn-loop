@@ -8,10 +8,12 @@ import {
   duration,
   holdsBaseTree,
   MAX_NAMED_CHANGES,
+  newlyUnrecorded,
   next,
   type StepOutcome,
   stepName,
   treeBeforeTurns,
+  unrecordedLine,
   withAnswers,
 } from "../../src/driver/machine.js";
 import type { RunState } from "../../src/driver/state.js";
@@ -35,6 +37,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     gateChanges: [],
     changedFiles: [],
     headMoved: null,
+    unrecordedSubmodules: [],
   };
 }
 
@@ -56,6 +59,7 @@ function killed(exitCode = 143): StepOutcome {
     gateChanges: [],
     changedFiles: [],
     headMoved: null,
+    unrecordedSubmodules: [],
   };
 }
 
@@ -76,6 +80,7 @@ const NO_CHANGE: StepOutcome = {
   gateChanges: [],
   changedFiles: [],
   headMoved: null,
+  unrecordedSubmodules: [],
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -95,6 +100,7 @@ const NO_REPORT: StepOutcome = {
   gateChanges: [],
   changedFiles: [],
   headMoved: null,
+  unrecordedSubmodules: [],
 };
 
 /** A check that did not start, because the coverage report holds no record of lines the run added. */
@@ -484,6 +490,125 @@ describe("a turn that changed the gate's definition (E14)", () => {
   });
 });
 
+describe("a turn that left files in a submodule the run's commits do not record (E18)", () => {
+  const building = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
+  const fixing = sampleState({ phase: "fix", iteration: 2, gateTimeoutsMs: MEASURED });
+  const left = (outcome: StepOutcome, ...paths: string[]): StepOutcome => ({
+    ...outcome,
+    unrecordedSubmodules: paths.length > 0 ? paths : ["lib"],
+  });
+
+  test.each([
+    ["build", building],
+    ["fix", fixing],
+  ])("is red without the gate: after a %s turn the next fix turn starts", (_kind, state) => {
+    for (const outcome of [ended(0), killed(0), killed(143)].map((turn) => left(turn))) {
+      expect(next(state, outcome)).toMatchObject({
+        phase: "fix",
+        iteration: state.iteration + 1,
+        gateIndex: 0,
+        round: [],
+        stop: null,
+      });
+    }
+  });
+
+  test.each([
+    ["build", sampleState({ phase: "build", iteration: 1, cap: 1, gateTimeoutsMs: MEASURED }), "build (iteration 1)"],
+    ["fix", { ...fixing, iteration: 3 }, "fix (iteration 3)"],
+  ])("at the cap a %s turn stops the run at the cap, naming the submodule", (_kind, state, step) => {
+    expect(next(state, left(ended(0))).stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `${step}: the submodule "lib" holds files the run's commits do not record`,
+    });
+  });
+
+  test(`names two submodules, and the first ${MAX_NAMED_CHANGES} of more, with the rest counted`, () => {
+    const capped = sampleState({ phase: "build", iteration: 1, cap: 1, gateTimeoutsMs: MEASURED });
+    expect(next(capped, left(ended(0), "lib", "lib/vendor")).stop?.step).toBe(
+      'build (iteration 1): the submodules "lib", "lib/vendor" hold files the run\'s commits do not record',
+    );
+    const seven = Array.from({ length: 7 }, (_, index) => `m${index}`);
+    expect(next(capped, left(ended(0), ...seven)).stop?.step).toBe(
+      'build (iteration 1): the submodules "m0", "m1", "m2", "m3", "m4", and 2 more hold files the run\'s commits do not record',
+    );
+  });
+
+  test("comes after E14: a turn that changed the gate stops for a person", () => {
+    const both = { ...left(ended(0)), gateChanges: ['package.json script "test"'] };
+    expect(next(building, both).stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("comes before E12: a turn whose only work is in a submodule is told so, not that it changed nothing", () => {
+    const capped = sampleState({ phase: "build", iteration: 1, cap: 1, gateTimeoutsMs: MEASURED });
+    expect(next(capped, { ...left(ended(0)), holdsBaseTree: true }).stop?.step).toBe(
+      'build (iteration 1): the submodule "lib" holds files the run\'s commits do not record',
+    );
+  });
+
+  test("comes after E6, E7, the second E11 and E13", () => {
+    expect(next(building, left(ended(1))).stop?.cause).toBe("agent-failed");
+    expect(next(fixing, left(ended(127))).stop?.cause).toBe("agent-failed");
+    const timedOut = sampleStep({ seq: 4, kind: "build", iteration: 1, exitCode: 143, timedOut: true });
+    expect(next({ ...building, steps: [timedOut] }, left(killed())).stop?.cause).toBe("agent-timeout");
+    expect(next(building, { ...left(ended(0)), asked: true }).stop?.cause).toBe("task-unclear");
+  });
+
+  test("is not read after the test turn, which T2 judges", () => {
+    const testing = sampleState({
+      phase: "test",
+      iteration: 0,
+      gateTimeoutsMs: MEASURED,
+      testFirst: { mode: "auto", command: 1, entryTests: 3, result: null },
+    });
+    expect(next(testing, left(ended(0)))).toMatchObject({ phase: "test-run", stop: null });
+  });
+
+  test("an empty list changes nothing: the turn goes to the gate", () => {
+    expect(next(building, { ...ended(0), unrecordedSubmodules: [] })).toMatchObject({ phase: "gate", stop: null });
+  });
+});
+
+describe("unrecordedLine", () => {
+  test("names one submodule, several, and counts those past the first five", () => {
+    expect(unrecordedLine(["lib"])).toBe(`the submodule "lib" holds files the run's commits do not record`);
+    expect(unrecordedLine(["a", "b"])).toBe(`the submodules "a", "b" hold files the run's commits do not record`);
+    expect(unrecordedLine(["a", "b", "c", "d", "e", "f"])).toBe(
+      `the submodules "a", "b", "c", "d", "e", and 1 more hold files the run's commits do not record`,
+    );
+  });
+
+  test("shows each path as a JSON string", () => {
+    expect(unrecordedLine(['a "quoted"\npath'])).toBe(
+      `the submodule "a \\"quoted\\"\\npath" holds files the run's commits do not record`,
+    );
+  });
+});
+
+describe("newlyUnrecorded", () => {
+  test("lists, sorted, each submodule that holds other files now than before the first turn", () => {
+    const before = { lib: "files:1", "lib/vendor": "tree:1" };
+    const now = { zeta: "files:9", lib: "files:1", "lib/vendor": "tree:2", alpha: "tree:3" };
+    expect(newlyUnrecorded(before, now)).toEqual(["alpha", "lib/vendor", "zeta"]);
+  });
+
+  test("lists none when every submodule holds what it held before the first turn, or none holds other files", () => {
+    expect(newlyUnrecorded({ lib: "files:1" }, { lib: "files:1" })).toEqual([]);
+    expect(newlyUnrecorded({ lib: "files:1" }, {})).toEqual([]);
+  });
+
+  test("counts every submodule when nothing was recorded before the first turn", () => {
+    expect(newlyUnrecorded(null, { lib: "files:1" })).toEqual(["lib"]);
+  });
+
+  test("takes a path named __proto__ or toString as a path, never as a property of every object", () => {
+    const now = JSON.parse('{"__proto__":"files:1","toString":"files:2"}') as Record<string, string>;
+    expect(newlyUnrecorded({}, now)).toEqual(["__proto__", "toString"]);
+    expect(newlyUnrecorded(now, now)).toEqual([]);
+  });
+});
+
 describe("a setup, entry or gate command that changed the gate's definition (S3, E15, E16)", () => {
   const changed = (outcome: StepOutcome): StepOutcome => ({ ...outcome, gateChanges: ['file "tsconfig.json"'] });
   const settingUp = sampleState({ phase: "setup", setup: "pnpm install" });
@@ -667,6 +792,7 @@ describe("withAnswers (A1)", () => {
     gateChanges: [],
     changedFiles: [],
     headMoved: null,
+    unrecordedSubmodules: [],
   });
 
   test("sends the run back to its build turn, at the same iteration, with the questions and the answers", () => {

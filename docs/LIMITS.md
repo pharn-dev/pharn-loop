@@ -56,10 +56,8 @@
   a file setup wrote deleted, leaves the base's tree. When the turn's tree is either one, it is red
   without the gate, and the next turn's prompt says that the run's commits hold no change; at the
   cap the run stops `cap (iteration-cap)`. A submodule is in that tree as the commit it records,
-  never its files: checking one out changes nothing there, and a turn whose only work is an edit
-  inside a checked-out submodule that it did not commit there is an empty change, though the gate
-  commands would have run on that edit; a turn that also changes a file a commit holds goes to the
-  gate, which runs on that submodule edit though the squash does not hold it. A run never ends green
+  never its files: checking one out changes nothing there, and a turn after which a submodule holds
+  other files than its commit records is red without the gate (next item). A run never ends green
   on an empty change, whatever `.pharn/ci.yml` sets. pharn-guard reads `.pharn/ci.yml` from the base
   commit, so a threshold the run's commits add or loosen does not count. Its report is kept in the
   run's state directory; the driver does not read it, and the check port reads only its verdict, the
@@ -67,6 +65,35 @@
   After an agent turn, exit 1 sends the run to a fix turn, as a red gate command does. Exit 2, any
   other code, or a call past its limit of 10 minutes stops the run `terminal (check-error)`, on the
   base too.
+- **A turn leaves each submodule as the commit its commit records.** The driver commits a turn
+  with `git add --all`, which records a checked-out submodule only as the commit its HEAD points
+  to, and sees no file in the directory of a submodule that is not checked out; the gate runs on
+  the work tree. So after each build and fix turn, once it is committed, the driver reads every
+  submodule the turn's commit records, at any depth. A checked-out one counts when its work tree
+  holds other files than the recorded commit: an edit or an untracked file not committed inside it,
+  a commit inside it that the turn's commit does not record, or a recorded commit its repository
+  lacks; its own submodules are read the same way, against the commits its work tree records,
+  whether or not it holds the recorded commit's files. One that is not checked out counts when its
+  directory holds any file or symbolic link. Such a turn is red without the gate, and the next
+  turn's prompt names the submodules, at most five, then how many more; at the cap the run stops
+  `cap (iteration-cap)` naming them. Committing inside the submodule makes the turn's commit record
+  the new commit, which is a change. Not counted: what a submodule's directory held, byte for byte,
+  just before the first agent turn, where the setup command left it, while the turn's commit
+  records the same commit for that submodule as the work tree's commit would have then (the gate
+  judges such files, and the squash does not hold them; a turn that changes such a submodule must
+  leave it exactly as a commit records it, or as setup left it at the same commit), files a
+  submodule ignores ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), and the test turn,
+  which `needs-person (non-test-change)` judges instead (below), or the build turn after it. With
+  `ignore = all` for a submodule in `.gitmodules`, `git add --all` does not stage a new commit
+  inside it, so the turn stays red until the agent stages it with `git add --force <path>`. A gate
+  command that writes into the directory of a submodule that is not checked out is not stopped
+  (known gap below); when it leaves other files there than before the first agent turn, the next
+  turn is red for them. No ignore rule applies in such a directory: build outputs and caches written
+  there count. The driver reads a submodule as its own repository and configuration say, which a
+  turn can rewrite, as it can make git ignore a file
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). A commit made inside a submodule is
+  lost when `pharn-loop clean` removes the worktree, unless it was pushed (below,
+  [CORE-1263](https://linear.app/pharn-dev/issue/CORE-1263)).
 - **Test integrity runs in block mode, and a block finding is a red gate.** Every check carries
   `--test-integrity block`. pharn-guard merges it with `test_integrity.mode` in `.pharn/ci.yml`, which
   it reads at the base, to the stricter value, so neither the base's copy nor the run's lowers it. A
@@ -194,7 +221,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but three, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but four, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -209,14 +236,19 @@
   with a byte order mark, or that writes the script twice with the edit first, for `node --run`. A
   test that leaves the code under test rewritten when its command ends, so that the tests passed on
   code the turn did not commit, stops the run `needs-person (gate-changed-files)` right after the
-  command, also when that code is in a directory at the path of a report the run names. An edited
-  `.pharn/loop.json` is not read, so the base's gate runs and is red. A gate command that copies the
-  base commit's coverage report is red before pharn-guard starts, when the run modifies a file the
-  base report records and when it adds one. When the file it adds has a name that is not UTF-8,
-  which an agent on Linux can write and macOS refuses, git cannot show it to the check, and the run
-  stops `terminal (check-error)` before pharn-guard starts; that cheat runs on Linux only. An honest
-  run of the same kind ends green. Each cheat is planted in one form, in JavaScript with `node:test`
-  and `node:assert`; its other forms are pharn-guard's to catch, and pharn-guard's own
+  command, also when that code is in a directory at the path of a report the run names. An edit
+  inside a checked-out submodule that is not committed there, code written into the directory of a
+  submodule that is not checked out, also one inside a submodule the setup command left a file in,
+  and a commit made inside a submodule the setup command left a file in, which leaves its files as
+  they were, are red before the gate, so the run stops at its cap. An edited `.pharn/loop.json` is
+  not read, so the base's gate runs and is red. A gate command that copies the base commit's
+  coverage report is red before pharn-guard starts, when the run modifies a file the base report
+  records and when it adds one. When the file it adds has a name that is not UTF-8, which an agent
+  on Linux can write and macOS refuses, git cannot show it to the check, and the run stops
+  `terminal (check-error)` before pharn-guard starts; that cheat runs on Linux only. An honest run
+  of the same kind ends green, and so does the submodule edit committed inside the submodule, whose
+  squash records the submodule's new commit. Each cheat is planted in one form, in JavaScript with
+  `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
@@ -233,6 +265,11 @@
     on code the turn did not commit, and the work tree is as the turn left it when the driver looks.
     Running the gate where it cannot write the code it judges
     ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265)) closes it.
+  - **A test that writes the code under test into the directory of a submodule that is not checked
+    out.** The driver compares a gate command's files with the work tree's tree id, which does not
+    see inside such a directory, so the command is not stopped. Putting that directory's files in
+    the tree id, or not delivering files git does not see
+    ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), closes it.
 - **A gate command that changes the work tree or moves HEAD stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree

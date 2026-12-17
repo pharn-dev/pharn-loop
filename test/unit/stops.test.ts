@@ -134,38 +134,43 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 17/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 17/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 17/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 17/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 17/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 17/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 18/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 18/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 18/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 18/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 18/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 18/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 17/,
+      /version is 10, not 18/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 17/,
+      /version is 11, not 18/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 17/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 18/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 17/,
+      /version is 13, not 18/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 17/,
+      /version is 14, not 18/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 17/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 18/],
     [
       "version 16, from before a step recorded the files a gate command changed",
       { version: 16 },
-      /version is 16, not 17/,
+      /version is 16, not 18/,
+    ],
+    [
+      "version 17, from before a run compared submodules with the commit that records them",
+      { version: 17 },
+      /version is 17, not 18/,
     ],
     ["no checker policy", { checker: { version: "0.16.0", command: "c" } }, /checker\.policy is not a string/],
     [
@@ -203,6 +208,21 @@ describe("validateState", () => {
     ],
     ["ignored gate files that are a list", { ignoredGateFiles: [] }, /ignoredGateFiles is not an object/],
     ["an ignored gate file with no hash", { ignoredGateFiles: { "a.json": "" } }, /ignoredGateFiles has an entry/],
+    [
+      "submodules from before the first turn that are a list",
+      { submodulesBeforeTurns: [] },
+      /submodulesBeforeTurns is not an object/,
+    ],
+    [
+      "a submodule from before the first turn with no id",
+      { submodulesBeforeTurns: { lib: "" } },
+      /submodulesBeforeTurns has an entry that is not a path and an id: "lib"/,
+    ],
+    [
+      "a submodule from before the first turn with an empty path",
+      { submodulesBeforeTurns: { "": "files:ab12" } },
+      /submodulesBeforeTurns has an entry that is not a path and an id: ""/,
+    ],
     [
       "a stop at entry on a changed gate whose last step is an agent turn",
       {
@@ -596,6 +616,36 @@ describe("validateState", () => {
     ["changed files that are not a list", { changedFiles: "a.js" }, /steps\[0\]\.changedFiles is not null or a list/],
     ["a changed file that is not text", { changedFiles: [1] }, /steps\[0\]\.changedFiles\[0\] is not a string/],
     ["no changed files field", { changedFiles: undefined }, /steps\[0\]\.changedFiles is not null or a list/],
+    [
+      "unrecorded submodules that are not a list",
+      { kind: "build", iteration: 1, unrecordedSubmodules: "lib" },
+      /steps\[0\]\.unrecordedSubmodules is not null or a list/,
+    ],
+    [
+      "an unrecorded submodule that is not text",
+      { kind: "fix", iteration: 2, unrecordedSubmodules: [1] },
+      /steps\[0\]\.unrecordedSubmodules\[0\] is not a string/,
+    ],
+    [
+      "unrecorded submodules on a gate command",
+      { kind: "gate", iteration: 1, unrecordedSubmodules: [] },
+      /steps\[0\]\.unrecordedSubmodules is set, and the step is not a build or fix turn/,
+    ],
+    [
+      "unrecorded submodules on the check",
+      { kind: "check", iteration: 1, unrecordedSubmodules: ["lib"] },
+      /unrecordedSubmodules is set, and the step is not a build or fix turn/,
+    ],
+    [
+      "unrecorded submodules on the test turn",
+      { kind: "test", unrecordedSubmodules: [] },
+      /unrecordedSubmodules is set, and the step is not a build or fix turn/,
+    ],
+    [
+      "no unrecorded submodules field",
+      { unrecordedSubmodules: undefined },
+      /steps\[0\]\.unrecordedSubmodules is not null or a list/,
+    ],
   ])("refuses a step with %s", (_name, overrides, message) => {
     expect(() => validateState(sampleState({ steps: [{ ...sampleStep(), ...overrides } as never] }))).toThrow(message);
   });
@@ -618,6 +668,22 @@ describe("validateState", () => {
     expect(validateState(stopped)).toEqual(stopped);
     const answered = sampleState({ steps: [ASKED], answers: { questions: ["Which route?"], text: "Only /login" } });
     expect(validateState(answered)).toEqual(answered);
+  });
+
+  test("accepts a run with the submodules from before its first turn, and turns that left files in them", () => {
+    const state = sampleState({
+      phase: "stopped",
+      // A path named __proto__ is an own entry, as JSON.parse makes it, never the record's prototype.
+      submodulesBeforeTurns: JSON.parse('{"lib":"files:ab12","__proto__":"0123+cd34"}'),
+      steps: [
+        sampleStep({ kind: "build", iteration: 1, unrecordedSubmodules: [] }),
+        sampleStep({ seq: 2, kind: "fix", iteration: 2, unrecordedSubmodules: ["lib", "lib/vendor"] }),
+      ],
+      stop: { stop: "cap", cause: "iteration-cap", step: 'fix (iteration 2): the submodules "lib", "lib/vendor" x' },
+    });
+    const parsed = parseState(JSON.stringify(state));
+    expect(parsed).toEqual(state);
+    expect(Object.keys(parsed.submodulesBeforeTurns ?? {})).toEqual(["lib", "__proto__"]);
   });
 
   test("accepts a run stopped on a turn that changed the gate, and a turn that changed nothing of it", () => {

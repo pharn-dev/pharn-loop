@@ -149,6 +149,19 @@ export interface Git {
    * commit it points to. Throws when git cannot read `treeish`.
    */
   gitlinks: (cwd: string, treeish: string) => { path: string; commit: string }[];
+  /**
+   * The submodules `treeish`, a commit or tree id, records at any depth whose directory in the work tree at `cwd` holds
+   * other files than the commit recorded for it: each by its path relative to `cwd`, with the recorded commit, a space,
+   * and the id of what it holds, so the same files held against another recorded commit get another id. A checked-out
+   * submodule (one whose directory holds a `.git`) is named when the tree its work tree holds, as `tree` reads it, is not
+   * the recorded commit's, or its repository lacks that commit: an edit or an untracked file not committed inside it,
+   * or a commit inside it that `treeish` does not record. The id of what it holds is the one `tree` gives for it. Its
+   * own submodules are read the same way, against the commits its work tree records, whether or not it holds the
+   * recorded commit's files. A submodule that is not checked out is named when its path holds any file or symbolic link,
+   * at any depth: git sees none of them, so no commit holds them. The id of what it holds is `files:` and a hash of their
+   * paths and contents. An absent or empty directory is not named. Throws when git cannot read `treeish` or a checked-out submodule.
+   */
+  unrecordedSubmodules: (cwd: string, treeish: string) => Record<string, string>;
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
@@ -428,6 +441,32 @@ function removablePathInWorktree(cwd: string, target: string): string | null {
   return relative(root, resolved).split(sep).join("/");
 }
 
+/**
+ * The id of the files and symbolic links at `path` and under it, as `files:` and a hash of each one's path relative to
+ * `path` and its content, or its target for a link, which is not followed; null when there is none. A path that is not a
+ * directory is hashed as one entry.
+ */
+function filesId(path: string): string | null {
+  const entries: string[] = [];
+  const walk = (full: string, relativePath: string): void => {
+    const stat = lstatSync(full, { throwIfNoEntry: false });
+    if (stat === undefined) return;
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(full).sort())
+        walk(join(full, name), relativePath === "" ? name : `${relativePath}/${name}`);
+    } else if (stat.isSymbolicLink()) {
+      entries.push(`${relativePath}\0l:${readlinkSync(full)}`);
+    } else if (stat.isFile()) {
+      entries.push(`${relativePath}\0f:${createHash("sha1").update(readFileSync(full)).digest("hex")}`);
+    } else {
+      entries.push(`${relativePath}\0o`);
+    }
+  };
+  walk(path, "");
+  if (entries.length === 0) return null;
+  return `files:${createHash("sha1").update(entries.join("\0")).digest("hex")}`;
+}
+
 export function createGit(inherited: NodeJS.ProcessEnv): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
@@ -502,6 +541,45 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  };
+  /** The submodules `treeish` records, at any depth, each as its path and the commit it points to (`gitlinks`). */
+  const gitlinks = (cwd: string, treeish: string): { path: string; commit: string }[] => {
+    const links: { path: string; commit: string }[] = [];
+    // `-d` lists the trees and the submodules, never a file: the listing stays small however many files the tree holds.
+    // Each entry is "<mode> <type> <object>\t<path>"; a submodule is mode 160000, type commit.
+    eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env }, (entry) => {
+      if (!entry.startsWith("160000 commit ")) return;
+      const tab = entry.indexOf("\t");
+      links.push({ path: entry.slice(tab + 1), commit: entry.slice("160000 commit ".length, tab) });
+    });
+    return links;
+  };
+  /**
+   * The submodules `treeish` records whose directory under `cwd` holds other files than the commit recorded for it, at
+   * any depth, each as its path with `prefix` before it and the id of what it holds (`unrecordedSubmodules`).
+   */
+  const unrecorded = (cwd: string, treeish: string, prefix: string): [string, string][] => {
+    const found: [string, string][] = [];
+    for (const { path, commit } of gitlinks(cwd, treeish)) {
+      const dir = join(cwd, path);
+      // Each id starts with the recorded commit: the same files held against another commit are another change.
+      if (!existsSync(join(dir, ".git"))) {
+        const id = filesId(dir);
+        if (id !== null) found.push([`${prefix}${path}`, `${commit} ${id}`]);
+        continue;
+      }
+      // The recorded commit's tree, read in the submodule's own repository: none when it does not hold that commit.
+      const recorded = spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], { env });
+      const recordedTree = recorded.status === 0 ? recorded.stdout.trim() : null;
+      const held = tree(dir);
+      const plus = held.indexOf("+");
+      const heldTree = plus === -1 ? held : held.slice(0, plus);
+      if (recordedTree === null || heldTree !== recordedTree) found.push([`${prefix}${path}`, `${commit} ${held}`]);
+      // Its own submodules are read against the commits its work tree records, whether or not it is named: a submodule
+      // named for one file must not hide another below it.
+      found.push(...unrecorded(dir, heldTree, `${prefix}${path}/`));
+    }
+    return found;
   };
   /** Runs a write with `quiet`, `env` with the configuration's hooks off for the operation it is part of. */
   const write = (cwd: string, quiet: NodeJS.ProcessEnv, ...args: string[]): string =>
@@ -604,16 +682,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const out = outputOf(args, spawnGit(cwd, args, { env }));
       return out.split("\0").filter((path) => path !== "" && !path.endsWith("/"));
     },
-    gitlinks: (cwd, treeish) => {
-      const links: { path: string; commit: string }[] = [];
-      // Each entry is "<mode> <type> <object>\t<path>"; a submodule is mode 160000, type commit.
-      eachRecord(cwd, ["ls-tree", "-r", "-z", "--full-tree", treeish], { env }, (entry) => {
-        if (!entry.startsWith("160000 commit ")) return;
-        const tab = entry.indexOf("\t");
-        links.push({ path: entry.slice(tab + 1), commit: entry.slice("160000 commit ".length, tab) });
-      });
-      return links;
-    },
+    gitlinks,
+    unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
