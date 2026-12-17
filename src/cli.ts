@@ -40,7 +40,7 @@ import {
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "./gate/watch.js";
-import { createGit, type Git, worktreeEnv } from "./git.js";
+import { createGit, type Git, type OnlyCopy, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
   type Action,
@@ -148,8 +148,9 @@ Usage:
   pharn-loop clean [<id>] [--dry-run]
       Remove a stopped run's worktree, its refs and its state, squashing a green run first. Its
       branch is kept. Without an id, every run that has stopped; a run that has not stopped is
-      kept and named. --dry-run says what clean would remove and keep, and changes no ref,
-      worktree, run state or lock.
+      kept and named. A run whose worktree holds the only copy of a submodule commit its branch
+      records is kept until that commit is pushed. --dry-run says what clean would remove and
+      keep, and changes no ref, worktree, run state or lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
@@ -1194,8 +1195,9 @@ type CleanOutcome =
   | { kind: "failed"; why: string };
 
 /**
- * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, and otherwise
- * squashes a green run that is not squashed, then removes its worktree, its refs, its state and its lock. With
+ * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, or when its
+ * worktree holds the only copy of a submodule commit its branch records, and otherwise squashes a green run that is not
+ * squashed, then removes its worktree, its refs, its state and its lock. With
  * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`,
  * reads the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
  */
@@ -1231,6 +1233,16 @@ function cleanOne(
     if (isInside(context.cwd, state.root)) {
       return { kind: "failed", why: "this directory is in its worktree; run clean from another checkout" };
     }
+    // A submodule commit its branch records and only its worktree holds is not deleted with it (CORE-1263).
+    let copies: OnlyCopy[];
+    try {
+      const last = state.steps.findLast((step) => step.commit !== null)?.commit ?? null;
+      const tips = [state.squash, last, `refs/heads/${state.branch}`].filter((tip) => tip !== null);
+      copies = git.onlyCopies(root, { worktree: state.root, base: state.base, tips });
+    } catch (error) {
+      return { kind: "failed", why: `cannot tell whether ${ONLY_COPY}: ${escapeControlCharacters(messageOf(error))}` };
+    }
+    if (copies.length > 0) return { kind: "kept", why: onlyCopiesWhy(copies, state.branch) };
     if (options.dryRun) {
       const why =
         state.stop === null
@@ -1265,6 +1277,28 @@ function cleanOne(
     release();
     if (cleaned) rmSync(lockPath(commonDir, id), { recursive: true, force: true });
   }
+}
+
+/** Why `clean` keeps a run whose worktree holds the only copy of a submodule commit, up to the commits it names. */
+const ONLY_COPY = "its worktree holds the only copy of a submodule commit its branch records";
+
+/**
+ * Why `clean` keeps a run whose worktree holds `copies`: each submodule, its commit and the push that puts it on the
+ * submodule's remote, as a branch named like the run's. A copy whose checkout is gone is named by its git directory,
+ * which git reads alone.
+ */
+export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string): string {
+  const each = copies.map(({ path, commit, repository, checkout }) => {
+    const at = checkout === null ? `git --git-dir=${repository} --work-tree=${repository}` : `git -C ${checkout}`;
+    return escapeControlCharacters(`${path} at ${commit} (${at} push origin ${commit}:refs/heads/${branch})`);
+  });
+  if (copies.length === 1) {
+    return `${ONLY_COPY}: ${each.join("")}; once it is on the submodule's remote, clean removes the run`;
+  }
+  return (
+    `its worktree holds the only copy of ${copies.length} submodule commits its branch records: ${each.join(", ")}; ` +
+    "once they are on their submodules' remotes, clean removes the run"
+  );
 }
 
 /**

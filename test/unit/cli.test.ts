@@ -1,6 +1,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { EXIT_OK, EXIT_USAGE, escapeControlCharacters, HELP, type Io, main, OPTIONS } from "../../src/cli.js";
+import {
+  EXIT_OK,
+  EXIT_USAGE,
+  escapeControlCharacters,
+  HELP,
+  type Io,
+  main,
+  OPTIONS,
+  onlyCopiesWhy,
+} from "../../src/cli.js";
 import { readVersion, version } from "../../src/version.js";
 
 /** A run id: the command line checks its form before it looks for the run. */
@@ -386,6 +395,39 @@ describe("escapeControlCharacters", () => {
 
   test("leaves ordinary text as it is", () => {
     expect(escapeControlCharacters("Unknown option '--nope'")).toBe("Unknown option '--nope'");
+  });
+});
+
+describe("onlyCopiesWhy", () => {
+  const C = "a".repeat(40);
+  const V = "b".repeat(40);
+  const BRANCH = "pharn-loop/feature-a1b2c3";
+
+  test("names the submodule, the commit and the push that keeps it", () => {
+    const copy = { path: "lib", commit: C, repository: "/r/.git/worktrees/x/modules/lib", checkout: "/w/lib" };
+    expect(onlyCopiesWhy([copy], BRANCH)).toBe(
+      "its worktree holds the only copy of a submodule commit its branch records: " +
+        `lib at ${C} (git -C /w/lib push origin ${C}:refs/heads/${BRANCH}); ` +
+        "once it is on the submodule's remote, clean removes the run",
+    );
+  });
+
+  test("names each of several, and a copy whose checkout is gone by its git directory", () => {
+    const lib = { path: "lib", commit: C, repository: "/r/m/lib", checkout: "/w/lib" };
+    const vendor = { path: "lib/vendor", commit: V, repository: "/r/m/lib/modules/vendor", checkout: null };
+    expect(onlyCopiesWhy([lib, vendor], BRANCH)).toBe(
+      "its worktree holds the only copy of 2 submodule commits its branch records: " +
+        `lib at ${C} (git -C /w/lib push origin ${C}:refs/heads/${BRANCH}), ` +
+        `lib/vendor at ${V} (git --git-dir=/r/m/lib/modules/vendor --work-tree=/r/m/lib/modules/vendor push origin ` +
+        `${V}:refs/heads/${BRANCH}); once they are on their submodules' remotes, clean removes the run`,
+    );
+  });
+
+  test("shows a path's control characters as escapes", () => {
+    const copy = { path: "l\nib", commit: C, repository: "/r/m/l\nib", checkout: "/w/l\nib" };
+    const why = onlyCopiesWhy([copy], BRANCH);
+    expect(why).toContain(`l\\u000aib at ${C} (git -C /w/l\\u000aib push`);
+    expect(why).not.toContain("\n");
   });
 });
 

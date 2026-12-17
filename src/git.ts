@@ -1,11 +1,14 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  type Dirent,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -145,6 +148,15 @@ export interface Git {
   removeWorktree: (root: string, path: string) => void;
   /** Deletes every ref under `prefix`, which ends with a slash, and returns their names. */
   deleteRefs: (root: string, prefix: string) => string[];
+  /**
+   * The submodule commits that `tips` record, at any depth, and `base` does not, whose only copy is in a repository that
+   * removing the run's worktree at `worktree` deletes: a submodule's git directory under the worktree's own git
+   * directory, or a `.git` directory inside the worktree. A copy is not the only one when a remote-tracking ref of that
+   * repository reaches the commit, or a ref of the checkout's own repository of the same submodule does. A tip that names
+   * no commit is passed over; a base that names none is the empty tree. Reads only. Throws when git cannot compare a tip
+   * or read a repository that may hold a copy.
+   */
+  onlyCopies: (root: string, request: { worktree: string; base: string; tips: readonly string[] }) => OnlyCopy[];
 }
 
 /** The symbolic links placeOf follows at most, as many as Linux follows in one path. A loop of links ends there. */
@@ -553,5 +565,267 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       for (const name of refs) write(root, "update-ref", "-d", name);
       return refs;
     },
+    onlyCopies: (root, request) => onlyCopiesOf(env, root, request),
   };
+}
+
+// What `clean` asks before it removes a run's worktree (CORE-1263). A submodule checked out in a run's worktree has its
+// git directory under the worktree's own git directory, so a commit the agent makes there exists only there until it is
+// pushed, and removing the worktree deletes it.
+
+/** A submodule commit a run's commits record whose only copy is in a repository that removing its worktree deletes. */
+export interface OnlyCopy {
+  /** The submodule's path from the repository root; a nested one is under its parent's path. */
+  path: string;
+  commit: string;
+  /** The git directory that holds the copy. */
+  repository: string;
+  /** The submodule's checkout in the worktree when its git directory is `repository`, or null (the worktree is gone). */
+  checkout: string | null;
+}
+
+/** The most levels `onlyCopies` reads below a `modules` directory, and the most levels of nested submodules. */
+const MODULES_DEPTH = 32;
+
+/**
+ * The most output `onlyCopies` reads from one git command: a comparison of two commits lists every path that differs.
+ * The same as `gitlinks` reads.
+ */
+const LISTING_BUFFER = 64 * 1024 * 1024;
+
+/** `path` with the symbolic links of its deepest existing directory resolved, so a path that is gone still compares. */
+function placeOfPath(path: string): string {
+  const rest: string[] = [];
+  let at = resolve(path);
+  for (;;) {
+    try {
+      return join(realpathSync(at), ...rest);
+    } catch {
+      const parent = dirname(at);
+      if (parent === at) return resolve(path);
+      rest.unshift(basename(at));
+      at = parent;
+    }
+  }
+}
+
+/** True when `path` is `dir` or inside it. */
+function isWithin(dir: string, path: string): boolean {
+  const inside = relative(placeOfPath(dir), placeOfPath(path));
+  return !(inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside));
+}
+
+/** What a git command said when it failed, on one line. */
+function saidBy(result: SpawnSyncReturns<string>): string {
+  return (result.error?.message || result.stderr?.trim() || `git exited with ${result.status ?? result.signal}`)
+    .split(/\s*\n\s*/)
+    .join(" ");
+}
+
+/** True when `error` says that a path does not exist. */
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/**
+ * The worktree's own git directories under `<common>/worktrees/`: those whose `gitdir` file, read relative to the
+ * directory, names `<worktree>/.git`. Found from git's record, not from the worktree, so a worktree whose directory is
+ * gone is found too.
+ */
+function ownGitDirs(common: string, worktree: string): string[] {
+  const dir = join(common, "worktrees");
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    if (isMissing(error)) return [];
+    throw error;
+  }
+  const target = placeOfPath(worktree);
+  return names
+    .map((name) => join(dir, name))
+    .filter((own) => {
+      let recorded: string;
+      try {
+        recorded = readFileSync(join(own, "gitdir"), "utf8").trim();
+      } catch {
+        return false;
+      }
+      return recorded !== "" && placeOfPath(dirname(resolve(own, recorded))) === target;
+    });
+}
+
+/**
+ * Every repository under `<gitDir>/modules/`, and under each one's own `modules/`: a directory that holds `HEAD` and
+ * `objects`. Symbolic links are not followed.
+ */
+function moduleRepositories(gitDir: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string, depth: number): void => {
+    if (depth > MODULES_DEPTH) return;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      if (isMissing(error)) return;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const path = join(dir, entry.name);
+      if (existsSync(join(path, "HEAD")) && existsSync(join(path, "objects"))) {
+        found.push(path);
+        walk(join(path, "modules"), depth + 1);
+      } else {
+        walk(path, depth + 1);
+      }
+    }
+  };
+  walk(join(gitDir, "modules"), 0);
+  return found;
+}
+
+/** Runs git in one repository and returns what it did. */
+type GitIn = (args: readonly string[]) => SpawnSyncReturns<string>;
+
+function onlyCopiesOf(
+  env: NodeJS.ProcessEnv,
+  root: string,
+  { worktree, base, tips }: { worktree: string; base: string; tips: readonly string[] },
+): OnlyCopy[] {
+  // A submodule's repository is read by its git directory alone: its core.worktree may name a directory that is gone,
+  // and no variable of the environment may point git at another one.
+  const local = worktreeEnv(env);
+  const inRoot: GitIn = (args) =>
+    spawnSync("git", args, { cwd: root, env, encoding: "utf8", maxBuffer: LISTING_BUFFER });
+  const inRepository =
+    (repository: string): GitIn =>
+    (args) =>
+      spawnSync("git", [`--git-dir=${repository}`, `--work-tree=${repository}`, ...args], {
+        cwd: repository,
+        env: local,
+        encoding: "utf8",
+        maxBuffer: LISTING_BUFFER,
+      });
+  /** The commit `name` names in the repository `run` reads, or null when it names none. */
+  const commitIn = (run: GitIn, name: string): string | null => {
+    const result = run(["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
+    return result.status === 0 ? result.stdout.trim() : null;
+  };
+  /** True when `repository` has `commit`; throws when git cannot read it. */
+  const holds = (repository: string, commit: string): boolean => {
+    const result = inRepository(repository)(["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
+    if (result.status === 0) return true;
+    if (result.status === 1) return false;
+    throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
+  };
+  /** True when a ref that `which` selects in `repository`, `--remotes` or `--all`, reaches `commit`. */
+  const reaches = (repository: string, commit: string, which: "--remotes" | "--all"): boolean => {
+    const result = inRepository(repository)(["rev-list", "-n", "1", commit, "--not", which]);
+    if (result.status !== 0) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
+    return result.stdout.trim() === "";
+  };
+  /** The gitlinks that `to` holds and `from` (null: the empty tree) does not, in the repository `run` reads. */
+  const changedGitlinks = (
+    run: GitIn,
+    where: string,
+    from: string | null,
+    to: string,
+  ): { path: string; commit: string }[] => {
+    // The empty tree's id depends on the repository's object format, so git computes it.
+    const empty = from === null ? run(["hash-object", "-t", "tree", devNull]) : null;
+    if (empty !== null && empty.status !== 0) throw new Error(`cannot read ${where}: ${saidBy(empty)}`);
+    const start = from ?? empty?.stdout.trim() ?? "";
+    // Plumbing, so no external diff runs; a submodule its configuration ignores is listed all the same.
+    const diff = run(["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", start, to]);
+    if (diff.status !== 0) throw new Error(`cannot compare ${start} with ${to} in ${where}: ${saidBy(diff)}`);
+    // Each entry is ":<old mode> <new mode> <old object> <new object> <status>" and its path; a submodule's new mode is
+    // 160000.
+    const fields = diff.stdout.split("\0");
+    const links: { path: string; commit: string }[] = [];
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const [, mode, , object] = (fields[i] ?? "").slice(1).split(" ");
+      if (mode === "160000" && object !== undefined) links.push({ path: fields[i + 1] ?? "", commit: object });
+    }
+    return links;
+  };
+  /** The git directory of the repository checked out at `checkout`, or null when none is. */
+  const checkedOutAt = (checkout: string): string | null => {
+    if (!existsSync(join(checkout, ".git"))) return null;
+    const result = spawnSync("git", ["rev-parse", "--absolute-git-dir"], {
+      cwd: checkout,
+      env: local,
+      encoding: "utf8",
+    });
+    if (result.status !== 0) throw new Error(`cannot read ${checkout}: ${saidBy(result)}`);
+    return result.stdout.trim();
+  };
+
+  const commonDir = inRoot(["rev-parse", "--git-common-dir"]);
+  if (commonDir.status !== 0) throw new Error(`cannot read ${root}: ${saidBy(commonDir)}`);
+  const common = resolve(root, commonDir.stdout.trim());
+  const owns = ownGitDirs(common, worktree);
+  const repositories = owns.flatMap(moduleRepositories);
+  const doomed = (repository: string): boolean =>
+    owns.some((own) => isWithin(own, repository)) || isWithin(worktree, repository);
+  const same = (a: string, b: string): boolean => placeOfPath(a) === placeOfPath(b);
+  /** The checkout's own repository of the submodule whose copy is `repository`, under the common git directory. */
+  const checkoutsOwn = (repository: string): string | null => {
+    const own = owns.find((dir) => isWithin(dir, repository));
+    return own === undefined ? null : join(common, relative(placeOfPath(own), placeOfPath(repository)));
+  };
+  /** True when a repository that removing the worktree leaves keeps `commit` reachable. */
+  const keptElsewhere = (holders: readonly string[], others: readonly string[], commit: string): boolean =>
+    holders.some((holder) => reaches(holder, commit, "--remotes")) ||
+    others.some((other) => holds(other, commit) && reaches(other, commit, "--all")) ||
+    holders.some((holder) => {
+      const own = checkoutsOwn(holder);
+      return own !== null && existsSync(join(own, "HEAD")) && holds(own, commit) && reaches(own, commit, "--all");
+    });
+
+  const found: OnlyCopy[] = [];
+  const seen = new Set<string>();
+  const visit = (
+    run: GitIn,
+    where: string,
+    commits: readonly string[],
+    from: string | null,
+    prefix: string,
+    depth: number,
+  ): void => {
+    if (depth > MODULES_DEPTH) return;
+    for (const tip of commits) {
+      for (const link of changedGitlinks(run, where, from, tip)) {
+        const path = `${prefix}${link.path}`;
+        const key = `${path}\0${link.commit}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const checkout = join(worktree, path);
+        const checkedOut = checkedOutAt(checkout);
+        const candidates = [...repositories];
+        if (checkedOut !== null && !candidates.some((candidate) => same(candidate, checkedOut))) {
+          candidates.push(checkedOut);
+        }
+        const holders = candidates.filter((candidate) => doomed(candidate) && holds(candidate, link.commit));
+        const holder = holders.find((candidate) => checkedOut !== null && same(candidate, checkedOut)) ?? holders[0];
+        // No copy that removing the worktree deletes: whatever holds the commit stays.
+        if (holder === undefined) continue;
+        const others = candidates.filter((candidate) => !doomed(candidate));
+        if (!keptElsewhere(holders, others, link.commit)) {
+          const isCheckedOut = checkedOut !== null && same(holder, checkedOut);
+          found.push({ path, commit: link.commit, repository: holder, checkout: isCheckedOut ? checkout : null });
+        }
+        // The submodules nested in it, compared with the commit `from` recorded at its path, when its copy has it.
+        const entry = from === null ? null : run(["rev-parse", "--verify", "--quiet", `${from}:${link.path}`]);
+        const recorded = entry?.status === 0 ? entry.stdout.trim() : null;
+        const before = recorded !== null && holds(holder, recorded) ? recorded : null;
+        visit(inRepository(holder), holder, [link.commit], before, `${path}/`, depth + 1);
+      }
+    }
+  };
+  const tipCommits = [
+    ...new Set(tips.map((tip) => commitIn(inRoot, tip)).filter((tip): tip is string => tip !== null)),
+  ];
+  visit(inRoot, root, tipCommits, commitIn(inRoot, base), "", 0);
+  return found;
 }
