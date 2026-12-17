@@ -535,7 +535,11 @@ async function run(
   const id = newRunId();
   const path = worktreePath(context.env, commonDir, id);
   // A worktree in the checkout would be a change in the developer's work tree (CORE-1241): refused before the lock.
-  const misplaced = placeRefusal(context.env, path, { checkout: root, gitDir: commonDir });
+  const misplaced = placeRefusal(context.env, path, {
+    checkout: root,
+    gitDir: commonDir,
+    worktrees: git.worktrees(root),
+  });
   if (misplaced !== null) return refuse(io, misplaced);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
