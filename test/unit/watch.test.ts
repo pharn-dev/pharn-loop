@@ -15,6 +15,7 @@ import {
   ignoredGateFiles,
   MANIFEST_KEYS,
   manifestChanges,
+  manifestRepeats,
   submodulePathspecs,
   watchedScripts,
 } from "../../src/gate/watch.js";
@@ -355,6 +356,90 @@ describe("manifestChanges", () => {
       'package.json script "test"',
     ]);
     expect(manifestChanges(manifest({ test: ["a"] }), manifest({ test: ["a"] }), ["test"], [])).toEqual([]);
+  });
+});
+
+// `node --run` reads the first of a key's values, and JSON.parse, npm and pnpm the last (CORE-1264).
+describe("a package.json that writes a key twice", () => {
+  const base = manifest({ test: "vitest run", pretest: "tsc" });
+  const watched = ["posttest", "pretest", "test"];
+  /** `base` with `"test": <first>,` written in front of its first script. */
+  const twice = (first: string): string => base.replace('"scripts":{', `"scripts":{"test":${JSON.stringify(first)},`);
+
+  test("a watched script written twice, its edit first and the base's text last, counts as changed", () => {
+    const head = twice("exit 0");
+    expect(JSON.parse(head).scripts.test).toBe("vitest run");
+    expect(manifestChanges(base, head, watched, [])).toEqual(['package.json script "test"']);
+  });
+
+  test("so does one whose last key is written with an escape, which a scan of the keys as written misses", () => {
+    const head = base.replace('"test":', '"test":"exit 0","te\\u0073t":');
+    expect(JSON.parse(head).scripts.test).toBe("vitest run");
+    expect(manifestChanges(base, head, watched, [])).toEqual(['package.json script "test"']);
+  });
+
+  test("scripts written twice at the top count as a change of every watched script", () => {
+    const head = JSON.stringify({ name: "p" }).replace(
+      "}",
+      `,"scripts":{"test":"exit 0"},"scripts":${JSON.stringify(JSON.parse(base).scripts)}}`,
+    );
+    expect(manifestChanges(base, head, watched, [])).toEqual([
+      'package.json script "posttest"',
+      'package.json script "pretest"',
+      'package.json script "test"',
+      'package.json key "scripts"',
+    ]);
+    // Named whatever the run watches: the watched scripts were found in the last `scripts`, node --run reads the first.
+    expect(manifestChanges(base, head, [], [])).toEqual(['package.json key "scripts"']);
+  });
+
+  test("a key of the gate's tools written twice at the top, or holding a key written twice, counts as changed", () => {
+    const before = JSON.stringify({
+      scripts: { test: "jest" },
+      jest: { coverageThreshold: { global: { lines: 90 } } },
+    });
+    const atTop = before.replace('"jest":', '"jest":{},"jest":');
+    const inside = before.replace('"lines":90', '"lines":0,"lines":90');
+    for (const head of [atTop, inside]) {
+      expect(JSON.parse(head)).toEqual(JSON.parse(before));
+      expect(manifestChanges(before, head, ["test"], MANIFEST_KEYS)).toEqual(['package.json key "jest"']);
+    }
+  });
+
+  test("what the gate does not read, written twice, changes nothing", () => {
+    const head = JSON.stringify({
+      name: "p",
+      private: true,
+      scripts: { test: "vitest run", pretest: "tsc", build: "tsc -b" },
+    })
+      .replace('"build":', '"build":"x","build":')
+      .replace('"name":', '"name":"q","name":')
+      .replace("}", ',"dependencies":{"x":"1","x":"2"}}');
+    expect(manifestChanges(base, head, watched, MANIFEST_KEYS)).toEqual([]);
+  });
+
+  test("either side counts: a base that writes a watched script twice reads as changed against any head", () => {
+    const repeated = twice("exit 0");
+    expect(manifestChanges(repeated, repeated, watched, [])).toEqual(['package.json script "test"']);
+    expect(manifestChanges(repeated, base, watched, [])).toEqual(['package.json script "test"']);
+  });
+
+  test("after a byte order mark too", () => {
+    expect(manifestChanges(`\uFEFF${base}`, `\uFEFF${twice("exit 0")}`, watched, [])).toEqual([
+      'package.json script "test"',
+    ]);
+  });
+
+  test("manifestRepeats names the watched scripts and keys a text writes twice, and none for a text that is absent or not JSON", () => {
+    const text = twice("exit 0").replace("}}", '},"c8":{"lines":1,"lines":2}}');
+    expect(manifestRepeats(text, watched, MANIFEST_KEYS)).toEqual([
+      'package.json script "test"',
+      'package.json key "c8"',
+    ]);
+    expect(manifestRepeats(text, ["lint"], ["jest"])).toEqual([]);
+    expect(manifestRepeats(base, watched, MANIFEST_KEYS)).toEqual([]);
+    expect(manifestRepeats(null, watched, MANIFEST_KEYS)).toEqual([]);
+    expect(manifestRepeats('{"scripts":{"test":1,"test":2}', watched, MANIFEST_KEYS)).toEqual([]);
   });
 });
 

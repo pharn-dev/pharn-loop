@@ -130,6 +130,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   makes the run's worktree and branch, so a status git cannot give no longer leaves them behind
   ([CORE-1268](https://linear.app/pharn-dev/issue/CORE-1268)). Output of git that grows with the
   run, `git add`'s warnings included, may be up to 64 MiB.
+- A `package.json` that writes a key twice no longer hides a change to a gate script
+  ([CORE-1264](https://linear.app/pharn-dev/issue/CORE-1264)). `node --run` runs the first of a
+  repeated key's values, and npm, pnpm and the comparison with the base read the last. A turn that
+  wrote its edit of the test script first and the base's text last could end green with
+  `--gate "node --run test"`, or with a script that calls `node --run`. Now a script, or a key of
+  the gate's tools, that either side writes twice counts as changed and stops the run
+  `needs-person (gate-command-changed)`; keys are compared as JSON.parse decodes them. A run refuses
+  a base whose `package.json` writes such a script or key, or `scripts` itself, twice. Without
+  `--gate`, a run and `init` take no scripts from a file that writes `scripts`, or a script they
+  would take, twice.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a

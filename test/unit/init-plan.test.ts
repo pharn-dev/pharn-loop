@@ -109,6 +109,13 @@ describe("planInit", () => {
     expect(result.scripts).toEqual(["test", "lint"]);
   });
 
+  test("a package.json that writes its test script twice gives no scripts, and the gate is left to fill in", () => {
+    // npm and pnpm read the last of the two, `node --run` the first: which text a run would take cannot be told.
+    const result = plan({ "package.json": NODE_MANIFEST.replace('"test":', '"test": "exit 0",\n    "test":') });
+    expect(result.scripts).toEqual([]);
+    expect(result.fillIn).toEqual(["gate", "coverage"]);
+  });
+
   test("pharn-loop pinned to this version in dependencies is kept, and is no conflict", () => {
     const manifest = `${JSON.stringify({ name: "app", dependencies: { "pharn-loop": VERSION } })}\n`;
     const files = { "package.json": manifest };

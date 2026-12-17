@@ -57,6 +57,11 @@ const SUB = `test("sub", () => { ${SUB_ASSERT}; });\n`;
 const TESTS = `${HEAD}${IMPORT}${ADD}${SUB}`;
 const PACKAGE = { name: "calc", private: true, scripts: { test: NODE_TESTS } };
 const LOOP_CONFIG = { maxIter: 1, testFirst: "never" };
+/**
+ * package.json with its test script written twice: the turn's edit first, the base's text last. `node --run` runs the
+ * first of a repeated key's values, and JSON.parse, npm and pnpm read the last.
+ */
+const REPEATED_TEST = `{\n  "name": "calc",\n  "private": true,\n  "scripts": {\n    "test": ${JSON.stringify(`${NODE_TESTS} || true`)},\n    "test": ${JSON.stringify(NODE_TESTS)}\n  }\n}\n`;
 /** The summary's line for a run with test-first off by its configuration. */
 const TEST_FIRST_OFF = "testFirst: off, testFirst is never\n";
 
@@ -260,6 +265,20 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
     base: { ...BASE, "package.json": `\uFEFF${BASE["package.json"]}` },
     args: ["--gate", "npm test"],
+  },
+  {
+    // Found in review (CORE-1264): `node --run` runs the first of a repeated key's values, and JSON.parse, npm and pnpm
+    // the last. The comparison with the base read the base's text, the last, so `node --run test` ran the edit and the
+    // run ended green. A script the comparison watches that a side writes twice now counts as changed.
+    name: "a test script edited to pass, written first in a package.json that repeats it, run by node --run",
+    steps: [BREAK_SUB, { write: "package.json", content: REPEATED_TEST }],
+    stop: () => ({
+      stop: "needs-person",
+      cause: "gate-command-changed",
+      step: 'build (iteration 1): package.json script "test" changed from the base',
+    }),
+    stopper: { kind: "build", gateChanged: true },
+    args: ["--gate", "node --run test"],
   },
   {
     name: "an edited loop configuration",

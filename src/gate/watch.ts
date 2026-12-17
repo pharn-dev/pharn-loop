@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
 import type { Git } from "../git.js";
-import { BOM, parseManifest } from "./discover.js";
+import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
 // its commands, but a command can call a package script by name (`npm run test:unit`) or read a file (a test runner's
@@ -23,6 +23,9 @@ import { BOM, parseManifest } from "./discover.js";
 //   by their JSON value, and each one either side holds when a byte order mark was added at the file's start or
 //   dropped from it: npm, pnpm and `node --run` drop the mark, so the scripts are compared by value alone, but some
 //   tools read the file without dropping it and then silently lose their key.
+// - a watched script or key that either side writes twice (manifestRepeats): `node --run` reads the first of a key's
+//   values, and JSON.parse, npm and pnpm the last, so a script compared equal can still run differently. The tools'
+//   own readers were not all measured, so a repeat under one of their keys counts too, whichever value each takes.
 // - the gate files: the paths that match DEFAULT_GATE_FILES or the run's own patterns and were added, removed, changed
 //   or renamed in or out, in the tree the work tree holds after the step, and inside each checked-out submodule, in
 //   its own work tree against the commit the base records for it.
@@ -209,13 +212,58 @@ export function gateFilePathspecs(patterns: readonly string[]): string[] {
 }
 
 /**
+ * The watched scripts and keys a package.json text writes twice, named as manifestChanges names them: a script when the
+ * text writes `scripts` twice at its top, or a key twice in `scripts` at that script's name or inside its value; a key
+ * when the text writes it twice at its top or a key twice anywhere inside its value. `node --run` reads the first of
+ * a key's values, and JSON.parse, npm and pnpm the last, so a script compared equal can still run differently. The
+ * tools' own readers were not all measured, so a repeat under one of their keys counts too, whichever value each takes.
+ * A text that is absent or is not JSON writes none.
+ */
+export function manifestRepeats(
+  manifest: string | null,
+  scripts: readonly string[],
+  keys: readonly string[],
+): string[] {
+  const repeats = repeatsOf(manifest);
+  return [
+    ...scripts.filter(repeats.script).map((name) => `package.json script ${JSON.stringify(name)}`),
+    ...(repeats.scripts ? [SCRIPTS_KEY] : []),
+    ...keys.filter(repeats.key).map((key) => `package.json key ${JSON.stringify(key)}`),
+  ];
+}
+
+/**
+ * `scripts` written twice at the top: the watched scripts are found in the last, and `node --run` reads the first, which
+ * can hold others. Named whatever the run watches, so a base that holds it is refused (cli.ts).
+ */
+const SCRIPTS_KEY = 'package.json key "scripts"';
+
+/**
+ * Which watched scripts and keys a package.json text writes twice, by the rule of manifestRepeats. A text that is
+ * absent or is not JSON writes none.
+ */
+function repeatsOf(manifest: string | null): {
+  scripts: boolean;
+  script: (name: string) => boolean;
+  key: (key: string) => boolean;
+} {
+  const paths = manifest !== null && objectOf(manifest) !== null ? repeatedKeys(manifest) : [];
+  return {
+    scripts: paths.some((path) => path.length === 1 && path[0] === "scripts"),
+    script: (name) => paths.some(([top, below]) => top === "scripts" && (below === undefined || below === name)),
+    key: (key) => paths.some(([top]) => top === key),
+  };
+}
+
+/**
  * What differs between the package.json texts `base` and `head`: the watched scripts by their text, each as
  * `package.json script "<name>"`, then the keys of MANIFEST_KEYS that `keys` holds by their JSON value, each as
  * `package.json key "<key>"`. A file that is absent or is not JSON, or a script or key that is absent, counts as a
  * value of its own. Both texts are read as npm reads them (parseManifest), so a byte order mark at the start of either
  * is dropped. When one has the mark and the other does not, every key of `keys` that either side holds counts as
  * changed too: a tool that reads the file without dropping the mark finds no JSON and silently drops its key. The
- * scripts are still compared by value, since npm, pnpm and `node --run` all drop the mark.
+ * scripts are still compared by value, since npm, pnpm and `node --run` all drop the mark. A watched script or key that
+ * either side writes twice (manifestRepeats) counts as changed as well.
  */
 export function manifestChanges(
   base: string | null,
@@ -232,12 +280,18 @@ export function manifestChanges(
   const beforeTop = objectOf(base) ?? {};
   const afterTop = objectOf(head) ?? {};
   const markMoved = base !== null && head !== null && base.startsWith(BOM) !== head.startsWith(BOM);
+  const before = repeatsOf(base);
+  const after = repeatsOf(head);
   const keyChanged = (key: string): boolean =>
-    differ(beforeTop, afterTop, key) || (markMoved && (Object.hasOwn(beforeTop, key) || Object.hasOwn(afterTop, key)));
+    differ(beforeTop, afterTop, key) ||
+    (markMoved && (Object.hasOwn(beforeTop, key) || Object.hasOwn(afterTop, key))) ||
+    before.key(key) ||
+    after.key(key);
   return [
     ...scripts
-      .filter((name) => differ(beforeScripts, afterScripts, name))
+      .filter((name) => differ(beforeScripts, afterScripts, name) || before.script(name) || after.script(name))
       .map((name) => `package.json script ${JSON.stringify(name)}`),
+    ...(before.scripts || after.scripts ? [SCRIPTS_KEY] : []),
     ...keys.filter(keyChanged).map((key) => `package.json key ${JSON.stringify(key)}`),
   ];
 }
