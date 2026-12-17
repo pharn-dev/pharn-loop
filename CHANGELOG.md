@@ -131,8 +131,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   `blocked-at-entry (gate-changed-files-at-entry)` on the base. A command that could not start
   (exit code 126 or 127, or no process) still stops the run `terminal (gate-error)`, and one that
   changed the gate's definition `gate-command-changed` or `gate-changed-at-entry`: those come first.
-  A command that puts the file or HEAD back before it exits is not seen. The stop names the command
-  and the files, or the commits HEAD moved between. Only the file at exactly a report's path is not
+  A command that puts HEAD back before it exits is not seen; one that puts a file back is, below.
+  The stop names the command and the files, or the commits HEAD moved between. Only the file at exactly a report's path is not
   counted: a directory there is. A submodule moved to another commit counts whatever
   `diff.ignoreSubmodules` says, here and in the files a test turn changed that are not tests. The
   gate judged the work tree while a green run delivered the last turn's commit, so a command that
@@ -142,6 +142,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1232](https://linear.app/pharn-dev/issue/CORE-1232)). Build outputs and caches the gate
   writes must be ignored by git. The run state is version 17: a run an earlier pharn-loop started
   cannot be resumed.
+- A gate command that writes a file git does not ignore and puts its bytes back before it exits,
+  such as a test that rewrites the code under test, loads it and writes the committed bytes back,
+  now stops the run too: `needs-person (gate-changed-files)`, or
+  `blocked-at-entry (gate-changed-files-at-entry)` on the base, the file named as written by the
+  command. The driver takes the stat of each such file before the command and compares it after; a
+  command can put the bytes and the modification time back, not the change time. A command that
+  rewrites a tracked file with the same bytes, such as a build that regenerates committed output,
+  now stops the run as well ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265)). The run
+  state is version 18: a run an earlier pharn-loop started cannot be resumed.
 - A coverage report written afresh is no longer taken for a copy of the base round's when two
   statements that run as often trade places, or when the file's last line is edited in place: a
   recorded line counts as moved only onto a line the report does not record, or records with other

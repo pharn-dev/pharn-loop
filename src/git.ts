@@ -61,6 +61,9 @@ const PATHSPEC_VARIABLES = [
   "GIT_ICASE_PATHSPECS",
 ] as const;
 
+/** The pathspec of every path of the repository, wherever git runs in it. */
+const ALL_PATHS = ":(top)";
+
 /** `env` without the LOCATION_VARIABLES, for git and every command that runs in a run's worktree. */
 export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
@@ -115,6 +118,13 @@ export interface Git {
    * commit it points to. Throws when git cannot read `treeish`.
    */
   gitlinks: (cwd: string, treeish: string) => { path: string; commit: string }[];
+  /**
+   * The paths, relative to the root of the work tree at `cwd`, of its files git does not ignore, tracked or not: what
+   * `tree` reads. A checked-out submodule, or a repository nested in the work tree, is not itself listed: its own files
+   * are, by their path from the root, read the same way. Any other directory git lists, such as a submodule that is not
+   * checked out, is left out. A tracked file that is gone is listed. Throws when git fails.
+   */
+  files: (cwd: string) => string[];
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
@@ -145,6 +155,20 @@ export interface Git {
   removeWorktree: (root: string, path: string) => void;
   /** Deletes every ref under `prefix`, which ends with a slash, and returns their names. */
   deleteRefs: (root: string, prefix: string) => string[];
+}
+
+/**
+ * True when a directory is at `path`, itself and not through a symbolic link: a link is a file of its own. False when
+ * nothing is there, or a file is where a directory of the path should be.
+ */
+function isDirectory(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
 }
 
 /** The symbolic links placeOf follows at most, as many as Linux follows in one path. A loop of links ends there. */
@@ -295,6 +319,30 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       rmSync(dir, { recursive: true, force: true });
     }
   };
+  const files = (cwd: string): string[] => {
+    const pathspecEnv = { ...env };
+    for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
+    // Names come NUL-separated and untrimmed. A repository nested in the work tree, untracked, is one entry ending in
+    // "/"; a submodule is its path; each of them, checked out, is read as `tree` reads it.
+    const out = execFileSync(
+      "git",
+      ["ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", ALL_PATHS],
+      { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+    );
+    const listed = new Set<string>();
+    for (const entry of out.split("\0")) {
+      if (entry === "") continue;
+      const path = entry.endsWith("/") ? entry.slice(0, -1) : entry;
+      const full = join(cwd, path);
+      if (isDirectory(full)) {
+        if (existsSync(join(full, ".git"))) for (const file of files(full)) listed.add(`${path}/${file}`);
+      } else if (path === entry) {
+        // An unmerged path is listed once per stage.
+        listed.add(path);
+      }
+    }
+    return [...listed];
+  };
   const write = (cwd: string, ...args: string[]): string => git(cwd, ...WRITE_CONFIG, ...args);
   /** The worktrees of the repository at `root`, each as the lines of its `git worktree list --porcelain` record. */
   const worktreeRecords = (root: string): string[][] => {
@@ -416,6 +464,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           return { path: entry.slice(tab + 1), commit: entry.slice("160000 commit ".length, tab) };
         });
     },
+    files: (cwd) => files(cwd),
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });

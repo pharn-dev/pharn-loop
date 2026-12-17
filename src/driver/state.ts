@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 17;
+export const STATE_VERSION = 18;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -261,6 +261,13 @@ export interface StepRecord extends Step {
    * read. Data: shown in the stop, only counted to decide.
    */
   changedFiles: string[] | null;
+  /**
+   * For an entry or gate command, and the test command after the test turn, the other files git does not ignore, but
+   * the coverage and JUnit reports the run names, whose stat it changed, as the `writtenFiles` port named them: it wrote
+   * them, and may have put their bytes back. Empty when it wrote none. Null for any other step, for a command that did
+   * not start, and when it could not be read. Data: shown in the stop, only counted to decide.
+   */
+  writtenFiles: string[] | null;
 }
 
 /** A person's answers to the questions a build turn asked, and those questions. */
@@ -588,12 +595,13 @@ export function validateState(value: unknown): RunState {
     const steps = state.steps as Record<string, unknown>[];
     const last = steps.at(-1);
     const changed = last?.changedFiles;
+    const written = Array.isArray(last?.writtenFiles) ? last.writtenFiles.length : 0;
     // HEAD before the command: what the step before it recorded, the base before any step.
     const before = steps.length > 1 ? steps.at(-2)?.commit : state.base;
     const moved = typeof last?.commit === "string" && last.commit !== before;
-    if (!kinds.has(last?.kind as string) || !Array.isArray(changed) || (changed.length === 0 && !moved)) {
+    if (!kinds.has(last?.kind as string) || !Array.isArray(changed) || (changed.length + written === 0 && !moved)) {
       throw new StateError(
-        `the run stopped ${cause}, and its last step is not ${what} that changed a file or moved HEAD`,
+        `the run stopped ${cause}, and its last step is not ${what} that changed or wrote a file or moved HEAD`,
       );
     }
   }
@@ -672,6 +680,13 @@ function stepRecord(value: unknown, name: string): void {
     for (const [index, path] of step.changedFiles.entries()) text(path, `${name}.changedFiles[${index}]`);
     if (!GATE_COMMANDS.has(step.kind as string)) {
       throw new StateError(`${name}.changedFiles is set, and the step is not a gate command`);
+    }
+  }
+  if (step.writtenFiles !== null) {
+    if (!Array.isArray(step.writtenFiles)) throw new StateError(`${name}.writtenFiles is not null or a list`);
+    for (const [index, path] of step.writtenFiles.entries()) text(path, `${name}.writtenFiles[${index}]`);
+    if (!GATE_COMMANDS.has(step.kind as string)) {
+      throw new StateError(`${name}.writtenFiles is set, and the step is not a gate command`);
     }
   }
 }

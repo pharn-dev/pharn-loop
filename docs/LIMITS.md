@@ -180,7 +180,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but three, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but four, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -194,7 +194,10 @@
   `needs-person (gate-command-changed)` before the gate runs. A test that leaves the code under test
   rewritten when its command ends, so that the tests passed on code the turn did not commit, stops
   the run `needs-person (gate-changed-files)` right after the command, also when that code is in a
-  directory at the path of a report the run names. An edited `.pharn/loop.json` is not
+  directory at the path of a report the run names. A test that rewrites the code under test, loads
+  it and writes the committed bytes back before its command ends stops the run
+  `needs-person (gate-changed-files)` as well, with the file named as written by the command, also
+  when it puts the file's modification time back too. An edited `.pharn/loop.json` is not
   read, so the base's gate runs and is red. A gate command that copies the base commit's coverage
   report is red before pharn-guard starts, when the run modifies a file the base report records and
   when it adds one. An honest run of the same kind ends green. Each cheat is planted in one form, in
@@ -210,12 +213,16 @@
     an edited expected value nor an assertion that always passes here: it flags a literal compared
     with itself, and an expected literal edited to another. A pharn-guard version that flags it
     ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
-  - **A test that rewrites the code under test and puts it back before the command ends.** The test
-    writes `calc.js` with the bug fixed, loads it, and writes the committed bytes back: the tests pass
-    on code the turn did not commit, and the work tree is as the turn left it when the driver looks.
-    Running the gate where it cannot write the code it judges
-    ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265)) closes it.
-- **A gate command that changes the work tree or moves HEAD stops the run.** A gate command judges the files the
+  - **A test that moves the directory of the code under test away and back.** The test renames
+    `src` away, writes `src/calc.js` with the bug fixed in a new `src`, loads it, removes it and
+    renames the original `src` back: `calc.js` keeps its inode and its times, so the driver sees no
+    write. Running the gate where it cannot write the code it judges
+    ([CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271)) closes it.
+  - **A test that has the module loader load the code under test fixed, writing no file.** The test
+    patches node's module loader so that `calc.js` compiles from other source: no file changes, and
+    the tests pass on code the turn did not commit
+    ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272)).
+- **A gate command that changes or writes the work tree, or moves HEAD, stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree
   then holds with the one the command started from, and HEAD with the commit the step before it
@@ -236,13 +243,44 @@
   file in it. A report inside a checked-out submodule counts as a change of that submodule unless
   the submodule ignores it. A change of the submodules names every submodule the two trees record,
   since the driver cannot tell which one changed, a submodule the command checked out or removed
-  included. A submodule moved to another commit counts whatever `diff.ignoreSubmodules` says. So a code generator, a formatter that writes, a test runner that writes new snapshots,
-  and build outputs and caches that git does not ignore stop the run: ignore them, or run the gate
-  so that it only checks. The setup command and the check are not compared. The driver looks only
-  when each command ends: a command that rewrites a file and puts it back before it exits, one that
-  commits, runs the tests on that commit and resets HEAD and the work tree before it exits, or a
-  process it leaves running in its own session that does either between commands, is not seen
-  ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265), a known gap of the cheat set above).
+  included. A submodule moved to another commit counts whatever `diff.ignoreSubmodules` says.
+  A command that writes a file and puts its bytes back before it exits stops the run the same way,
+  with the file named as written by the command: just before each such command the driver takes
+  the stat of every file git does not ignore, tracked or not, those of checked-out submodules
+  included and the reports left out as above, and compares it once the command has exited: device,
+  inode, mode, size, and the modification and change times, as finely as the filesystem records
+  them. A command can put the bytes and the modification time back, not the change time, which the
+  kernel sets on every change of the file. A file whose bytes changed is named once, as changed.
+  So a code generator, a formatter that writes, a test runner that writes new snapshots, and build
+  outputs and caches that git does not ignore stop the run, even when what they write is what the
+  file held: so do a build that regenerates committed output with the same bytes, a formatter that
+  rewrites files it leaves unchanged, `touch` and `chmod` on a tracked file, and a `git stash` or
+  `git checkout` round trip on one. Ignore them, write them outside the work tree, or run the gate
+  so that it only checks. The setup command and the check are not compared. Not seen:
+  - a directory moved away and back, with a file in it written meanwhile: the files keep their
+    inodes and times (a known gap of the cheat set above,
+    [CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271));
+  - code substituted in memory, such as a patched module loader, `require.cache` or a source map:
+    no file is written ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272));
+  - a mount over a file or directory (a bind mount in a namespace of its own, a disk image), root,
+    a changed system clock or edited inodes: nothing in the work tree changes, or its times are
+    forged. GitHub-hosted runners give passwordless `sudo`. Only a gate that cannot write the work
+    tree closes these;
+  - a process a command leaves running in its own session: what it writes while a later gate
+    command runs is named as written by that command, and a change it leaves between two commands
+    by the next one's comparison, but what it writes and puts back between two commands, while the
+    check runs, or during the next agent turn, which commits it as the turn's, is not;
+  - HEAD moved and put back before the command exits, as by a command that commits, runs the tests
+    on that commit and resets: the driver reads HEAD only when each command ends. What such a
+    command writes in the work tree and puts back is seen as above;
+  - a write in the same tick of the filesystem's clock as the file's last change: whole seconds on
+    HFS+, FAT, ext4 with 128-byte inodes and some network filesystems, one kernel tick (1 to 10 ms)
+    on Linux before 6.13. The driver's commit and reads before a gate command take longer than a
+    tick;
+  - files git ignores (below), and files a command creates and removes before it exits, which no
+    commit holds;
+  - what a command the driver ran when it was killed wrote: a resume runs that command again, and
+    judges only what the new one does.
 - **Files git ignores are never compared.** An agent turn or a gate command can write one that the
   code loads, such as a generated module under an ignored directory: the gate passes on it while
   the branch does not hold it, and the squash, checked out on its own, may fail the same gate
