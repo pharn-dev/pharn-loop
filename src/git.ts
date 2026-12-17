@@ -1,15 +1,18 @@
 import { execFileSync, type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   type Dirent,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   rmSync,
   type Stats,
@@ -24,7 +27,9 @@ import { DIR_MODE } from "./driver/run-store.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
-// string. Nothing here pushes or talks to a remote.
+// string. Nothing here pushes or talks to a remote. A listing of the index, of a tree or of a checkout's status grows
+// with the repository: git writes it to a file, read a record at a time. Any other output is read whole, up to
+// GIT_BUFFER.
 
 /**
  * What every write runs with: no hook of the repository runs, no commit is signed (publishing decides that, PL4.2), and
@@ -179,6 +184,83 @@ export interface Git {
 }
 
 /**
+ * The most a git call may print on standard error, or on standard output when it is read whole. A listing that grows
+ * with the index or a tree is not read whole: eachRecord reads it from a file.
+ */
+const GIT_BUFFER = 64 * 1024 * 1024;
+
+/** The bytes readRecords reads at a time. */
+const RECORD_BLOCK = 64 * 1024;
+
+/**
+ * Gives each NUL-terminated record of the file open at `fd` to `each`, in order, reading `block` bytes at a time from
+ * its start: memory holds a block, the record that crosses it and what `each` keeps. A last record without its NUL is
+ * given too. The bytes are split before they are decoded, which is safe: a NUL is never part of a UTF-8 character.
+ */
+export function readRecords(fd: number, each: (record: string) => void, block = RECORD_BLOCK): void {
+  const buffer = Buffer.alloc(block);
+  let rest = Buffer.alloc(0);
+  for (let position = 0; ; ) {
+    const read = readSync(fd, buffer, 0, block, position);
+    if (read === 0) break;
+    position += read;
+    const chunk = rest.length > 0 ? Buffer.concat([rest, buffer.subarray(0, read)]) : buffer.subarray(0, read);
+    let start = 0;
+    for (let end = chunk.indexOf(0, start); end !== -1; end = chunk.indexOf(0, start)) {
+      each(chunk.toString("utf8", start, end));
+      start = end + 1;
+    }
+    // A copy: `buffer` is read into again.
+    rest = Buffer.from(chunk.subarray(start));
+  }
+  if (rest.length > 0) each(rest.toString("utf8"));
+}
+
+/**
+ * Runs git with `args` in `cwd` and gives each NUL-terminated record of its standard output to `each`. git writes to a
+ * file, not to memory, so no listing is too long to read. The file's name goes before git starts where the file system
+ * allows it, otherwise once git is done: nothing else can open it, and a driver killed meanwhile leaves nothing behind
+ * where the name went first. Throws when git fails, with what it said.
+ */
+function eachRecord(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  args: readonly string[],
+  each: (record: string) => void,
+): void {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-list-"));
+  try {
+    const fd = openSync(join(dir, "out"), "w+", 0o600);
+    try {
+      // The name goes before git starts. A file system that keeps the name of an open file, such as NFS, refuses: the
+      // directory is then removed below, once the file is closed.
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Removed below.
+      }
+      const result = spawnSync("git", args, {
+        cwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", fd, "pipe"],
+        maxBuffer: GIT_BUFFER,
+      });
+      if (result.error !== undefined) throw result.error;
+      if (result.status !== 0) {
+        const said = result.stderr.trim() || `git exited with ${result.status ?? result.signal}`;
+        throw new Error(`git ${args.join(" ")} failed: ${said}`);
+      }
+      readRecords(fd, each);
+    } finally {
+      closeSync(fd);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
  * What lstat says of `path`, or undefined when nothing is there: no entry, or a file where a directory of the path should
  * be (ENOTDIR). Any other error, such as a directory on the path that cannot be searched, throws.
  */
@@ -284,7 +366,13 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
   const env = withoutPathspecVariables(inherited);
   const git = (cwd: string, ...args: string[]): string =>
-    execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    execFileSync("git", args, {
+      cwd,
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: GIT_BUFFER,
+    }).trim();
   /**
    * Stages every change in the work tree at `cwd` into the index that `indexEnv` names, untracked files included. `tree`
    * stages into a copy of the index and a turn's commit into the index itself, the same way, so the commit holds what
@@ -292,17 +380,26 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
    */
   const stageAll = (cwd: string, indexEnv: NodeJS.ProcessEnv): void => {
     const run = (args: string[], input?: string): string =>
-      execFileSync("git", args, { cwd, env: indexEnv, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] });
+      execFileSync("git", args, {
+        cwd,
+        env: indexEnv,
+        encoding: "utf8",
+        input,
+        stdio: ["pipe", "pipe", "pipe"],
+        maxBuffer: GIT_BUFFER,
+      });
     // A file marked assume-unchanged, or skip-worktree and present on disk, would keep the index's old contents: the
     // marks are cleared. A skip-worktree file absent from a sparse checkout stays as it is.
     // git applies one of these marks' options per call, so each mark is cleared on its own.
-    const entries = run(["ls-files", "-v", "-z"])
-      .split("\0")
-      .filter((entry) => entry.length > 2);
-    const assumed = entries.filter((entry) => /^[a-z]/.test(entry)).map((entry) => entry.slice(2));
-    const skipped = entries
-      .filter((entry) => /^[sS]/.test(entry) && existsSync(join(cwd, entry.slice(2))))
-      .map((entry) => entry.slice(2));
+    // A lowercase `s` is both marks at once and goes in both lists.
+    const assumed: string[] = [];
+    const skipped: string[] = [];
+    eachRecord(cwd, indexEnv, ["ls-files", "-v", "-z"], (entry) => {
+      if (entry.length <= 2) return;
+      const path = entry.slice(2);
+      if (/^[a-z]/.test(entry)) assumed.push(path);
+      if (/^[sS]/.test(entry) && existsSync(join(cwd, path))) skipped.push(path);
+    });
     if (assumed.length > 0) run(["update-index", "--no-assume-unchanged", "-z", "--stdin"], `${assumed.join("\0")}\0`);
     if (skipped.length > 0) run(["update-index", "--no-skip-worktree", "-z", "--stdin"], `${skipped.join("\0")}\0`);
     // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
@@ -333,7 +430,13 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const scoped = { ...env, GIT_INDEX_FILE: copy };
       stageAll(cwd, scoped);
       const run = (args: string[]): string =>
-        execFileSync("git", args, { cwd, env: scoped, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        execFileSync("git", args, {
+          cwd,
+          env: scoped,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+          maxBuffer: GIT_BUFFER,
+        });
       for (const path of without) {
         const target = removablePathInWorktree(cwd, path);
         if (target !== null)
@@ -342,10 +445,11 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const id = run(["write-tree"]).trim();
       // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is
       // added, so an edit inside one changes the result too.
-      const submodules = run(["ls-files", "--stage", "-z"])
-        .split("\0")
-        .filter((entry) => entry.startsWith("160000 "))
-        .map((entry) => entry.slice(entry.indexOf("\t") + 1))
+      const gitlinkPaths: string[] = [];
+      eachRecord(cwd, scoped, ["ls-files", "--stage", "-z"], (entry) => {
+        if (entry.startsWith("160000 ")) gitlinkPaths.push(entry.slice(entry.indexOf("\t") + 1));
+      });
+      const submodules = gitlinkPaths
         .filter((path) => existsSync(join(cwd, path, ".git")))
         .map((path) => `${path}\0${tree(join(cwd, path))}`);
       if (submodules.length === 0) return id;
@@ -402,7 +506,13 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       spawnSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd, env, stdio: "ignore" }).status ===
       0,
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
-    isClean: (cwd) => git(cwd, "status", "--porcelain", "--untracked-files=all") === "",
+    isClean: (cwd) => {
+      let clean = true;
+      eachRecord(cwd, env, ["status", "--porcelain", "-z", "--untracked-files=all"], () => {
+        clean = false;
+      });
+      return clean;
+    },
     tree: (cwd) => tree(cwd),
     treeWithout: (cwd, paths) => tree(cwd, paths),
     showFile: (cwd, commit, path) => {
@@ -421,6 +531,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         env,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: GIT_BUFFER,
       });
     },
     changedPaths: (cwd, from, to, pathspecs) => {
@@ -446,7 +557,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
           "--",
           ...pathspecs,
         ],
-        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GIT_BUFFER },
       );
       return out.split("\0").filter((path) => path !== "");
     },
@@ -467,26 +578,19 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
           "--",
           ...pathspecs,
         ],
-        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: GIT_BUFFER },
       );
       return out.split("\0").filter((path) => path !== "" && !path.endsWith("/"));
     },
     gitlinks: (cwd, treeish) => {
-      const out = execFileSync("git", ["ls-tree", "-r", "-z", "--full-tree", treeish], {
-        cwd,
-        env,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        maxBuffer: 64 * 1024 * 1024,
-      });
+      const links: { path: string; commit: string }[] = [];
       // Each entry is "<mode> <type> <object>\t<path>"; a submodule is mode 160000, type commit.
-      return out
-        .split("\0")
-        .filter((entry) => entry.startsWith("160000 commit "))
-        .map((entry) => {
-          const tab = entry.indexOf("\t");
-          return { path: entry.slice(tab + 1), commit: entry.slice("160000 commit ".length, tab) };
-        });
+      eachRecord(cwd, env, ["ls-tree", "-r", "-z", "--full-tree", treeish], (entry) => {
+        if (!entry.startsWith("160000 commit ")) return;
+        const tab = entry.indexOf("\t");
+        links.push({ path: entry.slice(tab + 1), commit: entry.slice("160000 commit ".length, tab) });
+      });
+      return links;
     },
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {
@@ -649,12 +753,6 @@ export interface OnlyCopy {
 /** The most levels `onlyCopies` reads below a `modules` directory, and the most levels of nested submodules. */
 const MODULES_DEPTH = 32;
 
-/**
- * The most output `onlyCopies` reads from one git command: a comparison of two commits lists every path that differs.
- * The same as `gitlinks` reads.
- */
-const LISTING_BUFFER = 64 * 1024 * 1024;
-
 /** The refs a repository keeps a commit by: every ref under `refs/`, not a detached HEAD, which the next checkout drops. */
 const LOCAL_REFS = "--glob=refs/*";
 
@@ -802,7 +900,8 @@ function onlyCopiesOf(
         cwd: repository,
         env: read,
         encoding: "utf8",
-        maxBuffer: LISTING_BUFFER,
+        // Read whole: a comparison of two commits lists every path that differs, up to GIT_BUFFER.
+        maxBuffer: GIT_BUFFER,
       });
   const inRoot = inRepository(common);
   /** The commit `name` names in the repository `run` reads, or null when it names none. */

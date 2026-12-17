@@ -95,7 +95,10 @@ and system git configuration turned off (`isolatedGitEnv()`), so your commit sig
 templates cannot change a test. Fixture repositories are built at test time. Never commit one as a
 nested repository. `parkedWorktree(repo)` adds a second worktree with a staged file and moves its
 directory away, as to a disk that is not mounted; `expectParkedIntact(repo, parked)` checks that git
-still records it with its index, restores it and checks what it had staged.
+still records it with its index, restores it and checks what it had staged. `largeIndexFiles()`
+gives files whose index listings are longer than Node's default 1 MiB buffer
+(`test/fixtures/large-index.test.ts`); `repo.git` holds that default, so measure a large listing with
+`gitOutputBytes(repo, ...args)`.
 
 `isolatedGitEnv()` also sets `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`, whatever
 the test runner has, so a run in a test executes in `ci` and starts with no flag, on your machine as

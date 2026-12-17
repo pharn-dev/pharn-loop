@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -135,4 +135,28 @@ export function expectParkedIntact(repo: FixtureRepo, parked: ParkedWorktree): v
   expect(repo.git("-C", parked.path, "show", ":wip")).toBe("only in the index\n");
   expect(readFileSync(join(parked.path, "wip"), "utf8")).toBe("later working copy\n");
   expect(repo.git("-C", parked.path, "status", "--porcelain")).toBe("AM wip\n");
+}
+
+/**
+ * `count` empty files whose paths are 354 to 357 bytes long, each with a two-byte character: with the default 3,000,
+ * both of git's listings of their index, `ls-files -v -z` and `ls-files --stage -z`, are longer than Node's default
+ * 1 MiB buffer. Paths that sort after `samples/` come last. `readRecords`' own test covers a character split across the
+ * blocks the driver reads in.
+ */
+export function largeIndexFiles(count = 3000): Record<string, string> {
+  const dir = `samples/${"a-directory-name-of-ordinary-length/".repeat(8)}`;
+  const files: Record<string, string> = {};
+  for (let i = 0; i < count; i++) files[`${dir}representative-use-case-with-a-typical-source-path-ż-${i}.js`] = "";
+  return files;
+}
+
+/**
+ * The bytes git prints on standard output for `args` in `repo`, read with no buffer limit. `repo.git` holds Node's
+ * default 1 MiB, so a test measures a large listing with this.
+ */
+export function gitOutputBytes(repo: FixtureRepo, ...args: string[]): number {
+  const result = spawnSync("git", args, { cwd: repo.dir, env: repo.env, maxBuffer: Number.POSITIVE_INFINITY });
+  if (result.error !== undefined) throw result.error;
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString().trim()}`);
+  return result.stdout.length;
 }
