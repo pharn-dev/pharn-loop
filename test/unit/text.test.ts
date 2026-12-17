@@ -8,6 +8,9 @@ describe("escapeControlCharacters", () => {
     ["tab\tnew\nline", "tab\\u0009new\\u000aline"],
     ["del\u007f c1\u009b", "del\\u007f c1\\u009b"],
     ["ünïcode ✓", "ünïcode ✓"],
+    // A lone surrogate, a byte of a path that is not UTF-8 as pathText keeps it, is escaped; a pair is a character.
+    ["caf\udce9.txt", "caf\\udce9.txt"],
+    ["\u{10080}.txt", "\u{10080}.txt"],
   ])("%j is shown as %j", (text, escaped) => {
     expect(escapeControlCharacters(text)).toBe(escaped);
   });

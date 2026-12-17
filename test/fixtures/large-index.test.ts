@@ -101,8 +101,19 @@ describe("an index whose listings are longer than 1 MiB", () => {
 
 describe("readRecords", () => {
   test("gives the same records at every block size, records and characters split across blocks included", () => {
-    const records = ["H a.txt", "h ż/ę.txt", "", "S 日本語/ファイル", "last without NUL"];
-    const bytes = Buffer.from(`${records.slice(0, -1).join("\0")}\0${records.at(-1)}`, "utf8");
+    // A Latin-1 name is a path that is not UTF-8: its bytes are given as they are, never decoded.
+    const latin1 = Buffer.from("h café.txt", "latin1");
+    const records = [
+      Buffer.from("H a.txt"),
+      Buffer.from("h ż/ę.txt"),
+      Buffer.of(),
+      latin1,
+      Buffer.from("S 日本語/ファイル"),
+    ];
+    records.push(Buffer.from("last without NUL"));
+    const bytes = Buffer.concat(
+      records.flatMap((record, index) => (index < records.length - 1 ? [record, Buffer.of(0)] : [record])),
+    );
     const dir = mkdtempSync(join(tmpdir(), "pharn-loop-records-"));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const fd = openSync(join(dir, "out"), "w+");
@@ -110,7 +121,8 @@ describe("readRecords", () => {
     writeSync(fd, bytes);
 
     for (let block = 1; block <= bytes.length + 1; block++) {
-      const read: string[] = [];
+      // Every record is kept until the end: one that shared the bytes read into next would have changed by then.
+      const read: Buffer[] = [];
       readRecords(fd, (record) => read.push(record), block);
       expect(read, `block of ${block} bytes`).toEqual(records);
     }
@@ -121,7 +133,7 @@ describe("readRecords", () => {
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const fd = openSync(join(dir, "out"), "w+");
     onTestFinished(() => closeSync(fd));
-    const read: string[] = [];
+    const read: Buffer[] = [];
     readRecords(fd, (record) => read.push(record));
     expect(read).toEqual([]);
   });
