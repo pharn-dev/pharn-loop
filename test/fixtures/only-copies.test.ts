@@ -112,14 +112,14 @@ describe("onlyCopies", () => {
     }
   });
 
-  test("lists nothing once the commit is pushed to the submodule's origin; a push by URL counts once fetched", () => {
+  test("lists nothing once the commit is pushed to the submodule's origin, or once the copy fetches it from there", () => {
     const run = withRun();
     const lib = join(run.path, "lib");
     const commit = agentCommit(run.repo, lib, "new", "agent\n");
     const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
 
-    // By URL: the origin has it, but no remote-tracking ref of the run's copy says so.
-    run.repo.git("-C", lib, "push", "--quiet", run.lib.dir, `${commit}:refs/heads/by-url`);
+    // The origin takes it from the copy: the origin has it, but no remote-tracking ref of the copy says so yet.
+    run.lib.git("fetch", "--quiet", lib, `${commit}:refs/heads/taken`);
     expect(run.git.onlyCopies(run.repo.dir, request).map((copy) => copy.commit)).toEqual([commit]);
     run.repo.git("-C", lib, "fetch", "--quiet", "origin");
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);

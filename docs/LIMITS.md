@@ -673,8 +673,9 @@
   directory in `.git/worktrees/`, or a `.git` directory inside the worktree; it is not the only one
   when a remote-tracking ref of that repository reaches the commit, or a ref of your checkout's own
   repository of the submodule (`.git/modules/<name>`) does. A push to a branch of a remote the copy
-  names, as `clean` shows, updates its remote-tracking refs; a push by URL, or to a branch its fetch
-  refspec does not track, does not, and `git fetch` there then lets `clean` see it. The push `clean`
+  names, as `clean` shows, updates its remote-tracking refs. A commit that reaches the remote another
+  way, or a push that updates none, as one to a branch its fetch refspec does not track, keeps the
+  run until `git fetch` in that copy lets `clean` see it. The push `clean`
   names goes to the remote `origin`; a copy whose remote has another name needs that name instead. A
   remote-tracking ref is taken as the remote's word: a commit the remote dropped since is not seen.
   Only those tips are read: a commit that an earlier commit of the branch records, or that an
