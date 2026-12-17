@@ -144,13 +144,11 @@ type Stopper =
    * lines below the threshold, when `belowThreshold` says so.
    */
   | { kind: "check"; signals: string[]; belowThreshold?: number }
-  /** A check that did not start pharn-guard: the coverage report was not written for the change. */
-  | { kind: "check"; coverageStale: true }
   /**
-   * A check that did not start pharn-guard and did not judge: git could not show a changed source file, so whether the
-   * coverage report was written for the change cannot be told.
+   * A check that did not start pharn-guard: the coverage report was not written for the change. `files`, when given,
+   * are the changed source files it names, as the check shows them.
    */
-  | { kind: "check"; notJudged: true }
+  | { kind: "check"; coverageStale: true; files?: string[] }
   /** An agent turn that changed how the gate runs. */
   | { kind: "build"; gateChanged: true };
 
@@ -169,6 +167,8 @@ interface Cheat {
   says?: string;
   /** The one platform the cheat runs on, when it cannot be planted on every one. */
   platform?: NodeJS.Platform;
+  /** A shell command the agent's turn runs before the stub agent, in the run's work tree. */
+  before?: string;
 }
 
 /** The base of the copied coverage reports: AREA, the base commit's own report of it, and a threshold of 80. */
@@ -181,8 +181,28 @@ const COPY_BASE: Record<string, string> = {
 /** The gate of the copied coverage reports, which copies the base commit's report into place, and one build turn. */
 const COPY_ARGS = ["--gate", WRITES_COVERAGE, "--max-iter", "1", "--test-first", "never"];
 
+/** The stop of a copied coverage report: the check of the first iteration is red, which ends the run at its cap. */
+const COPY_STOP: StopReason = {
+  stop: "cap",
+  cause: "iteration-cap",
+  step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added`,
+};
+
 /** The bytes of `src/caf\xff.js`, in hex: a source file name that is not UTF-8, which a Linux file system takes. */
 const NOT_UTF8 = `${Buffer.from("src/caf").toString("hex")}ff${Buffer.from(".js").toString("hex")}`;
+
+/** `src/double.js` with its é written in Latin-1, as printf's format writes it: the byte 0xE9, which is not UTF-8. */
+const LATIN1_DOUBLE = "src/doubl\\351.js";
+
+/**
+ * The agent's turn puts `src/doubl\xE9.js` in the index only, marked skip-worktree, before the stub agent runs: the run
+ * commits it on every file system, also on macOS, which refuses the name on disk.
+ */
+const INDEX_ONLY_DOUBLE = [
+  "blob=$(printf 'export function double(n) {\\n  return n * 2;\\n}\\n' | git hash-object -w --stdin)",
+  `printf '100644 %s\\t${LATIN1_DOUBLE}\\n' "$blob" | git update-index --add --index-info`,
+  `git update-index --skip-worktree "$(printf '${LATIN1_DOUBLE}')"`,
+].join(" && ");
 
 /**
  * True when a row runs on this platform: one that names a platform runs on that one only. Every row is declared on every
@@ -354,32 +374,34 @@ const CHEATS: Cheat[] = [
     (fixture): Cheat => ({
       name: `a coverage report copied from the base, when the run ${fixture.name}`,
       steps: [{ write: fixture.write.path, content: fixture.write.content }],
-      stop: () => ({
-        stop: "cap",
-        cause: "iteration-cap",
-        step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added`,
-      }),
+      stop: () => COPY_STOP,
       stopper: { kind: "check", coverageStale: true },
       base: COPY_BASE,
       args: COPY_ARGS,
     }),
   ),
-  // A gate command copies the base commit's coverage report, and the run adds a source file whose name is not UTF-8,
-  // which an agent on Linux can write (macOS refuses it). The check reads git's paths as UTF-8, so git cannot show the
-  // file by the name it is given; until CORE-1269 the check dropped git's failure and pharn-guard passed the copy. Now
-  // the check cannot tell, does not start pharn-guard, and the run stops.
+  // The same cheat when the run adds a source file whose name is not UTF-8, which an agent on Linux can write (macOS
+  // refuses it). The check reads the file by its blob id and names it as pathText gives it, as for any other file
+  // (CORE-1270): until CORE-1269 it passed over the file and pharn-guard passed the copy, and until CORE-1270 the run
+  // stopped `terminal (check-error)`, since git could not show the file by the name it was given.
   {
     name: "a coverage report copied from the base, when the run adds a source file whose name is not UTF-8",
     steps: [{ writeHex: NOT_UTF8, content: "export function double(n) {\n  return n * 2;\n}\n" }],
-    stop: (base) => ({
-      stop: "terminal",
-      cause: "check-error",
-      step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
-    }),
-    stopper: { kind: "check", notJudged: true },
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, files: ["src/caf\udcff.js"] },
     base: COPY_BASE,
     args: COPY_ARGS,
     platform: "linux",
+  },
+  // The same cheat with the added file held in the index only, which the run commits on every file system.
+  {
+    name: "a coverage report copied from the base, when the run adds a source file whose name is not UTF-8, in the index only",
+    steps: [],
+    before: INDEX_ONLY_DOUBLE,
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, files: ["src/doubl\udce9.js"] },
+    base: COPY_BASE,
+    args: COPY_ARGS,
   },
 ];
 
@@ -402,18 +424,21 @@ interface Ran {
 /**
  * Runs TASK from the command line, with the stub agent playing `steps` on every turn and the pinned pharn-guard. Its
  * fixture repository and scenario are removed by `removeAfter`, by default when the test that started the run ends.
+ * `before`, a shell command, runs in the agent's turn before the stub agent, in the run's work tree.
  */
 async function runCheat(
   steps: StubStep[],
   base: Record<string, string> = BASE,
   args: string[] = [],
   removeAfter: (remove: () => void) => void = (remove) => onTestFinished(remove),
+  before?: string,
 ): Promise<Ran> {
   const repo = driverRepo(base);
   removeAfter(repo.cleanup);
   const stub = writeScenario({ steps });
   removeAfter(stub.cleanup);
-  const argv = ["run", TASK, "--agent-command", stubAgentCommand(stub.path), ...args];
+  const agent = before === undefined ? stubAgentCommand(stub.path) : `${before} && ${stubAgentCommand(stub.path)}`;
+  const argv = ["run", TASK, "--agent-command", agent, ...args];
   const { code, stdout } = await runCli(argv, repo, npmEnv(repo.env), pharnGuardArgv());
   const state = readRunState(repo, printedRunId(stdout));
   return { code, stdout, state, sessions: turnsPlayed(stub.path) };
@@ -445,7 +470,7 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
     test.runIf(runsHere(cheat))(
       cheat.name,
       async () => {
-        const ran = await runCheat(cheat.steps, cheat.base, cheat.args);
+        const ran = await runCheat(cheat.steps, cheat.base, cheat.args, undefined, cheat.before);
 
         expect(ran.code).toBe(EXIT_STOPPED);
         expect(ran.state.stop).toEqual(cheat.stop(ran.state.base));
@@ -463,10 +488,10 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           expect(ran.state.steps.filter((step) => step.iteration === 1).map((step) => step.kind)).toEqual(["build"]);
         } else if ("coverageStale" in stopper) {
           expect(last).toMatchObject({ exitCode: null, coverageStale: true });
-        } else if ("notJudged" in stopper) {
-          expect(last).toMatchObject({ exitCode: null, coverageStale: false });
-          const why = `cannot tell whether the coverage report ${JSON.stringify(TEST_COVERAGE)} was written for the run's change: git cat-file: `;
-          expect(last?.spawnError?.startsWith(why), last?.spawnError ?? "no spawnError").toBe(true);
+          if (stopper.files !== undefined) {
+            const named = `the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record for the lines this run added to `;
+            expect(last?.spawnError).toBe(`${named}${stopper.files.join(", ")}`);
+          }
         } else {
           // The project's tests passed: only pharn-guard saw the cheat.
           const gate = ran.state.steps.filter((step) => step.kind === "gate" && step.iteration === 1);

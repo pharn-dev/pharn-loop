@@ -313,6 +313,44 @@ describe("onlyCopies", () => {
       `cannot read ${junk}: `,
     );
   });
+  // CORE-1270: `sub-café` with its é written in Latin-1, a name Linux takes and macOS refuses on disk. Node reads such a
+  // path, or such a directory's name, as another one, so a copy at it could go unseen: clean keeps the run instead.
+  test("throws when the path of a submodule a tip records is not UTF-8", () => {
+    const run = withRun();
+    const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
+    // In the index only, recording the agent's commit: no file is needed, so this runs on every file system.
+    const entry = Buffer.concat([
+      Buffer.from(`160000 ${commit}\t`),
+      Buffer.from("sub-café", "latin1"),
+      Buffer.from("\n"),
+    ]);
+    execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: run.path, env: run.repo.env, input: entry });
+    // Committed from the index, as `git add --all` would stage the absent directory as removed.
+    run.repo.git("-C", run.path, "commit", "--quiet", "--message", "a submodule at a Latin-1 path");
+    const tip = run.git.head(run.path);
+
+    expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
+      `cannot read ${run.repo.dir}: the path of a submodule ${tip} records is not UTF-8`,
+    );
+  });
+
+  test.runIf(process.platform === "linux")(
+    "throws when a repository's name under the worktree's own git directory is not UTF-8",
+    () => {
+      const run = withRun();
+      agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
+      const tip = turn(run);
+      const modules = join(run.admin, "modules");
+      // Linux takes the name; a copy in it would not be found by the name Node reads.
+      renameSync(join(modules, "lib"), Buffer.concat([Buffer.from(`${modules}/`), Buffer.from("lib-é", "latin1")]));
+      renameSync(run.path, `${run.path}-moved`);
+
+      expect(() => run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toThrow(
+        `cannot read ${modules}: the name of a directory in it is not UTF-8`,
+      );
+    },
+  );
+
   test("reads a partial clone's copy without fetching", () => {
     const run = withRun();
     // The checkout's own copy of `lib` is a partial clone: a read of an object it lacks would fetch it from its origin.

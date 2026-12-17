@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, posix, relative, sep } from "node:path";
-import { worktreeEnv } from "../git.js";
+import { byteText, pathText, worktreeEnv } from "../git.js";
 
 // Whether the coverage report was written for the run's change, read before pharn-guard starts. pharn-guard counts an
 // added line only when the report holds a record for it, and passes over a changed file the report does not name: a
@@ -32,7 +32,9 @@ import { worktreeEnv } from "../git.js";
 // leaves none: that code can as well write the report itself, which no rule here catches. A changed path that is a
 // submodule (a gitlink) is a commit, not a file: it is left out by its mode. When git cannot say what changed, or
 // cannot show a changed source file, the rules cannot tell whether the report was written for the change: `staleCoverage`
-// throws with git's message, and the check does not pass.
+// throws with git's message, and the check does not pass. A changed file is read by its blob id, never named to git,
+// and a path is held against a report's as both give its bytes (pathText), so a path that is not UTF-8 is checked like
+// any other.
 
 /**
  * One file's records in a coverage report: the lines it records, the hits it records on each (in the order the report
@@ -51,6 +53,21 @@ export type Records = ReadonlyMap<string, FileRecords>;
 export interface StaleFile {
   path: string;
   lines: readonly number[];
+}
+
+/**
+ * The text of the report `bytes`, a line at a time as pathText reads a path: a line that is not UTF-8, such as the
+ * `SF:` line of a source file whose name is not, keeps its bytes, and every other line is UTF-8 as before.
+ */
+export function reportText(bytes: Buffer): string {
+  const lines: string[] = [];
+  for (let start = 0; start <= bytes.length; ) {
+    const end = bytes.indexOf(0x0a, start);
+    const stop = end === -1 ? bytes.length : end;
+    lines.push(pathText(bytes.subarray(start, stop)));
+    start = stop + 1;
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -344,12 +361,6 @@ const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 /** The mode git records for a submodule: a commit, not a file. */
 const GITLINK = "160000";
 
-/**
- * The configuration every git call of the check runs with. The paths it names are the tree's own bytes, which git on
- * macOS would turn to NFC (`core.precomposeunicode`) and then not find in a tree that stores them decomposed (NFD).
- */
-const READ_CONFIG = ["-c", "core.precomposeunicode=false"];
-
 /** The hunks of `diff`, a diff written with `--unified=0`. */
 export function parseHunks(diff: string): Hunk[] {
   const hunks: Hunk[] = [];
@@ -406,22 +417,24 @@ function sameRecords(report: Records, base: Records): boolean {
 
 /**
  * The changed source file `to` (`from` at the base) as a file the report was not written for, or null when it was, by the
- * rules in the comment at the top. `kind` is git's status letter for it.
+ * rules in the comment at the top. `kind` is git's status letter for it; `oldBlob` and `newBlob` are the ids of its
+ * blob at the base and at HEAD.
  */
 function staleFile(change: {
   git: (...args: string[]) => string;
-  base: string;
   kind: string;
   from: string;
   to: string;
+  oldBlob: string;
+  newBlob: string;
   language: Language;
   before: Records;
   after: Records;
   copied: boolean;
 }): StaleFile | null {
-  const { git, base, kind, from, to, before, after } = change;
-  // git is asked about the file only once the reports leave the answer to it.
-  const codeOf = (): Set<number> => codeLines(git("cat-file", "blob", `HEAD:${to}`), change.language);
+  const { git, kind, from, to, before, after } = change;
+  // git is asked about the file only once the reports leave the answer to it, by its blob's id: no path is named.
+  const codeOf = (): Set<number> => codeLines(git("cat-file", "blob", change.newBlob), change.language);
   if (kind === "A") {
     if (!change.copied || after.has(to) || !measuredDirectory(to, before)) return null;
     const code = codeOf();
@@ -433,7 +446,7 @@ function staleFile(change: {
   const now = after.get(to) ?? (from === to ? undefined : after.get(from));
   if (was === undefined || now?.text !== was.text) return null;
   const hunks = parseHunks(
-    git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", `${base}:${from}`, `HEAD:${to}`),
+    git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", change.oldBlob, change.newBlob),
   );
   const added = addedLines(hunks);
   if (added.length === 0) return null;
@@ -445,7 +458,7 @@ function staleFile(change: {
     return at !== null && was.hits.get(at) !== was.hits.get(line);
   });
   let lastKept = 0;
-  for (let old = lineCount(git("cat-file", "blob", `${base}:${from}`)); old > 0; old--) {
+  for (let old = lineCount(git("cat-file", "blob", change.oldBlob)); old > 0; old--) {
     const now = newLineOf(old, hunks);
     if (now !== null) {
       lastKept = now;
@@ -474,45 +487,52 @@ export function staleCoverage(request: {
 }): StaleFile[] {
   const { cwd, base } = request;
   if (!existsSync(request.baseReport)) return [];
-  let roots: string[];
+  let places: string[];
   try {
-    roots = [cwd, realpathSync(cwd)];
+    places = [cwd, realpathSync(cwd)];
   } catch {
-    roots = [cwd];
+    places = [cwd];
   }
-  const before = parseLcov(readFileSync(request.baseReport, "utf8"), roots);
-  const after = parseLcov(readFileSync(request.report, "utf8"), roots);
+  // A report's line that is not UTF-8 is read byte by byte, the root's own characters included: each root is also
+  // matched that way.
+  const roots = [...new Set(places.flatMap((place) => [place, byteText(Buffer.from(place))]))];
+  const before = parseLcov(reportText(readFileSync(request.baseReport)), roots);
+  const after = parseLcov(reportText(readFileSync(request.report)), roots);
   if (before === null || after === null) return [];
   const env = worktreeEnv(request.env);
-  const git = (...args: string[]): string => {
-    const result = spawnSync("git", [...READ_CONFIG, ...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-      maxBuffer: 256 * 1024 * 1024,
-    });
+  /** git's standard output for `args`, as its bytes. */
+  const read = (...args: string[]): Buffer => {
+    const result = spawnSync("git", args, { cwd, env, encoding: "buffer", maxBuffer: 256 * 1024 * 1024 });
     if (result.status === 0) return result.stdout;
     // What git said, or why it said nothing: it did not start, its output passed the buffer, or a signal ended it.
-    const said = result.error?.message || result.stderr?.trim() || `exited with ${result.status ?? result.signal}`;
+    const said =
+      result.error?.message || result.stderr?.toString().trim() || `exited with ${result.status ?? result.signal}`;
     throw new Error(`git ${args[0]}: ${said.split(/\s*\n\s*/).join(" ")}`);
   };
+  const git = (...args: string[]): string => read(...args).toString("utf8");
   // The raw diff: each change is `:<old mode> <new mode> <old id> <new id> <status>`, then its path, and a rename's new
-  // path. Its modes tell a submodule from a file.
-  const changes = git("diff", "--raw", "-z", "--find-renames", "--no-ext-diff", `${base}...HEAD`)
-    .split("\0")
-    .filter((part) => part !== "");
+  // path. Its modes tell a submodule from a file, and its ids name each side's blob in full. A path is its bytes.
+  const listing = read("diff", "--raw", "-z", "--no-abbrev", "--find-renames", "--no-ext-diff", `${base}...HEAD`);
+  const changes: Buffer[] = [];
+  for (let start = 0; start < listing.length; ) {
+    const end = listing.indexOf(0, start);
+    const stop = end === -1 ? listing.length : end;
+    if (stop > start) changes.push(listing.subarray(start, stop));
+    start = stop + 1;
+  }
   const copied = sameRecords(after, before);
   const stale: StaleFile[] = [];
   for (let i = 0; i < changes.length; ) {
-    const [oldMode = "", newMode = "", , , status = ""] = (changes[i++] ?? "").slice(1).split(" ");
-    const from = changes[i++] ?? "";
-    const to = status.startsWith("R") || status.startsWith("C") ? (changes[i++] ?? "") : from;
+    const header = changes[i++]?.toString("latin1") ?? "";
+    const [oldMode = "", newMode = "", oldBlob = "", newBlob = "", status = ""] = header.slice(1).split(" ");
+    const from = pathText(changes[i++] ?? Buffer.alloc(0));
+    const to = status.startsWith("R") || status.startsWith("C") ? pathText(changes[i++] ?? Buffer.alloc(0)) : from;
     const kind = status.charAt(0);
     const language = sourceLanguage(to);
     if (!"AMTR".includes(kind) || language === null || isTestFile(to)) continue;
     // A submodule is recorded by its commit: there is no file to read on that side.
     if (oldMode === GITLINK || newMode === GITLINK) continue;
-    const file = staleFile({ git, base, kind, from, to, language, before, after, copied });
+    const file = staleFile({ git, kind, from, to, oldBlob, newBlob, language, before, after, copied });
     if (file !== null) stale.push(file);
   }
   return stale.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
