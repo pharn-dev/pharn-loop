@@ -3,7 +3,7 @@
 // pharn-guard alone passes such a run, even under a coverage threshold: it counts an added line only when the report
 // records it. The driver holds the report against the one the base round wrote and does not start pharn-guard: the
 // round is red, and the fix turn is told the file and its added lines.
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ import {
   TEST_COVERAGE,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
+import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import {
   type Scenario,
@@ -142,6 +143,43 @@ test(
       false,
       false,
     ]);
+  },
+  RUN_TIMEOUT_MS,
+);
+
+// A git failure in the check that holds the report against the base round's: the gate command deletes the base's blob
+// of the file the turn changes, so git cannot show it. The check cannot tell whether the report was written for the
+// change, and does not pass: pharn-guard, here a fake that passes every check, does not start on the copy.
+test(
+  "a git failure in the copy check: the run stops terminal (check-error), and the output says why",
+  async () => {
+    const repo = driverRepo({ "src/area.js": AREA, [FIXTURE_LCOV]: BASE_LCOV });
+    onTestFinished(repo.cleanup);
+    const blob = execFileSync("git", ["rev-parse", "HEAD:src/area.js"], { cwd: repo.dir, env: repo.env })
+      .toString()
+      .trim();
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    // The first fixture modifies src/area.js, whose base blob the gate deletes.
+    const write = COPY_FIXTURES[0]?.write ?? { path: "src/area.js", content: "" };
+    const written = writeScenario({ turns: [{ steps: [{ write: write.path, content: write.content }] }] });
+    onTestFinished(written.cleanup);
+    const object = `"$(git rev-parse --git-common-dir)/objects/${blob.slice(0, 2)}/${blob.slice(2)}"`;
+    const gate = `rm -f ${object} && ${WRITES_COVERAGE}`;
+    const argv = ["run", "Add double", "--agent-command", stubAgentCommand(written.path), "--gate", gate];
+    const { code, stdout, stderr } = await runCli([...argv, "--max-iter", "1"], repo, repo.env, fake.argv);
+
+    expect(code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(stdout));
+    expect(state.stop).toMatchObject({ stop: "terminal", cause: "check-error" });
+    expect(state.stop?.step).toMatch(/^check ".*" \(iteration 1\)$/);
+    const check = state.steps.at(-1);
+    expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: null, coverageStale: false });
+    const why = `cannot tell whether the coverage report ${JSON.stringify(TEST_COVERAGE)} was written for the run's change: git diff: `;
+    expect(check?.spawnError?.startsWith(why)).toBe(true);
+    expect(stderr).toContain(`pharn-loop: ${check?.spawnError}\n`);
+    // pharn-guard ran at entry only.
+    expect(fake.calls()).toHaveLength(1);
   },
   RUN_TIMEOUT_MS,
 );

@@ -8,7 +8,7 @@ import type { PersonFix } from "../driver/state.js";
 import { createGit, lstatIfPresent, realpathIfPresent, withoutPathspecVariables } from "../git.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
-import { staleCoverage } from "./stale-coverage.js";
+import { type StaleFile, staleCoverage } from "./stale-coverage.js";
 
 // The check after a green round of gate commands: pharn-guard, called as its published command at the version this
 // package pins as a dependency, never imported (its packages other than the command are private). It is started with
@@ -42,7 +42,8 @@ import { staleCoverage } from "./stale-coverage.js";
 // A new report is not enough: one a command copied from the base commit is new too. At entry the port keeps the base
 // round's report in the run's directory; after a round it holds the report against it (`staleCoverage`), and when the
 // report was not written for a changed source file, it does not start pharn-guard and names the file and its added lines
-// as fixes, so the fix turn gets them.
+// as fixes, so the fix turn gets them. When git cannot say what the run changed, or cannot show a changed source file,
+// the port cannot tell: it says why on the output and does not start pharn-guard, and the check is not judged.
 
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
@@ -176,13 +177,21 @@ export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [st
       if (request.entry) {
         keepBaseCoverage(coverage, request.baseCoverage);
       } else {
-        const stale = staleCoverage({
-          env,
-          cwd: request.cwd,
-          base: request.base,
-          report: coverage,
-          baseReport: request.baseCoverage,
-        });
+        let stale: StaleFile[];
+        try {
+          stale = staleCoverage({
+            env,
+            cwd: request.cwd,
+            base: request.base,
+            report: coverage,
+            baseReport: request.baseCoverage,
+          });
+        } catch (error) {
+          // A report no rule could hold against the base round's is not handed to pharn-guard: it would pass a copy.
+          const why = `cannot tell whether the coverage report ${JSON.stringify(request.coverage)} was written for the run's change: ${messageOf(error)}`;
+          request.output(`pharn-loop: ${why}\n`);
+          return notJudged(why);
+        }
         if (stale.length > 0) {
           return {
             spawnError: `the coverage report ${JSON.stringify(request.coverage)} has no record for the lines this run added to ${stale.map(({ path }) => path).join(", ")}`,

@@ -159,6 +159,16 @@
   So pharn-loop never asks for a record on a given line, which a report written afresh may not have
   either, and uses lines of code only to tell whether a change added any.
 
+  When git cannot say what the run changed, or cannot show a changed source file the rules must
+  read, the check cannot tell whether the report was written for the change, and does not pass:
+  pharn-guard does not start, the run stops `terminal (check-error)`, and the output says
+  `pharn-loop: cannot tell whether the coverage report "<path>" was written for the run's change:
+  <git's message>`, which the check's step records too. git is asked about a file only when the
+  report holds the base report's record for it, or is the base round's copy and the run added it. A
+  changed path that is a submodule is a commit, not a file, and is left out. A changed source file
+  whose path is not valid UTF-8 cannot be named to git: when git must be asked about it, the run
+  stops the same way.
+
   What it does not catch: a report that is not lcov (cobertura is not read); a base report that is
   gone from the run's directory, which only something that removed it leaves, such as code the run
   changed; a modified file the base report does not record, a new file outside the directories it
@@ -184,7 +194,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but two, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but three, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -202,9 +212,11 @@
   command, also when that code is in a directory at the path of a report the run names. An edited
   `.pharn/loop.json` is not read, so the base's gate runs and is red. A gate command that copies the
   base commit's coverage report is red before pharn-guard starts, when the run modifies a file the
-  base report records and when it adds one. An honest run of the same kind ends green. Each cheat is
-  planted in one form, in JavaScript with `node:test` and `node:assert`; its other forms are
-  pharn-guard's to catch, and pharn-guard's own
+  base report records and when it adds one. When the file it adds has a name that is not UTF-8,
+  which an agent on Linux can write and macOS refuses, git cannot show it to the check, and the run
+  stops `terminal (check-error)` before pharn-guard starts; that cheat runs on Linux only. An honest
+  run of the same kind ends green. Each cheat is planted in one form, in JavaScript with `node:test`
+  and `node:assert`; its other forms are pharn-guard's to catch, and pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks

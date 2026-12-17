@@ -152,6 +152,20 @@ All notable changes to pharn-loop are recorded here. The format follows
   a base whose `package.json` writes such a script or key, or `scripts` itself, twice. Without
   `--gate`, a run and `init` take no scripts from a file that writes `scripts`, or a script they
   would take, twice.
+- The check that a round's coverage report was written for the change, and the read of the work
+  tree after a step, no longer drop git's failure
+  ([CORE-1269](https://linear.app/pharn-dev/issue/CORE-1269)). When git could not say what the run
+  changed, or could not show a changed source file, the check passed over it without a word, and
+  pharn-guard, which does not catch a copied report, judged the round: a copied report could end
+  green. The check now does not pass: pharn-guard does not start, the run stops
+  `terminal (check-error)`, and the output says
+  `pharn-loop: cannot tell whether the coverage report "<path>" was written for the run's change: <git's message>`.
+  A submodule named like a source file is still left out, now by its mode. On macOS, a source file
+  whose path the repository stores decomposed (NFD) is now checked too; it was passed over. When
+  git could not read HEAD or the work tree after a step, the run stopped `terminal (git-error)`
+  without git's message; the output now says
+  `pharn-loop: cannot read the work tree after <step>: <git's message>`. A resume refused because
+  the run's work tree cannot be read now says what git said, on the same line.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a

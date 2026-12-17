@@ -216,6 +216,35 @@ describe("a modified file", () => {
     const absolute = `TN:\n${record(join(repo.dir, "src/area.js"), [4, 8])}`;
     expect(stale(absolute, absolute)).toEqual([{ path: "src/area.js", lines: [3, 4] }]);
   });
+
+  test("a source file git stores under a decomposed (NFD) name is read by that name", () => {
+    // `é` as `e` and a combining accent: git on macOS turns a path it is given to NFC, which such a tree does not hold.
+    const name = "src/café.js";
+    const scratch = scratchDir();
+    /** A commit whose tree holds `content` at `name`, written to the index by its bytes, as git would not take it. */
+    function commit(repo: FixtureRepo, content: string, message: string): string {
+      writeFileSync(join(scratch, "blob"), content);
+      const blob = repo.git("hash-object", "-w", join(scratch, "blob")).trim();
+      repo.git("-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", `100644,${blob},${name}`);
+      repo.git("commit", "--quiet", "--message", message);
+      return repo.git("rev-parse", "HEAD").trim();
+    }
+    const baseLcov = `TN:\n${record(name, [4, 8])}`;
+    function stale(content: string): ReturnType<typeof staleCoverage> {
+      const repo = createFixtureRepo();
+      onTestFinished(repo.cleanup);
+      const base = commit(repo, AREA, "base");
+      commit(repo, content, "change");
+      writeFileSync(join(scratch, "lcov.info"), baseLcov);
+      writeFileSync(join(scratch, "base"), baseLcov);
+      const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
+      return staleCoverage({ ...request, baseReport: join(scratch, "base") });
+    }
+    // A line edited in place: the report written afresh is the base's.
+    expect(stale(AREA.replace("size * size", "size ** 2"))).toEqual([]);
+    // A function added at the end, the base report copied: its lines.
+    expect(stale(`${AREA}${DOUBLE.join("\n")}`)).toEqual([{ path: name, lines: [10, 11] }]);
+  });
 });
 
 describe("an added file", () => {
@@ -247,9 +276,9 @@ describe("an added file", () => {
     expect(stale(`TN:\n${record("src/area.js", [4, 8, 12])}${record("src/scale.js", [2])}`)).toEqual([]);
   });
 
-  test("a changed path git cannot show as a file is left out, and the others are still named", () => {
+  test("a submodule named like a source file is left out by its mode, and the others are still named", () => {
     const { repo, base } = changed({ "src/scale.js": "export const s = 1;\n" });
-    // A submodule named as a source file: `git cat-file blob` cannot show it.
+    // A submodule named as a source file: a commit, not a file, which its mode tells.
     repo.git("update-index", "--add", "--cacheinfo", `160000,${base},src/vendor.js`);
     repo.git("commit", "--quiet", "--message", "submodule");
     const scratch = scratchDir();
@@ -281,14 +310,33 @@ describe("what is not checked", () => {
     const cobertura = '<?xml version="1.0"?>\n<coverage><packages/></coverage>\n';
     expect(stale(cobertura, cobertura)).toEqual([]);
   });
+});
 
-  test("a base git cannot read", () => {
+describe("when git cannot tell", () => {
+  test("a base git cannot read: throws with git's message", () => {
     const { repo } = changed({ "src/scale.js": "export const s = 1;\n" });
     const scratch = scratchDir();
     writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
     writeFileSync(join(scratch, "base"), BASE_LCOV);
     const request = { env: repo.env, cwd: repo.dir, report: join(scratch, "lcov.info") };
-    expect(staleCoverage({ ...request, base: "0".repeat(40), baseReport: join(scratch, "base") })).toEqual([]);
+    expect(() => staleCoverage({ ...request, base: "0".repeat(40), baseReport: join(scratch, "base") })).toThrow(
+      /^git diff: \S/,
+    );
+  });
+
+  test("a report written for the change is not held against a file git cannot read", () => {
+    const { repo, stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    const blob = repo.git("rev-parse", "HEAD:src/area.js").trim();
+    rmSync(join(repo.dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    expect(stale(`TN:\n${record("src/area.js", [4, 8, 12])}`)).toEqual([]);
+  });
+
+  test("a changed source file whose base git cannot read: throws with git's message", () => {
+    const { repo, base, stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    const blob = repo.git("rev-parse", `${base}:src/area.js`).trim();
+    // The report is a copy, so the check reads the base's file to tell: git cannot.
+    rmSync(join(repo.dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    expect(() => stale(BASE_LCOV)).toThrow(/^git diff: \S/);
   });
 });
 
@@ -357,6 +405,27 @@ describe("the check port", () => {
     expect(fake.calls()).toEqual([]);
     // The kept report is the base round's: a later round does not replace it.
     expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
+  });
+
+  test("after a round, when git cannot tell, does not start pharn-guard, says why on the output, and does not judge", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+    let output = "";
+    const asked = { ...request(repo, "0".repeat(40), false, kept), output: (chunk: string) => (output += chunk) };
+
+    const result = await createCheckPort(repo.env, fake.argv).run(asked);
+
+    const why = /^cannot tell whether the coverage report "lcov\.info" was written for the run's change: git diff: \S/;
+    expect(result).toMatchObject({ timedOut: false, report: null, coverageMissing: false, coverageStale: false });
+    expect(result).toMatchObject({ noChange: false, fixes: [], needsPerson: null, warnings: [] });
+    expect("exitCode" in result).toBe(false);
+    expect("spawnError" in result ? result.spawnError : "").toMatch(why);
+    expect(output).toBe(`pharn-loop: ${"spawnError" in result ? result.spawnError : ""}\n`);
+    expect(fake.calls()).toEqual([]);
   });
 
   test("after a round starts pharn-guard for a report written for the change", async () => {

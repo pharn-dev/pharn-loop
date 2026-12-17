@@ -8,6 +8,8 @@ export const STUB_AGENT = fileURLToPath(new URL("./stub-agent.mjs", import.meta.
 
 export type StubStep =
   | { write: string; content: string }
+  /** A write to the path whose bytes `writeHex` gives in hex, which need not be UTF-8. */
+  | { writeHex: string; content: string }
   | { print: string }
   | { hang: string }
   | { mark: string }
