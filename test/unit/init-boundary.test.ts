@@ -57,7 +57,7 @@ describe.each(files)("src/init/$name", ({ source }) => {
 test.each([
   ["gate/discover.ts", ["./shell.js"]],
   ["gate/shell.ts", []],
-  ["config.ts", ["node:fs", "./text.js"]],
+  ["config.ts", ["node:fs", "./gate/discover.js", "./text.js"]],
   ["text.ts", []],
   ["version.ts", ["node:fs"]],
 ])("src/%s, which init imports, imports nothing that reaches out", (path, imports) => {

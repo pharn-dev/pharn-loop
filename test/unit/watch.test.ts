@@ -209,9 +209,16 @@ describe("watchedScripts", () => {
     ]);
   });
 
+  test("a package.json that starts with one byte order mark is read as npm reads it", () => {
+    const marked = `\uFEFF${manifest({ test: "vitest run" })}`;
+    expect(watchedScripts(marked, [], ["npm test"])).toEqual(["posttest", "pretest", "test"]);
+    expect(watchedScripts(marked, ["test"], [])).toEqual(["posttest", "pretest", "test"]);
+  });
+
   test.each([
     ["no package.json", null],
     ["a package.json that is not JSON", "{"],
+    ["a package.json that starts with two byte order marks", `\uFEFF\uFEFF${manifest({ test: "x" })}`],
     ["a package.json with no scripts", JSON.stringify({ name: "p" })],
     ["scripts that are a list", JSON.stringify({ scripts: ["test"] })],
   ])("%s gives none", (_name, text) => {
@@ -313,6 +320,34 @@ describe("manifestChanges", () => {
     expect(
       manifestChanges(before, JSON.stringify({ ...JSON.parse(before), dependencies: { x: "1" } }), [], MANIFEST_KEYS),
     ).toEqual([]);
+  });
+
+  test("reads a byte order mark at the start of either side as npm does, and counts one added or dropped as a change of every tool key", () => {
+    const mark = (text: string): string => `\uFEFF${text}`;
+    const before = JSON.stringify({ scripts: { test: "jest", pretest: "tsc" }, jest: { bail: true } });
+    const edited = JSON.stringify({ scripts: { test: "exit 0", pretest: "tsc" }, jest: { bail: false } });
+    expect(manifestChanges(mark(before), mark(edited), watched, MANIFEST_KEYS)).toEqual([
+      'package.json script "test"',
+      'package.json key "jest"',
+    ]);
+    expect(manifestChanges(mark(before), mark(before), watched, MANIFEST_KEYS)).toEqual([]);
+    // A tool that reads the file without dropping the mark finds no JSON and loses its key: the scripts stay equal, as
+    // npm, pnpm and `node --run` read them, but every tool key either side holds counts as changed.
+    expect(manifestChanges(before, mark(before), watched, MANIFEST_KEYS)).toEqual(['package.json key "jest"']);
+    expect(manifestChanges(mark(before), before, watched, MANIFEST_KEYS)).toEqual(['package.json key "jest"']);
+    // Two marks are not JSON, for npm too: every watched script and key the base has changed.
+    expect(manifestChanges(mark(before), mark(mark(before)), watched, MANIFEST_KEYS)).toEqual([
+      'package.json script "pretest"',
+      'package.json script "test"',
+      'package.json key "jest"',
+    ]);
+  });
+
+  test("a byte order mark added or dropped alone changes nothing when neither side holds a tool key", () => {
+    const mark = (text: string): string => `\uFEFF${text}`;
+    const before = JSON.stringify({ name: "p", scripts: { test: "jest", pretest: "tsc" } });
+    expect(manifestChanges(before, mark(before), watched, MANIFEST_KEYS)).toEqual([]);
+    expect(manifestChanges(mark(before), before, watched, MANIFEST_KEYS)).toEqual([]);
   });
 
   test("a value that is not a string is compared as it is", () => {

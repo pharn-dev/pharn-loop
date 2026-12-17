@@ -63,12 +63,23 @@ describe("discoverGates", () => {
     });
   });
 
+  test("reads a package.json that starts with one byte order mark, as npm does", () => {
+    expect(discoverGates(`\uFEFF${manifest({ test: "vitest" })}`)).toEqual({
+      gates: [{ script: "test", command: "vitest" }],
+    });
+  });
+
   test("names the project's local bin directory for the gate port's PATH", () => {
     expect(DISCOVERED_PATH).toEqual(["node_modules/.bin"]);
   });
 
   test.each([
     ["text that is not JSON", "{", "it is not JSON"],
+    [
+      "two byte order marks, which npm does not read either",
+      `\uFEFF\uFEFF${manifest({ test: "x" })}`,
+      "it is not JSON",
+    ],
     ["JSON that is not an object", "[]", "it has no scripts"],
     ["null", "null", "it has no scripts"],
     ["no scripts", JSON.stringify({ name: "p" }), "it has no scripts"],

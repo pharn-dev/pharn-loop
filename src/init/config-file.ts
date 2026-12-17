@@ -1,4 +1,5 @@
 import { CONFIG_KEYS } from "../config.js";
+import { parseManifest } from "../gate/discover.js";
 
 // The configuration file init writes once: `.pharn/loop.json`, which is the person's to edit from then on. A value
 // only the person knows, such as the coverage report their tests write, is written with the mark FILL_IN in front, and
@@ -27,11 +28,14 @@ export function configText({ agent, gates }: { agent: string; gates: "package.js
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 
-/** The keys of a configuration file's text whose value, or an item of it, still starts with FILL_IN, in table order. */
+/**
+ * The keys of a configuration file's text whose value, or an item of it, still starts with FILL_IN, in table order. The
+ * text is read as readConfig reads it: one byte order mark at its start is dropped.
+ */
 export function keysToFill(text: string): string[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseManifest(text);
   } catch {
     return [];
   }

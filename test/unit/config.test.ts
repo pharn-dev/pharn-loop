@@ -292,6 +292,12 @@ describe("readConfig", () => {
     expect(readConfig('{"agent": "codex"}')).toEqual({ values: { agent: "codex" }, fileOnly: {} });
   });
 
+  test("drops one byte order mark at the start of the text, as an editor may write it", () => {
+    expect(readConfig('\uFEFF{"agent": "codex"}')).toEqual({ values: { agent: "codex" }, fileOnly: {} });
+    const twice = readConfig('\uFEFF\uFEFF{"agent": "codex"}');
+    expect("errors" in twice && twice.errors).toEqual([expect.stringMatching(/^not JSON: /)]);
+  });
+
   test.each([
     ["text that is not JSON", "{ maxIter: 3 }", /^not JSON: /],
     ["a list", "[]", /^is not a JSON object$/],

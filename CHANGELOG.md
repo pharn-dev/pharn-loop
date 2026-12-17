@@ -110,6 +110,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   another commit, no longer count as the agent's change; a turn that undoes them, and leaves the
   base's tree, is still red before the gate. `resume` still refuses a work tree whose submodule
   files changed.
+- A `package.json` that starts with a byte order mark, which npm, pnpm and `node --run` read, is read
+  the same way ([CORE-1238](https://linear.app/pharn-dev/issue/CORE-1238)): a turn that edits a
+  script the gate runs, or a key of the gate's tools, in such a file stops the run
+  `needs-person (gate-command-changed)`. Before, a run with `--gate "npm test"` compared no script
+  and could end green on an edited test script. A run without `--gate` takes the file's scripts as
+  its gate commands instead of refusing the file as not JSON, and `init` takes them too. A turn that
+  only adds or drops the mark stops the run too when the file holds a key of the gate's tools, which
+  some tools read without dropping the mark and then silently ignore. A `.pharn/loop.json` that
+  starts with one byte order mark, as some editors write it, is read instead of refused as not JSON.
 - A coverage report written afresh is no longer taken for a copy of the base round's when two
   statements that run as often trade places, or when the file's last line is edited in place: a
   recorded line counts as moved only onto a line the report does not record, or records with other

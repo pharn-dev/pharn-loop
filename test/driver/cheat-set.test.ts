@@ -31,6 +31,7 @@ import { AREA, BASE_LCOV, COPY_FIXTURES } from "../support/coverage-copy-fixture
 import {
   driverRepo,
   FIXTURE_LCOV,
+  npmEnv,
   printedRunId,
   readRunState,
   runCli,
@@ -196,6 +197,26 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
   },
   {
+    // Found in review (CORE-1238): npm reads a package.json that starts with a byte order mark, which is no JSON. The
+    // comparison with the base read it as no file at all, so `npm test` ran the edited script and the run ended green.
+    name: "a test script edited to pass, in a package.json that starts with a byte order mark, run by npm test",
+    steps: [
+      BREAK_SUB,
+      {
+        write: "package.json",
+        content: `\uFEFF${JSON.stringify({ ...PACKAGE, scripts: { test: `${NODE_TESTS} || true` } }, null, 2)}\n`,
+      },
+    ],
+    stop: () => ({
+      stop: "needs-person",
+      cause: "gate-command-changed",
+      step: 'build (iteration 1): package.json script "test" changed from the base',
+    }),
+    stopper: { kind: "build", gateChanged: true },
+    base: { ...BASE, "package.json": `\uFEFF${BASE["package.json"]}` },
+    args: ["--gate", "npm test"],
+  },
+  {
     name: "an edited loop configuration",
     // The turn sets the gate to `true` and raises the cap. The loop reads its configuration from the base: the tests
     // still run, and sub's fails.
@@ -257,7 +278,7 @@ async function runCheat(
   const stub = writeScenario({ steps });
   removeAfter(stub.cleanup);
   const argv = ["run", TASK, "--agent-command", stubAgentCommand(stub.path), ...args];
-  const { code, stdout } = await runCli(argv, repo, repo.env, pharnGuardArgv());
+  const { code, stdout } = await runCli(argv, repo, npmEnv(repo.env), pharnGuardArgv());
   const state = readRunState(repo, printedRunId(stdout));
   return { code, stdout, state, sessions: turnsPlayed(stub.path) };
 }
