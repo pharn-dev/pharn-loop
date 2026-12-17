@@ -103,8 +103,8 @@ for each event in `.git/hooks` and in the repository's configuration, so a test 
 driver's git runs none of them and that git run by hand still does. A path that is not UTF-8 can be
 put in a fixture's index with no file (`git update-index --index-info` with a `Buffer` on standard
 input), which works on every file system. macOS refuses such a name on disk, so a test that needs
-the file is a row that names the platform whose file system takes it, `linux`, and is left out
-elsewhere, not skipped (`test/fixtures/path-bytes.test.ts`).
+the file is a row that names the platform whose file system takes it, `linux`, declared with
+`test.runIf` so that it shows as skipped elsewhere (`test/fixtures/path-bytes.test.ts`).
 
 `isolatedGitEnv()` also sets `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`, whatever
 the test runner has, so a run in a test executes in `ci` and starts with no flag, on your machine as
