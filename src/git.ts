@@ -311,12 +311,18 @@ function hooksOff(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * The text of a path git gives as `bytes`: the path itself when it is UTF-8, as every path was taken before. Otherwise each
- * byte above 0x7F is the lone surrogate U+DC80 to U+DCFF, which no UTF-8 text holds, so no two paths share a text, and
- * JSON writes it as an escape, `\udce9` for the byte 0xE9.
+ * The text of a path git gives as `bytes`: the path itself when it is UTF-8, as every path was taken before. Otherwise
+ * byteText's, so no two paths share a text, and JSON writes each byte above 0x7F as an escape, `\udce9` for 0xE9.
  */
 export function pathText(bytes: Buffer): string {
-  if (isUtf8(bytes)) return bytes.toString("utf8");
+  return isUtf8(bytes) ? bytes.toString("utf8") : byteText(bytes);
+}
+
+/**
+ * `bytes` as text, byte by byte: each byte above 0x7F is the lone surrogate U+DC80 to U+DCFF, which no UTF-8 text
+ * holds.
+ */
+export function byteText(bytes: Buffer): string {
   let text = "";
   for (const byte of bytes) text += String.fromCharCode(byte < 0x80 ? byte : 0xdc00 + byte);
   return text;
@@ -1079,8 +1085,8 @@ function ownGitDirs(common: string, worktree: string): string[] {
 
 /**
  * Every repository under `<gitDir>/modules/`, and under each one's own `modules/`: a directory that holds `HEAD` and
- * `objects`. Symbolic links are not followed. Throws when a directory is deeper than it reads: a copy there would go
- * unseen.
+ * `objects`. Symbolic links are not followed. Throws when a directory is deeper than it reads, or when a name is not
+ * UTF-8, which Node reads as another name: a copy there would go unseen.
  */
 function moduleRepositories(gitDir: string): string[] {
   const found: string[] = [];
@@ -1098,6 +1104,9 @@ function moduleRepositories(gitDir: string): string[] {
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
+      // U+FFFD: Node read a byte of the name that is not UTF-8, so the name names another directory, if any.
+      if (entry.name.includes("\ufffd"))
+        throw new Error(`cannot read ${dir}: the name of a directory in it is not UTF-8`);
       const path = join(dir, entry.name);
       if (existsSync(join(path, "HEAD")) && existsSync(join(path, "objects"))) {
         found.push(path);
@@ -1189,7 +1198,13 @@ function onlyCopiesOf(
     const links: { path: string; commit: string }[] = [];
     for (let i = 0; i + 1 < fields.length; i += 2) {
       const [, mode, , object] = (fields[i] ?? "").slice(1).split(" ");
-      if (mode === "160000" && object !== undefined) links.push({ path: fields[i + 1] ?? "", commit: object });
+      const path = fields[i + 1] ?? "";
+      if (mode !== "160000" || object === undefined) continue;
+      // U+FFFD: git gave a path that is not UTF-8, decoded as another path, which can be neither found on disk nor
+      // named to git. Whether its copy is the only one cannot be told.
+      if (path.includes("\ufffd"))
+        throw new Error(`cannot read ${where}: the path of a submodule ${to} records is not UTF-8`);
+      links.push({ path, commit: object });
     }
     return links;
   };
