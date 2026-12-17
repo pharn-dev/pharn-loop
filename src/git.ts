@@ -25,6 +25,7 @@ import type { SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
 import { isNewer } from "./init/semver.js";
+import { shown } from "./text.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
@@ -234,6 +235,8 @@ interface GitCall {
   input?: string | undefined;
   /** Where standard output goes: a pipe by default, read whole up to GIT_BUFFER. */
   stdout?: "pipe" | "ignore" | number;
+  /** The milliseconds after which git is killed; no limit by default. */
+  timeout?: number;
 }
 
 /**
@@ -241,9 +244,10 @@ interface GitCall {
  * runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup command or an
  * agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one git starts in a
  * repository inside the work tree to ask whether it changed, from refreshing that repository's index and writing it:
- * the write would run a hook that repository's configuration names. The writes a call is asked for still happen.
+ * the write would run a hook that repository's configuration names. The writes a call is asked for still happen. An
+ * undefined `cwd` runs git in this process's directory.
  */
-function spawnGit(cwd: string, args: readonly string[], call: GitCall): SpawnSyncReturns<string> {
+function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string> {
   return spawnSync("git", [...DRIVER_CONFIG, ...args], {
     cwd,
     env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
@@ -251,6 +255,7 @@ function spawnGit(cwd: string, args: readonly string[], call: GitCall): SpawnSyn
     input: call.input,
     stdio: [call.input === undefined ? "ignore" : "pipe", call.stdout ?? "pipe", "pipe"],
     maxBuffer: GIT_BUFFER,
+    timeout: call.timeout,
   });
 }
 
@@ -507,18 +512,15 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   /** Runs a write with `quiet`, `env` with the configuration's hooks off for the operation it is part of. */
   const write = (cwd: string, quiet: NodeJS.ProcessEnv, ...args: string[]): string =>
     outputOf(args, spawnGit(cwd, args, { env: quiet })).trim();
-  /** The records of `git worktree list --porcelain` output `text`, whose lines end with `separator`, each as its lines. */
-  const recordsOf = (text: string, separator: string): string[][] => {
+  /** The worktrees of the repository at `root`, each as the lines of its `git worktree list --porcelain -z` record. */
+  const worktreeRecords = (root: string): string[][] => {
     const records: string[][] = [[]];
-    for (const line of text.split(separator)) {
+    for (const line of git(root, "worktree", "list", "--porcelain", "-z").split("\0")) {
       if (line === "") records.push([]);
       else records.at(-1)?.push(line);
     }
     return records.filter((lines) => lines.length > 0);
   };
-  /** The worktrees of the repository at `root`, each as the lines of its `git worktree list --porcelain` record. */
-  const worktreeRecords = (root: string): string[][] =>
-    recordsOf(git(root, "worktree", "list", "--porcelain", "-z"), "\0");
   const succeeds = (cwd: string, ...args: string[]): boolean =>
     spawnGit(cwd, args, { env, stdout: "ignore" }).status === 0;
   /** The commit `name` names, or null when it names none. */
@@ -531,16 +533,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
     // before 2.31 does not know it and prints it back as a second line.
     commonDir: (cwd) => resolve(cwd, git(cwd, "rev-parse", "--git-common-dir")),
-    worktrees: (root) => {
-      // `-z` keeps a path with a newline in it on one line, but git before 2.36 does not know it and refuses it: there
-      // the records are read from the newline form, where such a path is read as its part before the newline.
-      const nul = spawnGit(root, ["worktree", "list", "--porcelain", "-z"], { env });
-      const records =
-        nul.status === 0 ? recordsOf(nul.stdout, "\0") : recordsOf(git(root, "worktree", "list", "--porcelain"), "\n");
-      return records.flatMap(([first = "", ...rest]) =>
+    worktrees: (root) =>
+      worktreeRecords(root).flatMap(([first = "", ...rest]) =>
         first.startsWith("worktree ") ? [{ path: first.slice("worktree ".length), bare: rest.includes("bare") }] : [],
-      );
-    },
+      ),
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => {
@@ -1113,13 +1109,14 @@ function onlyCopiesOf(
   return found;
 }
 
-// The oldest git the driver runs. `run` reads `git --version` before it asks git anything else, and refuses an older
-// git: a run started on one could fail partway, or never be cleaned.
+// The oldest git the driver runs. `run`, `resume`, `answer` and `clean` read `git --version` before they ask git
+// anything else, and refuse an older git: a run started on one could fail partway, or never be cleaned.
 
 /**
- * The oldest git the driver runs, set by `git worktree list --porcelain -z` (2.36), which `clean` and a run that cannot
- * start read to find the run's worktree. The next newest the driver uses: `git add --sparse` (2.34), `git diff
- * --no-relative` (2.28) and `git config --type` (2.18). The versions come from git's Documentation/RelNotes.
+ * The oldest git the driver runs, set by `git worktree list --porcelain -z` (2.36), which is read by `run` to place the
+ * run's worktree, and by `clean` and a run that cannot start to find it. The next newest the driver uses: `git add
+ * --sparse` (2.34), `git diff --no-relative` (2.28) and `git config --type` (2.18). The versions come from git's
+ * Documentation/RelNotes.
  */
 export const GIT_MIN_VERSION = "2.36.0";
 
@@ -1130,42 +1127,53 @@ export const GIT_MIN_VERSION = "2.36.0";
  */
 export function gitVersionOf(printed: string): string | null {
   for (const line of printed.split("\n")) {
-    const match = /^git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(line);
+    const match = line.match(/^git version (\d+)\.(\d+)(?:\.(\d+))?/);
     if (match !== null) return `${Number(match[1])}.${Number(match[2])}.${Number(match[3] ?? 0)}`;
   }
   return null;
 }
 
-/** Why `run` refuses the git whose `git --version` gave `read`, as `spawnSync` returns it, or null when it does not. */
+/** How long `git --version` may take before it is killed. */
+export const GIT_VERSION_TIMEOUT_MS = 30_000;
+
+/**
+ * Why the driver refuses the git whose `git --version` gave `read`, as `spawnSync` returns it, or null when it does
+ * not. What git printed is shown escaped, and at most 100 characters of it.
+ */
 export function gitVersionRefusal(read: {
   error?: Error;
   status: number | null;
   signal?: string | null;
   stdout: string;
+  stderr?: string;
 }): string | null {
-  if (read.error !== undefined) return `cannot run "git --version": ${read.error.message}`;
+  const unreadable = `cannot read git's version: "git --version"`;
+  if (read.error !== undefined) {
+    if ((read.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+      return `${unreadable} was killed at its limit of ${GIT_VERSION_TIMEOUT_MS / 1000}s`;
+    }
+    return `cannot run "git --version": ${read.error.message}`;
+  }
   if (read.status !== 0) {
-    return `cannot read git's version: "git --version" exited ${read.status ?? read.signal}`;
+    const said = firstLine(read.stderr ?? "");
+    return `${unreadable} exited ${read.status ?? read.signal}${said === "" ? "" : `: ${shown(said.slice(0, 100))}`}`;
   }
   const version = gitVersionOf(read.stdout);
-  if (version === null) {
-    const first = read.stdout.split("\n")[0]?.replace(/\r$/, "") ?? "";
-    return `cannot read git's version: "git --version" printed ${JSON.stringify(first.slice(0, 100))}`;
-  }
+  if (version === null) return `${unreadable} printed ${shown(firstLine(read.stdout).slice(0, 100))}`;
   if (isNewer(GIT_MIN_VERSION, version)) {
     return `git ${version} is older than ${GIT_MIN_VERSION}, the oldest git this pharn-loop runs: install a newer git`;
   }
   return null;
 }
 
-/** Why `run` refuses the git on the PATH of `env`, or null when it does not. */
+/** The first line of `text`, without a carriage return at its end. */
+function firstLine(text: string): string {
+  return text.split("\n")[0]?.replace(/\r$/, "") ?? "";
+}
+
+/** Why the driver refuses the git on the PATH of `env`, or null when it does not. */
 export function gitVersionProblem(env: NodeJS.ProcessEnv): string | null {
   return gitVersionRefusal(
-    spawnSync("git", ["--version"], {
-      env: withoutPathspecVariables(env),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
-    }),
+    spawnGit(undefined, ["--version"], { env: withoutPathspecVariables(env), timeout: GIT_VERSION_TIMEOUT_MS }),
   );
 }

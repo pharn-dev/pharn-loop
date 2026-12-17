@@ -464,6 +464,11 @@ describe("a run's worktree and branch", () => {
     expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
     expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
   });
+});
+
+describe("the oldest git (CORE-1281)", () => {
+  const TOO_OLD =
+    "pharn-loop: git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs: install a newer git\n";
 
   test("run refuses a git older than 2.36.0 before it makes anything", async () => {
     const repo = newRepo();
@@ -475,7 +480,7 @@ describe("a run's worktree and branch", () => {
     expect(ran).toEqual({
       code: EXIT_STOPPED,
       stdout: "",
-      stderr: "pharn-loop: git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs: install a newer git\n",
+      stderr: TOO_OLD,
     });
     expect(existsSync(fixtureRunsDir(repo))).toBe(false);
     expect(repo.git("for-each-ref", "refs/heads/pharn-loop/", "refs/pharn-loop/")).toBe("");
@@ -491,6 +496,29 @@ describe("a run's worktree and branch", () => {
     );
     expect(ran.stderr).not.toContain("older than");
     expect(readRunState(repo, printedRunId(ran.stdout)).id).toBe(printedRunId(ran.stdout));
+  });
+
+  test("resume, answer and clean refuse a git older than 2.36.0 and change nothing; status still reads the run", async () => {
+    const repo = newRepo();
+    const state = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    const { id } = state;
+    const refs = (): string => repo.git("for-each-ref", runRefs(id));
+    const stateBytes = readFileSync(statePath(repo, id));
+    const refsBefore = refs();
+    expect(refsBefore).not.toBe("");
+    const old = fakeGit(repo, "2.35.9");
+
+    for (const argv of [["resume", id], ["answer", id, "yes"], ["clean", id], ["clean", "--dry-run"], ["clean"]]) {
+      expect(await runCli(argv, repo, old)).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: TOO_OLD });
+    }
+    expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(existsSync(state.root)).toBe(true);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(state.root);
+    expect(refs()).toBe(refsBefore);
+    // The lock's directory stays after a run; a holder's file in it is what holds the run.
+    const lock = lockPath(join(repo.dir, ".git"), id);
+    expect(existsSync(lock) ? readdirSync(lock) : []).toEqual([]);
+    expect((await runCli(["status", id], repo, old)).code).toBe(EXIT_OK);
   });
 });
 
@@ -581,8 +609,8 @@ describe("a state home inside the repository (CORE-1241)", () => {
 });
 
 /**
- * `repo.env` with a `git` first on the PATH that prints `git version <version>` for `--version` and hands every other
- * call to the real git.
+ * `repo.env` with a `git` first on the PATH that prints `git version <version>` for `--version`, after the driver's `-c`
+ * pairs, and hands every other call to the real git.
  */
 function fakeGit(repo: FixtureRepo, version: string): NodeJS.ProcessEnv {
   const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
@@ -590,7 +618,7 @@ function fakeGit(repo: FixtureRepo, version: string): NodeJS.ProcessEnv {
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const script = [
     "#!/bin/sh",
-    `if [ "$1" = --version ]; then echo ${shellQuote(`git version ${version}`)}; exit 0; fi`,
+    `for arg in "$@"; do [ "$arg" = --version ] && { echo ${shellQuote(`git version ${version}`)}; exit 0; }; done`,
     `exec ${shellQuote(real)} "$@"`,
     "",
   ].join("\n");

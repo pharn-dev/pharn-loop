@@ -827,12 +827,14 @@ the run's state keeps them. What this does not do:
 
 macOS and Linux. On Windows, through WSL.
 
-git 2.36.0 or later. `run` reads `git --version` before it reads the repository, and refuses an
-older git, or one whose version it cannot read; nothing is made. `status`, `resume`, `answer` and
-`clean` do not read it: a git replaced by an older one after a run started fails there with git's
-own error, and the run is kept. The newest options the driver uses: `git worktree list --porcelain
--z` (2.36), which `clean` and a run that cannot start read to find the run's worktree; `git add
---sparse` (2.34), in a sparse checkout; `git diff --no-relative` (2.28); `git config --type`
-(2.18). The versions come from git's release notes: CI runs the tests on its runners' git, 2.56.1
-on Linux and macOS in December 2026, and no test runs on 2.36 itself. Ubuntu 22.04 ships git 2.34:
-install a newer git there.
+git 2.36.0 or later. `run`, `resume`, `answer` and `clean` read `git --version` before they ask
+git anything else, and refuse an older git, or one whose version they cannot read: nothing is made
+or changed. A run refused this way goes on once git is newer: `resume`, `answer` and `clean` work
+on it as before. `status` does not read the version: it shows a run on any git. The newest options
+the driver uses: `git worktree list --porcelain -z` (2.36), which `run` reads to place the run's
+worktree, and `clean` and a run that cannot start read to find it; `git add --sparse` (2.34), in a
+sparse checkout; `git diff --no-relative` (2.28); `git config --type` (2.18). The versions come
+from git's release notes: CI runs the tests on its runners' git, 2.56.1 on Linux and macOS in
+December 2026, and no test runs on 2.36 itself. Not checked: a git swapped for an older one while
+a command runs; it fails there with git's own error. Ubuntu 22.04 ships git 2.34: install a newer
+git there.
