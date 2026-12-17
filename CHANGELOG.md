@@ -93,6 +93,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   was moved away or on a disk that was not mounted lost its record and its index, with what it had
   staged. Now only `git worktree remove --force` runs, on the run's own worktree, also when its
   directory is gone, and nothing is pruned.
+- `clean` no longer deletes the only copy of a submodule commit that a run's branch records
+  ([CORE-1263](https://linear.app/pharn-dev/issue/CORE-1263)). A commit an agent made inside a
+  checked-out submodule lives only in the run worktree's own copy of the submodule's repository; the
+  green squash recorded it, and `clean` removed that copy with the worktree, so the branch named a
+  commit that existed nowhere. Now `clean` keeps such a run, its worktree, refs and state, and names
+  the submodule, the commit, and the `git push` and `git fetch` that put it on the submodule's
+  remote and record it in the copy; once a remote-tracking ref of that copy, or a ref of your
+  checkout's own copy of the submodule, reaches the commit, `clean` removes the run. `clean` without
+  an id keeps and names it, and `--dry-run` says so. The check reads only and fetches nothing.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a

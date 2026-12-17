@@ -39,8 +39,9 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
+import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "./gate/watch.js";
-import { createGit, type Git, worktreeEnv } from "./git.js";
+import { createGit, type Git, type OnlyCopy, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
   type Action,
@@ -59,7 +60,7 @@ import { acquireLock, lockHolder, lockPath } from "./lock.js";
 import { ACTIONS_VARIABLE, hostRefusal, placeLines, placementOf, RUNNER_VARIABLE } from "./place.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
-import { escapeControlCharacters, shown } from "./text.js";
+import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
 import { worktreePath } from "./worktree-path.js";
 
@@ -148,8 +149,10 @@ Usage:
   pharn-loop clean [<id>] [--dry-run]
       Remove a stopped run's worktree, its refs and its state, squashing a green run first. Its
       branch is kept. Without an id, every run that has stopped; a run that has not stopped is
-      kept and named. --dry-run says what clean would remove and keep, and changes no ref,
-      worktree, run state or lock.
+      kept and named. A run whose worktree holds the only copy of a submodule commit its branch
+      records is kept until a remote-tracking ref of that copy reaches it: clean names the git
+      push and git fetch that do so. --dry-run says what clean would remove and keep, and
+      changes no ref, worktree, run state or lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
 
@@ -1194,8 +1197,9 @@ type CleanOutcome =
   | { kind: "failed"; why: string };
 
 /**
- * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, and otherwise
- * squashes a green run that is not squashed, then removes its worktree, its refs, its state and its lock. With
+ * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, or when its
+ * worktree holds the only copy of a submodule commit its branch records, and otherwise squashes a green run that is not
+ * squashed, then removes its worktree, its refs, its state and its lock. With
  * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`,
  * reads the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
  */
@@ -1231,6 +1235,16 @@ function cleanOne(
     if (isInside(context.cwd, state.root)) {
       return { kind: "failed", why: "this directory is in its worktree; run clean from another checkout" };
     }
+    // A submodule commit its branch records and only its worktree holds is not deleted with it (CORE-1263).
+    let copies: OnlyCopy[];
+    try {
+      const last = state.steps.findLast((step) => step.commit !== null)?.commit ?? null;
+      const tips = [state.squash, last, `refs/heads/${state.branch}`].filter((tip) => tip !== null);
+      copies = git.onlyCopies(root, { worktree: state.root, base: state.base, tips });
+    } catch (error) {
+      return { kind: "failed", why: `cannot tell whether ${ONLY_COPY}: ${escapeControlCharacters(messageOf(error))}` };
+    }
+    if (copies.length > 0) return { kind: "kept", why: onlyCopiesWhy(copies, state.branch, state.root) };
     if (options.dryRun) {
       const why =
         state.stop === null
@@ -1265,6 +1279,65 @@ function cleanOne(
     release();
     if (cleaned) rmSync(lockPath(commonDir, id), { recursive: true, force: true });
   }
+}
+
+/** Why `clean` keeps a run whose worktree holds the only copy of a submodule commit, up to the commits it names. */
+const ONLY_COPY = "its worktree holds the only copy of a submodule commit its branch records";
+
+/**
+ * Why `clean` keeps a run whose worktree holds `copies`: each submodule, its commit and the commands that put it on the
+ * submodule's remote, as a branch named like the run's, and fetch it back, so a remote-tracking ref of the copy reaches
+ * it even when the copy tracks one branch only, as a shallow clone does. With several copies, each branch also carries
+ * the start of its commit, so two submodules of one remote do not push to the same branch. A copy whose checkout is
+ * gone is named by its git directory, which git reads alone. The remote is `origin` when the copy has one, else the first
+ * `git remote` lists, and the others are named after the commands; `--` comes before it, so a remote named like an
+ * option is read as a remote. A copy with no remote can only be dropped, with the run's worktree at `root`. Every
+ * argument is quoted for sh. A command one of whose arguments holds a control character is not given whole, since its
+ * escape would name another directory: the directory is shown with its escapes, and the git arguments to run inside it.
+ */
+export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string, root: string): string {
+  const each = copies.map(({ path, commit, repository, checkout, remotes }) => {
+    const remote = remotes.includes("origin") ? "origin" : remotes[0];
+    if (remote === undefined) {
+      const drop = holdsControlCharacter(root)
+        ? `removing the run's worktree with git worktree remove --force drops it; its path, ${root}, holds a control character`
+        : `git worktree remove --force ${shellWord(root)} drops it`;
+      return `${path} at ${commit} (its repository has no remote: ${drop})`;
+    }
+    const others = remotes.filter((name) => name !== remote);
+    const or = others.length === 0 ? "" : ` (or another of its remotes: ${others.map(shellWord).join(", ")})`;
+    const name = copies.length === 1 ? branch : `${branch}-${commit.slice(0, 12)}`;
+    const push = `push -- ${shellWord(remote)} ${shellWord(`${commit}:refs/heads/${name}`)}`;
+    const fetch = `fetch -- ${shellWord(remote)} ${shellWord(`refs/heads/${name}:refs/remotes/${remote}/${name}`)}`;
+    const dir = checkout ?? repository;
+    const held = holdsControlCharacter(dir)
+      ? "its path"
+      : holdsControlCharacter(remote)
+        ? "its remote's name"
+        : holdsControlCharacter(name)
+          ? "the branch's name"
+          : null;
+    if (held !== null) {
+      // A git directory whose checkout is gone is read by itself only: its core.worktree names a directory that is gone.
+      const git = checkout === null ? "git --git-dir=. --work-tree=." : "git";
+      return (
+        `${path} at ${commit} (${dir}: ${held} holds a control character: run \`${git} ${push}\` and ` +
+        `\`${git} ${fetch}\` inside that repository)${or}`
+      );
+    }
+    const at =
+      checkout === null
+        ? `git ${shellWord(`--git-dir=${repository}`)} ${shellWord(`--work-tree=${repository}`)}`
+        : `git -C ${shellWord(checkout)}`;
+    return `${path} at ${commit} (${at} ${push} && ${at} ${fetch})${or}`;
+  });
+  const why =
+    copies.length === 1
+      ? `${ONLY_COPY}: ${each.join("")}; once a remote-tracking ref of its copy reaches it, clean removes the run`
+      : `its worktree holds the only copy of ${copies.length} submodule commits its branch records: ${each.join(", ")}; ` +
+        "once a remote-tracking ref of each one's copy reaches its commit, clean removes the run";
+  // Only the text a command is not given for holds control characters, and it is shown, never run.
+  return escapeControlCharacters(why);
 }
 
 /**

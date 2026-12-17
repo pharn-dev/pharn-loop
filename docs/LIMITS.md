@@ -530,8 +530,9 @@
   because the branch moved off the run's last commit, still keeps that commit under the ref, and
   `clean` then keeps the ref. Any other stop keeps the branch and the worktree as they are, and
   `run` and `status` name them. A commit an agent makes inside a checked-out submodule is kept only
-  in the run worktree's own copy of that submodule's repository: the squash records it, but
-  `pharn-loop clean` deletes it with the worktree, so push it to the submodule's remote first.
+  in the run worktree's own copy of that submodule's repository, and the squash records it: the
+  branch is of use elsewhere once that commit is on the submodule's remote. `clean` does not delete
+  that copy while it is the only one (below).
 - **A driver killed while it creates the worktree** can leave a worktree named by the run id, and its
   branch, with no state. `git worktree remove` and `git branch -D` remove them. A run that fails
   with an error before its state is written removes them itself, and no other worktree's record.
@@ -651,8 +652,9 @@
   worktree is refused until `git worktree unlock`, and the run's state stays. Only
   `git worktree remove --force` removes a worktree, once git has checked that the directory is still
   that worktree. It is given the path git recorded for the run, so a run whose directory is gone, with
-  the directories above it, has its record removed too, with its submodules' git directories. This
-  also holds when a symbolic link above the path names a directory that is gone. Nothing
+  the directories above it, has its record removed too, with its submodules' git directories, once
+  none holds the only copy of a submodule commit its branch records (below). This also holds when a
+  symbolic link above the path names a directory that is gone. Nothing
   is pruned: `clean`, and a run that fails before its state is written, remove no other worktree's
   record, so a worktree of yours that is moved away, or on a disk that is not mounted, keeps its
   record, its index and what it has staged. A run's worktree on a disk that is not mounted counts as
@@ -665,7 +667,37 @@
   `gc.worktreePruneExpire` (3 months by default). When git refuses, as for a directory that took the worktree's place, or removes its
   record but not every file, as for one in a directory you cannot write, `clean` removes nothing
   more, says what git said, exits 1 and keeps the run's refs and state: once nothing is left at the
-  worktree's path, `clean` removes the run. When git removes every file but not its record, as when
+  worktree's path, `clean` removes the run. It also keeps a run whose worktree holds the only copy
+  of a submodule commit that the run's last commit or the tip of its branch records and the base
+  does not, at any depth, and names the submodule, the commit, and the `git push` and `git fetch`
+  that put the commit on a branch of the submodule's remote and record it in the copy: once a
+  remote-tracking ref of the copy reaches the commit, `clean` removes the run. The fetch is needed
+  because a push updates only the remote-tracking refs the copy's fetch refspec names, and a copy
+  that tracks one branch, as a shallow clone does, names none for the new branch. With several such
+  commits, each goes to a branch of its own, the run's branch followed by the start of the commit.
+  A copy is the run's when its git directory is under the worktree's own directory in
+  `.git/worktrees/`, or a `.git` directory inside the worktree; it is not the only one when a
+  remote-tracking ref of that repository reaches the commit, or a ref under `refs/` of your
+  checkout's own repository of the submodule (`.git/modules/<name>`) does, unless that repository
+  reads objects from the run's copy through its alternates. An alternates entry in quotes, which git
+  decodes and `clean` does not, makes the check fail. A detached `HEAD` there does not count:
+  the next checkout drops it. A commit that reaches the remote another way keeps the run until
+  `git fetch` in that copy lets `clean` see it. `clean` names the copy's remote `origin`, or else the
+  first `git remote` lists, and names its other remotes after the commands; `--` comes before the
+  remote, so one named like an option is read as a remote. A copy with no remote is named with the
+  `git worktree remove --force <root>` that drops it. When a path, a remote's name or the branch
+  holds a control character, `clean` shows it escaped and gives the git arguments to run inside
+  that repository, not a whole command: escaped, the path would name another directory. A
+  remote-tracking ref is taken as the remote's word: a commit the remote dropped since is not seen.
+  The check reads only, and fetches nothing, not even for a partial clone that lacks an object.
+  Only those tips are read: a commit that an earlier commit of the branch records, or that an
+  earlier commit of a submodule's own history records for a nested one, is not. A copy in another of your worktrees does not count. A copy more
+  than 32 levels deep, in directories or in nested submodules, makes the check fail. To drop the
+  commit instead, remove the worktree yourself (`git worktree remove --force <root>`); `clean` then
+  removes the rest of the run. When git cannot finish this check, `clean` keeps the run, says why and
+  exits 1. When `git gc`, or git's automatic gc, prunes the record of a run's worktree (above), the
+  submodule copies in it go with it: `clean` cannot keep a commit git already removed. When git
+  removes every file but not its record, as when
   its own directory for the worktree under `.git/worktrees/` cannot be written, `clean` says so and
   removes the run once git can remove the record. A repository moved after a run started is refused
   the same way: the worktree's `.git` names the repository's old location, so git does not take the
@@ -682,7 +714,8 @@
   with `git worktree lock`, a worktree git refuses to remove or a squash that cannot be done, shows only when `clean` runs. Two `clean` at once: one may name a
   run that the other removed as a run it cannot read.
 - **`clean` reads only the state version of its build.** A run started by a build with another
-  version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand: `git worktree remove --force <root>`,
+  version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand:
+  first push any submodule commit its branch records that only its worktree holds, then `git worktree remove --force <root>`,
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that

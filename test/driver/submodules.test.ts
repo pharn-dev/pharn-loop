@@ -5,11 +5,14 @@
 // resume still sees such an edit, which no commit holds. A turn is compared with what the run held just before the
 // first agent turn, so what the setup command writes or checks out, a file git does not ignore or a submodule moved to
 // another commit, is not the agent's change. A turn that undoes it, and leaves the base's tree, changes nothing either.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+// A commit the agent makes inside the checked-out submodule exists only in the worktree's own copy of it: `clean` keeps
+// the run until that commit is pushed (CORE-1263).
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_STOPPED } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { resumeRun, startRun } from "../../src/driver/driver.js";
+import { iterationsRef, runRefs } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import {
@@ -278,6 +281,175 @@ describe("what the setup command writes or checks out before the first agent tur
       expect(repo.git("diff", "--name-only", state.base, squash)).toBe("feature.txt\nsetup.txt\n");
       expect(repo.git("show", `${squash}:setup.txt`)).toBe("generated\n");
       expect(repo.git("show", `${squash}:feature.txt`)).toBe("built\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
+describe("clean after an agent's commit inside a submodule", () => {
+  /** The agent's turn: it changes a file of `lib` and commits it there. */
+  const COMMITS_IN_LIB =
+    "printf 'library, agent\\n' > lib/file && " +
+    "git -C lib -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message agent";
+
+  /** A run whose agent commits inside `lib`, ended green, with the commit it made there. */
+  async function greenWithCommitInLib(): Promise<{ repo: FixtureRepo; state: RunState; commit: string }> {
+    const { repo } = withLib();
+    const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent: COMMITS_IN_LIB, cap: 1 });
+    const state = await startRun(run, fixturePorts(repo));
+    expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    const commit = repo.git("-C", join(state.root, "lib"), "rev-parse", "HEAD").trim();
+    expect(repo.git("rev-parse", `${state.squash}:lib`).trim()).toBe(commit);
+    return { repo, state, commit };
+  }
+
+  /** True when the repository at `dir` holds `commit`. */
+  function holds(repo: FixtureRepo, dir: string, commit: string): boolean {
+    return repo.git("-C", dir, "cat-file", "-t", commit).trim() === "commit";
+  }
+
+  test(
+    "keeps the run until the commit is on the submodule's remote, then removes it, and the branch checks out",
+    async () => {
+      const { repo, state, commit } = await greenWithCommitInLib();
+      const origin = repo.git("config", "-f", ".gitmodules", "submodule.lib.url").trim();
+      const lib = join(state.root, "lib");
+      const push = `git -C ${lib} push -- origin ${commit}:refs/heads/${state.branch}`;
+      const fetch = `git -C ${lib} fetch -- origin refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`;
+      const why =
+        "its worktree holds the only copy of a submodule commit its branch records: " +
+        `lib at ${commit} (${push} && ${fetch}); once a remote-tracking ref of its copy reaches it, clean removes the run`;
+      const refused = { code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: cannot clean run ${state.id}: ${why}\n` };
+      const unknown = () => repo.git("-C", origin, "rev-parse", "--verify", "--quiet", `${commit}^{commit}`);
+
+      expect(await runCli(["clean", state.id, "--dry-run"], repo)).toEqual(refused);
+      expect(await runCli(["clean", state.id], repo)).toEqual(refused);
+      expect(await runCli(["clean"], repo)).toEqual({
+        code: EXIT_OK,
+        stdout: `kept run ${state.id}: ${why}\nremoved 0 runs; kept 1\n`,
+        stderr: "",
+      });
+      // Nothing of the run is removed, and the commit is still in the worktree's copy of `lib`, and only there.
+      expect(holds(repo, lib, commit)).toBe(true);
+      expect(existsSync(join(fixtureRunsDir(repo), state.id, "state.json"))).toBe(true);
+      expect(repo.git("for-each-ref", "--format=%(refname)", runRefs(state.id))).toBe(`${iterationsRef(state.id)}\n`);
+      expect(unknown).toThrow();
+
+      // The two commands it names, as named.
+      repo.git("-C", lib, "push", "--quiet", "--", "origin", `${commit}:refs/heads/${state.branch}`);
+      repo.git(
+        "-C",
+        lib,
+        "fetch",
+        "--quiet",
+        "--",
+        "origin",
+        `refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`,
+      );
+      expect(await runCli(["clean", state.id], repo)).toEqual({
+        code: EXIT_OK,
+        stdout:
+          `removed the worktree ${state.root}\n` +
+          `removed 1 ref under ${runRefs(state.id)}\n` +
+          `removed the state of run ${state.id}\n` +
+          `kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`,
+        stderr: "",
+      });
+      expect(existsSync(state.root)).toBe(false);
+      expect(unknown().trim()).toBe(commit);
+      // The branch is of use elsewhere: a clone of it checks `lib` out at the agent's commit.
+      const fresh = join(repo.stateHome, "fresh");
+      repo.git(
+        "-c",
+        "protocol.file.allow=always",
+        "clone",
+        "--quiet",
+        "--branch",
+        state.branch,
+        "--recurse-submodules",
+        repo.dir,
+        fresh,
+      );
+      expect(repo.git("-C", join(fresh, "lib"), "rev-parse", "HEAD").trim()).toBe(commit);
+      expect(readFileSync(join(fresh, "lib", "file"), "utf8")).toBe("library, agent\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test.each([
+    ["nothing new is committed in the submodule", () => WRITES_FEATURE],
+    ["the submodule moves to a commit its remote has", (next: string) => `git -C lib checkout --quiet ${next}`],
+  ] as const)(
+    "removes the run at once when %s",
+    async (_name, agent) => {
+      const { repo, next } = withLib();
+      const state = await startRun(
+        fixtureRun(repo, { task: TASK, setup: SETUP, agent: agent(next), cap: 1 }),
+        fixturePorts(repo),
+      );
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+
+      const cleaned = await runCli(["clean", state.id], repo);
+      expect(cleaned.code).toBe(EXIT_OK);
+      expect(cleaned.stdout.startsWith(`removed the worktree ${state.root}\n`)).toBe(true);
+      expect(existsSync(state.root)).toBe(false);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "keeps the run, says why and exits 1 when git cannot tell whether its worktree holds the only copy",
+    async () => {
+      const { repo, state, commit } = await greenWithCommitInLib();
+      const junk = join(repo.dir, ".git", "worktrees", state.id, "modules", "junk");
+      mkdirSync(join(junk, "objects"), { recursive: true });
+      writeFileSync(join(junk, "HEAD"), "not a ref\n");
+      // With no checkout to read first, every repository under the worktree's own git directory is read.
+      const moved = `${state.root}-moved`;
+      renameSync(state.root, moved);
+
+      const cleaned = await runCli(["clean", state.id], repo);
+      expect(cleaned.code).toBe(EXIT_STOPPED);
+      expect(cleaned.stdout).toBe("");
+      // A literal prefix: a temporary directory's name may hold characters a regular expression reads as syntax.
+      expect(
+        cleaned.stderr.startsWith(
+          `pharn-loop: cannot clean run ${state.id}: cannot tell whether its worktree holds the only copy of a ` +
+            `submodule commit its branch records: cannot read ${junk}: `,
+        ),
+      ).toBe(true);
+      // The copy's core.worktree names the worktree's old path: git reads it by its git directory alone.
+      const copy = join(repo.dir, ".git", "worktrees", state.id, "modules", "lib");
+      expect(repo.git(`--git-dir=${copy}`, `--work-tree=${copy}`, "cat-file", "-t", commit).trim()).toBe("commit");
+      expect(existsSync(join(moved, "lib", "file"))).toBe(true);
+      expect(existsSync(join(fixtureRunsDir(repo), state.id, "state.json"))).toBe(true);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "keeps the run when the checkout's own repository of the submodule names an alternate in quotes",
+    async () => {
+      const { repo, state, commit } = await greenWithCommitInLib();
+      const own = join(repo.dir, ".git", "modules", "lib");
+      const copy = join(repo.dir, ".git", "worktrees", state.id, "modules", "lib", "objects");
+      // git decodes the quoted entry and reads the run's copy through it; a ref of its own keeps the commit there.
+      writeFileSync(join(own, "objects", "info", "alternates"), `"${copy}"\n`);
+      repo.git("--git-dir", own, "update-ref", "refs/heads/kept", commit);
+      expect(holds(repo, own, commit)).toBe(true);
+
+      const cleaned = await runCli(["clean", state.id], repo);
+      expect(cleaned).toEqual({
+        code: EXIT_STOPPED,
+        stdout: "",
+        stderr:
+          `pharn-loop: cannot clean run ${state.id}: cannot tell whether its worktree holds the only copy of a ` +
+          `submodule commit its branch records: cannot read the alternates of ${own}: ` +
+          `${join(own, "objects", "info", "alternates")} holds a quoted entry\n`,
+      });
+      expect(existsSync(state.root)).toBe(true);
+      expect(holds(repo, join(state.root, "lib"), commit)).toBe(true);
+      expect(existsSync(join(fixtureRunsDir(repo), state.id, "state.json"))).toBe(true);
     },
     RUN_TIMEOUT_MS,
   );
