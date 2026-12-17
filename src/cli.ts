@@ -34,13 +34,13 @@ import {
   PHARN_GUARD_PACKAGE,
   PHARN_GUARD_VERSION,
   pharnGuardArgv,
-  reportInside,
   STRICT_POLICY_FILE,
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
 import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats } from "./gate/watch.js";
+import { fileStats, reportPaths, writtenFiles } from "./gate/writes.js";
 import { createGit, type Git, gitVersionProblem, type OnlyCopy, pathBytes, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
@@ -217,9 +217,10 @@ ${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of thos
 package.json counts as changed, and a starting commit that has one is refused: node --run reads the
 first value, npm and pnpm the last.
 
-A gate command that changes a file git does not ignore, other than the --coverage and --junit
-reports, or moves HEAD, stops the run needs-person (gate-changed-files), or blocked-at-entry
-(gate-changed-files-at-entry) on the starting commit: build outputs and caches must be ignored.
+A gate command that changes or writes a file git does not ignore, other than the --coverage and
+--junit reports, even when it puts the bytes back before it exits, or moves HEAD, stops the run
+needs-person (gate-changed-files), or blocked-at-entry (gate-changed-files-at-entry) on the
+starting commit: build outputs and caches must be ignored.
 
 Each agent turn's prompt holds the task, its acceptance criteria, the gate commands, the iteration
 and the time limit. After a red gate it also holds what was red: the commands that failed with the
@@ -1487,6 +1488,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     tests: { clear: clearJunit, read: readJunit },
     nonTestFiles: (request) => nonTestFiles(git, request),
     changedFiles: (request) => changedFiles(git, request),
+    fileStats: (request) => fileStats(git, request),
+    writtenFiles: (request) => writtenFiles(request),
     gate: createCommandPorts(env).gate,
     // The pinned pharn-guard is looked up when the check runs, so `clean` works without it.
     check: {
@@ -1590,20 +1593,6 @@ export function changedFiles(
     }
   }
   return [...changed];
-}
-
-/**
- * The paths, relative to `root` and with `/`, that name the reports at `paths`: each as written, normalized, and, when
- * its directory is inside `root` through a symbolic link, its real path too.
- */
-function reportPaths(root: string, paths: readonly string[]): Set<string> {
-  const reports = new Set(paths.map((path) => posix.normalize(path)));
-  const realRoot = realpathSync(root);
-  for (const path of paths) {
-    const real = reportInside(root, path);
-    if (real !== null) reports.add(relative(realRoot, real).split(sep).join(posix.sep));
-  }
-  return reports;
 }
 
 /** The pathspec of every path of the repository, wherever git runs in it. */

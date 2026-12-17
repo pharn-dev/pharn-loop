@@ -57,11 +57,11 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    turn's commit records for it, a change not committed inside a checked-out submodule or a file in
    one that is not checked out, is red without the gate too, unless it held them just before the
    first agent turn and the turn's commit records the same commit for it: the squash would not hold
-   what the gate judged. A gate command that leaves a file git does not ignore changed when it
-   exits, other than the coverage and JUnit reports the run names, or leaves HEAD moved, stops the
-   run right after it, whatever its exit code, unless it could not start or changed the gate's
-   definition, which stop the run first: the gate judges the files the turn committed, which the
-   squash delivers. Before
+   what the gate judged. A gate command that changes or writes a file git does not ignore, other
+   than the coverage and JUnit reports the run names, even putting its bytes back before it exits,
+   or leaves HEAD moved when it exits, stops the run right after it, whatever its exit code, unless
+   it could not start or changed the gate's definition, which stop the run first: the gate judges
+   the files the turn committed, which the squash delivers. Before
    pharn-guard starts, the driver holds the round's coverage report against the one the base round
    wrote at entry, which it keeps: a report that still holds the base's records for a source file
    the run changed, where the change added or moved a line a coverage tool records, was copied, not
@@ -205,8 +205,12 @@ interface, and a test checks the import boundary.
   before it left; any other change stops the run before a later command or the check reads it, so
   no agent turn commits it. A coverage or JUnit report the run names is not compared: one that git
   does not ignore is committed with the next agent turn. An entry command blocks the run at entry;
-  any other stops it for a person. Files git ignores are not compared, and a command that puts a
-  file or HEAD back before it exits is not seen ([LIMITS](./docs/LIMITS.md#the-driver-today)).
+  any other stops it for a person. Just before each such command the driver also takes the stat of
+  each file git does not ignore, and a file whose stat changed was written by the command, even with
+  its bytes put back: a command cannot set a file's change time back. Files git ignores are not
+  compared; a directory moved away and back, code substituted in memory, code written at a report's
+  path, a filesystem with whole-second times, a process left running, and HEAD moved and put back
+  before the command exits are not seen ([LIMITS](./docs/LIMITS.md#the-driver-today)).
 - Planned: after a green gate, the tests the run added or changed are run against the base code
   (the swap check, PL2.3). If all of them pass there, they do not detect the change, and the run is
   not green. After a red test turn the swap check may be skipped only when at least one test was red

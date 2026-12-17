@@ -23,6 +23,7 @@ import {
   TEST_INTEGRITY_MODE,
 } from "../../src/gate/pharn-guard.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
+import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit } from "../../src/git.js";
 import { isTestFile } from "../../src/test-files.js";
 import { worktreePath } from "../../src/worktree-path.js";
@@ -151,6 +152,8 @@ export function fixturePorts(
     tests: { clear: clearJunit, read: readJunit },
     nonTestFiles: (request) => nonTestFiles(git, request),
     changedFiles: (request) => changedFiles(git, request),
+    fileStats: (request) => fileStats(git, request),
+    writtenFiles: (request) => writtenFiles(request),
     gate: writesCoverage
       ? {
           run: async (request) => {

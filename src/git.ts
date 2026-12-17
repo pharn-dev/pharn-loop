@@ -87,6 +87,12 @@ const PATHSPEC_VARIABLES = [
   "GIT_ICASE_PATHSPECS",
 ] as const;
 
+/** The pathspec of every path of the repository, wherever git runs in it. */
+const ALL_PATHS = ":(top)";
+
+/** The byte of `/`. */
+const SLASH = 0x2f;
+
 /** `env` without the LOCATION_VARIABLES, for git and every command that runs in a run's worktree. */
 export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
@@ -172,6 +178,15 @@ export interface Git {
    * when git cannot read `treeish` or a checked-out submodule, also one whose path is not UTF-8.
    */
   unrecordedSubmodules: (cwd: string, treeish: string) => Record<string, string>;
+  /**
+   * The paths, relative to the root of the work tree at `cwd`, of its files git does not ignore, tracked or not: what
+   * `tree` reads. A checked-out submodule, or a repository nested in the work tree, is not itself listed: its own files
+   * are, by their path from the root, read the same way. Any other directory git lists, such as a submodule that is not
+   * checked out, is left out. A tracked file that is gone is listed. Each path as pathText gives it, after the path of
+   * the submodule that holds it; give it to the file system through pathBytes. Throws when git fails, or when the path
+   * of a checked-out submodule or nested repository is not UTF-8, since git cannot be started in it.
+   */
+  files: (cwd: string) => string[];
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /**
@@ -435,7 +450,7 @@ function within(dir: string, path: Buffer, ...more: string[]): Buffer {
  * What lstat says of `path`, or undefined when nothing is there: no entry, or a file where a directory of the path should
  * be (ENOTDIR). Any other error, such as a directory on the path that cannot be searched, throws.
  */
-export function lstatIfPresent(path: string): Stats | undefined {
+export function lstatIfPresent(path: string | Buffer): Stats | undefined {
   try {
     return lstatSync(path);
   } catch (error) {
@@ -458,6 +473,14 @@ export function realpathIfPresent(path: string): string | undefined {
     if (code === "ENOENT" || code === "ENOTDIR") return undefined;
     throw error;
   }
+}
+
+/**
+ * True when a directory is at `path`, itself and not through a symbolic link: a link is a file of its own. False when
+ * nothing is there, or a file is where a directory of the path should be.
+ */
+function isDirectory(path: Buffer): boolean {
+  return lstatIfPresent(path)?.isDirectory() ?? false;
 }
 
 /** The symbolic links placeOf follows at most, as many as Linux follows in one path. A loop of links ends there. */
@@ -690,6 +713,26 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     }
     return found;
   };
+  /** The files git does not ignore in the work tree at `cwd`, its checked-out submodules' included (`files`). */
+  const files = (cwd: string): string[] => {
+    // A set: an unmerged path is listed once per stage.
+    const listed = new Set<string>();
+    const args = ["ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", ALL_PATHS];
+    eachRecord(cwd, args, { env }, (entry) => {
+      // A repository nested in the work tree, untracked, is one entry ending in "/"; a submodule is its path. Each of
+      // them, checked out, is read as `tree` reads it.
+      const slash = entry.at(-1) === SLASH;
+      const path = slash ? entry.subarray(0, -1) : entry;
+      if (isDirectory(within(cwd, path))) {
+        if (!existsSync(within(cwd, path, ".git"))) return;
+        const name = pathText(path);
+        for (const file of files(join(cwd, startablePath(name)))) listed.add(`${name}/${file}`);
+      } else if (!slash) {
+        listed.add(pathText(path));
+      }
+    });
+    return [...listed];
+  };
   /** Runs a write with `quiet`, `env` with the configuration's hooks off for the operation it is part of. */
   const write = (cwd: string, quiet: NodeJS.ProcessEnv, ...args: string[]): string =>
     outputOf(args, spawnGit(cwd, args, { env: quiet })).trim();
@@ -807,6 +850,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     },
     gitlinks,
     unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),
+    files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
