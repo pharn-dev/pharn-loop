@@ -143,8 +143,9 @@ interface, and a test checks the import boundary.
 
 - **The run's work:** a worktree under `$XDG_STATE_HOME/pharn-loop/worktrees/` (or
   `~/.local/state/pharn-loop/worktrees/`) and a branch `pharn-loop/<slug>-<suffix>`, the suffix from the run id. The developer's checkout
-  is not touched: `run` refuses, before it makes anything, a state home that would put the worktree
-  inside the checkout, the main worktree or the git directory. Every agent turn is one commit; on `green` the turns are squashed into one commit
+  is not touched: `run` refuses, before it reads the task and makes anything, a state home that
+  would put the worktree inside the checkout, any worktree `git worktree list` names (not a bare
+  one) or the git directory, even where git ignores it. Every agent turn is one commit; on `green` the turns are squashed into one commit
   and kept under `refs/pharn-loop/runs/<id>/iterations` until `pharn-loop clean`, which keeps a run whose
   worktree holds the only copy of a submodule commit its branch records.
 - **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`.

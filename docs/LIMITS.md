@@ -512,12 +512,16 @@
   `~/.local/state/pharn-loop/worktrees/…` without `XDG_STATE_HOME`; the branch is
   `pharn-loop/<slug>-<suffix>`, the slug made from the task and the suffix from the run id. Runs in
   one repository go on side by side: each has its own worktree, branch and lock.
-- **The state home must be outside the repository's work tree and its git directory.** `run`
-  refuses, before it makes anything, a worktree that would be inside the checkout, the main worktree
-  (when the checkout is a linked worktree inside it) or the git directory, whether the path gets
-  there through a symbolic link, a directory not made yet or another case. The refusal says to set
-  `XDG_STATE_HOME`. Not checked: other linked worktrees elsewhere; a superproject's work tree around
-  a submodule's checkout; bind mounts; a path changed between the check and the creation.
+- **The state home must be outside the repository's work trees and its git directory.** `run`
+  refuses, before it reads the task and before it makes anything, a worktree that would be inside
+  the checkout, any worktree `git worktree list` names (not a bare repository it lists) or the git
+  directory, even where git ignores the path, as `~/.local/state` in a checkout at the home
+  directory, and whether the path gets there through a symbolic link, a directory not made yet or
+  another case. The refusal says to set `XDG_STATE_HOME`, or, when `XDG_STATE_HOME` is outside and a
+  symbolic link under it leads in, to remove that link. Not checked: the main worktree when git
+  names another directory for it (a `.git` that is a symbolic link, `--separate-git-dir`), seen from
+  a linked worktree; a superproject's work tree around a submodule's checkout; a bind mount of a
+  directory inside them; a path changed between the check and the creation.
 - **The worktree holds only what git tracks.** No dependency is installed in it, and an ignored
   file such as `.env` is not there. `--setup "<command>"` runs once in the worktree before the entry
   gate, for example to install dependencies; a setup command that fails stops the run
