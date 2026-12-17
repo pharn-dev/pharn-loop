@@ -24,6 +24,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
+import { isNewer } from "./init/semver.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
@@ -1182,4 +1183,61 @@ function onlyCopiesOf(
   ];
   visit(inRoot, root, tipCommits, commitIn(inRoot, base), "", 0);
   return found;
+}
+
+// The oldest git the driver runs. `run` reads `git --version` before it asks git anything else, and refuses an older
+// git: a run started on one could fail partway, or never be cleaned.
+
+/**
+ * The oldest git the driver runs, set by `git worktree list --porcelain -z` (2.36), which `clean` and a run that cannot
+ * start read to find the run's worktree. The next newest the driver uses: `git add --sparse` (2.34), `git diff
+ * --no-relative` (2.28) and `git config --type` (2.18). The versions come from git's Documentation/RelNotes.
+ */
+export const GIT_MIN_VERSION = "2.36.0";
+
+/**
+ * The version in what `git --version` printed, as `major.minor.patch`: the first line that starts `git version X.Y`, a
+ * missing patch read as 0 and what follows dropped (`(Apple Git-154)`, `.windows.1`, `.rc2`, `.GIT`). Null when no line
+ * does.
+ */
+export function gitVersionOf(printed: string): string | null {
+  for (const line of printed.split("\n")) {
+    const match = /^git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(line);
+    if (match !== null) return `${Number(match[1])}.${Number(match[2])}.${Number(match[3] ?? 0)}`;
+  }
+  return null;
+}
+
+/** Why `run` refuses the git whose `git --version` gave `read`, as `spawnSync` returns it, or null when it does not. */
+export function gitVersionRefusal(read: {
+  error?: Error;
+  status: number | null;
+  signal?: string | null;
+  stdout: string;
+}): string | null {
+  if (read.error !== undefined) return `cannot run "git --version": ${read.error.message}`;
+  if (read.status !== 0) {
+    return `cannot read git's version: "git --version" exited ${read.status ?? read.signal}`;
+  }
+  const version = gitVersionOf(read.stdout);
+  if (version === null) {
+    const first = read.stdout.split("\n")[0]?.replace(/\r$/, "") ?? "";
+    return `cannot read git's version: "git --version" printed ${JSON.stringify(first.slice(0, 100))}`;
+  }
+  if (isNewer(GIT_MIN_VERSION, version)) {
+    return `git ${version} is older than ${GIT_MIN_VERSION}, the oldest git this pharn-loop runs: install a newer git`;
+  }
+  return null;
+}
+
+/** Why `run` refuses the git on the PATH of `env`, or null when it does not. */
+export function gitVersionProblem(env: NodeJS.ProcessEnv): string | null {
+  return gitVersionRefusal(
+    spawnSync("git", ["--version"], {
+      env: withoutPathspecVariables(env),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 30_000,
+    }),
+  );
 }

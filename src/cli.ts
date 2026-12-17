@@ -41,7 +41,7 @@ import {
 } from "./gate/pharn-guard.js";
 import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats } from "./gate/watch.js";
-import { createGit, type Git, type OnlyCopy, worktreeEnv } from "./git.js";
+import { createGit, type Git, gitVersionProblem, type OnlyCopy, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
   type Action,
@@ -438,6 +438,10 @@ async function run(
   if (givenPairing !== null) return usageError(io, givenPairing);
 
   const git = createGit(context.env);
+  // The oldest git the driver runs is read before git is asked anything else: a run never starts on one that would
+  // fail later.
+  const oldGit = gitVersionProblem(context.env);
+  if (oldGit !== null) return refuse(io, oldGit);
   let root: string;
   try {
     root = git.toplevel(context.cwd);
