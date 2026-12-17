@@ -660,14 +660,17 @@
   file's name be any bytes, such as `café.txt` written in Latin-1. The driver gives those bytes back
   to git and to the file system as they are, so a file marked assume-unchanged or skip-worktree is
   staged under its own name, and a gate file git ignores is recorded under its own. A stop or a
-  summary shows each byte that is not UTF-8 as an escape: `caf\udce9.txt` for the byte 0xE9. A
-  checked-out submodule at such a path stops the run `terminal (git-error)`: Node can start git only
-  in a directory whose path is UTF-8. The check that the coverage report was written for the change
-  passes over a source file at such a path, since git cannot be given it as an argument; pharn-guard
-  still reads it. The repository's own path, the state home and the paths you give `pharn-loop` must
-  be UTF-8: Node turns each byte that is not into U+FFFD (`�`) before `pharn-loop` reads them. On
-  macOS the file system refuses such a name, so a base commit that holds one cannot be checked out,
-  and `run` refuses it.
+  summary shows a path that is not UTF-8 with every byte above 0x7F as an escape, those of its valid
+  characters included: `ż/caf\xE9`, whose é is the Latin-1 byte 0xE9, is shown as
+  `\udcc5\udcbc/caf\udce9`. A checked-out submodule at such a path stops the run
+  `terminal (git-error)`: Node can start git only in a directory whose path is UTF-8. The
+  stale-coverage check reads source paths as UTF-8 and names them in git arguments, so a source file
+  whose name is not UTF-8 is passed over (known gap; it is read by blob id once
+  [CORE-1269](https://linear.app/pharn-dev/issue/CORE-1269) lands). The repository's own path, the
+  state home and the paths you give `pharn-loop` must be UTF-8: Node turns each byte that is not
+  into U+FFFD (`�`) before `pharn-loop` reads them. On APFS, macOS's default file system, the name is
+  refused and `run` refuses the base; HFS+ stores it as `caf%E9.txt`, which git takes for another,
+  untracked file, so the run's commits add it.
 - **A step's command waits for its process id to be recorded.** The driver starts the shell, records
   its process id, and only then lets the command run. If that write fails, the driver stops before
   the command runs; if the driver is killed in between, the shell exits without running it. A
