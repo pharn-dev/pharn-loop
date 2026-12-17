@@ -596,7 +596,7 @@
   coverage report already removed: the driver records that tree before it removes the report, and a
   resume accepts it. The tree id covers
   tracked and untracked files, files marked assume-unchanged or skip-worktree, files present outside
-  a sparse checkout's definition (this needs git 2.34 or later; an older git stops the run), and the
+  a sparse checkout's definition, and the
   files of checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes
   unseen, and the gate command runs again with it. If the driver is killed while an agent turn
   runs, resume runs nothing: the turn may have committed, so its record takes HEAD and the tree as
@@ -826,3 +826,13 @@ the run's state keeps them. What this does not do:
 ## Platforms
 
 macOS and Linux. On Windows, through WSL.
+
+git 2.36.0 or later. `run` reads `git --version` before it reads the repository, and refuses an
+older git, or one whose version it cannot read; nothing is made. `status`, `resume`, `answer` and
+`clean` do not read it: a git replaced by an older one after a run started fails there with git's
+own error, and the run is kept. The newest options the driver uses: `git worktree list --porcelain
+-z` (2.36), which `clean` and a run that cannot start read to find the run's worktree; `git add
+--sparse` (2.34), in a sparse checkout; `git diff --no-relative` (2.28); `git config --type`
+(2.18). The versions come from git's release notes: CI runs the tests on its runners' git, 2.56.1
+on Linux and macOS in December 2026, and no test runs on 2.36 itself. Ubuntu 22.04 ships git 2.34:
+install a newer git there.
