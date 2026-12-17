@@ -1,6 +1,7 @@
 // The `changedFiles` port against real repositories: what a gate command changed in the work tree, between the tree it
 // started from and the one it left, but the reports the run names and a file git ignores: a directory at a report's
 // path, a report reached through a symbolic link, and the submodules.
+import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -111,6 +112,24 @@ describe("changedFiles", () => {
       "vendor/lib/",
       "vendor/other/",
     ]);
+  });
+
+  test("names a submodule the command moved to another commit with the same files, whatever diff.ignoreSubmodules says", () => {
+    const repo = newRepo("lib");
+    // The superproject's configuration would hide a changed gitlink from `git diff`.
+    repo.git("config", "diff.ignoreSubmodules", "all");
+    const inLib = (...args: string[]): string =>
+      execFileSync("git", ["-c", "user.name=pharn-loop fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+        cwd: join(repo.dir, "lib"),
+        env: repo.env,
+        encoding: "utf8",
+      });
+    // A second commit in the submodule with the same tree: the submodule's own files do not change, its commit does.
+    const first = inLib("rev-parse", "HEAD").trim();
+    inLib("commit", "--quiet", "--allow-empty", "--message", "same files");
+    const second = inLib("rev-parse", "HEAD").trim();
+    inLib("checkout", "--quiet", "--detach", first);
+    expect(gateCommand(repo, () => inLib("checkout", "--quiet", "--detach", second))).toEqual(["lib"]);
   });
 
   test("names a submodule the command deinitialized: the ids differ, though none is checked out now", () => {
