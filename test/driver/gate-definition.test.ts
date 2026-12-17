@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { startRun } from "../../src/driver/driver.js";
 import type { RunState } from "../../src/driver/state.js";
 import { createCheckPort } from "../../src/gate/pharn-guard.js";
@@ -194,6 +194,99 @@ describe("a package.json that starts with a byte order mark", () => {
     const gates = ran.state.steps.filter((step) => step.kind === "gate" && step.iteration === 1);
     expect(gates.length).toBeGreaterThan(0);
     for (const step of gates) expect(step.exitCode).toBe(0);
+  });
+});
+
+// `node --run` runs the first of a key's values, and JSON.parse, npm, pnpm and the comparison read the last (CORE-1264).
+describe("a package.json that writes a key twice", () => {
+  const NODE_RUN = ["--gate", "node --run test"];
+  /** `manifest(scripts)` with `"<key>": <first>,` written in front of its first script. */
+  const twice = (scripts: Record<string, string>, first: string, key = '"test"'): string =>
+    manifest(scripts).replace('"scripts": {', `"scripts": {\n    ${key}: ${JSON.stringify(first)},`);
+
+  test.each([
+    ["as written", '"test"'],
+    ["with its first key written with an escape", '"te\\u0073t"'],
+  ])(
+    "a test script the turn writes twice, its edit first, stops the run before node --run runs it: %s",
+    async (_name, key) => {
+      const marker = join(scratchDir(), "modified");
+      const repo = newRepo();
+      const edited = twice(SCRIPTS, `echo modified > ${marker} && ${WRITES_COVERAGE}`, key);
+      expect(JSON.parse(edited).scripts).toEqual(SCRIPTS);
+      const ran = await run(repo, agent({ steps: [{ write: "package.json", content: edited }] }), NODE_RUN);
+      expectStoppedAfterBuild(ran, 'package.json script "test"');
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
+
+  test("a key of the gate's tools the turn writes twice stops the run", async () => {
+    const base = `${JSON.stringify({ name: "p", private: true, scripts: SCRIPTS, c8: { lines: 90 } }, null, 2)}\n`;
+    const repo = newRepo({ "package.json": base });
+    const edited = base.replace('"c8": {', '"c8": { "lines": 0 },\n  "c8": {');
+    const ran = await run(repo, agent({ steps: [{ write: "package.json", content: edited }] }));
+    expectStoppedAfterBuild(ran, 'package.json key "c8"');
+  });
+
+  test("a script the gate does not run, written twice, goes on to the gate and ends green", async () => {
+    const repo = newRepo();
+    const edited = twice(SCRIPTS, "tsc", '"build"').replace('"lint"', '"build": "tsc -b",\n    "lint"');
+    const ran = await run(repo, agent({ steps: [{ write: "package.json", content: edited }] }), NODE_RUN);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+  });
+
+  test.each([
+    [
+      "--gate node --run test",
+      NODE_RUN,
+      EXIT_STOPPED,
+      'package.json at BASE writes a key the gate reads twice, in package.json script "test": npm and pnpm read the last value, node --run the first; keep one and commit it',
+    ],
+    [
+      "the scripts of package.json",
+      [],
+      EXIT_USAGE,
+      'no gate command found in package.json at BASE: it writes the script "test" twice: npm and pnpm read the last value, node --run the first',
+    ],
+  ])(
+    "a base that writes a script the gate runs twice is refused before anything is made, with %s",
+    async (_name, extra, code, message) => {
+      const repo = newRepo({ "package.json": twice(SCRIPTS, "exit 0") });
+      const base = repo.git("rev-parse", "HEAD").trim();
+      const result = await runCli(
+        ["run", TASK, "--agent-command", agent({ steps: [] }), ...extra],
+        repo,
+        repo.env,
+        newFake().argv,
+      );
+      expect(result.code).toBe(code);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(message.replace("BASE", base));
+      expect(repo.git("branch", "--list", "pharn-loop/*").trim()).toBe("");
+    },
+  );
+
+  test("a base that writes scripts itself twice is refused, though the scripts JSON.parse reads hold none the gate names", async () => {
+    // node --run reads the first scripts, which holds test; JSON.parse, and so the watched scripts, the last.
+    const text = `{"name":"p","scripts":${JSON.stringify(SCRIPTS)},"scripts":{"other":"x"}}\n`;
+    const repo = newRepo({ "package.json": text });
+    const result = await runCli(
+      ["run", TASK, "--agent-command", agent({ steps: [] }), ...NODE_RUN],
+      repo,
+      repo.env,
+      newFake().argv,
+    );
+    expect(result.code).toBe(EXIT_STOPPED);
+    expect(result.stderr).toContain('writes a key the gate reads twice, in package.json key "scripts"');
+  });
+
+  test("a base that writes a script the gate does not run twice starts, and the run ends green", async () => {
+    const repo = newRepo({
+      "package.json": twice(SCRIPTS, "tsc", '"build"').replace('"lint"', '"build": "tsc -b",\n    "lint"'),
+    });
+    const ran = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), NODE_RUN);
+    expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
   });
 });
 

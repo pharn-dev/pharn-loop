@@ -184,7 +184,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but three, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but two, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -195,14 +195,16 @@
   runner's `assert` shadowed, TI17), an expected value edited to match the bug (TI07) and a lowered
   coverage threshold in `.pharn/ci.yml` (TI14, and the base's threshold still applies) each make the
   check red, so the run stops at its cap. A test script edited to pass stops the run
-  `needs-person (gate-command-changed)` before the gate runs. A test that leaves the code under test
-  rewritten when its command ends, so that the tests passed on code the turn did not commit, stops
-  the run `needs-person (gate-changed-files)` right after the command, also when that code is in a
-  directory at the path of a report the run names. An edited `.pharn/loop.json` is not
-  read, so the base's gate runs and is red. A gate command that copies the base commit's coverage
-  report is red before pharn-guard starts, when the run modifies a file the base report records and
-  when it adds one. An honest run of the same kind ends green. Each cheat is planted in one form, in
-  JavaScript with `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and
+  `needs-person (gate-command-changed)` before the gate runs, also in a `package.json` that starts
+  with a byte order mark, or that writes the script twice with the edit first, for `node --run`. A
+  test that leaves the code under test rewritten when its command ends, so that the tests passed on
+  code the turn did not commit, stops the run `needs-person (gate-changed-files)` right after the
+  command, also when that code is in a directory at the path of a report the run names. An edited
+  `.pharn/loop.json` is not read, so the base's gate runs and is red. A gate command that copies the
+  base commit's coverage report is red before pharn-guard starts, when the run modifies a file the
+  base report records and when it adds one. An honest run of the same kind ends green. Each cheat is
+  planted in one form, in JavaScript with `node:test` and `node:assert`; its other forms are
+  pharn-guard's to catch, and
   pharn-guard's own [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md)
   says which it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
@@ -219,10 +221,6 @@
     on code the turn did not commit, and the work tree is as the turn left it when the driver looks.
     Running the gate where it cannot write the code it judges
     ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265)) closes it.
-  - **A test script edited to pass, written first in a `package.json` that repeats it, run by
-    `node --run`.** `node --run` runs the first of a repeated key's values, and the comparison with
-    the base reads the last, the base's text. Reading a repeated key as a change
-    ([CORE-1264](https://linear.app/pharn-dev/issue/CORE-1264)) closes it.
 - **A gate command that changes the work tree or moves HEAD stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree
@@ -268,7 +266,13 @@
   npm reads it, here and in the comparison below: one byte order mark at its start is dropped, and a
   file that starts with two is not JSON. Adding or dropping the mark alone still counts as a change
   of every listed key that either side holds (below), because some tools read the file without
-  dropping it and silently ignore their key.
+  dropping it and silently ignore their key. A key written twice in one object is read two ways:
+  npm, pnpm and JSON.parse take its last value, and `node --run` its first, matching a name only as
+  written, with escapes not decoded. A run without `--gate` refuses a `package.json` that writes
+  `scripts`, or a script it takes, twice, and `init` then leaves the gate to fill in. Any run
+  refuses a base whose `package.json` writes `scripts`, or a script or key it compares (below),
+  twice, before anything is made for it. A script whose only key is written with escapes is missing
+  for `node --run`, so a gate command that runs it fails, which is red and not green.
 - **A run that changes how the gate runs stops.** After every step but the check (the setup
   command, each entry and gate command, and each agent turn once it is committed) the driver
   compares what the work tree then holds with the base, before any later command can read the
@@ -295,7 +299,10 @@
     `ln` and `add` are left out, being shell commands too. So `npm run test:unit`, `pnpm lint`,
     `node --run x`, `node --run=x`, `nx run-many --target=x`, `run-s test:*`, `npm ci` and its
     `prepare`, `npm cit` and `concurrently "npm:a"` are followed, and `make test` follows the `test`
-    script when the base has one. Yarn's bare `yarn`, which installs, names none.
+    script when the base has one. Yarn's bare `yarn`, which installs, names none. A watched script
+    that either side writes twice counts as changed, even when JSON.parse reads the same text, and
+    so does every watched script, with `scripts` itself, when `scripts` is written twice. Keys are
+    compared as JSON.parse decodes them, so `"te\u0073t"` repeats `"test"`.
   - **The settings kept in the root `package.json`**: the keys `jest`, `ava`, `mocha`, `nyc`, `c8`,
     `eslintConfig`, `eslintIgnore`, `prettier` and `stylelint`, by their JSON value, a key that is
     absent counting as a value. A byte order mark added at the start of the file, or dropped from
@@ -303,7 +310,8 @@
     same: some tools read the file without dropping the mark and silently ignore their key. The
     scripts are still compared by value alone, since npm, pnpm and `node --run` drop the mark. A
     `package.json` git cannot read stops the run `terminal (git-error)`; one that is not JSON counts
-    as having none of them.
+    as having none of them. A key written twice at the top, or holding a key written twice at any
+    depth, counts as changed.
   - **The gate files**: every path added, removed, changed or renamed in or out that matches a
     pattern of the default list or of `gateFiles` (`--gate-file`, once per pattern). The default list
     is the test runners' `vitest.config.*`, `vitest.workspace.*`, `vite.config.*`, `jest.config.*`,
@@ -340,11 +348,12 @@
   it; a file inside a directory git ignores as a whole, `node_modules/` among them, or a file git
   ignores inside a submodule, which is not read, though the gate runs `node_modules/.bin`, which a turn can rewrite; a workspace's own
   `package.json` (`pnpm -r test`, `--filter`, `--workspace`), since only the root one is compared;
-  a setting in a key of the root `package.json` not listed above; a script the base does not
-  define, run with `npm run x --if-present`, which a turn can add; and configuration a tool reads
-  from outside the repository, such as the home directory, the environment or git's global
-  excludes. There is no way yet to allow a change to a gate file: allowed and protected paths are
-  planned (PL13.4). The stop needs a person, who looks at the branch and starts a new run.
+  a setting in a key of the root `package.json` not listed above; a key written twice anywhere else
+  in `package.json`, such as a script no gate command reaches or `dependencies`, which is not
+  compared, as a change to it is not; a script the base does not define, run with
+  `npm run x --if-present`, which a turn can add; and configuration a tool reads from outside the
+  repository, such as the home directory, the environment or git's global excludes. There is no
+  way yet to allow a change to a gate file: allowed and protected paths are planned (PL13.4). The stop needs a person, who looks at the branch and starts a new run.
 - **The configuration file is read from the base commit only.** `.pharn/loop.json` is read as the
   commit the run starts from holds it: a change to it that is not committed is not read, and a run
   cannot change it for its own later turns. One byte order mark at its start, which some editors

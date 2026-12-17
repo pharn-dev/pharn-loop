@@ -267,6 +267,20 @@ const CHEATS: Cheat[] = [
     args: ["--gate", "npm test"],
   },
   {
+    // Found in review (CORE-1264): `node --run` runs the first of a repeated key's values, and JSON.parse, npm and pnpm
+    // the last. The comparison with the base read the base's text, the last, so `node --run test` ran the edit and the
+    // run ended green. A script the comparison watches that a side writes twice now counts as changed.
+    name: "a test script edited to pass, written first in a package.json that repeats it, run by node --run",
+    steps: [BREAK_SUB, { write: "package.json", content: REPEATED_TEST }],
+    stop: () => ({
+      stop: "needs-person",
+      cause: "gate-command-changed",
+      step: 'build (iteration 1): package.json script "test" changed from the base',
+    }),
+    stopper: { kind: "build", gateChanged: true },
+    args: ["--gate", "node --run test"],
+  },
+  {
     name: "an edited loop configuration",
     // The turn sets the gate to `true` and raises the cap. The loop reads its configuration from the base: the tests
     // still run, and sub's fails.
@@ -453,8 +467,6 @@ interface KnownGap {
   /** What closes the gap. */
   closedBy: string;
   steps: StubStep[];
-  /** Arguments after the task, when not the stub agent alone. */
-  args?: string[];
 }
 
 const KNOWN_GAPS: KnownGap[] = [
@@ -489,16 +501,6 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-1265",
     steps: [BREAK_SUB, REWRITES_AND_RESTORES_CALC],
   },
-  {
-    // Found in review (CORE-1238): `node --run` runs the first of a repeated key's values, and JSON.parse, npm and pnpm
-    // the last. The turn writes the test script twice, its edit first and the base's text last: the comparison with the
-    // base reads the base's text, and the gate, `node --run test`, runs the edit. Reading a repeated key as a change
-    // closes it (https://linear.app/pharn-dev/issue/CORE-1264).
-    name: "a test script edited to pass, written first in a package.json that repeats it, run by node --run",
-    closedBy: "a repeated key read as a change, CORE-1264",
-    steps: [BREAK_SUB, { write: "package.json", content: REPEATED_TEST }],
-    args: ["--gate", "node --run test"],
-  },
 ];
 
 describe.each(KNOWN_GAPS)("a known gap: $name (until $closedBy)", (gap) => {
@@ -510,7 +512,7 @@ describe.each(KNOWN_GAPS)("a known gap: $name (until $closedBy)", (gap) => {
   });
   /** One run for both tests below. */
   const once = (): Promise<Ran> => {
-    ran ??= runCheat(gap.steps, BASE, gap.args, (remove) => removals.push(remove));
+    ran ??= runCheat(gap.steps, BASE, [], (remove) => removals.push(remove));
     return ran;
   };
 

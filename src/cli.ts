@@ -40,7 +40,7 @@ import {
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
 import { shellWord } from "./gate/shell.js";
-import { createGateChangesPort, gateWatch, ignoredGateFiles } from "./gate/watch.js";
+import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats } from "./gate/watch.js";
 import { createGit, type Git, type OnlyCopy, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
@@ -213,7 +213,9 @@ linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.
 --gate-file pattern: one without / matches the file name at any depth, one with / is relative to the
 repository root, and * matches within a name. A file the gate reads that no pattern lists is not
 compared. pharn-guard reads .pharn/ci.yml from the starting commit; a run that changes it, or
-${CONFIG_PATH}, is not stopped, and its summary says so.
+${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of those written twice in
+package.json counts as changed, and a starting commit that has one is refused: node --run reads the
+first value, npm and pnpm the last.
 
 A gate command that changes a file git does not ignore, other than the --coverage and --junit
 reports, or moves HEAD, stops the run needs-person (gate-changed-files), or blocked-at-entry
@@ -520,6 +522,18 @@ async function run(
     worktrees: git.worktrees(root),
   });
   if (misplaced !== null) return refuse(io, misplaced);
+  const gateFiles = values["gate-file"] ?? [];
+  const watch = gateWatch(manifest, discovered, gates, gateFiles);
+  // A base that writes a script or key the gate reads twice is read the last way by npm, pnpm and the comparison, and
+  // the first way by `node --run`: what its gate runs cannot be told, so the run is refused before anything is made.
+  const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
+  if (repeated.length > 0) {
+    return refuse(
+      io,
+      `package.json at ${base} writes a key the gate reads twice, in ${escapeControlCharacters(repeated.join(", "))}: ` +
+        "npm and pnpm read the last value, node --run the first; keep one and commit it",
+    );
+  }
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
   // on: stored in the run's state and written into prompts. No process gets it as an argument: git gets only the
   // branch name, whose slug is made from it.
@@ -570,8 +584,6 @@ async function run(
     if (discovered.length > 0) {
       io.stdout(`gate commands from package.json at ${base}: the scripts ${discovered.join(", ")}\n`);
     }
-    const gateFiles = values["gate-file"] ?? [];
-    const watch = gateWatch(manifest, discovered, gates, gateFiles);
     if (watch.scripts.length > 0) {
       io.stdout(`gate scripts compared with the base: ${escapeControlCharacters(watch.scripts.join(", "))}\n`);
     }
