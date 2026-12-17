@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -284,7 +285,10 @@ describe("removeWorktree and deleteRefs", () => {
     expectParkedIntact(repo, parked);
   });
 
-  test("a worktree added through a symbolic link, whose directory and the one above it are gone, has only its record removed", () => {
+  test.each([
+    ["whose directory and the one above it are gone", false],
+    ["that now names a directory that is gone", true],
+  ])("a worktree added through a symbolic link %s has only its record removed", (_, dangling) => {
     const repo = createFixtureRepo({ "README.md": "# app\n" });
     onTestFinished(repo.cleanup);
     const git = createGit(repo.env);
@@ -297,12 +301,35 @@ describe("removeWorktree and deleteRefs", () => {
       `worktree ${join(repo.stateHome, "worktrees", RUN)}\n`,
     );
     const parked = parkedWorktree(repo);
-    rmSync(join(repo.stateHome, "worktrees"), { recursive: true, force: true });
+    if (dangling) {
+      // As a state home on a disk that is not mounted: the link is there, what it names is not.
+      renameSync(repo.stateHome, join(dirname(repo.dir), "unmounted"));
+      expect(existsSync(alias)).toBe(false);
+    } else {
+      rmSync(join(repo.stateHome, "worktrees"), { recursive: true, force: true });
+    }
 
     git.removeWorktree(repo.dir, path);
     expect(existsSync(join(repo.dir, ".git", "worktrees", RUN))).toBe(false);
     expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+    repo.git("branch", "-D", BRANCH);
+    expect(repo.git("branch", "--list", BRANCH)).toBe("");
     expectParkedIntact(repo, parked);
+  });
+
+  test("refuse a run whose worktree git records at another path, and keep its record and its files", () => {
+    const { repo, git, path, within } = withWorktree();
+    const moved = join(within, "moved", RUN);
+    mkdirSync(dirname(moved));
+    repo.git("worktree", "move", path, moved);
+
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(
+      `git records the worktree of run ${RUN} at ${moved}, not at ${path}, and nothing was removed; ` +
+        "once git no longer records it, clean removes the run",
+    );
+    expect(readFileSync(join(moved, "README.md"), "utf8")).toBe("# app\n");
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(`worktree ${moved}\n`);
+    expect(existsSync(join(repo.dir, ".git", "worktrees", RUN))).toBe(true);
   });
 
   test("refuse a run's path that is now a symbolic link to another worktree, and leave that worktree as it is", () => {
@@ -319,6 +346,19 @@ describe("removeWorktree and deleteRefs", () => {
     expect(readFileSync(join(parked.path, "wip"), "utf8")).toBe("later working copy\n");
     expect(repo.git("-C", parked.path, "show", ":wip")).toBe("only in the index\n");
     expect(repo.git("worktree", "list", "--porcelain")).toContain(`worktree ${parked.path}\n`);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(`worktree ${path}\n`);
+  });
+
+  test("refuse a run's path that is now a symbolic link to nothing, and keep the record", () => {
+    const { repo, git, path, within } = withWorktree();
+    rmSync(path, { recursive: true, force: true });
+    symlinkSync(join(within, "nowhere"), path);
+
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(
+      `git refused to remove the worktree ${path}, and nothing more was removed: `,
+    );
+    expect(() => git.removeWorktree(repo.dir, path)).toThrow(`; once nothing is at ${path}, clean removes the run`);
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
     expect(repo.git("worktree", "list", "--porcelain")).toContain(`worktree ${path}\n`);
   });
 
@@ -473,6 +513,11 @@ describe("removeWorktree and deleteRefs", () => {
       expect(() => record.git.removeWorktree(record.repo.dir, record.path)).toThrow(
         `git removed the worktree ${record.path} but not its record, and nothing more was removed: `,
       );
+      // A second clean finds the record and no directory: what git could not remove is only its record.
+      expect(() => record.git.removeWorktree(record.repo.dir, record.path)).toThrow(
+        `git did not remove its record of the worktree ${record.path}, whose directory was already gone, and nothing ` +
+          "more was removed: ",
+      );
       expect(() => record.git.removeWorktree(record.repo.dir, record.path)).toThrow(
         "; once git can remove its record, clean removes the run",
       );
@@ -482,6 +527,33 @@ describe("removeWorktree and deleteRefs", () => {
       chmodSync(admin, 0o755);
       record.git.removeWorktree(record.repo.dir, record.path);
       expect(record.repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+
+      // git removes every file and the record, but not its directory in the repository: the directory above it cannot
+      // be written.
+      const leftover = withWorktree();
+      const worktrees = join(leftover.repo.dir, ".git", "worktrees");
+      chmodSync(worktrees, 0o555);
+      onTestFinished(() => {
+        if (existsSync(worktrees)) chmodSync(worktrees, 0o755);
+      });
+
+      let said = "";
+      try {
+        leftover.git.removeWorktree(leftover.repo.dir, leftover.path);
+      } catch (error) {
+        said = (error as Error).message;
+      }
+      expect(said).toContain(
+        `git removed its record of the worktree ${leftover.path} but not all of its directory in the repository, and ` +
+          "nothing more was removed: ",
+      );
+      expect(said).toMatch(/; clean removes the run$/);
+      expect(existsSync(leftover.path)).toBe(false);
+      expect(leftover.repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+      // A second clean finds no record and nothing at the path: there is nothing left for it to remove.
+      leftover.git.removeWorktree(leftover.repo.dir, leftover.path);
+      chmodSync(worktrees, 0o755);
+      expect(existsSync(join(worktrees, RUN))).toBe(true);
     },
   );
 

@@ -6,6 +6,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -134,8 +135,9 @@ export interface Git {
    * Removes the run's worktree at `path`, whose name must be a run id, and its record in the repository at `root`. Only
    * git removes the directory, once it has checked that it is still the worktree. A worktree whose directory, or the
    * directories above it, are gone has only its own record removed, by git. No other worktree's record is touched. The
-   * run's record is found through the real path of the directories above `path`, never through a symbolic link at
-   * `path`. A directory git does not know as a worktree, and a locked worktree, are refused. When git fails,
+   * run's record is found through the real path of the directories above `path`, a symbolic link among them whose
+   * target is gone followed all the same, never through a symbolic link at `path`. A directory git does not know as a
+   * worktree, a locked worktree, and a run whose worktree git records at another path, are refused. When git fails,
    * nothing more is removed, and it throws with what git said and with what lets clean remove the run, chosen from
    * whether git still records the worktree and whether anything is at `path`. Throws when git still records the worktree
    * afterwards.
@@ -145,25 +147,55 @@ export interface Git {
   deleteRefs: (root: string, prefix: string) => string[];
 }
 
+/** The symbolic links placeOf follows at most, as many as Linux follows in one path. A loop of links ends there. */
+const MAX_LINKS = 40;
+
 /**
  * Where `path` is: the symbolic links of the directories above it resolved, as far up as they exist, and its last
- * component kept as it is, so a symbolic link at `path` itself is never followed. git records a new worktree's path
- * this way, so a run's record is found whether its directory, and the directories above it, are still there or not.
+ * component kept as it is, so a symbolic link at `path` itself is never followed. A symbolic link above it whose target
+ * is gone is followed all the same, to at most MAX_LINKS links, as to a disk that is not mounted. git records a new
+ * worktree's path this way, so a run's record is found whether its directory, and the directories above it, are still
+ * there or not.
  */
 function placeOf(path: string): string {
   const absolute = resolve(path);
   const below = [basename(absolute)];
   let dir = dirname(absolute);
-  for (;;) {
+  for (let links = 0; ; ) {
     try {
       return join(realpathSync(dir), ...below);
     } catch {
-      // Not there, or not readable: the directory above is tried.
+      // Not there, or not readable: a symbolic link is followed, and otherwise the directory above is tried.
+    }
+    const target = links < MAX_LINKS ? linkAt(dir) : null;
+    if (target !== null) {
+      links += 1;
+      dir = resolve(dirname(dir), target);
+      continue;
     }
     const parent = dirname(dir);
     if (parent === dir) return absolute;
     below.unshift(basename(dir));
     dir = parent;
+  }
+}
+
+/** What the symbolic link at `path` names, or null when `path` is not one or cannot be read. */
+function linkAt(path: string): string | null {
+  try {
+    return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when anything is at `path`, a symbolic link whose target is gone included. */
+function there(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -431,8 +463,19 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         );
       const known = record();
       if (known === undefined) {
+        // git records the run's worktree somewhere else: moved with `git worktree move`, or behind a path that no
+        // longer leads to it. Its record is kept, and so is the run, so that its branch is not deleted from under it.
+        const elsewhere = worktreeRecords(root)
+          .map(([first = ""]) => (first.startsWith("worktree ") ? first.slice("worktree ".length) : ""))
+          .find((recorded) => basename(recorded) === basename(path));
+        if (elsewhere !== undefined) {
+          throw new Error(
+            `git records the worktree of run ${basename(path)} at ${elsewhere}, not at ${path}, and nothing was ` +
+              "removed; once git no longer records it, clean removes the run",
+          );
+        }
         // Nothing to remove: the record is gone, the run's or one git cannot list. Nothing is pruned for it.
-        if (existsSync(path)) {
+        if (there(path)) {
           throw new Error(
             `${path} is not a worktree of this repository; once nothing is at ${path}, clean removes the run`,
           );
@@ -452,6 +495,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       // later), and then removes only the record, with its submodules' git directories.
       const [first = ""] = known;
       const recorded = first.slice("worktree ".length);
+      const present = there(path);
       const removed = spawnSync("git", [...WRITE_CONFIG, "worktree", "remove", "--force", recorded], {
         cwd: root,
         env,
@@ -470,15 +514,27 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
         // The advice is chosen from what is left, not from git's text: whether git still records the worktree, and
         // whether anything is at its path.
         if (record() !== undefined) {
-          if (!existsSync(path)) {
+          if (there(path)) {
             throw new Error(
-              `git removed the worktree ${path} but not its record, and nothing more was removed: ${said}; ` +
-                "once git can remove its record, clean removes the run",
+              `git refused to remove the worktree ${path}, and nothing more was removed: ${said}; ` +
+                `once nothing is at ${path}, clean removes the run`,
+            );
+          }
+          if (!present) {
+            throw new Error(
+              `git did not remove its record of the worktree ${path}, whose directory was already gone, and nothing ` +
+                `more was removed: ${said}; once git can remove its record, clean removes the run`,
             );
           }
           throw new Error(
-            `git refused to remove the worktree ${path}, and nothing more was removed: ${said}; ` +
-              `once nothing is at ${path}, clean removes the run`,
+            `git removed the worktree ${path} but not its record, and nothing more was removed: ${said}; ` +
+              "once git can remove its record, clean removes the run",
+          );
+        }
+        if (!there(path)) {
+          throw new Error(
+            `git removed its record of the worktree ${path} but not all of its directory in the repository, and ` +
+              `nothing more was removed: ${said}; clean removes the run`,
           );
         }
         throw new Error(
