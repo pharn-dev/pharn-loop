@@ -32,6 +32,7 @@ import {
   runCli,
   stepTrace,
   TEST_COVERAGE,
+  TEST_LCOV,
   testFirstLines,
   testIntegrityLines,
   WRITES_COVERAGE,
@@ -314,6 +315,44 @@ describe("resume at the first command of a round, which removes the reports an e
       expect(readFileSync(marker, "utf8")).toBe("ran\n");
       expect(readRunLog(repo, run.id)).toEqual(resumed.state.steps);
       expect(readRunState(repo, run.id)).toEqual(resumed.state);
+    },
+  );
+
+  test.each(["before-step", "at-start"] as const)(
+    "killed %s: a report the resumed driver cannot remove stops the run, the command not run again",
+    async (point) => {
+      const { repo, run, gate, marker } = await killedAtRound(point);
+      if (point === "at-start") {
+        // The step in flight with no process id and the report still there: what a driver that crashed on the report
+        // left, before a run could stop on it.
+        expect(readRunState(repo, run.id).inFlight).toMatchObject({ seq: 4, kind: "gate", pid: null });
+        writeFileSync(join(run.root, TEST_COVERAGE), TEST_LCOV);
+      }
+      const ports = fixturePorts(repo, {}, { writesCoverage: false });
+      const failing = {
+        ...ports,
+        check: {
+          ...ports.check,
+          clear: () => {
+            throw new Error("EACCES: forced");
+          },
+        },
+      };
+      const resumed = await resumeRun(run.id, failing);
+      expect(resumed).toMatchObject({ kind: "stopped", ran: true });
+      if (resumed.kind !== "stopped") return;
+      expect(resumed.state.stop).toEqual({
+        stop: "terminal",
+        cause: "report-error",
+        step: `gate ${JSON.stringify(gate)} (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} cannot be removed: EACCES: forced`,
+      });
+      expect(resumed.state.inFlight).toBeNull();
+      expect(resumed.state.steps).toHaveLength(3);
+      expect(readFileSync(marker, "utf8")).toBe("ran\n");
+      expect(readRunLog(repo, run.id)).toEqual(resumed.state.steps);
+      expect(readRunState(repo, run.id)).toEqual(resumed.state);
+      // A second resume reads the stop: it does not loop.
+      expect(await resumeRun(run.id, failing)).toEqual({ kind: "stopped", ran: false, state: resumed.state });
     },
   );
 });

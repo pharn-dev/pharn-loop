@@ -24,6 +24,7 @@ export const CAUSES = {
   "gate-error": "terminal",
   "check-error": "terminal",
   "git-error": "terminal",
+  "report-error": "terminal",
   "interrupted-agent-turn": "terminal",
   "review-requested": "needs-person",
   "split-requested": "needs-person",

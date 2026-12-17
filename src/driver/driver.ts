@@ -41,8 +41,9 @@ import { tailText } from "./tail.js";
 // writes, so a driver killed at any point leaves a state that `resumeRun` can read:
 //   1. the state with the step in flight. For the first command of a round this names the tree with the coverage
 //      report removed, and the report is then removed; when git cannot read that tree, the round does not start and the
-//      run stops terminal (git-error). The state is written again with the process id once the process has started:
-//      the command runs only after that write.
+//      run stops terminal (git-error), and when a report cannot be removed, the step does not start and the run stops
+//      terminal (report-error), with nothing in flight. The state is written again with the process id once the process
+//      has started: the command runs only after that write.
 //   2. the step runs;
 //   3. the state with the step recorded and the transition applied. The state is the source of truth;
 //   4. the step appended to the log. A log behind the state is completed from the state on resume.
@@ -410,7 +411,9 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     // reports, so the check and the tests port read only what that command or round wrote. The tree that removal leaves
     // is recorded first: a resume can tell it from any other change. The reports are removed before the process starts,
     // and a resume that runs this command again removes them again. When git cannot read that tree, the step does not
-    // start: the run stops terminal (git-error), and no check or tests port reads a report an earlier round left.
+    // start: the run stops terminal (git-error), and no check or tests port reads a report an earlier round left. When a
+    // report cannot be removed, the step does not start either: the run stops terminal (report-error), with nothing in
+    // flight, and the stop names the report and the error.
     const clearsReport =
       ((step.kind === "entry" || step.kind === "gate") && state.gateIndex === 0) || step.kind === "test-run";
     let reportTree: string | null = null;
@@ -429,12 +432,15 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       inFlight: { ...step, seq, pid: null, pidStart: null, startedAt, workTree: reportTree },
     };
     ports.store.write(inFlightState);
-    if (reportTree !== null && !clearReports(ports, state, step)) {
-      // A report that cannot be removed, as when a directory above it stopped being searchable after the tree was
-      // read, stops the run as a tree git cannot read does: the step does not run.
-      state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
-      ports.store.write(state);
-      break;
+    if (reportTree !== null) {
+      const kept = clearReports(ports, state);
+      if (kept !== null) {
+        // The step does not start: a report an earlier round left may still be there, and no check or tests port may
+        // read it as this one's. The run stops with none in flight, so a resume reads the stop and runs nothing.
+        state = { ...stopRun(state, "report-error", `${stepName(step)}: ${kept}`), inFlight: null };
+        ports.store.write(state);
+        break;
+      }
     }
 
     const onStart = (pid: number): void => {
@@ -725,16 +731,29 @@ function readReportTree(ports: Ports, state: RunState, step: Step): string | nul
   }
 }
 
-/** Removes the coverage and JUnit reports before `step`. False when one cannot be removed: why is written out. */
-function clearReports(ports: Ports, state: RunState, step: Step): boolean {
-  try {
-    ports.check.clear({ cwd: state.root, coverage: state.coverage });
-    ports.tests.clear({ cwd: state.root, junit: state.junit });
-    return true;
-  } catch (error) {
-    ports.output(`pharn-loop: cannot remove the reports before ${stepName(step)}: ${message(error)}\n`);
-    return false;
+/**
+ * Removes the coverage report, then each JUnit report, before the first command of a round or the test command, or says
+ * which one cannot be removed and why. The reports after it are left as they are.
+ */
+function clearReports(ports: Ports, state: RunState): string | null {
+  const cwd = state.root;
+  const reports: (readonly [string, () => void])[] = [
+    [
+      `the coverage report ${JSON.stringify(state.coverage)}`,
+      () => ports.check.clear({ cwd, coverage: state.coverage }),
+    ],
+    ...state.junit.map(
+      (path) => [`the JUnit report ${JSON.stringify(path)}`, () => ports.tests.clear({ cwd, junit: [path] })] as const,
+    ),
+  ];
+  for (const [report, clear] of reports) {
+    try {
+      clear();
+    } catch (error) {
+      return `${report} cannot be removed: ${message(error)}`;
+    }
   }
+  return null;
 }
 
 /** The ignored gate files of the work tree before `step`, or null when they cannot be read: why is written out. */
