@@ -219,6 +219,10 @@
     on code the turn did not commit, and the work tree is as the turn left it when the driver looks.
     Running the gate where it cannot write the code it judges
     ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265)) closes it.
+  - **A test script edited to pass, written first in a `package.json` that repeats it, run by
+    `node --run`.** `node --run` runs the first of a repeated key's values, and the comparison with
+    the base reads the last, the base's text. Reading a repeated key as a change
+    ([CORE-1264](https://linear.app/pharn-dev/issue/CORE-1264)) closes it.
 - **A gate command that changes the work tree or moves HEAD stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree

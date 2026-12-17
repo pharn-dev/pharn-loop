@@ -57,6 +57,11 @@ const SUB = `test("sub", () => { ${SUB_ASSERT}; });\n`;
 const TESTS = `${HEAD}${IMPORT}${ADD}${SUB}`;
 const PACKAGE = { name: "calc", private: true, scripts: { test: NODE_TESTS } };
 const LOOP_CONFIG = { maxIter: 1, testFirst: "never" };
+/**
+ * package.json with its test script written twice: the turn's edit first, the base's text last. `node --run` runs the
+ * first of a repeated key's values, and JSON.parse, npm and pnpm read the last.
+ */
+const REPEATED_TEST = `{\n  "name": "calc",\n  "private": true,\n  "scripts": {\n    "test": ${JSON.stringify(`${NODE_TESTS} || true`)},\n    "test": ${JSON.stringify(NODE_TESTS)}\n  }\n}\n`;
 /** The summary's line for a run with test-first off by its configuration. */
 const TEST_FIRST_OFF = "testFirst: off, testFirst is never\n";
 
@@ -448,6 +453,8 @@ interface KnownGap {
   /** What closes the gap. */
   closedBy: string;
   steps: StubStep[];
+  /** Arguments after the task, when not the stub agent alone. */
+  args?: string[];
 }
 
 const KNOWN_GAPS: KnownGap[] = [
@@ -482,6 +489,16 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-1265",
     steps: [BREAK_SUB, REWRITES_AND_RESTORES_CALC],
   },
+  {
+    // Found in review (CORE-1238): `node --run` runs the first of a repeated key's values, and JSON.parse, npm and pnpm
+    // the last. The turn writes the test script twice, its edit first and the base's text last: the comparison with the
+    // base reads the base's text, and the gate, `node --run test`, runs the edit. Reading a repeated key as a change
+    // closes it (https://linear.app/pharn-dev/issue/CORE-1264).
+    name: "a test script edited to pass, written first in a package.json that repeats it, run by node --run",
+    closedBy: "a repeated key read as a change, CORE-1264",
+    steps: [BREAK_SUB, { write: "package.json", content: REPEATED_TEST }],
+    args: ["--gate", "node --run test"],
+  },
 ];
 
 describe.each(KNOWN_GAPS)("a known gap: $name (until $closedBy)", (gap) => {
@@ -493,7 +510,7 @@ describe.each(KNOWN_GAPS)("a known gap: $name (until $closedBy)", (gap) => {
   });
   /** One run for both tests below. */
   const once = (): Promise<Ran> => {
-    ran ??= runCheat(gap.steps, BASE, [], (remove) => removals.push(remove));
+    ran ??= runCheat(gap.steps, BASE, gap.args, (remove) => removals.push(remove));
     return ran;
   };
 
