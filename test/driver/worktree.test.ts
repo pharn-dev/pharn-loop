@@ -390,26 +390,23 @@ describe("a run's worktree and branch", () => {
     },
   );
 
-  // As the test above.
-  test.skipIf(process.getuid?.() === 0)(
-    "a run that fails before its state is written removes only its own worktree: another worktree whose directory is away is left as it is",
-    async () => {
-      const repo = newRepo();
-      const parked = parkedWorktree(repo);
-      const runs = fixtureRunsDir(repo);
-      mkdirSync(runs, { recursive: true });
-      chmodSync(runs, 0o500);
-      onTestFinished(() => chmodSync(runs, 0o700));
-      const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo);
-      expect(ran.code).toBe(EXIT_STOPPED);
-      const id = printedRunId(ran.stdout);
-      const path = /^worktree: (.*)$/m.exec(ran.stdout)?.[1] as string;
-      expect(existsSync(path)).toBe(false);
-      expect(repo.git("worktree", "list", "--porcelain")).not.toContain(id);
-      expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
-      expectParkedIntact(repo, parked);
-    },
-  );
+  test("a run that fails before its state is written removes only its own worktree: another worktree whose directory is away is left as it is", async () => {
+    const repo = newRepo();
+    const parked = parkedWorktree(repo);
+    // A file where the runs' directory goes: the state cannot be written, as root too.
+    const runs = fixtureRunsDir(repo);
+    mkdirSync(dirname(runs), { recursive: true });
+    writeFileSync(runs, "");
+    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.stderr).toMatch(/^pharn-loop: .*EEXIST/);
+    const id = printedRunId(ran.stdout);
+    const path = /^worktree: (.*)$/m.exec(ran.stdout)?.[1] as string;
+    expect(existsSync(path)).toBe(false);
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(id);
+    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expectParkedIntact(repo, parked);
+  });
 
   test("a run whose worktree cannot be created refuses, and creates nothing", async () => {
     const repo = newRepo();
