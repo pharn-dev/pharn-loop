@@ -308,6 +308,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
       // Names come NUL-separated and untrimmed: a path may start or end with a space, or hold a line break. No external
       // diff or text conversion of the user's configuration runs; the paths are relative to the root, wherever `cwd` is.
+      // A changed gitlink is named whatever `diff.ignoreSubmodules` or a submodule's `ignore` says.
       const out = execFileSync(
         "git",
         [
@@ -316,6 +317,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           "--no-textconv",
           "--no-relative",
           "--no-renames",
+          "--ignore-submodules=none",
           "--name-only",
           "-z",
           start,

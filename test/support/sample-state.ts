@@ -85,6 +85,7 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     untestable: false,
     nonTests: null,
     gateChanges: null,
+    changedFiles: null,
     ...overrides,
   };
 }

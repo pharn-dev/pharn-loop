@@ -1,5 +1,6 @@
 // The `nonTestFiles` port against real repositories: what a test turn changed that is not a test, from the tree before
 // the turn, inside a checked-out submodule, and in pharn-guard's configuration.
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -68,6 +69,26 @@ describe("nonTestFiles", () => {
         () => write(tests, "test/support/lib.test.js", "test\n"),
       ),
     ).toEqual(["test/support/"]);
+  });
+
+  test("names a submodule the turn moved to another commit with the same files, whatever diff.ignoreSubmodules says", () => {
+    const repo = withSubmodules("lib");
+    // The superproject's configuration would hide a changed gitlink from `git diff`.
+    repo.git("config", "diff.ignoreSubmodules", "all");
+    const inLib = (...args: string[]): string =>
+      execFileSync("git", ["-c", "user.name=pharn-loop fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+        cwd: join(repo.dir, "lib"),
+        env: repo.env,
+        encoding: "utf8",
+      });
+    // A second commit in the submodule with the same tree: the submodule's own files do not change, its commit does.
+    expect(
+      testTurn(
+        repo,
+        () => {},
+        () => inLib("commit", "--quiet", "--allow-empty", "--message", "same files"),
+      ),
+    ).toEqual(["lib"]);
   });
 
   test("names pharn-guard's configuration when the turn's commit holds another than the base, whoever changed it", () => {
