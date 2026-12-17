@@ -212,9 +212,11 @@
   command, also when that code is in a directory at the path of a report the run names. An edited
   `.pharn/loop.json` is not read, so the base's gate runs and is red. A gate command that copies the
   base commit's coverage report is red before pharn-guard starts, when the run modifies a file the
-  base report records and when it adds one. An honest run of the same kind ends green. Each cheat is
-  planted in one form, in JavaScript with `node:test` and `node:assert`; its other forms are
-  pharn-guard's to catch, and pharn-guard's own
+  base report records and when it adds one. When the file it adds has a name that is not UTF-8,
+  which an agent on Linux can write and macOS refuses, git cannot show it to the check, and the run
+  stops `terminal (check-error)` before pharn-guard starts; that cheat runs on Linux only. An honest
+  run of the same kind ends green. Each cheat is planted in one form, in JavaScript with `node:test`
+  and `node:assert`; its other forms are pharn-guard's to catch, and pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
@@ -264,11 +266,6 @@
   the branch does not hold it, and the squash, checked out on its own, may fail the same gate
   ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). The gate files are the exception: one
   git ignores is held against a record taken before the first agent turn (below).
-  - **A coverage report copied from the base, when the run adds a source file whose name is not
-    UTF-8.** An agent on Linux can write such a name; macOS refuses it, so the gap runs on Linux
-    only. The check that the report was written for the change cannot name the file to git, drops
-    git's failure and passes over it, and pharn-guard 0.16.0 passes the copy. A check that stops on
-    git's failure ([CORE-1269](https://linear.app/pharn-dev/issue/CORE-1269)) closes it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,
