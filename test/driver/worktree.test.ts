@@ -2,7 +2,7 @@
 // agent turn, squashes a green run into one commit, pushes nothing, and `clean` removes what it left but its branch:
 // of one run, or of every run that has stopped.
 // The acceptance criteria of PL1.3 (CORE-677) are the first four tests.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -45,7 +45,13 @@ import {
 } from "../support/driver-harness.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { logHooks } from "../support/hook-log.js";
-import { type Scenario, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
+import {
+  type Scenario,
+  shellQuote,
+  stubAgentCommand,
+  turnsPlayed,
+  writeScenario,
+} from "../support/stub-agent-scenario.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
 const TASK = "Remove the bug from code.txt";
@@ -460,6 +466,62 @@ describe("a run's worktree and branch", () => {
   });
 });
 
+describe("the oldest git (CORE-1281)", () => {
+  const TOO_OLD =
+    "pharn-loop: git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs: install a newer git\n";
+
+  test("run refuses a git older than 2.36.0 before it makes anything", async () => {
+    const repo = newRepo();
+    const ran = await runCli(
+      ["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE],
+      repo,
+      fakeGit(repo, "2.35.9"),
+    );
+    expect(ran).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: TOO_OLD,
+    });
+    expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+    expect(repo.git("for-each-ref", "refs/heads/pharn-loop/", "refs/pharn-loop/")).toBe("");
+    expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  test("a git at 2.36.0 starts the run", async () => {
+    const repo = newRepo();
+    const ran = await runCli(
+      ["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE],
+      repo,
+      fakeGit(repo, "2.36.0"),
+    );
+    expect(ran.stderr).not.toContain("older than");
+    expect(readRunState(repo, printedRunId(ran.stdout)).id).toBe(printedRunId(ran.stdout));
+  });
+
+  test("resume, answer and clean refuse a git older than 2.36.0 and change nothing; status still reads the run", async () => {
+    const repo = newRepo();
+    const state = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    const { id } = state;
+    const refs = (): string => repo.git("for-each-ref", runRefs(id));
+    const stateBytes = readFileSync(statePath(repo, id));
+    const refsBefore = refs();
+    expect(refsBefore).not.toBe("");
+    const old = fakeGit(repo, "2.35.9");
+
+    for (const argv of [["resume", id], ["answer", id, "yes"], ["clean", id], ["clean", "--dry-run"], ["clean"]]) {
+      expect(await runCli(argv, repo, old)).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: TOO_OLD });
+    }
+    expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(existsSync(state.root)).toBe(true);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(state.root);
+    expect(refs()).toBe(refsBefore);
+    // The lock's directory stays after a run; a holder's file in it is what holds the run.
+    const lock = lockPath(join(repo.dir, ".git"), id);
+    expect(existsSync(lock) ? readdirSync(lock) : []).toEqual([]);
+    expect((await runCli(["status", id], repo, old)).code).toBe(EXIT_OK);
+  });
+});
+
 describe("a state home inside the repository (CORE-1241)", () => {
   /** `text` as a regular expression that matches it alone. */
   const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -545,6 +607,24 @@ describe("a state home inside the repository (CORE-1241)", () => {
     expect(existsSync(stateHome)).toBe(false);
   });
 });
+
+/**
+ * `repo.env` with a `git` first on the PATH that prints `git version <version>` for `--version`, after the driver's `-c`
+ * pairs, and hands every other call to the real git.
+ */
+function fakeGit(repo: FixtureRepo, version: string): NodeJS.ProcessEnv {
+  const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-git-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const script = [
+    "#!/bin/sh",
+    `for arg in "$@"; do [ "$arg" = --version ] && { echo ${shellQuote(`git version ${version}`)}; exit 0; }; done`,
+    `exec ${shellQuote(real)} "$@"`,
+    "",
+  ].join("\n");
+  writeFileSync(join(dir, "git"), script, { mode: 0o755 });
+  return { ...repo.env, PATH: `${dir}:${repo.env.PATH ?? ""}` };
+}
 
 describe("--setup", () => {
   test("runs once in the run's worktree before the entry gate", async () => {
