@@ -113,6 +113,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   check stopped the run `terminal (check-error)`. A directory above a report that cannot be searched
   also stops the run `terminal (git-error)` before the round: it was taken for a missing directory,
   and the report an earlier round wrote stayed.
+- `run` no longer puts a run's worktree inside the developer's checkout when `XDG_STATE_HOME` points
+  there ([CORE-1241](https://linear.app/pharn-dev/issue/CORE-1241)). The worktree showed as an
+  untracked directory, and `run` then warned of uncommitted changes in a clean checkout. `run` now
+  refuses, before it makes a worktree, branch, lock or run state, a worktree that would be inside
+  the checkout, the main worktree or the git directory (through a symbolic link, a directory not
+  made yet or a path in another case), and says to set `XDG_STATE_HOME` to an absolute directory
+  outside them.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a

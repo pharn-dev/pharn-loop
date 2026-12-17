@@ -62,7 +62,7 @@ import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type T
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
-import { worktreePath } from "./worktree-path.js";
+import { placeRefusal, worktreePath } from "./worktree-path.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
 export interface Io {
@@ -158,9 +158,10 @@ Usage:
 
 A run starts from the commit HEAD points to and never touches this checkout: changes that are not
 committed are not part of it. It works in its own worktree under $XDG_STATE_HOME/pharn-loop (or
-~/.local/state/pharn-loop), on a branch pharn-loop/<slug>-<suffix>, the suffix from the run id.
-Every agent turn is committed; a green run is squashed into one commit. Nothing is pushed. Runs in
-one repository can go on side by side.
+~/.local/state/pharn-loop), which must be outside this repository's work tree and its git
+directory: run refuses one inside them. It works on a branch pharn-loop/<slug>-<suffix>, the suffix
+from the run id. Every agent turn is committed; a green run is squashed into one commit. Nothing is
+pushed. Runs in one repository can go on side by side.
 
 The task is the argument, the text of the file --task-file names (relative to this directory), or
 with - what standard input holds until it ends. Each is read the same way: a byte order mark at its
@@ -533,6 +534,9 @@ async function run(
   const store = createStore(commonDir);
   const id = newRunId();
   const path = worktreePath(context.env, commonDir, id);
+  // A worktree in the checkout would be a change in the developer's work tree (CORE-1241): refused before the lock.
+  const misplaced = placeRefusal(context.env, path, { checkout: root, gitDir: commonDir });
+  if (misplaced !== null) return refuse(io, misplaced);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
   try {

@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isRunId } from "./driver/run-id.js";
+import { escapeControlCharacters } from "./text.js";
 
 // Where a run's worktree lives: `<state home>/pharn-loop/worktrees/<repository>-<key>/<run id>`, outside the developer's
-// checkout and outside the git directory. Inside the checkout it would be a change in the developer's work tree; inside
-// the git directory, tools that skip any path holding `/.git/`, such as Jest, would find no file in it. The state home is
-// `$XDG_STATE_HOME`, or `~/.local/state`. The key is taken from the repository's git common directory, so two
-// repositories with the same name do not share a directory.
+// checkout and outside the git directory, which `run` checks before it makes anything (`placeRefusal`). Inside the
+// checkout it would be a change in the developer's work tree; inside the git directory, tools that skip any path holding
+// `/.git/`, such as Jest, would find no file in it. The state home is `$XDG_STATE_HOME`, or `~/.local/state`. The key
+// is taken from the repository's git common directory, so two repositories with the same name do not share a directory.
 
 /** The directory for state that outlives a process: `$XDG_STATE_HOME` when it is an absolute path, else `~/.local/state`. */
 export function stateHome(env: NodeJS.ProcessEnv): string {
@@ -33,6 +34,66 @@ export function worktreesDir(env: NodeJS.ProcessEnv, commonDir: string): string 
 export function worktreePath(env: NodeJS.ProcessEnv, commonDir: string, id: string): string {
   if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
   return join(worktreesDir(env, commonDir), id);
+}
+
+/**
+ * Why `run` does not put a run's worktree at `path`, or null when it may: `path` is in, or once created would be in,
+ * the checkout, its git directory, or the main worktree when that directory is a `.git` (the checkout may be a linked
+ * worktree inside it). The part of `path` that exists is resolved, symbolic links included, and each directory from
+ * there up to the root is compared with those three by device and inode, so a path that differs only in case on a
+ * case-insensitive file system, or that reaches a directory by another name (a macOS firmlink), is in it too. The
+ * innermost of them names the refusal. Nothing is created.
+ */
+export function placeRefusal(
+  env: NodeJS.ProcessEnv,
+  path: string,
+  repo: { checkout: string; gitDir: string },
+): string | null {
+  const guarded = [
+    { dir: repo.checkout, label: "this checkout" },
+    { dir: repo.gitDir, label: "the git directory" },
+  ];
+  const gitDir = realPath(repo.gitDir);
+  if (basename(gitDir) === ".git") guarded.push({ dir: dirname(gitDir), label: "the main worktree" });
+  const ids = guarded.map((entry) => ({ ...entry, id: identity(entry.dir) }));
+  let inside: { dir: string; label: string } | undefined;
+  for (let at = existingRealPath(path); inside === undefined; at = dirname(at)) {
+    const id = identity(at);
+    inside = ids.find((entry) => entry.id === id);
+    if (dirname(at) === at) break;
+  }
+  if (inside === undefined) return null;
+  const xdg = env.XDG_STATE_HOME;
+  const from =
+    xdg !== undefined && isAbsolute(xdg)
+      ? `XDG_STATE_HOME is ${xdg}`
+      : `XDG_STATE_HOME is not set to an absolute path, so the state home is ${stateHome(env)}`;
+  return escapeControlCharacters(
+    `the run's worktree would be ${path}, inside ${inside.label} ${inside.dir}; it must be outside the repository's ` +
+      `work tree and its git directory. ${from}: set XDG_STATE_HOME to an absolute directory outside both`,
+  );
+}
+
+/**
+ * The deepest of `path` and its ancestors that exists, with its symbolic links resolved. A dangling symbolic link is
+ * walked past: `mkdir -p` cannot create through it, so making the worktree fails there.
+ */
+function existingRealPath(path: string): string {
+  let at = resolve(path);
+  for (;;) {
+    try {
+      return realpathSync(at);
+    } catch (error) {
+      if (dirname(at) === at) throw error;
+      at = dirname(at);
+    }
+  }
+}
+
+/** The device and inode of what is at `path`, symbolic links followed: one directory has one, whatever its name. */
+function identity(path: string): string {
+  const stat = statSync(path, { bigint: true });
+  return `${stat.dev}:${stat.ino}`;
 }
 
 /** The path without symbolic links, so one repository has one key whichever way it is reached; as given when it is gone. */
