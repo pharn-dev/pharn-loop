@@ -173,9 +173,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   assume-unchanged stopped the run `terminal (git-error)` (`Unable to mark file caf�.txt`). On
   Linux, an edit to one marked skip-worktree was left out of the turn's commit, a checked-out
   submodule at one was left out of the work tree's id, and a gate file git ignores at one was not
-  recorded. The driver now gives git and the file system the path's bytes, and shows each such byte
-  as an escape, `\udce9` for 0xE9. A checked-out submodule at such a path now stops the run, since
-  git cannot be started in it.
+  recorded. The driver now gives git and the file system the path's bytes, and shows such a path
+  with every byte above 0x7F as an escape, those of its valid characters included: `ż/caf\xE9` is
+  shown as `\udcc5\udcbc/caf\udce9`. A checked-out submodule at such a path now stops the run,
+  since git cannot be started in it.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a
