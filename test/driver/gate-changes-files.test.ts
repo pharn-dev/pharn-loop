@@ -266,9 +266,16 @@ describe("a gate command that writes a file and puts its bytes back before it ex
 
   test("stops the run when it also puts back the modification time, to the nanosecond", async () => {
     const repo = newRepo();
+    // a.js's modification time, to the nanosecond, written to the file at argv[1]; and a check that exits 9 when a.js's
+    // is not the one written there. Then the command exits 9, and the run would not stop as below.
+    const mtime = 'require("node:fs").lstatSync("a.js", { bigint: true }).mtimeNs';
+    const saves = node(`require("node:fs").writeFileSync(process.argv[1], String(${mtime}));`);
+    const same = node(
+      `process.exit(String(${mtime}) === require("node:fs").readFileSync(process.argv[1], "utf8") ? 0 : 9);`,
+    );
     const restores =
-      "grep -q 'a = 1' a.js || { t=$(mktemp) && cp -p a.js \"$t\" && " +
-      `${PUTS_A_BACK} && touch -r "$t" a.js && rm "$t"; }`;
+      "grep -q 'a = 1' a.js || { t=$(mktemp) && m=$(mktemp) && " +
+      `${saves} "$m" && cp -p a.js "$t" && ${PUTS_A_BACK} && touch -r "$t" a.js && ${same} "$m" && rm "$t" "$m"; }`;
     const ran = await run(repo, [restores, WRITES_COVERAGE], ["--max-iter", "3"]);
 
     expect(ran.state.stop).toEqual(wroteOn(restores, "a.js"));
