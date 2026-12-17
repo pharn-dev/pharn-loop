@@ -680,13 +680,16 @@
   checkout's own repository of the submodule (`.git/modules/<name>`) does, unless that repository
   reads objects from the run's copy through its alternates. A detached `HEAD` there does not count:
   the next checkout drops it. A commit that reaches the remote another way keeps the run until
-  `git fetch` in that copy lets `clean` see it. `clean` names the copy's remote `origin`, or its
-  only remote; a copy with no remote, or several and none named `origin`, is named with the
-  `git worktree remove --force <root>` that drops it. A remote-tracking ref is taken as the remote's
-  word: a commit the remote dropped since is not seen. The check reads only, and fetches nothing,
-  not even for a partial clone that lacks an object. Only those tips are read: a commit that an
-  earlier commit of the branch records, or that an earlier commit of a submodule's own history
-  records for a nested one, is not. A copy in another of your worktrees does not count. A copy more
+  `git fetch` in that copy lets `clean` see it. `clean` names the copy's remote `origin`, or else the
+  first `git remote` lists, and names its other remotes after the commands; `--` comes before the
+  remote, so one named like an option is read as a remote. A copy with no remote is named with the
+  `git worktree remove --force <root>` that drops it. When a path, a remote's name or the branch
+  holds a control character, `clean` shows it escaped and gives the git arguments to run inside
+  that repository, not a whole command: escaped, the path would name another directory. A
+  remote-tracking ref is taken as the remote's word: a commit the remote dropped since is not seen.
+  The check reads only, and fetches nothing, not even for a partial clone that lacks an object.
+  Only those tips are read: a commit that an earlier commit of the branch records, or that an
+  earlier commit of a submodule's own history records for a nested one, is not. A copy in another of your worktrees does not count. A copy more
   than 32 levels deep, in directories or in nested submodules, makes the check fail. To drop the
   commit instead, remove the worktree yourself (`git worktree remove --force <root>`); `clean` then
   removes the rest of the run. When git cannot finish this check, `clean` keeps the run, says why and

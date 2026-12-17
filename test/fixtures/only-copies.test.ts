@@ -129,7 +129,7 @@ describe("onlyCopies", () => {
         commit,
         repository: join(run.admin, "modules", "lib"),
         checkout: join(run.path, "lib"),
-        remote: "origin",
+        remotes: ["origin"],
       },
     ]);
   });
@@ -193,12 +193,20 @@ describe("onlyCopies", () => {
     const repository = join(run.admin, "modules", "lib");
 
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([
-      { path: "lib", commit, repository, checkout: null, remote: "origin" },
+      { path: "lib", commit, repository, checkout: null, remotes: ["origin"] },
     ]);
     // The copy's core.worktree names a directory that is gone: git reads it by its git directory alone.
     execFileSync(
       "git",
-      [`--git-dir=${repository}`, `--work-tree=${repository}`, "push", "--quiet", "origin", `${commit}:refs/heads/x`],
+      [
+        `--git-dir=${repository}`,
+        `--work-tree=${repository}`,
+        "push",
+        "--quiet",
+        "--",
+        "origin",
+        `${commit}:refs/heads/x`,
+      ],
       { env: run.repo.env, stdio: "ignore" },
     );
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);
@@ -231,7 +239,7 @@ describe("onlyCopies", () => {
         commit: inner,
         repository: join(run.admin, "modules", "lib", "modules", "vendor"),
         checkout: join(lib, "vendor"),
-        remote: "origin",
+        remotes: ["origin"],
       },
     ]);
     run.repo.git("-C", join(lib, "vendor"), "push", "--quiet", "origin", `${inner}:refs/heads/x`);
@@ -246,7 +254,7 @@ describe("onlyCopies", () => {
     const commit = agentCommit(run.repo, embedded, "file", "embedded\n");
 
     expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [turn(run)] })).toEqual([
-      { path: "emb", commit, repository: join(embedded, ".git"), checkout: embedded, remote: null },
+      { path: "emb", commit, repository: join(embedded, ".git"), checkout: embedded, remotes: [] },
     ]);
   });
 
@@ -354,9 +362,33 @@ describe("onlyCopies", () => {
         commit,
         repository: join(run.admin, "modules", "lib"),
         checkout: join(run.path, "lib"),
-        remote: "upstream",
+        remotes: ["upstream"],
       },
     ]);
+  });
+
+  test("lists every remote of a copy with several and none named origin, and the push and fetch to the first work", () => {
+    const run = withRun({ config: ["-c", "clone.defaultRemoteName=upstream"] });
+    const lib = join(run.path, "lib");
+    const commit = agentCommit(run.repo, lib, "new", "agent\n");
+    const fork = createFixtureRepo({ file: "fork\n" });
+    onTestFinished(fork.cleanup);
+    run.repo.git("-C", lib, "remote", "add", "fork", fork.dir);
+    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+
+    expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([
+      {
+        path: "lib",
+        commit,
+        repository: join(run.admin, "modules", "lib"),
+        checkout: lib,
+        remotes: ["fork", "upstream"],
+      },
+    ]);
+    // The push and the fetch `clean` names for it: to the first remote, with `--` before it.
+    run.repo.git("-C", lib, "push", "--quiet", "--", "fork", `${commit}:refs/heads/${BRANCH}`);
+    run.repo.git("-C", lib, "fetch", "--quiet", "--", "fork", `refs/heads/${BRANCH}:refs/remotes/fork/${BRANCH}`);
+    expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);
   });
 
   test("finds the worktree's own git directory when a symbolic link above it no longer leads there", () => {
@@ -373,7 +405,7 @@ describe("onlyCopies", () => {
     expect(existsSync(run.path)).toBe(false);
 
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([
-      { path: "lib", commit, repository: join(run.admin, "modules", "lib"), checkout: null, remote: "origin" },
+      { path: "lib", commit, repository: join(run.admin, "modules", "lib"), checkout: null, remotes: ["origin"] },
     ]);
   });
 
@@ -464,7 +496,7 @@ describe("onlyCopies", () => {
     expect(run.repo.git("-C", lib, "rev-parse", "HEAD:inner").trim()).toBe(commit);
 
     expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [turn(run)] })).toEqual([
-      { path: "lib/inner", commit, repository: join(inner, ".git"), checkout: inner, remote: null },
+      { path: "lib/inner", commit, repository: join(inner, ".git"), checkout: inner, remotes: [] },
     ]);
   });
 

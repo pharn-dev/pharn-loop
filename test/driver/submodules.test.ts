@@ -314,8 +314,8 @@ describe("clean after an agent's commit inside a submodule", () => {
       const { repo, state, commit } = await greenWithCommitInLib();
       const origin = repo.git("config", "-f", ".gitmodules", "submodule.lib.url").trim();
       const lib = join(state.root, "lib");
-      const push = `git -C ${lib} push origin ${commit}:refs/heads/${state.branch}`;
-      const fetch = `git -C ${lib} fetch origin refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`;
+      const push = `git -C ${lib} push -- origin ${commit}:refs/heads/${state.branch}`;
+      const fetch = `git -C ${lib} fetch -- origin refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`;
       const why =
         "its worktree holds the only copy of a submodule commit its branch records: " +
         `lib at ${commit} (${push} && ${fetch}); once a remote-tracking ref of its copy reaches it, clean removes the run`;
@@ -336,12 +336,13 @@ describe("clean after an agent's commit inside a submodule", () => {
       expect(unknown).toThrow();
 
       // The two commands it names, as named.
-      repo.git("-C", lib, "push", "--quiet", "origin", `${commit}:refs/heads/${state.branch}`);
+      repo.git("-C", lib, "push", "--quiet", "--", "origin", `${commit}:refs/heads/${state.branch}`);
       repo.git(
         "-C",
         lib,
         "fetch",
         "--quiet",
+        "--",
         "origin",
         `refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`,
       );

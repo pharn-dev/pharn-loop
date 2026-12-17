@@ -10,6 +10,7 @@ import {
   OPTIONS,
   onlyCopiesWhy,
 } from "../../src/cli.js";
+import { holdsControlCharacter } from "../../src/text.js";
 import { readVersion, version } from "../../src/version.js";
 
 /** A run id: the command line checks its form before it looks for the run. */
@@ -404,6 +405,7 @@ describe("onlyCopiesWhy", () => {
   const BRANCH = "pharn-loop/feature-a1b2c3";
   const ROOT = "/state/worktrees/20261211T103500123Z-a1b2c3";
   const KEPT = "its worktree holds the only copy of a submodule commit its branch records: ";
+  const END = "; once a remote-tracking ref of its copy reaches it, clean removes the run";
 
   test("names the submodule, the commit, and the push and the fetch that keep it", () => {
     const copy = {
@@ -411,76 +413,135 @@ describe("onlyCopiesWhy", () => {
       commit: C,
       repository: "/r/.git/worktrees/x/modules/lib",
       checkout: "/w/lib",
-      remote: "origin",
+      remotes: ["origin"],
     };
     expect(onlyCopiesWhy([copy], BRANCH, ROOT)).toBe(
-      `${KEPT}lib at ${C} (git -C /w/lib push origin ${C}:refs/heads/${BRANCH} && ` +
-        `git -C /w/lib fetch origin refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}); ` +
-        "once a remote-tracking ref of its copy reaches it, clean removes the run",
+      `${KEPT}lib at ${C} (git -C /w/lib push -- origin ${C}:refs/heads/${BRANCH} && ` +
+        `git -C /w/lib fetch -- origin refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH})${END}`,
     );
   });
 
   test("pushes to the copy's remote by its name, and says how to drop a copy with no remote", () => {
-    const upstream = { path: "lib", commit: C, repository: "/r/m/lib", checkout: "/w/lib", remote: "upstream" };
+    const upstream = { path: "lib", commit: C, repository: "/r/m/lib", checkout: "/w/lib", remotes: ["upstream"] };
     expect(onlyCopiesWhy([upstream], BRANCH, ROOT)).toBe(
-      `${KEPT}lib at ${C} (git -C /w/lib push upstream ${C}:refs/heads/${BRANCH} && ` +
-        `git -C /w/lib fetch upstream refs/heads/${BRANCH}:refs/remotes/upstream/${BRANCH}); ` +
-        "once a remote-tracking ref of its copy reaches it, clean removes the run",
+      `${KEPT}lib at ${C} (git -C /w/lib push -- upstream ${C}:refs/heads/${BRANCH} && ` +
+        `git -C /w/lib fetch -- upstream refs/heads/${BRANCH}:refs/remotes/upstream/${BRANCH})${END}`,
     );
-    const none = { path: "emb", commit: C, repository: "/w/emb/.git", checkout: "/w/emb", remote: null };
+    const none = { path: "emb", commit: C, repository: "/w/emb/.git", checkout: "/w/emb", remotes: [] };
     expect(onlyCopiesWhy([none], BRANCH, ROOT)).toBe(
-      `${KEPT}emb at ${C} (its repository has no remote: git worktree remove --force ${ROOT} drops it); ` +
-        "once a remote-tracking ref of its copy reaches it, clean removes the run",
+      `${KEPT}emb at ${C} (its repository has no remote: git worktree remove --force ${ROOT} drops it)${END}`,
+    );
+  });
+
+  test("pushes to origin among several remotes, else to the first, and names the others", () => {
+    const at = { path: "lib", commit: C, repository: "/r/m/lib", checkout: "/w/lib" };
+    const commands = (remote: string) =>
+      `git -C /w/lib push -- ${remote} ${C}:refs/heads/${BRANCH} && ` +
+      `git -C /w/lib fetch -- ${remote} refs/heads/${BRANCH}:refs/remotes/${remote}/${BRANCH}`;
+    expect(onlyCopiesWhy([{ ...at, remotes: ["fork", "mirror", "origin"] }], BRANCH, ROOT)).toBe(
+      `${KEPT}lib at ${C} (${commands("origin")}) (or another of its remotes: fork, mirror)${END}`,
+    );
+    expect(onlyCopiesWhy([{ ...at, remotes: ["fork", "upstream"] }], BRANCH, ROOT)).toBe(
+      `${KEPT}lib at ${C} (${commands("fork")}) (or another of its remotes: upstream)${END}`,
+    );
+  });
+
+  test("puts -- before a remote named like an option, so git reads it as the remote", () => {
+    const copy = { path: "lib", commit: C, repository: "/r/m/lib", checkout: "/w/lib", remotes: ["--no-verify", "-x"] };
+    expect(onlyCopiesWhy([copy], BRANCH, ROOT)).toBe(
+      `${KEPT}lib at ${C} (git -C /w/lib push -- --no-verify ${C}:refs/heads/${BRANCH} && ` +
+        `git -C /w/lib fetch -- --no-verify refs/heads/${BRANCH}:refs/remotes/--no-verify/${BRANCH}) ` +
+        `(or another of its remotes: -x)${END}`,
     );
   });
 
   test("names each of several on a branch of its own, and a copy whose checkout is gone by its git directory", () => {
-    const lib = { path: "lib", commit: C, repository: "/r/m/lib", checkout: "/w/lib", remote: "origin" };
+    const lib = { path: "lib", commit: C, repository: "/r/m/lib", checkout: "/w/lib", remotes: ["origin"] };
     const vendor = {
       path: "lib/vendor",
       commit: V,
       repository: "/r/m/lib/modules/vendor",
       checkout: null,
-      remote: "origin",
+      remotes: ["origin"],
     };
     const at = "git --git-dir=/r/m/lib/modules/vendor --work-tree=/r/m/lib/modules/vendor";
     const ofC = `${BRANCH}-${C.slice(0, 12)}`;
     const ofV = `${BRANCH}-${V.slice(0, 12)}`;
     expect(onlyCopiesWhy([lib, vendor], BRANCH, ROOT)).toBe(
       "its worktree holds the only copy of 2 submodule commits its branch records: " +
-        `lib at ${C} (git -C /w/lib push origin ${C}:refs/heads/${ofC} && ` +
-        `git -C /w/lib fetch origin refs/heads/${ofC}:refs/remotes/origin/${ofC}), ` +
-        `lib/vendor at ${V} (${at} push origin ${V}:refs/heads/${ofV} && ` +
-        `${at} fetch origin refs/heads/${ofV}:refs/remotes/origin/${ofV}); ` +
+        `lib at ${C} (git -C /w/lib push -- origin ${C}:refs/heads/${ofC} && ` +
+        `git -C /w/lib fetch -- origin refs/heads/${ofC}:refs/remotes/origin/${ofC}), ` +
+        `lib/vendor at ${V} (${at} push -- origin ${V}:refs/heads/${ofV} && ` +
+        `${at} fetch -- origin refs/heads/${ofV}:refs/remotes/origin/${ofV}); ` +
         "once a remote-tracking ref of each one's copy reaches its commit, clean removes the run",
     );
   });
 
   test("gives two copies of one remote two branches", () => {
-    const one = { path: "a", commit: C, repository: "/r/m/a", checkout: "/w/a", remote: "origin" };
-    const two = { path: "b", commit: V, repository: "/r/m/b", checkout: "/w/b", remote: "origin" };
-    const refs = [...onlyCopiesWhy([one, two], BRANCH, ROOT).matchAll(/push origin [0-9a-f]+:(\S+)/g)].map(
+    const one = { path: "a", commit: C, repository: "/r/m/a", checkout: "/w/a", remotes: ["origin"] };
+    const two = { path: "b", commit: V, repository: "/r/m/b", checkout: "/w/b", remotes: ["origin"] };
+    const refs = [...onlyCopiesWhy([one, two], BRANCH, ROOT).matchAll(/push -- origin [0-9a-f]+:(\S+)/g)].map(
       (match) => match[1],
     );
     expect(refs).toEqual([`refs/heads/${BRANCH}-aaaaaaaaaaaa`, `refs/heads/${BRANCH}-bbbbbbbbbbbb`]);
   });
 
-  test("quotes every argument for sh, and shows a path's control characters as escapes", () => {
+  test("quotes every argument for sh", () => {
     const dir = "/w/l ib$(touch x)";
-    const copy = { path: "l ib$(touch x)", commit: C, repository: "/r/m/l ib", checkout: dir, remote: "my remote" };
+    const copy = { path: "l ib$(touch x)", commit: C, repository: "/r/m/l ib", checkout: dir, remotes: ["my remote"] };
     const why = onlyCopiesWhy([copy], "pharn-loop/a b", ROOT);
     expect(why).toContain(
-      `git -C '/w/l ib$(touch x)' push 'my remote' '${C}:refs/heads/pharn-loop/a b' && ` +
-        `git -C '/w/l ib$(touch x)' fetch 'my remote' 'refs/heads/pharn-loop/a b:refs/remotes/my remote/pharn-loop/a b'`,
+      `git -C '/w/l ib$(touch x)' push -- 'my remote' '${C}:refs/heads/pharn-loop/a b' && ` +
+        `git -C '/w/l ib$(touch x)' fetch -- 'my remote' 'refs/heads/pharn-loop/a b:refs/remotes/my remote/pharn-loop/a b'`,
     );
-    const gone = { path: "l\nib", commit: C, repository: "/r/m/l\nib", checkout: null, remote: "o'r" };
-    const shown = onlyCopiesWhy([gone], BRANCH, "/s/w\nt");
-    expect(shown).toContain(
-      `l\\u000aib at ${C} (git '--git-dir=/r/m/l\\u000aib' '--work-tree=/r/m/l\\u000aib' push 'o'\\''r'`,
+    const gone = { path: "lib", commit: C, repository: "/r/m/l'ib", checkout: null, remotes: ["o'r", "a b"] };
+    expect(onlyCopiesWhy([gone], BRANCH, ROOT)).toContain(
+      `(git '--git-dir=/r/m/l'\\''ib' '--work-tree=/r/m/l'\\''ib' push -- 'o'\\''r' ${C}:refs/heads/${BRANCH} && ` +
+        `git '--git-dir=/r/m/l'\\''ib' '--work-tree=/r/m/l'\\''ib' fetch -- 'o'\\''r' ` +
+        `'refs/heads/${BRANCH}:refs/remotes/o'\\''r/${BRANCH}') (or another of its remotes: 'a b')`,
     );
-    expect(shown).not.toContain("\n");
-    const none = onlyCopiesWhy([{ ...copy, remote: null }], BRANCH, "/s/w t");
+    const none = onlyCopiesWhy([{ ...copy, remotes: [] }], BRANCH, "/s/w t");
     expect(none).toContain("git worktree remove --force '/s/w t' drops it");
+  });
+
+  test("gives no command whose argument holds a control character, and shows it with its escapes", () => {
+    // Escaped, a real newline in a path would name another directory: the command is not given whole.
+    const checkout = { path: "l\nib", commit: C, repository: "/r/m/l\nib", checkout: "/w/l\nib", remotes: ["origin"] };
+    const push = `push -- origin ${C}:refs/heads/${BRANCH}`;
+    const fetch = `fetch -- origin refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}`;
+    const shown = onlyCopiesWhy([checkout], BRANCH, ROOT);
+    expect(shown).toBe(
+      `${KEPT}l\\u000aib at ${C} (/w/l\\u000aib: its path holds a control character: ` +
+        `run \`git ${push}\` and \`git ${fetch}\` inside that repository)${END}`,
+    );
+    expect(shown).not.toContain("git -C");
+    // A git directory whose checkout is gone is read by itself: its core.worktree names a directory that is gone.
+    const gone = { ...checkout, checkout: null, remotes: ["origin", "up"] };
+    expect(onlyCopiesWhy([gone], BRANCH, ROOT)).toBe(
+      `${KEPT}l\\u000aib at ${C} (/r/m/l\\u000aib: its path holds a control character: ` +
+        `run \`git --git-dir=. --work-tree=. ${push}\` and \`git --git-dir=. --work-tree=. ${fetch}\` ` +
+        `inside that repository) (or another of its remotes: up)${END}`,
+    );
+    // A copy beside it whose arguments hold none keeps its whole command.
+    const plain = { path: "a", commit: V, repository: "/r/m/a", checkout: "/w/a", remotes: ["origin"] };
+    const both = onlyCopiesWhy([checkout, plain], BRANCH, ROOT);
+    expect(both).toContain(`a at ${V} (git -C /w/a push -- origin ${V}:refs/heads/${BRANCH}-bbbbbbbbbbbb && `);
+    expect(both).toContain(`l\\u000aib at ${C} (/w/l\\u000aib: its path holds a control character: run \``);
+    // A remote's name, or the branch's, that holds one is said to.
+    const remote = { ...plain, remotes: ["o\u0085r"] };
+    expect(onlyCopiesWhy([remote], BRANCH, ROOT)).toContain(
+      `(/w/a: its remote's name holds a control character: run \`git push -- 'o\\u0085r' `,
+    );
+    expect(onlyCopiesWhy([plain], "pharn-loop/a\tb", ROOT)).toContain(
+      "(/w/a: the branch's name holds a control character: run `git push -- origin ",
+    );
+    // With no remote, the run's worktree it says to remove is shown, and no command for it.
+    const none = onlyCopiesWhy([{ ...plain, remotes: [] }], BRANCH, "/s/w\nt");
+    expect(none).toContain(
+      "its repository has no remote: removing the run's worktree with git worktree remove --force drops it; " +
+        "its path, /s/w\\u000at, holds a control character",
+    );
+    for (const why of [shown, both, none]) expect(holdsControlCharacter(why)).toBe(false);
   });
 });
 

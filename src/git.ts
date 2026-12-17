@@ -583,8 +583,8 @@ export interface OnlyCopy {
   repository: string;
   /** The submodule's checkout in the worktree when its git directory is `repository`, or null (the worktree is gone). */
   checkout: string | null;
-  /** The remote of `repository` to push to: `origin` when it has one, else its only remote, else null (none or several). */
-  remote: string | null;
+  /** The remotes of `repository`, as `git remote` lists them: none when it has none. */
+  remotes: string[];
 }
 
 /** The most levels `onlyCopies` reads below a `modules` directory, and the most levels of nested submodules. */
@@ -767,13 +767,11 @@ function onlyCopiesOf(
     if (result.status !== 0) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
     return result.stdout.trim() === "";
   };
-  /** The remote to push a copy in `repository` to: `origin`, else its only remote, else null. */
-  const remoteOf = (repository: string): string | null => {
+  /** The remotes of `repository`, as `git remote` lists them. */
+  const remotesOf = (repository: string): string[] => {
     const result = inRepository(repository)(["remote"]);
     if (result.status !== 0) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
-    const remotes = result.stdout.split("\n").filter((name) => name !== "");
-    if (remotes.includes("origin")) return "origin";
-    return remotes.length === 1 ? (remotes[0] ?? null) : null;
+    return result.stdout.split("\n").filter((name) => name !== "");
   };
   /** The gitlinks that `to` holds and `from` (null: the empty tree) does not, in the repository `run` reads. */
   const changedGitlinks = (
@@ -897,7 +895,7 @@ function onlyCopiesOf(
             commit: link.commit,
             repository: holder,
             checkout: checkedOut !== null && same(holder, checkedOut) ? checkout : null,
-            remote: remoteOf(holder),
+            remotes: remotesOf(holder),
           });
         }
         // The submodules nested in it, compared with the commit `from` recorded at its path, when its copy has it.

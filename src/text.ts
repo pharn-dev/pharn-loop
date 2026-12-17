@@ -1,14 +1,24 @@
 // How text from outside (arguments, files, git output) is shown: as text, never as terminal control sequences.
 
+/** True when the character at the start of `char` is a C0 or C1 control character, or DEL. */
+function isControl(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+}
+
 /** Replaces each C0 and C1 control character and DEL with its `\uXXXX` escape, so text from outside is shown as text. */
 export function escapeControlCharacters(text: string): string {
   let escaped = "";
   for (const char of text) {
-    const code = char.charCodeAt(0);
-    const isControl = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-    escaped += isControl ? `\\u${code.toString(16).padStart(4, "0")}` : char;
+    escaped += isControl(char) ? `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}` : char;
   }
   return escaped;
+}
+
+/** True when `text` holds a character `escapeControlCharacters` escapes. */
+export function holdsControlCharacter(text: string): boolean {
+  for (const char of text) if (isControl(char)) return true;
+  return false;
 }
 
 /**
