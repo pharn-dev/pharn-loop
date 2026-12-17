@@ -565,6 +565,12 @@
   unseen, and the gate command runs again with it. If the driver is killed while an agent turn
   runs, resume runs nothing: the turn may have committed, so its record takes HEAD and the tree as
   resume finds them, and the run stops.
+- **The index and the tree are read whatever their size.** git writes its listings of them, and
+  `run`'s status of your checkout, to a file in the system's temporary directory, as it does the
+  copy of the index the tree id is taken from. The driver reads that file a record at a time and
+  removes its name before git writes. Any other output of git that the driver reads, such as the
+  paths a run changed or the warnings `git add` prints for a turn, is held in memory up to 64 MiB. A
+  longer one stops the run `terminal (git-error)`, or refuses it before it starts.
 - **A step's command waits for its process id to be recorded.** The driver starts the shell, records
   its process id, and only then lets the command run. If that write fails, the driver stops before
   the command runs; if the driver is killed in between, the shell exits without running it. A

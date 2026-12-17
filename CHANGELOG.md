@@ -122,6 +122,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   home directory (through a symbolic link, a directory not made yet or a path in another case). It
   says to set `XDG_STATE_HOME` to an absolute directory outside them, or, when a symbolic link under
   an outside `XDG_STATE_HOME` leads in, to remove that link.
+- A repository with a large index no longer stops a run with `spawnSync git ENOBUFS` before the
+  first turn ([CORE-1239](https://linear.app/pharn-dev/issue/CORE-1239)). The driver read git's
+  listings of the index into Node's 1 MiB buffer, which about 8,000 tracked files with ordinary paths
+  fill. It now reads the listings of the index and of a tree, and the status of your checkout, a
+  record at a time from a temporary file, whatever their size. A checkout with that many uncommitted
+  files no longer leaves a worktree and a branch behind when `run` starts. Any other output of git
+  that the driver reads may be up to 64 MiB, `git add`'s warnings included.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a
