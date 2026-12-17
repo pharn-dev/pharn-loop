@@ -27,8 +27,11 @@ const TASK = "Change a";
 const BASE_A = "export const a = 1\n";
 const CHANGED_A = "export const a = 2\n";
 
-/** The issue's first gate command: it puts a.js back as the base has it, and writes the coverage report. */
-const RESTORES_A = `echo 'export const a = 1' > a.js && ${WRITES_COVERAGE}`;
+/**
+ * The issue's first gate command: it puts a.js back as the base has it, and writes the coverage report. It writes a.js
+ * only when it differs: on the base, a write of the same bytes would stop the run at entry (CORE-1265).
+ */
+const RESTORES_A = `{ grep -q 'a = 1' a.js || echo 'export const a = 1' > a.js; } && ${WRITES_COVERAGE}`;
 /** The issue's second gate command: it requires the base's a.js. */
 const REQUIRES_BASE_A = "grep -q 'a = 1' a.js";
 
@@ -209,7 +212,8 @@ describe("a directory at the path of a report the run names", () => {
     // as the base has it, and the second rejects the turn's code: green on the rewritten file would deliver the turn's.
     const inReport = "junit.xml/a.js";
     const repo = newRepo({ "a.js": 'export { a } from "./junit.xml/a.js"\n', [inReport]: BASE_A });
-    const writesBack = `echo 'export const a = 1' > ${inReport} && ${WRITES_COVERAGE}`;
+    // It writes only when the file differs: on the base, a write of the same bytes would stop the run at entry.
+    const writesBack = `{ grep -q 'a = 1' ${inReport} || echo 'export const a = 1' > ${inReport}; } && ${WRITES_COVERAGE}`;
     const rejects = `! grep -q 'a = 2' ${inReport}`;
     const steps: StubStep[] = [{ write: inReport, content: CHANGED_A }];
     const ran = await run(repo, [writesBack, rejects], ["--junit", "junit.xml", "--max-iter", "3"], steps);
