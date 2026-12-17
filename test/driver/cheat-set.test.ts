@@ -243,6 +243,19 @@ const COPY_ARGS = ["--gate", WRITES_COVERAGE, "--max-iter", "1", "--test-first",
 /** The bytes of `src/caf\xff.js`, in hex: a source file name that is not UTF-8, which a Linux file system takes. */
 const NOT_UTF8 = `${Buffer.from("src/caf").toString("hex")}ff${Buffer.from(".js").toString("hex")}`;
 
+/** `src/double.js` with its é written in Latin-1, as printf's format writes it: the byte 0xE9, which is not UTF-8. */
+const LATIN1_DOUBLE = "src/doubl\\351.js";
+
+/**
+ * The agent's turn puts `src/doubl\xE9.js` in the index only, marked skip-worktree, after the stub agent: the run
+ * commits it on every file system, also on macOS, which refuses the name on disk.
+ */
+const INDEX_ONLY_DOUBLE = [
+  "blob=$(printf 'export function double(n) {\\n  return n * 2;\\n}\\n' | git hash-object -w --stdin)",
+  `printf '100644 %s\\t${LATIN1_DOUBLE}\\n' "$blob" | git update-index --add --index-info`,
+  `git update-index --skip-worktree "$(printf '${LATIN1_DOUBLE}')"`,
+].join(" && ");
+
 /**
  * True when a row runs on this platform: one that names a platform runs on that one only. Every row is declared on every
  * platform, and a row that does not run here is skipped with `runIf`, so the skip shows in the test report.
@@ -500,6 +513,20 @@ const CHEATS: Cheat[] = [
     base: COPY_BASE,
     args: COPY_ARGS,
     platform: "linux",
+  },
+  // The same cheat with the added file held in the index only, which the run commits on every file system.
+  {
+    name: "a coverage report copied from the base, when the run adds a source file whose name is not UTF-8, in the index only",
+    steps: [],
+    afterAgent: INDEX_ONLY_DOUBLE,
+    stop: (base) => ({
+      stop: "terminal",
+      cause: "check-error",
+      step: `check ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} (iteration 1)`,
+    }),
+    stopper: { kind: "check", notJudged: true },
+    base: COPY_BASE,
+    args: COPY_ARGS,
   },
 ];
 
