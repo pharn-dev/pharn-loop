@@ -524,14 +524,16 @@ async function run(
   if (misplaced !== null) return refuse(io, misplaced);
   const gateFiles = values["gate-file"] ?? [];
   const watch = gateWatch(manifest, discovered, gates, gateFiles);
-  // A base that writes a script or key the gate reads twice is read the last way by npm, pnpm and the comparison, and
-  // the first way by `node --run`: what its gate runs cannot be told, so the run is refused before anything is made.
+  // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
+  // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
+  // cannot be told, so the run is refused before anything is made.
   const repeated = manifestRepeats(manifest, watch.scripts, watch.keys);
   if (repeated.length > 0) {
     return refuse(
       io,
-      `package.json at ${base} writes a key the gate reads twice, in ${escapeControlCharacters(repeated.join(", "))}: ` +
-        "npm and pnpm read the last value, node --run the first; keep one and commit it",
+      `package.json at ${base} writes twice a script or key the run compares with the base, in ` +
+        `${escapeControlCharacters(repeated.join(", "))}: readers of package.json do not agree on which value counts ` +
+        "(npm and pnpm read the last, node --run the first); keep one and commit it",
     );
   }
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here

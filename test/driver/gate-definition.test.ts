@@ -205,14 +205,16 @@ describe("a package.json that writes a key twice", () => {
     manifest(scripts).replace('"scripts": {', `"scripts": {\n    ${key}: ${JSON.stringify(first)},`);
 
   test.each([
-    ["as written", '"test"'],
-    ["with its first key written with an escape", '"te\\u0073t"'],
+    ["as written", false],
+    ["with the base's key, written last, written with an escape", true],
   ])(
     "a test script the turn writes twice, its edit first, stops the run before node --run runs it: %s",
-    async (_name, key) => {
+    async (_name, escapeLast) => {
       const marker = join(scratchDir(), "modified");
       const repo = newRepo();
-      const edited = twice(SCRIPTS, `echo modified > ${marker} && ${WRITES_COVERAGE}`, key);
+      const both = twice(SCRIPTS, `echo modified > ${marker} && ${WRITES_COVERAGE}`);
+      const at = both.lastIndexOf('"test":');
+      const edited = escapeLast ? `${both.slice(0, at)}"te\\u0073t":${both.slice(at + 7)}` : both;
       expect(JSON.parse(edited).scripts).toEqual(SCRIPTS);
       const ran = await run(repo, agent({ steps: [{ write: "package.json", content: edited }] }), NODE_RUN);
       expectStoppedAfterBuild(ran, 'package.json script "test"');
@@ -241,13 +243,13 @@ describe("a package.json that writes a key twice", () => {
       "--gate node --run test",
       NODE_RUN,
       EXIT_STOPPED,
-      'package.json at BASE writes a key the gate reads twice, in package.json script "test": npm and pnpm read the last value, node --run the first; keep one and commit it',
+      'package.json at BASE writes twice a script or key the run compares with the base, in package.json script "test": readers of package.json do not agree on which value counts (npm and pnpm read the last, node --run the first); keep one and commit it',
     ],
     [
       "the scripts of package.json",
       [],
       EXIT_USAGE,
-      'no gate command found in package.json at BASE: it writes the script "test" twice: npm and pnpm read the last value, node --run the first',
+      'no gate command found in package.json at BASE: it writes the script "test" twice: npm and pnpm read the last value, node --run the first; keep one and commit it',
     ],
   ])(
     "a base that writes a script the gate runs twice is refused before anything is made, with %s",
@@ -278,7 +280,9 @@ describe("a package.json that writes a key twice", () => {
       newFake().argv,
     );
     expect(result.code).toBe(EXIT_STOPPED);
-    expect(result.stderr).toContain('writes a key the gate reads twice, in package.json key "scripts"');
+    expect(result.stderr).toContain(
+      'writes twice a script or key the run compares with the base, in package.json key "scripts"',
+    );
   });
 
   test("a base that writes a script the gate does not run twice starts, and the run ends green", async () => {

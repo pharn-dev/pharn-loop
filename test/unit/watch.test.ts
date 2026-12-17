@@ -359,7 +359,7 @@ describe("manifestChanges", () => {
   });
 });
 
-// `node --run` reads the first of a key's values, and JSON.parse, npm, pnpm and the tools the last (CORE-1264).
+// `node --run` reads the first of a key's values, and JSON.parse, npm and pnpm the last (CORE-1264).
 describe("a package.json that writes a key twice", () => {
   const base = manifest({ test: "vitest run", pretest: "tsc" });
   const watched = ["posttest", "pretest", "test"];
@@ -372,7 +372,7 @@ describe("a package.json that writes a key twice", () => {
     expect(manifestChanges(base, head, watched, [])).toEqual(['package.json script "test"']);
   });
 
-  test("so does one whose first key is written with an escape, which a scan of the keys as written misses", () => {
+  test("so does one whose last key is written with an escape, which a scan of the keys as written misses", () => {
     const head = base.replace('"test":', '"test":"exit 0","te\\u0073t":');
     expect(JSON.parse(head).scripts.test).toBe("vitest run");
     expect(manifestChanges(base, head, watched, [])).toEqual(['package.json script "test"']);

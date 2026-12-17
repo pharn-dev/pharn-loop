@@ -24,7 +24,8 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   dropped from it: npm, pnpm and `node --run` drop the mark, so the scripts are compared by value alone, but some
 //   tools read the file without dropping it and then silently lose their key.
 // - a watched script or key that either side writes twice (manifestRepeats): `node --run` reads the first of a key's
-//   values, and JSON.parse, npm, pnpm and the tools the last, so a value compared equal can still run differently.
+//   values, and JSON.parse, npm and pnpm the last, so a script compared equal can still run differently. The tools'
+//   own readers were not all measured, so a repeat under one of their keys counts too, whichever value each takes.
 // - the gate files: the paths that match DEFAULT_GATE_FILES or the run's own patterns and were added, removed, changed
 //   or renamed in or out, in the tree the work tree holds after the step, and inside each checked-out submodule, in
 //   its own work tree against the commit the base records for it.
@@ -214,8 +215,9 @@ export function gateFilePathspecs(patterns: readonly string[]): string[] {
  * The watched scripts and keys a package.json text writes twice, named as manifestChanges names them: a script when the
  * text writes `scripts` twice at its top, or a key twice in `scripts` at that script's name or inside its value; a key
  * when the text writes it twice at its top or a key twice anywhere inside its value. `node --run` reads the first of
- * a key's values, and JSON.parse, npm, pnpm and the tools the last: comparing values alone cannot tell what runs. A
- * text that is absent or is not JSON writes none.
+ * a key's values, and JSON.parse, npm and pnpm the last, so a script compared equal can still run differently. The
+ * tools' own readers were not all measured, so a repeat under one of their keys counts too, whichever value each takes.
+ * A text that is absent or is not JSON writes none.
  */
 export function manifestRepeats(
   manifest: string | null,

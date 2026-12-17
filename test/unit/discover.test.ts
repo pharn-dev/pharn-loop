@@ -70,28 +70,21 @@ describe("discoverGates", () => {
   });
 
   test.each([
-    [
-      "a script it takes",
-      { pretest: "x" },
-      '{"scripts":{"test":"exit 0","lint":"x","test":"vitest"}}',
-      'the script "test"',
-    ],
+    ["a script it takes", '{"scripts":{"test":"exit 0","lint":"x","test":"vitest"}}', 'the script "test"'],
     [
       "the pre script of one it takes",
-      {},
       '{"scripts":{"pretest":"exit 0","test":"vitest","pretest":"tsc"}}',
       'the script "pretest"',
     ],
     [
       "one it takes, written with an escape",
-      {},
       '{"scripts":{"test":"exit 0","te\\u0073t":"vitest"}}',
       'the script "test"',
     ],
-    ["scripts itself", {}, '{"scripts":{"test":"exit 0"},"scripts":{"test":"vitest"}}', '"scripts"'],
-  ])("refuses a package.json that writes %s twice, and says why", (_name, _extra, text, what) => {
+    ["scripts itself", '{"scripts":{"test":"exit 0"},"scripts":{"test":"vitest"}}', '"scripts"'],
+  ])("refuses a package.json that writes %s twice, and says why", (_name, text, what) => {
     expect(discoverGates(text)).toEqual({
-      error: `it writes ${what} twice: npm and pnpm read the last value, node --run the first`,
+      error: `it writes ${what} twice: npm and pnpm read the last value, node --run the first; keep one and commit it`,
     });
   });
 

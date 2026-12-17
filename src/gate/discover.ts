@@ -114,7 +114,9 @@ export function discoverGates(manifest: string): { gates: DiscoveredGate[] } | {
   );
   if (repeat !== undefined) {
     const what = repeat.length === 1 ? '"scripts"' : `the script ${JSON.stringify(repeat[1])}`;
-    return { error: `it writes ${what} twice: npm and pnpm read the last value, node --run the first` };
+    return {
+      error: `it writes ${what} twice: npm and pnpm read the last value, node --run the first; keep one and commit it`,
+    };
   }
   return { gates };
 }
