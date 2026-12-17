@@ -668,21 +668,31 @@
   more, says what git said, exits 1 and keeps the run's refs and state: once nothing is left at the
   worktree's path, `clean` removes the run. It also keeps a run whose worktree holds the only copy
   of a submodule commit that the run's last commit or the tip of its branch records and the base
-  does not, at any depth, and names the submodule, the commit and the `git push` that puts it on the
-  submodule's remote. A copy is the run's when its git directory is under the worktree's own
-  directory in `.git/worktrees/`, or a `.git` directory inside the worktree; it is not the only one
-  when a remote-tracking ref of that repository reaches the commit, or a ref of your checkout's own
-  repository of the submodule (`.git/modules/<name>`) does. A push to a branch of a remote the copy
-  names, as `clean` shows, updates its remote-tracking refs. A commit that reaches the remote another
-  way, or a push that updates none, as one to a branch its fetch refspec does not track, keeps the
-  run until `git fetch` in that copy lets `clean` see it. The push `clean`
-  names goes to the remote `origin`; a copy whose remote has another name needs that name instead. A
-  remote-tracking ref is taken as the remote's word: a commit the remote dropped since is not seen.
-  Only those tips are read: a commit that an earlier commit of the branch records, or that an
-  earlier commit of a submodule's own history records for a nested one, is not. A copy in another of
-  your worktrees does not count. To drop the commit instead, remove the worktree yourself
-  (`git worktree remove --force <root>`); `clean` then removes the rest of the run. When git cannot
-  finish this check, `clean` keeps the run, says why and exits 1. When git removes every file but not its record, as when
+  does not, at any depth, and names the submodule, the commit, and the `git push` and `git fetch`
+  that put the commit on a branch of the submodule's remote and record it in the copy: once a
+  remote-tracking ref of the copy reaches the commit, `clean` removes the run. The fetch is needed
+  because a push updates only the remote-tracking refs the copy's fetch refspec names, and a copy
+  that tracks one branch, as a shallow clone does, names none for the new branch. With several such
+  commits, each goes to a branch of its own, the run's branch followed by the start of the commit.
+  A copy is the run's when its git directory is under the worktree's own directory in
+  `.git/worktrees/`, or a `.git` directory inside the worktree; it is not the only one when a
+  remote-tracking ref of that repository reaches the commit, or a ref under `refs/` of your
+  checkout's own repository of the submodule (`.git/modules/<name>`) does, unless that repository
+  reads objects from the run's copy through its alternates. A detached `HEAD` there does not count:
+  the next checkout drops it. A commit that reaches the remote another way keeps the run until
+  `git fetch` in that copy lets `clean` see it. `clean` names the copy's remote `origin`, or its
+  only remote; a copy with no remote, or several and none named `origin`, is named with the
+  `git worktree remove --force <root>` that drops it. A remote-tracking ref is taken as the remote's
+  word: a commit the remote dropped since is not seen. The check reads only, and fetches nothing,
+  not even for a partial clone that lacks an object. Only those tips are read: a commit that an
+  earlier commit of the branch records, or that an earlier commit of a submodule's own history
+  records for a nested one, is not. A copy in another of your worktrees does not count. A copy more
+  than 32 levels deep, in directories or in nested submodules, makes the check fail. To drop the
+  commit instead, remove the worktree yourself (`git worktree remove --force <root>`); `clean` then
+  removes the rest of the run. When git cannot finish this check, `clean` keeps the run, says why and
+  exits 1. `git gc` prunes the record of a worktree whose directory has been gone for longer than
+  `gc.worktreePruneExpire` (3 months by default), and the submodule copies in it with it: `clean`
+  cannot keep a commit git already removed. When git removes every file but not its record, as when
   its own directory for the worktree under `.git/worktrees/` cannot be written, `clean` says so and
   removes the run once git can remove the record. A repository moved after a run started is refused
   the same way: the worktree's `.git` names the repository's old location, so git does not take the
