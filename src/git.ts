@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -31,7 +32,9 @@ import { shown } from "./text.js";
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
 // string. Nothing here pushes or talks to a remote. A listing of the index, of a tree or of a checkout's status grows
 // with the repository: git writes it to a file, read a record at a time. Any other output is read whole, up to
-// GIT_BUFFER. Every git call goes through spawnGit, and none runs a hook of the repository or of its configuration.
+// GIT_BUFFER. Every git call goes through spawnGit, and none runs a hook of the repository or of its configuration. A
+// path git gives is read as bytes: the driver gives those bytes back to git and to the file system, and turns them into
+// text only for a caller (pathText), which turns the text back into the bytes (pathBytes).
 
 /**
  * What every git call here runs with: no hook of the hooks directory runs, no commit is signed (publishing decides that,
@@ -119,12 +122,13 @@ export interface Git {
    * The id of the tree the work tree holds now: tracked changes, files marked assume-unchanged or skip-worktree, and
    * untracked files that are not ignored included. With checked-out submodules, a hash of their own work trees follows
    * it after a "+". Two work trees with the same files have the same id. The index of the work tree is not changed;
-   * ignored files are not read.
+   * ignored files are not read. A checked-out submodule whose path is not UTF-8 throws: git cannot be started in it.
    */
   tree: (cwd: string) => string;
   /**
    * The id `tree` would give for `cwd` if `paths`, each relative to it, were absent. The files stay. An ignored file,
-   * or one that is not there, leaves the id unchanged.
+   * or one that is not there, leaves the id unchanged. A checked-out submodule whose path is not UTF-8 throws: git cannot
+   * be started in it.
    */
   treeWithout: (cwd: string, paths: readonly string[]) => string;
   /**
@@ -137,18 +141,21 @@ export interface Git {
    * The paths, relative to the repository root, that differ between `from` and `to`, commits or trees, and match one of
    * `pathspecs`: added, removed or changed. A rename is both its paths, so a file moved into or out of a pathspec is
    * listed. `from` null is the empty tree: every matching path of `to` is added. None when `pathspecs` is empty.
-   * Throws when git cannot compare the two commits.
+   * Throws when git cannot compare the two commits. Each path as pathText gives it; give it to the file system through
+   * pathBytes.
    */
   changedPaths: (cwd: string, from: string | null, to: string, pathspecs: readonly string[]) => string[];
   /**
    * The paths, relative to the repository root, of the files in the work tree at `cwd` that git ignores and that match
    * one of `pathspecs`. A directory git ignores as a whole is not listed, nor are the files in it, so `node_modules/`
-   * is never read. None when `pathspecs` is empty.
+   * is never read. None when `pathspecs` is empty. Each path as pathText gives it; give it to the file system through
+   * pathBytes.
    */
   ignoredPaths: (cwd: string, pathspecs: readonly string[]) => string[];
   /**
    * The submodules `treeish`, a commit or tree id, records: each one's path relative to the repository root and the
-   * commit it points to. Throws when git cannot read `treeish`.
+   * commit it points to. Throws when git cannot read `treeish`. Each path as pathText gives it; give it to the file
+   * system through pathBytes.
    */
   gitlinks: (cwd: string, treeish: string) => { path: string; commit: string }[];
   /**
@@ -161,7 +168,8 @@ export interface Git {
    * own submodules are read the same way, against the commits its work tree records, whether or not it holds the
    * recorded commit's files. A submodule that is not checked out is named when its path holds any file or symbolic link,
    * at any depth: git sees none of them, so no commit holds them. The id of what it holds is `files:` and a hash of their
-   * paths, permission bits and contents. An absent or empty directory is not named. Throws when git cannot read `treeish` or a checked-out submodule.
+   * paths, permission bits and contents. An absent or empty directory is not named. Each path as pathText gives it. Throws
+   * when git cannot read `treeish` or a checked-out submodule, also one whose path is not UTF-8.
    */
   unrecordedSubmodules: (cwd: string, treeish: string) => Record<string, string>;
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
@@ -249,12 +257,14 @@ export function withHooksOff(env: NodeJS.ProcessEnv, names: readonly string[]): 
 interface GitCall {
   /** `createGit`'s environment, or one built from it, such as with GIT_INDEX_FILE. */
   env: NodeJS.ProcessEnv;
-  /** Standard input; none by default. */
-  input?: string | undefined;
+  /** Standard input, as bytes; none by default. */
+  input?: Buffer | undefined;
   /** Where standard output goes: a pipe by default, read whole up to GIT_BUFFER. */
   stdout?: "pipe" | "ignore" | number;
   /** The milliseconds after which git is killed, with SIGKILL, which it cannot ignore; no limit by default. */
   timeout?: number;
+  /** Standard output and error as git wrote their bytes, for a listing of paths; decoded as UTF-8 by default. */
+  bytes?: true;
 }
 
 /**
@@ -265,11 +275,13 @@ interface GitCall {
  * the write would run a hook that repository's configuration names. The writes a call is asked for still happen. An
  * undefined `cwd` runs git in this process's directory.
  */
-function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string> {
+function spawnGit(cwd: string, args: readonly string[], call: GitCall & { bytes: true }): SpawnSyncReturns<Buffer>;
+function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string>;
+function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string | Buffer> {
   return spawnSync("git", [...DRIVER_CONFIG, ...args], {
     cwd,
     env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
-    encoding: "utf8",
+    encoding: call.bytes === true ? "buffer" : "utf8",
     input: call.input,
     stdio: [call.input === undefined ? "ignore" : "pipe", call.stdout ?? "pipe", "pipe"],
     maxBuffer: GIT_BUFFER,
@@ -280,10 +292,10 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
 }
 
 /** The standard output of `result`, git's run of `args`; throws with what git said when it failed. */
-function outputOf(args: readonly string[], result: SpawnSyncReturns<string>): string {
+function outputOf<Output extends string | Buffer>(args: readonly string[], result: SpawnSyncReturns<Output>): Output {
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) {
-    const said = result.stderr.trim() || `git exited with ${result.status ?? result.signal}`;
+    const said = result.stderr.toString().trim() || `git exited with ${result.status ?? result.signal}`;
     throw new Error(`git ${args.join(" ")} failed: ${said}`);
   }
   return result.stdout;
@@ -298,15 +310,50 @@ function hooksOff(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return withHooksOff(env, hookNames(outputOf(args, listed)));
 }
 
+/**
+ * The text of a path git gives as `bytes`: the path itself when it is UTF-8, as every path was taken before. Otherwise each
+ * byte above 0x7F is the lone surrogate U+DC80 to U+DCFF, which no UTF-8 text holds, so no two paths share a text, and
+ * JSON writes it as an escape, `\udce9` for the byte 0xE9.
+ */
+export function pathText(bytes: Buffer): string {
+  if (isUtf8(bytes)) return bytes.toString("utf8");
+  let text = "";
+  for (const byte of bytes) text += String.fromCharCode(byte < 0x80 ? byte : 0xdc00 + byte);
+  return text;
+}
+
+/** A byte above 0x7F that pathText kept from a path that is not UTF-8. */
+const RAW_BYTE = /[\udc80-\udcff]/u;
+
+/** The bytes of `text`, a path pathText gave or a path joined to one: what the file system and git get. */
+export function pathBytes(text: string): Buffer {
+  if (!RAW_BYTE.test(text)) return Buffer.from(text, "utf8");
+  const parts: Buffer[] = [];
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    parts.push(RAW_BYTE.test(char) ? Buffer.of(code - 0xdc00) : Buffer.from(char, "utf8"));
+  }
+  return Buffer.concat(parts);
+}
+
+/**
+ * `text` as a path a process is started in. Node gives a process its working directory as UTF-8: a path that holds a byte
+ * that is not UTF-8 would name another directory, so it throws.
+ */
+export function startablePath(text: string): string {
+  if (RAW_BYTE.test(text)) throw new Error(`git cannot be started in ${JSON.stringify(text)}: its path is not UTF-8`);
+  return text;
+}
+
 /** The bytes readRecords reads at a time. */
 const RECORD_BLOCK = 64 * 1024;
 
 /**
  * Gives each NUL-terminated record of the file open at `fd` to `each`, in order, reading `block` bytes at a time from
  * its start: memory holds a block, the record that crosses it and what `each` keeps. A last record without its NUL is
- * given too. The bytes are split before they are decoded, which is safe: a NUL is never part of a UTF-8 character.
+ * given too. Each record is its own copy of the bytes, never decoded.
  */
-export function readRecords(fd: number, each: (record: string) => void, block = RECORD_BLOCK): void {
+export function readRecords(fd: number, each: (record: Buffer) => void, block = RECORD_BLOCK): void {
   const buffer = Buffer.alloc(block);
   let rest = Buffer.alloc(0);
   for (let position = 0; ; ) {
@@ -316,13 +363,14 @@ export function readRecords(fd: number, each: (record: string) => void, block = 
     const chunk = rest.length > 0 ? Buffer.concat([rest, buffer.subarray(0, read)]) : buffer.subarray(0, read);
     let start = 0;
     for (let end = chunk.indexOf(0, start); end !== -1; end = chunk.indexOf(0, start)) {
-      each(chunk.toString("utf8", start, end));
+      // A copy: `buffer` is read into again, and `each` may keep the record.
+      each(Buffer.from(chunk.subarray(start, end)));
       start = end + 1;
     }
     // A copy: `buffer` is read into again.
     rest = Buffer.from(chunk.subarray(start));
   }
-  if (rest.length > 0) each(rest.toString("utf8"));
+  if (rest.length > 0) each(rest);
 }
 
 /**
@@ -331,7 +379,7 @@ export function readRecords(fd: number, each: (record: string) => void, block = 
  * allows it, otherwise once git is done: nothing else can open it, and a driver killed meanwhile leaves nothing behind
  * where the name went first. Throws when git fails, with what it said.
  */
-function eachRecord(cwd: string, args: readonly string[], call: GitCall, each: (record: string) => void): void {
+function eachRecord(cwd: string, args: readonly string[], call: GitCall, each: (record: Buffer) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-list-"));
   try {
     const fd = openSync(join(dir, "out"), "w+", 0o600);
@@ -351,6 +399,30 @@ function eachRecord(cwd: string, args: readonly string[], call: GitCall, each: (
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+const NUL = Buffer.of(0);
+
+/** `parts`, each followed by a NUL: a list git reads with `-z --stdin`. */
+function records(parts: readonly Buffer[]): Buffer {
+  return Buffer.concat(parts.flatMap((part) => [part, NUL]));
+}
+
+/** The NUL-terminated records of `out`, an empty one left out. */
+function split(out: Buffer): Buffer[] {
+  const parts: Buffer[] = [];
+  for (let start = 0; start < out.length; ) {
+    const end = out.indexOf(0, start);
+    const stop = end === -1 ? out.length : end;
+    if (stop > start) parts.push(out.subarray(start, stop));
+    start = stop + 1;
+  }
+  return parts;
+}
+
+/** The bytes of `path`, as git gave them relative to `dir`, joined to `dir` and to `more`. */
+function within(dir: string, path: Buffer, ...more: string[]): Buffer {
+  return Buffer.concat([Buffer.from(`${dir}${sep}`), path, ...more.map((part) => Buffer.from(`${sep}${part}`))]);
 }
 
 /**
@@ -458,28 +530,36 @@ function removablePathInWorktree(cwd: string, target: string): string | null {
  * The id of the files and symbolic links at `path` and under it, as `files:` and a hash of each one's path relative to
  * `path` and its permission bits and content, or its target for a link, which is not followed; null when there is none.
  * A path that is not a directory is hashed as one entry. The permission bits count: a file a turn only made executable
- * runs otherwise in the gate.
+ * runs otherwise in the gate. `path` is as pathText gives it; each name and link target is read and hashed as its bytes,
+ * so a name that is not UTF-8 is that file, and a UTF-8 one gives the id it gave as text.
  */
 function filesId(path: string): string | null {
-  const entries: string[] = [];
-  const walk = (full: string, relativePath: string): void => {
+  const entries: Buffer[] = [];
+  const walk = (full: Buffer, relativePath: Buffer): void => {
     const stat = lstatSync(full, { throwIfNoEntry: false });
     if (stat === undefined) return;
     if (stat.isDirectory()) {
-      for (const name of readdirSync(full).sort())
-        walk(join(full, name), relativePath === "" ? name : `${relativePath}/${name}`);
+      // In the order of the names as text, which is the order they had when they were read as text.
+      const names = readdirSync(full, { encoding: "buffer" })
+        .map((name) => ({ name, text: pathText(name) }))
+        .sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+      for (const { name } of names)
+        walk(
+          Buffer.concat([full, Buffer.from(sep), name]),
+          relativePath.length === 0 ? name : Buffer.concat([relativePath, Buffer.from("/"), name]),
+        );
     } else if (stat.isSymbolicLink()) {
-      entries.push(`${relativePath}\0l:${readlinkSync(full)}`);
+      entries.push(Buffer.concat([relativePath, Buffer.from("\0l:"), readlinkSync(full, { encoding: "buffer" })]));
     } else if (stat.isFile()) {
       const content = createHash("sha1").update(readFileSync(full)).digest("hex");
-      entries.push(`${relativePath}\0f:${(stat.mode & 0o777).toString(8)}:${content}`);
+      entries.push(Buffer.concat([relativePath, Buffer.from(`\0f:${(stat.mode & 0o777).toString(8)}:${content}`)]));
     } else {
-      entries.push(`${relativePath}\0o`);
+      entries.push(Buffer.concat([relativePath, Buffer.from("\0o")]));
     }
   };
-  walk(path, "");
+  walk(pathBytes(path), Buffer.alloc(0));
   if (entries.length === 0) return null;
-  return `files:${createHash("sha1").update(entries.join("\0")).digest("hex")}`;
+  return `files:${createHash("sha1").update(records(entries).subarray(0, -1)).digest("hex")}`;
 }
 
 export function createGit(inherited: NodeJS.ProcessEnv): Git {
@@ -495,22 +575,24 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
    * the gate saw.
    */
   const stageAll = (cwd: string, indexEnv: NodeJS.ProcessEnv): void => {
-    const run = (args: string[], input?: string): string =>
+    const run = (args: string[], input?: Buffer): string =>
       outputOf(args, spawnGit(cwd, args, { env: indexEnv, input }));
     // A file marked assume-unchanged, or skip-worktree and present on disk, would keep the index's old contents: the
     // marks are cleared. A skip-worktree file absent from a sparse checkout stays as it is.
     // git applies one of these marks' options per call, so each mark is cleared on its own.
-    // A lowercase `s` is both marks at once and goes in both lists.
-    const assumed: string[] = [];
-    const skipped: string[] = [];
+    // A lowercase `s` is both marks at once and goes in both lists. Each path stays as git's bytes, for the file system
+    // and for git again: a path that is not UTF-8 is that path, not another.
+    const assumed: Buffer[] = [];
+    const skipped: Buffer[] = [];
     eachRecord(cwd, ["ls-files", "-v", "-z"], { env: indexEnv }, (entry) => {
       if (entry.length <= 2) return;
-      const path = entry.slice(2);
-      if (/^[a-z]/.test(entry)) assumed.push(path);
-      if (/^[sS]/.test(entry) && existsSync(join(cwd, path))) skipped.push(path);
+      const tag = String.fromCharCode(entry[0] ?? 0);
+      const path = entry.subarray(2);
+      if (/^[a-z]$/.test(tag)) assumed.push(path);
+      if (/^[sS]$/.test(tag) && existsSync(within(cwd, path))) skipped.push(path);
     });
-    if (assumed.length > 0) run(["update-index", "--no-assume-unchanged", "-z", "--stdin"], `${assumed.join("\0")}\0`);
-    if (skipped.length > 0) run(["update-index", "--no-skip-worktree", "-z", "--stdin"], `${skipped.join("\0")}\0`);
+    if (assumed.length > 0) run(["update-index", "--no-assume-unchanged", "-z", "--stdin"], records(assumed));
+    if (skipped.length > 0) run(["update-index", "--no-skip-worktree", "-z", "--stdin"], records(skipped));
     // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
     // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
     // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
@@ -544,15 +626,18 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const id = run(["write-tree"]).trim();
       // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is
       // added, so an edit inside one changes the result too.
-      const gitlinkPaths: string[] = [];
+      const gitlinkPaths: Buffer[] = [];
       eachRecord(cwd, ["ls-files", "--stage", "-z"], { env: scoped }, (entry) => {
-        if (entry.startsWith("160000 ")) gitlinkPaths.push(entry.slice(entry.indexOf("\t") + 1));
+        if (entry.subarray(0, 7).toString("latin1") === "160000 ")
+          gitlinkPaths.push(entry.subarray(entry.indexOf(9) + 1));
       });
+      // Each one's path and its tree id, NUL between them and between submodules: the bytes hashed are those of the
+      // text they were before paths were read as bytes, so a UTF-8 path gives the id it gave.
       const submodules = gitlinkPaths
-        .filter((path) => existsSync(join(cwd, path, ".git")))
-        .map((path) => `${path}\0${tree(join(cwd, path))}`);
+        .filter((path) => existsSync(within(cwd, path, ".git")))
+        .map((path) => Buffer.concat([path, NUL, Buffer.from(tree(join(cwd, startablePath(pathText(path)))))]));
       if (submodules.length === 0) return id;
-      return `${id}+${createHash("sha1").update(submodules.join("\0")).digest("hex")}`;
+      return `${id}+${createHash("sha1").update(records(submodules).subarray(0, -1)).digest("hex")}`;
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -563,9 +648,11 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // `-d` lists the trees and the submodules, never a file: the listing stays small however many files the tree holds.
     // Each entry is "<mode> <type> <object>\t<path>"; a submodule is mode 160000, type commit.
     eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env }, (entry) => {
-      if (!entry.startsWith("160000 commit ")) return;
-      const tab = entry.indexOf("\t");
-      links.push({ path: entry.slice(tab + 1), commit: entry.slice("160000 commit ".length, tab) });
+      const tab = entry.indexOf(9);
+      if (tab === -1) return;
+      const head = entry.subarray(0, tab).toString("latin1");
+      if (!head.startsWith("160000 commit ")) return;
+      links.push({ path: pathText(entry.subarray(tab + 1)), commit: head.slice("160000 commit ".length) });
     });
     return links;
   };
@@ -576,13 +663,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   const unrecorded = (cwd: string, treeish: string, prefix: string): [string, string][] => {
     const found: [string, string][] = [];
     for (const { path, commit } of gitlinks(cwd, treeish)) {
-      const dir = join(cwd, path);
+      const at = join(cwd, path);
       // Each id starts with the recorded commit: the same files held against another commit are another change.
-      if (!existsSync(join(dir, ".git"))) {
-        const id = filesId(dir);
+      if (!existsSync(pathBytes(join(at, ".git")))) {
+        const id = filesId(at);
         if (id !== null) found.push([`${prefix}${path}`, `${commit} ${id}`]);
         continue;
       }
+      const dir = startablePath(at);
       // The recorded commit's tree, read in the submodule's own repository: none when it does not hold that commit.
       const recorded = spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], { env });
       const recordedTree = recorded.status === 0 ? recorded.stdout.trim() : null;
@@ -690,8 +778,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         "--",
         ...pathspecs,
       ];
-      const out = outputOf(args, spawnGit(cwd, args, { env }));
-      return out.split("\0").filter((path) => path !== "");
+      return split(outputOf(args, spawnGit(cwd, args, { env, bytes: true }))).map(pathText);
     },
     ignoredPaths: (cwd, pathspecs) => {
       if (pathspecs.length === 0) return [];
@@ -708,8 +795,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         "--",
         ...pathspecs,
       ];
-      const out = outputOf(args, spawnGit(cwd, args, { env }));
-      return out.split("\0").filter((path) => path !== "" && !path.endsWith("/"));
+      return split(outputOf(args, spawnGit(cwd, args, { env, bytes: true })))
+        .filter((path) => path.at(-1) !== 0x2f)
+        .map(pathText);
     },
     gitlinks,
     unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),

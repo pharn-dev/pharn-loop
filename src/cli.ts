@@ -41,7 +41,7 @@ import {
 } from "./gate/pharn-guard.js";
 import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats } from "./gate/watch.js";
-import { createGit, type Git, gitVersionProblem, type OnlyCopy, worktreeEnv } from "./git.js";
+import { createGit, type Git, gitVersionProblem, type OnlyCopy, pathBytes, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
   type Action,
@@ -1558,7 +1558,7 @@ export function nonTestFiles(
   const changed = new Set(git.changedPaths(root, fromTree, commit, [ALL_PATHS]).filter((path) => !isTestFile(path)));
   if (fromSubmodules !== toSubmodules) {
     for (const { path } of git.gitlinks(root, commit)) {
-      if (existsSync(join(root, path, ".git"))) changed.add(`${path}/`);
+      if (existsSync(pathBytes(join(root, path, ".git")))) changed.add(`${path}/`);
     }
   }
   for (const path of git.changedPaths(root, base, commit, [`:(top,literal)${PHARN_GUARD_CONFIG}`])) changed.add(path);

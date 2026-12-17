@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
-import type { Git } from "../git.js";
+import { type Git, pathBytes, startablePath } from "../git.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -308,11 +308,12 @@ export function ignoredGateFiles(
   // No prototype, so a file named `__proto__` is kept like any other.
   const files: Record<string, string> = Object.create(null);
   for (const path of git.ignoredPaths(root, gateFilePathspecs(watch.files)).sort()) {
-    const full = join(root, path);
+    // The file system gets the path's bytes, and a link's target is read as its bytes.
+    const full = pathBytes(join(root, path));
     const stat = lstatSync(full, { throwIfNoEntry: false });
     if (stat === undefined) continue;
     const hash = createHash("sha256");
-    if (stat.isSymbolicLink()) hash.update(`link\0${readlinkSync(full)}`);
+    if (stat.isSymbolicLink()) hash.update("link\0").update(readlinkSync(full, { encoding: "buffer" }));
     else if (stat.isFile()) hash.update("file\0").update(readFileSync(full));
     else hash.update("other");
     files[path] = hash.digest("hex");
@@ -374,8 +375,8 @@ export function createGateChangesPort(
     const before = new Map((base === null ? [] : git.gitlinks(dir, base)).map(({ path, commit }) => [path, commit]));
     const changes: string[] = [];
     for (const { path } of git.gitlinks(dir, id)) {
-      const subdir = join(dir, path);
-      if (!existsSync(join(subdir, ".git"))) continue;
+      if (!existsSync(pathBytes(join(dir, path, ".git")))) continue;
+      const subdir = startablePath(join(dir, path));
       const full = `${prefix}${path}`;
       const from = before.get(path) ?? null;
       // The submodule's work tree as it is, edits not committed in it included; its own submodules follow a "+".
