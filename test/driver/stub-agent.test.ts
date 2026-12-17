@@ -142,6 +142,43 @@ test("a write path whose name starts with two dots stays inside the working dire
   expect(readFileSync(join(repo.dir, "..config/settings.txt"), "utf8")).toBe("kept\n");
 });
 
+test("a writeHex step writes to the path its bytes give, in a directory it creates", () => {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  const path = "src/café.js";
+  const scenario = writeScenario({ steps: [{ writeHex: Buffer.from(path).toString("hex"), content: "built\n" }] });
+  onTestFinished(scenario.cleanup);
+
+  const result = spawnSync(process.execPath, [STUB_AGENT, scenario.path], { cwd: repo.dir, encoding: "utf8" });
+
+  expect(result.status).toBe(0);
+  expect(readFileSync(join(repo.dir, path), "utf8")).toBe("built\n");
+});
+
+test("a writeHex path that is not hex, holds a NUL or leaves the working directory stops the stub agent", () => {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  const hex = (path: string): string => Buffer.from(path).toString("hex");
+  const cases: [string, string][] = [
+    ["src/a.js", "not in hex"],
+    ["abc", "not in hex"],
+    [hex("a\0b.js"), "outside the working directory, or holding a NUL"],
+    [hex("../escape.js"), "outside the working directory, or holding a NUL"],
+    [hex("/tmp/escape.js"), "outside the working directory, or holding a NUL"],
+    [hex("src/../.."), "outside the working directory, or holding a NUL"],
+  ];
+  for (const [writeHex, why] of cases) {
+    const scenario = writeScenario({ steps: [{ writeHex, content: "escaped\n" }] });
+    onTestFinished(scenario.cleanup);
+
+    const result = spawnSync(process.execPath, [STUB_AGENT, scenario.path], { cwd: repo.dir, encoding: "utf8" });
+
+    expect(result.status, writeHex).toBe(2);
+    expect(result.stderr, writeHex).toBe(`stub-agent: writeHex path ${why} ${JSON.stringify(writeHex)}\n`);
+  }
+  expect(repo.git("status", "--porcelain")).toBe("");
+});
+
 test("each start plays the next turn, the last turn repeats, and every start is counted", () => {
   const repo = createFixtureRepo();
   onTestFinished(repo.cleanup);
@@ -184,7 +221,7 @@ test.each([
   [
     "a step that both prints and hangs",
     '{"steps":[{"print":"ok","hang":"marker"}]}',
-    /^stub-agent: a step has more than one of "write", "print", "hang", "mark", "await": \{"print":"ok","hang":"marker"\}\n$/,
+    /^stub-agent: a step has more than one of "write", "writeHex", "print", "hang", "mark", "await": \{"print":"ok","hang":"marker"\}\n$/,
   ],
   [
     "a relative mark marker",

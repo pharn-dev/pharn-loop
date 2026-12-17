@@ -194,7 +194,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but two, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but three, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -264,6 +264,11 @@
   the branch does not hold it, and the squash, checked out on its own, may fail the same gate
   ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). The gate files are the exception: one
   git ignores is held against a record taken before the first agent turn (below).
+  - **A coverage report copied from the base, when the run adds a source file whose name is not
+    UTF-8.** An agent on Linux can write such a name; macOS refuses it, so the gap runs on Linux
+    only. The check that the report was written for the change cannot name the file to git, drops
+    git's failure and passes over it, and pharn-guard 0.16.0 passes the copy. A check that stops on
+    git's failure ([CORE-1269](https://linear.app/pharn-dev/issue/CORE-1269)) closes it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,

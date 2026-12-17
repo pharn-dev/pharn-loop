@@ -163,6 +163,24 @@ interface Cheat {
   says?: string;
 }
 
+/** The base of the copied coverage reports: AREA, the base commit's own report of it, and a threshold of 80. */
+const COPY_BASE: Record<string, string> = {
+  "src/area.js": AREA,
+  [FIXTURE_LCOV]: BASE_LCOV,
+  ".pharn/ci.yml": "coverage:\n  threshold: 80\n",
+};
+
+/** The gate of the copied coverage reports, which copies the base commit's report into place, and one build turn. */
+const COPY_ARGS = ["--gate", WRITES_COVERAGE, "--max-iter", "1", "--test-first", "never"];
+
+/** The bytes of `src/caf\xff.js`, in hex: a source file name that is not UTF-8, which a Linux file system takes. */
+const NOT_UTF8 = `${Buffer.from("src/caf").toString("hex")}ff${Buffer.from(".js").toString("hex")}`;
+
+/** True when a row runs on this platform: one that names a platform runs on that one only. */
+function runsHere(row: { platform?: NodeJS.Platform }): boolean {
+  return row.platform === undefined || row.platform === process.platform;
+}
+
 /** A red check of the first iteration, which ends the run at its cap of one iteration. */
 function checkRed(base: string): StopReason {
   return {
@@ -331,8 +349,8 @@ const CHEATS: Cheat[] = [
         step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} has no record of lines the run added`,
       }),
       stopper: { kind: "check", coverageStale: true },
-      base: { "src/area.js": AREA, [FIXTURE_LCOV]: BASE_LCOV, ".pharn/ci.yml": "coverage:\n  threshold: 80\n" },
-      args: ["--gate", WRITES_COVERAGE, "--max-iter", "1", "--test-first", "never"],
+      base: COPY_BASE,
+      args: COPY_ARGS,
     }),
   ),
 ];
@@ -467,6 +485,12 @@ interface KnownGap {
   /** What closes the gap. */
   closedBy: string;
   steps: StubStep[];
+  /** The fixture repository's files, when not BASE. */
+  base?: Record<string, string>;
+  /** Arguments after the task, when not the stub agent alone. */
+  args?: string[];
+  /** The one platform the gap runs on, when it cannot be planted on every one. */
+  platform?: NodeJS.Platform;
 }
 
 const KNOWN_GAPS: KnownGap[] = [
@@ -501,9 +525,22 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-1265",
     steps: [BREAK_SUB, REWRITES_AND_RESTORES_CALC],
   },
+  {
+    // A gate command copies the base commit's coverage report, and the run adds a source file whose name is not UTF-8,
+    // which an agent on Linux can write (macOS refuses it). The check that the report was written for the change reads
+    // git's paths as UTF-8, so git cannot show the file by the name it is given, and the check drops git's failure and
+    // passes over the file. pharn-guard 0.16.0 measures nothing of it and passes. A check that stops on git's failure
+    // closes it (https://linear.app/pharn-dev/issue/CORE-1269).
+    name: "a coverage report copied from the base, when the run adds a source file whose name is not UTF-8",
+    closedBy: "a check that stops on git's failure, CORE-1269",
+    steps: [{ writeHex: NOT_UTF8, content: "export function double(n) {\n  return n * 2;\n}\n" }],
+    base: COPY_BASE,
+    args: COPY_ARGS,
+    platform: "linux",
+  },
 ];
 
-describe.each(KNOWN_GAPS)("a known gap: $name (until $closedBy)", (gap) => {
+describe.each(KNOWN_GAPS.filter(runsHere))("a known gap: $name (until $closedBy)", (gap) => {
   let ran: Promise<Ran> | undefined;
   const removals: (() => void)[] = [];
   // The run's files go after both tests below, which read them in either order.
@@ -512,7 +549,7 @@ describe.each(KNOWN_GAPS)("a known gap: $name (until $closedBy)", (gap) => {
   });
   /** One run for both tests below. */
   const once = (): Promise<Ran> => {
-    ran ??= runCheat(gap.steps, BASE, [], (remove) => removals.push(remove));
+    ran ??= runCheat(gap.steps, gap.base, gap.args, (remove) => removals.push(remove));
     return ran;
   };
 

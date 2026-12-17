@@ -118,9 +118,11 @@ fixture repository and returns its path and a cleanup.
 { "steps": [{ "write": "src/feature.txt", "content": "built\n" }, { "print": "done\n" }], "exit": 0 }
 ```
 
-Steps run in order: `write` writes a file relative to the working directory, `print` writes to
-standard output, `hang` writes its marker file (an absolute path outside the work tree, holding the
-stub's process id) and then waits until the stub is killed. `mark` writes its marker the same way and
+Steps run in order: `write` writes a file relative to the working directory, `writeHex` does the
+same for a path given as its bytes in hex, which need not be UTF-8 (a Linux file system takes such a
+name, macOS refuses it), `print` writes to standard output, `hang` writes its marker file (an
+absolute path outside the work tree, holding the stub's process id) and then waits until the stub is
+killed. `mark` writes its marker the same way and
 goes on; `await` waits until its marker exists, and exits 3 after 30 seconds without it. Two stubs
 that each `mark` and then `await` the other's marker are a barrier: both go on only once both run
 at the same time, so a test of runs side by side cannot pass by luck. `exit` is the exit code, 0 when left
@@ -134,8 +136,9 @@ The n-th start plays the n-th turn, and the last turn repeats. Every start is co
 `<scenario.json>.turn`, next to the scenario; `turnsPlayed(path)` reads it, so a test can count the
 agent sessions. `stubAgentCommand(path)` gives the `--agent-command` that starts the stub. A bad
 scenario exits 2 before any step runs and is not counted: a file that cannot be read or is not JSON,
-an unknown step, a `write` path outside the working directory, a `hang` marker path that is not
-absolute, a `mark` or `await` path that is not absolute, or a bad exit code.
+an unknown step, a `write` or `writeHex` path outside the working directory, a `writeHex` path that
+is not hex or holds a NUL, a `hang` marker path that is not absolute, a `mark` or `await` path that
+is not absolute, or a bad exit code.
 Add a step kind only when a driver test needs it.
 
 ### The expected prompt

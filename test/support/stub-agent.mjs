@@ -4,8 +4,10 @@
 // work tree. Scenario format (see CONTRIBUTING.md, Tests):
 //   { "steps": [<step>, ...], "exit": <code> }
 //   { "turns": [{ "steps": [<step>, ...], "exit": <code> }, ...] }
-// A step is { "write": "<relative path>", "content": "<text>" }, { "print": "<text>" },
-// { "hang": "<absolute marker path>" }, { "mark": "<absolute marker path>" } or { "await": "<absolute marker path>" }.
+// A step is { "write": "<relative path>", "content": "<text>" }, { "writeHex": "<relative path's bytes, in hex>",
+// "content": "<text>" }, { "print": "<text>" }, { "hang": "<absolute marker path>" }, { "mark": "<absolute marker path>" }
+// or { "await": "<absolute marker path>" }. "writeHex" writes to a path that need not be UTF-8, such as one a Linux file
+// system takes and macOS refuses.
 // Steps run in order. "exit" defaults to 0. With "turns", the n-th start plays
 // the n-th turn, and the last turn repeats after the list ends. Every start that plays is counted in
 // <scenario.json>.turn, next to the scenario. A "hang" step writes the marker, holding the stub's process id, and then
@@ -13,7 +15,8 @@
 // and goes on. An "await" step waits until its marker exists, at most AWAIT_MS, and exits 3 when it does not appear.
 // Two stubs that each mark and then await the other's marker are running at the same time once both go on.
 // A bad scenario exits 2 before any step runs and is not counted: a file that cannot be read or is not JSON, an
-// unknown step, a write path outside the working directory, a marker path that is not absolute or a bad exit code.
+// unknown step, a write path outside the working directory (or, for "writeHex", not hex or holding a NUL), a marker
+// path that is not absolute or a bad exit code.
 // It sets process.exitCode and returns rather than calling process.exit, so its output is flushed before it ends.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, normalize, resolve, sep } from "node:path";
@@ -21,7 +24,7 @@ import { dirname, isAbsolute, normalize, resolve, sep } from "node:path";
 const EXIT_BAD_SCENARIO = 2;
 const EXIT_AWAIT_TIMEOUT = 3;
 const AWAIT_MS = 30_000;
-const KEYS = ["write", "print", "hang", "mark", "await"];
+const KEYS = ["write", "writeHex", "print", "hang", "mark", "await"];
 const HANG = Symbol("hang");
 
 /** Plays the scenario at `scenarioPath` and returns the exit code, or HANG. */
@@ -59,6 +62,11 @@ function play(scenarioPath) {
     if (typeof step.write === "string") {
       const target = resolve(step.write);
       mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, step.content);
+    } else if (typeof step.writeHex === "string") {
+      const target = Buffer.from(step.writeHex, "hex");
+      const slash = target.lastIndexOf("/");
+      if (slash > 0) mkdirSync(target.subarray(0, slash), { recursive: true });
       writeFileSync(target, step.content);
     } else if (typeof step.hang === "string") {
       writeFileSync(step.hang, `${process.pid}\n`);
@@ -104,6 +112,21 @@ function stepProblem(step) {
     // A parent-directory component, not a name that starts with two dots: `..config` stays inside the work tree.
     if (isAbsolute(relative) || relative === "." || relative === ".." || relative.startsWith(`..${sep}`)) {
       return `write path outside the working directory ${JSON.stringify(step.write)}`;
+    }
+    return undefined;
+  }
+  if (isObject(step) && typeof step.writeHex === "string" && typeof step.content === "string") {
+    if (!/^(?:[0-9a-f]{2})+$/i.test(step.writeHex)) return `writeHex path not in hex ${JSON.stringify(step.writeHex)}`;
+    // Each byte as one character, so a `/` or a `.` of the path is one of the string's.
+    const relative = normalize(Buffer.from(step.writeHex, "hex").toString("latin1"));
+    if (
+      relative.includes("\0") ||
+      isAbsolute(relative) ||
+      relative === "." ||
+      relative === ".." ||
+      relative.startsWith("../")
+    ) {
+      return `writeHex path outside the working directory, or holding a NUL ${JSON.stringify(step.writeHex)}`;
     }
     return undefined;
   }
