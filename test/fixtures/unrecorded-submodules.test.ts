@@ -3,7 +3,7 @@
 // directory holds other files than the commit records for it, at any depth, so the driver can tell a turn whose gate
 // would run on files the squash does not hold.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createGit } from "../../src/git.js";
@@ -178,6 +178,25 @@ describe("a submodule that is not checked out", () => {
     expect(git.unrecordedSubmodules(path, head(repo))).toEqual(first);
     writeFileSync(join(path, "lib", "deep", "mul.js"), "b\n");
     expect(git.unrecordedSubmodules(path, head(repo)).lib).not.toBe(first.lib);
+  });
+
+  test("whose directory holds a file is named with an id that follows its permission bits too", () => {
+    const { repo } = withLib();
+    const path = bareWorktree(repo);
+    const git = createGit(repo.env);
+    mkdirSync(join(path, "lib"), { recursive: true });
+    const file = join(path, "lib", "run.sh");
+    writeFileSync(file, "echo ok\n");
+    chmodSync(file, 0o644);
+    const before = git.unrecordedSubmodules(path, head(repo));
+    expect(Object.keys(before)).toEqual(["lib"]);
+    // The same bytes, made executable: a gate command could run it now.
+    chmodSync(file, 0o755);
+    const after = git.unrecordedSubmodules(path, head(repo));
+    expect(Object.keys(after)).toEqual(["lib"]);
+    expect(after.lib).not.toBe(before.lib);
+    chmodSync(file, 0o644);
+    expect(git.unrecordedSubmodules(path, head(repo))).toEqual(before);
   });
 
   test("with a file in the place of its directory is named", () => {

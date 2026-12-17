@@ -77,22 +77,25 @@
   directory holds any file or symbolic link. Such a turn is red without the gate, and the next
   turn's prompt names the submodules, at most five, then how many more; at the cap the run stops
   `cap (iteration-cap)` naming them. Committing inside the submodule makes the turn's commit record
-  the new commit, which is a change. Not counted: what a submodule's directory held, byte for byte,
-  just before the first agent turn, where the setup command left it, while the turn's commit
-  records the same commit for that submodule as the work tree's commit would have then (the gate
-  judges such files, and the squash does not hold them; a turn that changes such a submodule must
-  leave it exactly as a commit records it, or as setup left it at the same commit), files a
-  submodule ignores ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), and the test turn,
-  which `needs-person (non-test-change)` judges instead (below), or the build turn after it. With
-  `ignore = all` for a submodule in `.gitmodules`, `git add --all` does not stage a new commit
-  inside it, so the turn stays red until the agent stages it with `git add --force <path>`. A gate
+  the new commit, which is a change. Not counted: what a submodule's directory held, byte for byte
+  and with the same permission bits, just before the first agent turn, where the setup command
+  left it, while the turn's commit records the same commit for that submodule as the work tree's
+  commit would have then (the gate judges such files, and the squash does not hold them; a turn
+  that changes such a submodule must leave it exactly as a commit records it, or as setup left it
+  at the same commit), files a submodule ignores
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), and the test turn, which
+  `needs-person (non-test-change)` judges instead (below); the build turn after it is counted as
+  any other. With `ignore = all` for a submodule in `.gitmodules`, `git add --all` does not stage
+  a new commit inside it, so the turn stays red until the agent stages it with
+  `git add --force <path>`. A gate
   command that writes into the directory of a submodule that is not checked out is not stopped
   (known gap below); when it leaves other files there than before the first agent turn, the next
   turn is red for them. No ignore rule applies in such a directory: build outputs and caches written
   there count. The driver reads a submodule as its own repository and configuration say, which a
   turn can rewrite, as it can make git ignore a file
-  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). A commit made inside a submodule is
-  lost when `pharn-loop clean` removes the worktree, unless it was pushed (below,
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). `pharn-loop clean` keeps a run
+  whose worktree holds the only copy of a commit made inside a submodule that the run records, until
+  a remote-tracking ref of that copy reaches it (below,
   [CORE-1263](https://linear.app/pharn-dev/issue/CORE-1263)).
 - **Test integrity runs in block mode, and a block finding is a red gate.** Every check carries
   `--test-integrity block`. pharn-guard merges it with `test_integrity.mode` in `.pharn/ci.yml`, which

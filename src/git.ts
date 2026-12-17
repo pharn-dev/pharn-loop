@@ -159,7 +159,7 @@ export interface Git {
    * own submodules are read the same way, against the commits its work tree records, whether or not it holds the
    * recorded commit's files. A submodule that is not checked out is named when its path holds any file or symbolic link,
    * at any depth: git sees none of them, so no commit holds them. The id of what it holds is `files:` and a hash of their
-   * paths and contents. An absent or empty directory is not named. Throws when git cannot read `treeish` or a checked-out submodule.
+   * paths, permission bits and contents. An absent or empty directory is not named. Throws when git cannot read `treeish` or a checked-out submodule.
    */
   unrecordedSubmodules: (cwd: string, treeish: string) => Record<string, string>;
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
@@ -443,8 +443,9 @@ function removablePathInWorktree(cwd: string, target: string): string | null {
 
 /**
  * The id of the files and symbolic links at `path` and under it, as `files:` and a hash of each one's path relative to
- * `path` and its content, or its target for a link, which is not followed; null when there is none. A path that is not a
- * directory is hashed as one entry.
+ * `path` and its permission bits and content, or its target for a link, which is not followed; null when there is none.
+ * A path that is not a directory is hashed as one entry. The permission bits count: a file a turn only made executable
+ * runs otherwise in the gate.
  */
 function filesId(path: string): string | null {
   const entries: string[] = [];
@@ -457,7 +458,8 @@ function filesId(path: string): string | null {
     } else if (stat.isSymbolicLink()) {
       entries.push(`${relativePath}\0l:${readlinkSync(full)}`);
     } else if (stat.isFile()) {
-      entries.push(`${relativePath}\0f:${createHash("sha1").update(readFileSync(full)).digest("hex")}`);
+      const content = createHash("sha1").update(readFileSync(full)).digest("hex");
+      entries.push(`${relativePath}\0f:${(stat.mode & 0o777).toString(8)}:${content}`);
     } else {
       entries.push(`${relativePath}\0o`);
     }
