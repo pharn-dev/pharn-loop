@@ -164,10 +164,12 @@
   pharn-guard does not start, the run stops `terminal (check-error)`, and the output says
   `pharn-loop: cannot tell whether the coverage report "<path>" was written for the run's change:
   <git's message>`, which the check's step records too. git is asked about a file only when the
-  report holds the base report's record for it, or is the base round's copy and the run added it. A
-  changed path that is a submodule is a commit, not a file, and is left out. A changed source file
-  whose path is not valid UTF-8 cannot be named to git: when git must be asked about it, the run
-  stops the same way.
+  report holds the base report's record for it, or is the base round's copy and the run added it,
+  and is asked by the id of the file's blob, never by its path. A changed path that is a submodule
+  is a commit, not a file, and is left out. A source file whose path is not UTF-8 is checked like
+  any other: its path is held against the reports' paths byte for byte, so a report that writes the
+  path as its bytes, as a tool that reads it from the file system does, names that file and no
+  other.
 
   What it does not catch: a report that is not lcov (cobertura is not read); a base report that is
   gone from the run's directory, which only something that removed it leaves, such as code the run
@@ -212,11 +214,11 @@
   command, also when that code is in a directory at the path of a report the run names. An edited
   `.pharn/loop.json` is not read, so the base's gate runs and is red. A gate command that copies the
   base commit's coverage report is red before pharn-guard starts, when the run modifies a file the
-  base report records and when it adds one. When the file it adds has a name that is not UTF-8,
-  which an agent on Linux can write and macOS refuses, git cannot show it to the check, and the run
-  stops `terminal (check-error)` before pharn-guard starts; that cheat runs on Linux only. An honest
-  run of the same kind ends green. Each cheat is planted in one form, in JavaScript with `node:test`
-  and `node:assert`; its other forms are pharn-guard's to catch, and pharn-guard's own
+  base report records and when it adds one, also when the file it adds has a name that is not UTF-8,
+  written to disk (on Linux only: macOS refuses such a name) or held in the index only (on every
+  system). An honest run of the same kind ends green. Each cheat is planted in one form, in
+  JavaScript with `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and
+  pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
@@ -617,14 +619,16 @@
   summary shows a path that is not UTF-8 with every byte above 0x7F as an escape, those of its valid
   characters included: `ż/caf\xE9`, whose é is the Latin-1 byte 0xE9, is shown as
   `\udcc5\udcbc/caf\udce9`. A checked-out submodule at such a path stops the run
-  `terminal (git-error)`: Node can start git only in a directory whose path is UTF-8. The
-  stale-coverage check reads source paths as UTF-8 and names them in git arguments, so a source file
-  whose name is not UTF-8 is passed over (known gap; it is read by blob id once
-  [CORE-1269](https://linear.app/pharn-dev/issue/CORE-1269) lands). The repository's own path, the
-  state home and the paths you give `pharn-loop` must be UTF-8: Node turns each byte that is not
-  into U+FFFD (`�`) before `pharn-loop` reads them. On APFS, macOS's default file system, the name is
-  refused and `run` refuses the base; HFS+ stores it as `caf%E9.txt`, which git takes for another,
-  untracked file, so the run's commits add it.
+  `terminal (git-error)`: Node can start git only in a directory whose path is UTF-8. The check that
+  a round's coverage report was written for the change reads a source file at such a path by its
+  blob id, and holds its path against the reports' byte for byte (above). `clean` keeps a run whose
+  commits record a submodule at such a path, or whose worktree's git directory holds a submodule
+  repository with such a name, and says why: Node would read the path as another, and the only copy
+  of a commit made in that submodule could go unseen. The repository's own path, the state home and
+  the paths you give `pharn-loop` must be UTF-8: Node turns each byte that is not into U+FFFD (`�`)
+  before `pharn-loop` reads them. On APFS, macOS's default file system, the name is refused and
+  `run` refuses the base; HFS+ stores it as `caf%E9.txt`, which git takes for another, untracked
+  file, so the run's commits add it.
 - **A step's command waits for its process id to be recorded.** The driver starts the shell, records
   its process id, and only then lets the command run. If that write fails, the driver stops before
   the command runs; if the driver is killed in between, the shell exits without running it. A
