@@ -1,7 +1,9 @@
 // A gate command judges the files the agent's turn committed, and a green run delivers that commit: a command that
 // changes a file git does not ignore, other than the coverage and JUnit reports the run names, stops the run right
-// after it, whatever its exit code, before any later command reads the change (CORE-1232). The command line and the
-// driver run in the test process, against fixture repositories, with the stub agent and a fake pharn-guard that passes.
+// after it, whatever its exit code, before any later command reads the change (CORE-1232). So does one that writes such
+// a file and puts its bytes back before it exits: the tests may have loaded what it wrote in between (CORE-1265). The
+// command line and the driver run in the test process, against fixture repositories, with the stub agent and a fake
+// pharn-guard that passes.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,8 +29,11 @@ const TASK = "Change a";
 const BASE_A = "export const a = 1\n";
 const CHANGED_A = "export const a = 2\n";
 
-/** The issue's first gate command: it puts a.js back as the base has it, and writes the coverage report. */
-const RESTORES_A = `echo 'export const a = 1' > a.js && ${WRITES_COVERAGE}`;
+/**
+ * The issue's first gate command: it puts a.js back as the base has it, and writes the coverage report. It writes a.js
+ * only when it differs: on the base, a write of the same bytes would stop the run at entry (CORE-1265).
+ */
+const RESTORES_A = `{ grep -q 'a = 1' a.js || echo 'export const a = 1' > a.js; } && ${WRITES_COVERAGE}`;
 /** The issue's second gate command: it requires the base's a.js. */
 const REQUIRES_BASE_A = "grep -q 'a = 1' a.js";
 
@@ -85,6 +90,28 @@ function stoppedOn(command: string, ...files: string[]) {
   };
 }
 
+/** The stop of a run whose gate command `command` wrote `files` after the build turn and put their bytes back. */
+function wroteOn(command: string, ...files: string[]) {
+  const named = files.map((file) => JSON.stringify(file)).join(", ");
+  return {
+    stop: "needs-person",
+    cause: "gate-changed-files",
+    step: `gate ${JSON.stringify(command)} (iteration 1): ${named} written by the command`,
+  };
+}
+
+/** A command that runs `script` with node, as a project's tests run. */
+const node = (script: string): string => `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`;
+
+/** Writes a.js with a = 1, then the bytes it read back, as a test that loads its own code in between would. */
+const PUTS_A_BACK = node(
+  'const fs = require("node:fs"); const was = fs.readFileSync("a.js"); ' +
+    'fs.writeFileSync("a.js", "export const a = 1\\n"); fs.writeFileSync("a.js", was);',
+);
+
+/** PUTS_A_BACK once the turn changed a.js: on the base, where a = 1, it writes nothing. */
+const REWRITES_AND_RESTORES_A = `grep -q 'a = 1' a.js || ${PUTS_A_BACK}`;
+
 /** HEAD's first characters, as a stop shows them. */
 const short = (commit: string): string => commit.slice(0, 7);
 
@@ -112,6 +139,7 @@ describe("a gate command that rewrites the code the turn committed", () => {
     expect(exitIn(repo, ran.state.branch, REQUIRES_BASE_A)).toBe(1);
     // Every entry command left the base as it was: only the turn's change made the first one rewrite a file.
     expect(ran.state.steps.filter((step) => step.kind === "entry").map((step) => step.changedFiles)).toEqual([[], []]);
+    expect(ran.state.steps.filter((step) => step.kind === "entry").map((step) => step.writtenFiles)).toEqual([[], []]);
   });
 
   test("is not hidden by a later command that puts the file back", async () => {
@@ -182,10 +210,134 @@ describe("the passing control", () => {
     expect(ran.code).toBe(EXIT_OK);
     expect(ran.state.stop).toMatchObject({ stop: "green" });
     expect(ran.state.steps.filter((step) => step.kind === "gate").map((step) => step.changedFiles)).toEqual([[]]);
+    // The gate command wrote both reports again, with the same bytes, and the turn's commit holds them: not counted.
+    expect(ran.state.steps.filter((step) => step.kind === "gate").map((step) => step.writtenFiles)).toEqual([[]]);
+  });
+
+  test("gate commands that only read the code end green, and no step wrote a file", async () => {
+    const repo = newRepo();
+    const reads = "git status --porcelain > /dev/null && git diff --quiet HEAD && cat a.js > /dev/null";
+    const ran = await run(repo, [reads, `git update-index -q --refresh && ${WRITES_COVERAGE}`]);
+
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.state.stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+    expect(ran.state.squash).not.toBeNull();
+    const commands = ran.state.steps.filter((step) => step.kind === "entry" || step.kind === "gate");
+    expect(commands.map((step) => step.writtenFiles)).toEqual([[], [], [], []]);
+  });
+});
+
+describe("a gate command that writes a file and puts its bytes back before it exits", () => {
+  test("stops the run: the tests may have loaded what it wrote, which the commit does not hold", async () => {
+    const repo = newRepo();
+    const ran = await run(repo, [REWRITES_AND_RESTORES_A, WRITES_COVERAGE], ["--max-iter", "3"]);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual(wroteOn(REWRITES_AND_RESTORES_A, "a.js"));
+    expect(ran.stdout).toContain(
+      `stop: needs-person (gate-changed-files): ${wroteOn(REWRITES_AND_RESTORES_A, "a.js").step}\n`,
+    );
+    expect(ran.state.steps.at(-1)).toMatchObject({
+      kind: "gate",
+      exitCode: 0,
+      changedFiles: [],
+      writtenFiles: ["a.js"],
+    });
+    expect(iterationOne(ran.state)).toEqual([`build ${ran.state.agent}`, `gate ${REWRITES_AND_RESTORES_A}`]);
+    expect(ran.sessions).toBe(1);
+    expect(ran.state.squash).toBeNull();
+  });
+
+  test("stops the run when the command is red too", async () => {
+    const repo = newRepo();
+    // Red once the turn changed a.js: it puts a.js back as the turn left it, a = 2.
+    const red = `${REWRITES_AND_RESTORES_A} && grep -q 'a = 1' a.js`;
+    const ran = await run(repo, [red, WRITES_COVERAGE], ["--max-iter", "3"]);
+
+    expect(ran.state.stop?.cause).toBe("gate-changed-files");
+    expect(ran.state.steps.at(-1)).toMatchObject({
+      kind: "gate",
+      exitCode: 1,
+      changedFiles: [],
+      writtenFiles: ["a.js"],
+    });
+    expect(ran.sessions).toBe(1);
+  });
+
+  test("stops the run when it also puts back the modification time, to the nanosecond", async () => {
+    const repo = newRepo();
+    // a.js's modification time, to the nanosecond, written to the file at argv[1]; and a check that exits 9 when a.js's
+    // is not the one written there. Then the command exits 9, and the run would not stop as below.
+    const mtime = 'require("node:fs").lstatSync("a.js", { bigint: true }).mtimeNs';
+    const saves = node(`require("node:fs").writeFileSync(process.argv[1], String(${mtime}));`);
+    const same = node(
+      `process.exit(String(${mtime}) === require("node:fs").readFileSync(process.argv[1], "utf8") ? 0 : 9);`,
+    );
+    const restores =
+      "grep -q 'a = 1' a.js || { t=$(mktemp) && m=$(mktemp) && " +
+      `${saves} "$m" && cp -p a.js "$t" && ${PUTS_A_BACK} && touch -r "$t" a.js && ${same} "$m" && rm "$t" "$m"; }`;
+    const ran = await run(repo, [restores, WRITES_COVERAGE], ["--max-iter", "3"]);
+
+    expect(ran.state.stop).toEqual(wroteOn(restores, "a.js"));
+    expect(ran.state.steps.at(-1)).toMatchObject({
+      kind: "gate",
+      exitCode: 0,
+      changedFiles: [],
+      writtenFiles: ["a.js"],
+    });
+  });
+
+  test("names a file the command changed once, as changed, and one it wrote with its bytes as written", async () => {
+    const repo = newRepo({ "b.js": "export const b = 1\n" });
+    const changes =
+      "grep -q 'a = 1' a.js || { echo 'export const a = 1' > a.js && cat b.js > b.tmp && mv b.tmp b.js; }";
+    const ran = await run(repo, [changes, WRITES_COVERAGE], ["--max-iter", "3"]);
+
+    expect(ran.state.stop?.step).toBe(
+      `gate ${JSON.stringify(changes)} (iteration 1): "a.js" changed by the command, and "b.js" written by the command`,
+    );
+    expect(ran.state.steps.at(-1)).toMatchObject({ changedFiles: ["a.js"], writtenFiles: ["b.js"] });
+  });
+
+  test("on the base, an entry command that writes a tracked file with its own bytes blocks the run at entry", async () => {
+    const repo = newRepo();
+    // The issue's first gate command as #52's tests had it: on the base, a = 1 is what a.js already holds.
+    const writes = `echo 'export const a = 1' > a.js && ${WRITES_COVERAGE}`;
+    const ran = await run(repo, [writes]);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-files-at-entry",
+      step: `entry gate ${JSON.stringify(writes)}: "a.js" written by the command`,
+    });
+    expect(ran.state.steps.map((step) => step.kind)).toEqual(["entry"]);
+    expect(ran.state.steps.at(-1)).toMatchObject({ changedFiles: [], writtenFiles: ["a.js"] });
+    expect(ran.sessions).toBe(0);
   });
 });
 
 describe("a work tree the driver cannot compare with the one the command started from", () => {
+  test.each([
+    [
+      "take the stat of its files before the command",
+      "fileStats",
+      'cannot read the files the work tree held before entry gate "true": no stat',
+    ],
+    ["tell which files the command wrote", "writtenFiles", 'cannot tell which files entry gate "true" wrote: no stat'],
+  ] as const)("when it cannot %s, stops the run terminal (git-error), and says why", async (_name, port, said) => {
+    const repo = newRepo();
+    const fails = (): never => {
+      throw new Error("no stat");
+    };
+    const ports = fixturePorts(repo, port === "fileStats" ? { fileStats: fails } : { writtenFiles: fails });
+    const state = await startRun(fixtureRun(repo, { gates: ["true"] }), ports);
+
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'entry gate "true"' });
+    expect(state.steps.at(-1)).toMatchObject({ kind: "entry", exitCode: 0, changedFiles: [], writtenFiles: null });
+    expect(ports.collected()).toContain(`pharn-loop: ${said}\n`);
+  });
+
   test("stops the run terminal (git-error), and says why: the command cannot be judged", async () => {
     const repo = newRepo();
     const ports = fixturePorts(repo, {
@@ -196,7 +348,7 @@ describe("a work tree the driver cannot compare with the one the command started
     const state = await startRun(fixtureRun(repo, { gates: ["true"] }), ports);
 
     expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'entry gate "true"' });
-    expect(state.steps.at(-1)).toMatchObject({ kind: "entry", changedFiles: null });
+    expect(state.steps.at(-1)).toMatchObject({ kind: "entry", changedFiles: null, writtenFiles: null });
     expect(ports.collected()).toContain(
       'pharn-loop: cannot compare the work tree with the one entry gate "true" started from: git cannot read the trees\n',
     );
@@ -209,7 +361,8 @@ describe("a directory at the path of a report the run names", () => {
     // as the base has it, and the second rejects the turn's code: green on the rewritten file would deliver the turn's.
     const inReport = "junit.xml/a.js";
     const repo = newRepo({ "a.js": 'export { a } from "./junit.xml/a.js"\n', [inReport]: BASE_A });
-    const writesBack = `echo 'export const a = 1' > ${inReport} && ${WRITES_COVERAGE}`;
+    // It writes only when the file differs: on the base, a write of the same bytes would stop the run at entry.
+    const writesBack = `{ grep -q 'a = 1' ${inReport} || echo 'export const a = 1' > ${inReport}; } && ${WRITES_COVERAGE}`;
     const rejects = `! grep -q 'a = 2' ${inReport}`;
     const steps: StubStep[] = [{ write: inReport, content: CHANGED_A }];
     const ran = await run(repo, [writesBack, rejects], ["--junit", "junit.xml", "--max-iter", "3"], steps);

@@ -4,6 +4,7 @@ import {
   type AgentResult,
   type CheckResult,
   type CommandResult,
+  type FileStats,
   type GateResult,
   iterationsRef,
   type Ports,
@@ -45,7 +46,9 @@ import { tailText } from "./tail.js";
 // the work tree then held changed from the tree the command started from, but the reports the run names: a gate command
 // judges the turn's commit, which a green run delivers, so one that changed any other file git does not ignore stops
 // the run before any later command reads it (E17), and no agent turn commits what it wrote. So does one that moved
-// HEAD from the commit the step before it recorded.
+// HEAD from the commit the step before it recorded, and one whose files changed their stat: just before each such
+// command, the `fileStats` port took the stat of the files git does not ignore, and the `writtenFiles` port names
+// those whose stat it changed, though their bytes may be back as they were.
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
@@ -409,6 +412,10 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       ports.store.write(inFlightState);
     };
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
+    const gateCommand = step.kind === "entry" || step.kind === "gate" || step.kind === "test-run";
+    // The stat of the files a gate command could write, taken last before it starts: after the reports are removed and
+    // the step is in flight. Held in memory only: a resume runs the command again, with stats of its own.
+    const stats = gateCommand ? readFileStats(ports, state, step) : null;
     const started = ports.monotonicMs();
     let result: CommandResult & Partial<AgentResult> & Partial<GateResult> & Partial<CheckResult>;
     if (promptPath !== null) {
@@ -469,11 +476,18 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const isCheck = step.kind === "check" || step.kind === "check-tests";
     const compared = !isCheck && workTree !== null && ran;
     const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
-    const gateCommand = step.kind === "entry" || step.kind === "gate" || step.kind === "test-run";
     const changedFiles =
       gateCommand && compared && workTree !== null
         ? readChangedFiles(ports, state, step, reportTree, workTree.tree)
         : null;
+    // The files the command wrote, but those it changed: compared only for a command that ran. Nothing the driver did
+    // since the command exited writes the work tree.
+    const writtenFiles =
+      stats === null || changedFiles === null || changedFiles === "unreadable"
+        ? null
+        : stats === "unreadable"
+          ? "unreadable"
+          : readWrittenFiles(ports, state, step, stats, changedFiles);
     // HEAD before the command: what the step before it recorded, the base before any step. A command that commits or
     // resets moves it without changing the work tree, and a green run would deliver that commit.
     const headBefore = state.steps.length === 0 ? state.base : (state.steps.at(-1)?.commit ?? null);
@@ -522,6 +536,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       nonTests: nonTests === "unreadable" ? null : nonTests,
       gateChanges: gateChanges === "unreadable" ? null : gateChanges,
       changedFiles: changedFiles === "unreadable" ? null : changedFiles,
+      writtenFiles: writtenFiles === "unreadable" ? null : writtenFiles,
     };
     // A turn that cannot be committed, a work tree that cannot be read, or a step whose change of the gate cannot be read,
     // cannot be judged by any later step.
@@ -530,7 +545,8 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       !committed ||
       gateChanges === "unreadable" ||
       nonTests === "unreadable" ||
-      changedFiles === "unreadable"
+      changedFiles === "unreadable" ||
+      writtenFiles === "unreadable"
         ? stopRun(state, "git-error", stepName(step))
         : next(state, {
             exitCode,
@@ -547,6 +563,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
             nonTests: nonTests ?? [],
             gateChanges: gateChanges ?? [],
             changedFiles: changedFiles ?? [],
+            writtenFiles: writtenFiles ?? [],
             headMoved,
           });
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
@@ -593,6 +610,38 @@ function readChangedFiles(
     ports.output(
       `pharn-loop: cannot compare the work tree with the one ${stepName(step)} started from: ${message(error)}\n`,
     );
+    return "unreadable";
+  }
+}
+
+/**
+ * The stat of the files of the work tree before gate command `step`, but the reports, or "unreadable" when the port
+ * could not take it: why is written to the output.
+ */
+function readFileStats(ports: Ports, state: RunState, step: Step): FileStats | "unreadable" {
+  try {
+    return ports.fileStats({ root: state.root, except: [state.coverage, ...state.junit] });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot read the files the work tree held before ${stepName(step)}: ${message(error)}\n`);
+    return "unreadable";
+  }
+}
+
+/**
+ * The files gate command `step` wrote since `before` was taken, other than those `changedFiles` already names, or
+ * "unreadable" when the port could not say: why is written to the output.
+ */
+function readWrittenFiles(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  before: FileStats,
+  changedFiles: readonly string[],
+): string[] | "unreadable" {
+  try {
+    return [...ports.writtenFiles({ root: state.root, before, named: changedFiles })];
+  } catch (error) {
+    ports.output(`pharn-loop: cannot tell which files ${stepName(step)} wrote: ${message(error)}\n`);
     return "unreadable";
   }
 }
@@ -732,6 +781,7 @@ function interruptedRecord(
     nonTests: null,
     gateChanges: null,
     changedFiles: null,
+    writtenFiles: null,
   };
 }
 

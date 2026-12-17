@@ -34,6 +34,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     nonTests: [],
     gateChanges: [],
     changedFiles: [],
+    writtenFiles: [],
     headMoved: null,
   };
 }
@@ -55,6 +56,7 @@ function killed(exitCode = 143): StepOutcome {
     nonTests: [],
     gateChanges: [],
     changedFiles: [],
+    writtenFiles: [],
     headMoved: null,
   };
 }
@@ -75,6 +77,7 @@ const NO_CHANGE: StepOutcome = {
   nonTests: [],
   gateChanges: [],
   changedFiles: [],
+  writtenFiles: [],
   headMoved: null,
 };
 
@@ -94,6 +97,7 @@ const NO_REPORT: StepOutcome = {
   nonTests: [],
   gateChanges: [],
   changedFiles: [],
+  writtenFiles: [],
   headMoved: null,
 };
 
@@ -638,10 +642,60 @@ describe("an entry or gate command that changed a file of the work tree (E17)", 
     expect(next(gate(0), both(ended(0))).stop?.cause).toBe("gate-command-changed");
   });
 
+  const wrote = (outcome: StepOutcome, ...files: string[]): StepOutcome => ({
+    ...outcome,
+    writtenFiles: files.length > 0 ? files : ["b.js"],
+  });
+
+  test("a command that wrote a file and put its bytes back stops the run as one that changed it", () => {
+    expect(next(entering, wrote(ended(0))).stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-files-at-entry",
+      step: 'entry gate "lint": "b.js" written by the command',
+    });
+    expect(next(gate(1), wrote(ended(0))).stop).toEqual({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: 'gate "test" (iteration 1): "b.js" written by the command',
+    });
+    expect(next(gate(1), wrote(ended(1))).stop?.cause).toBe("gate-changed-files");
+    expect(next(gate(1), wrote(killed())).stop?.cause).toBe("gate-changed-files");
+    expect(next(entering, wrote(killed())).stop?.cause).toBe("gate-changed-files-at-entry");
+  });
+
+  test("names the files changed, then those written, then that HEAD moved", () => {
+    expect(next(gate(0), wrote(changed(ended(0)))).stop?.step).toBe(
+      'gate "lint" (iteration 1): "a.js" changed by the command, and "b.js" written by the command',
+    );
+    expect(next(gate(0), moved(wrote(ended(0)))).stop?.step).toBe(
+      'gate "lint" (iteration 1): "b.js" written by the command, and HEAD moved from aaaaaaa to bbbbbbb',
+    );
+    expect(next(gate(0), moved(wrote(changed(ended(0))))).stop?.step).toBe(
+      'gate "lint" (iteration 1): "a.js" changed by the command, "b.js" written by the command, and HEAD moved from aaaaaaa to bbbbbbb',
+    );
+  });
+
+  test(`names the first ${MAX_NAMED_CHANGES} files written and counts the rest`, () => {
+    const files = Array.from({ length: 6 }, (_, index) => `w${index}`);
+    expect(next(gate(0), wrote(ended(0), ...files)).stop?.step).toBe(
+      'gate "lint" (iteration 1): "w0", "w1", "w2", "w3", "w4", and 1 more written by the command',
+    );
+  });
+
+  test("a written file comes after E4, E15 and E16 too, and no file written goes on", () => {
+    expect(next(entering, wrote(ended(127))).stop?.cause).toBe("gate-error");
+    expect(next(gate(0), wrote(ended(null))).stop?.cause).toBe("gate-error");
+    const both = (outcome: StepOutcome) => ({ ...wrote(outcome), gateChanges: ['file "tsconfig.json"'] });
+    expect(next(entering, both(ended(0))).stop?.cause).toBe("gate-changed-at-entry");
+    expect(next(gate(0), both(ended(0))).stop?.cause).toBe("gate-command-changed");
+    expect(next(gate(0), { ...ended(0), writtenFiles: [] })).toMatchObject({ phase: "gate", gateIndex: 1, stop: null });
+  });
+
   test("is not read for a setup command, an agent turn or the check", () => {
     const settingUp = sampleState({ phase: "setup", setup: "pnpm install" });
     expect(next(settingUp, changed(ended(0)))).toMatchObject({ phase: "entry", stop: null });
     expect(next(settingUp, moved(ended(0)))).toMatchObject({ phase: "entry", stop: null });
+    expect(next(settingUp, wrote(ended(0)))).toMatchObject({ phase: "entry", stop: null });
     const building = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
     expect(next(building, changed(ended(0)))).toMatchObject({ phase: "gate", stop: null });
     const checking = sampleState({ phase: "check", iteration: 1, gateTimeoutsMs: MEASURED });
@@ -666,6 +720,7 @@ describe("withAnswers (A1)", () => {
     nonTests: [],
     gateChanges: [],
     changedFiles: [],
+    writtenFiles: [],
     headMoved: null,
   });
 
@@ -1248,6 +1303,15 @@ describe("test-first (T, R, C1t)", () => {
       step: 'tests "test" after the test turn: "src/slug.mjs" changed by the command',
     });
     expect(next(running, { ...red, gateChanges: ['script "test"'] }).stop?.cause).toBe("gate-command-changed");
+  });
+
+  test("E17 holds for the test command that wrote a file and put its bytes back", () => {
+    const red = { ...ended(1), tests: counts(5, 1, 1, 0), writtenFiles: ["src/slug.mjs"] };
+    expect(next(running, red).stop).toEqual({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: 'tests "test" after the test turn: "src/slug.mjs" written by the command',
+    });
   });
 
   test("E17 holds for the test command that moved HEAD, after E4 and E16", () => {

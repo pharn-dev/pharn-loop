@@ -38,7 +38,10 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           command changed a file entry, else needs-person (gate-changed-files)
 //                                           git does not ignore,
 //                                           but the run's reports,
-//                                           or moved HEAD
+//                                           or wrote one (its stat
+//                                           changed, even when its
+//                                           bytes did not), or
+//                                           moved HEAD
 //   E11 build or fix                        killed at time limit,  terminal (agent-timeout)
 //                                           the run's second
 //   E13 build                               0, asked questions     needs-person (task-unclear)
@@ -133,9 +136,11 @@ import { type Cause, stopReason } from "./stops.js";
 // and the next agent turn would commit the change unseen. A command that moves HEAD, which a commit or a reset does
 // without touching the work tree, changes the commit a green run delivers in the same way. The run stops right after
 // that command, whatever its exit code, before any later command reads the change: a later command that puts the file
-// back cannot hide it. On the base the project's own command did it: the run is blocked at entry. The driver decides
-// from the list the `changedFiles` port returns for the tree the command started from and the one it left, read with
-// git, and only counts it, and from HEAD before and after the command.
+// back cannot hide it. A command that writes such a file and puts its bytes back before it exits counts as well: the
+// tests may have loaded what it wrote in between, which the commit does not hold. On the base the project's own command
+// did it: the run is blocked at entry. The driver decides from the list the `changedFiles` port returns for the tree
+// the command started from and the one it left, read with git, from the list the `writtenFiles` port returns for the
+// stat of the files taken just before the command, and only counts them, and from HEAD before and after the command.
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
@@ -206,6 +211,12 @@ export interface StepOutcome {
    * other step and when it changed none. Only counted, never read.
    */
   changedFiles: readonly string[];
+  /**
+   * For an entry or gate command and the test command after the test turn, the other files git does not ignore, but
+   * the reports, whose stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their
+   * bytes back. Empty for any other step and when it wrote none. Only counted, never read.
+   */
+  writtenFiles: readonly string[];
   /**
    * For an entry or gate command and the test command after the test turn, HEAD before the command and after it when
    * the command moved it; null for any other step and when HEAD stayed. Shown in the stop, never read to decide more.
@@ -307,7 +318,7 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     if (outcome.gateChanges.length > 0) {
       return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E16
     }
-    if (outcome.changedFiles.length > 0 || outcome.headMoved !== null) {
+    if (changedByCommand(outcome)) {
       return stopRun(state, "gate-changed-files", changedStep(step, outcome)); // E17
     }
     const tests = outcome.tests;
@@ -374,7 +385,7 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     const cause = step.kind === "entry" ? "gate-changed-at-entry" : "gate-command-changed";
     return stopRun(state, cause, gateChangesStep(step, outcome.gateChanges)); // E15, E16
   }
-  if (outcome.changedFiles.length > 0 || outcome.headMoved !== null) {
+  if (changedByCommand(outcome)) {
     const cause = step.kind === "entry" ? "gate-changed-files-at-entry" : "gate-changed-files";
     return stopRun(state, cause, changedStep(step, outcome)); // E17
   }
@@ -462,35 +473,49 @@ function notRedLine(state: RunState, exitCode: number, timedOut: boolean, tests:
   return `${how}, ${testsLine(tests)}, none by an assertion or by missing code: a test file that does not load is not red`;
 }
 
-/** What a stop on E17 says of the files it names. */
+/** What a stop on E17 says of the files whose bytes the command changed. */
 const CHANGED_BY_COMMAND = "changed by the command";
+
+/** What a stop on E17 says of the files the command wrote and whose bytes are as they were. */
+const WRITTEN_BY_COMMAND = "written by the command";
 
 /** How many characters of a commit id a stop shows. */
 const SHORT_COMMIT = 7;
 
+/** True when a gate command changed or wrote a file git does not ignore, but the reports, or moved HEAD (E17). */
+function changedByCommand(outcome: StepOutcome): boolean {
+  return outcome.changedFiles.length + outcome.writtenFiles.length > 0 || outcome.headMoved !== null;
+}
+
 /**
- * How a stop on E17 names its step: the files the command changed, at most MAX_NAMED_CHANGES named and the rest
- * counted, then whether it moved HEAD, from which commit to which.
+ * How a stop on E17 names its step: the files the command changed, then those it wrote, each at most MAX_NAMED_CHANGES
+ * named and the rest counted, then whether it moved HEAD, from which commit to which.
  */
 function changedStep(step: Step, outcome: StepOutcome): string {
-  const { changedFiles, headMoved } = outcome;
-  const moved =
-    headMoved === null
-      ? ""
-      : `HEAD moved from ${headMoved.from.slice(0, SHORT_COMMIT)} to ${headMoved.to.slice(0, SHORT_COMMIT)}`;
-  if (changedFiles.length === 0) return `${stepName(step)}: ${moved}`;
-  const files = namedStep(step, changedFiles, CHANGED_BY_COMMAND);
-  return moved === "" ? files : `${files}, and ${moved}`;
+  const { changedFiles, writtenFiles, headMoved } = outcome;
+  const parts: string[] = [];
+  if (changedFiles.length > 0) parts.push(namedEntries(changedFiles, CHANGED_BY_COMMAND));
+  if (writtenFiles.length > 0) parts.push(namedEntries(writtenFiles, WRITTEN_BY_COMMAND));
+  if (headMoved !== null) {
+    parts.push(`HEAD moved from ${headMoved.from.slice(0, SHORT_COMMIT)} to ${headMoved.to.slice(0, SHORT_COMMIT)}`);
+  }
+  const last = parts.pop() ?? "";
+  return `${stepName(step)}: ${parts.length === 0 ? last : `${parts.join(", ")}, and ${last}`}`;
 }
 
 /** How a stop names its step with `entries` and what they are: at most MAX_NAMED_CHANGES named, the rest counted. */
 function namedStep(step: Step, entries: readonly string[], what: string): string {
+  return `${stepName(step)}: ${namedEntries(entries, what)}`;
+}
+
+/** `entries` and what they are: at most MAX_NAMED_CHANGES named, the rest counted. */
+function namedEntries(entries: readonly string[], what: string): string {
   const more = entries.length - MAX_NAMED_CHANGES;
   const named = entries
     .slice(0, MAX_NAMED_CHANGES)
     .map((entry) => JSON.stringify(entry))
     .join(", ");
-  return `${stepName(step)}: ${named}${more > 0 ? `, and ${more} more` : ""} ${what}`;
+  return `${named}${more > 0 ? `, and ${more} more` : ""} ${what}`;
 }
 
 /**
