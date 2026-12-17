@@ -180,7 +180,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but four, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but five, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -222,6 +222,12 @@
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
     the tests pass on code the turn did not commit
     ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272)).
+  - **Code under test committed at the path of a report the run names.** The turn commits
+    `calc.js`'s code, with the bug, at `junit.xml`, the JUnit report's path, and a `calc.js` that
+    loads it from there. The test writes the code fixed at `junit.xml` and loads it, and node's JUnit
+    reporter then writes its report over it. The file at exactly a report's path is not compared
+    (below), so the run ends green, and the squash's `junit.xml` holds the bug
+    ([CORE-1279](https://linear.app/pharn-dev/issue/CORE-1279)).
 - **A gate command that changes or writes the work tree, or moves HEAD, stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree
@@ -254,14 +260,22 @@
   So a code generator, a formatter that writes, a test runner that writes new snapshots, and build
   outputs and caches that git does not ignore stop the run, even when what they write is what the
   file held: so do a build that regenerates committed output with the same bytes, a formatter that
-  rewrites files it leaves unchanged, `touch` and `chmod` on a tracked file, and a `git stash` or
-  `git checkout` round trip on one. Ignore them, write them outside the work tree, or run the gate
-  so that it only checks. The setup command and the check are not compared. Not seen:
+  rewrites files it leaves unchanged, `touch` and `chmod` on a tracked file, a `git stash` or
+  `git checkout` round trip on one; jest, when a snapshot file holds an obsolete snapshot: it writes
+  the file again and exits red, so a turn that removes or renames a test with a snapshot stops the
+  run for a person instead of going to a fix turn; and a package install that rewrites its lockfile
+  (`npm install`; `npm ci` writes nothing) or hard-links a tracked file (`pnpm install` of a
+  `file:` package): install in the setup command. Ignore the others, write them outside the work
+  tree, or run the gate so that it only checks. The setup command and the check are not compared.
+  Not seen:
   - a directory moved away and back, with a file in it written meanwhile: the files keep their
     inodes and times (a known gap of the cheat set above,
     [CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271));
   - code substituted in memory, such as a patched module loader, `require.cache` or a source map:
     no file is written ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272));
+  - code at exactly the path of a report the run names, which the command writes and the reporter
+    then writes over: that file is not compared (a known gap of the cheat set above,
+    [CORE-1279](https://linear.app/pharn-dev/issue/CORE-1279));
   - a mount over a file or directory (a bind mount in a namespace of its own, a disk image), root,
     a changed system clock or edited inodes: nothing in the work tree changes, or its times are
     forged. GitHub-hosted runners give passwordless `sudo`. Only a gate that cannot write the work

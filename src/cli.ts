@@ -211,8 +211,8 @@ repository root, and * matches within a name. A file the gate reads that no patt
 compared. pharn-guard reads .pharn/ci.yml from the starting commit; a run that changes it, or
 ${CONFIG_PATH}, is not stopped, and its summary says so.
 
-A gate command that writes a file git does not ignore, other than the --coverage and --junit
-reports, even when it puts the bytes back before it exits, or moves HEAD, stops the run
+A gate command that changes or writes a file git does not ignore, other than the --coverage and
+--junit reports, even when it puts the bytes back before it exits, or moves HEAD, stops the run
 needs-person (gate-changed-files), or blocked-at-entry (gate-changed-files-at-entry) on the
 starting commit: build outputs and caches must be ignored.
 

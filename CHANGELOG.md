@@ -149,8 +149,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   command. The driver takes the stat of each such file before the command and compares it after; a
   command can put the bytes and the modification time back, not the change time. A command that
   rewrites a tracked file with the same bytes, such as a build that regenerates committed output,
-  now stops the run as well ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265)). The run
-  state is version 18: a run an earlier pharn-loop started cannot be resumed.
+  or jest writing a snapshot file again when it holds an obsolete snapshot, now stops the run as
+  well ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265)). The run state is version 18: a
+  run an earlier pharn-loop started cannot be resumed.
 - A coverage report written afresh is no longer taken for a copy of the base round's when two
   statements that run as often trade places, or when the file's last line is edited in place: a
   recorded line counts as moved only onto a line the report does not record, or records with other
