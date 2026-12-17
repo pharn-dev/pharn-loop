@@ -48,8 +48,10 @@ const DRIVER_CONFIG = [
   "gc.auto=0",
   "-c",
   "maintenance.auto=false",
+  // Empty, not `false`: before git 2.36 the value is a command path, so `false` would run a command named false. The
+  // empty value turns it off on every version.
   "-c",
-  "core.fsmonitor=false",
+  "core.fsmonitor=",
 ];
 
 /**
@@ -197,32 +199,30 @@ const GIT_BUFFER = 64 * 1024 * 1024;
 
 /**
  * The name of each hook that a listing of `git config --null --name-only --get-regexp ^hook\\.` defines: the part of
- * each `hook.<name>.<key>` between its first dot and its last. A key with no name in it, such as `hook.jobs`, is none.
+ * each `hook.<name>.<key>` between its first dot and its last, which may be empty (`[hook ""]`, `hook..command`). A key
+ * with only one dot, such as `hook.jobs`, names none.
  */
 export function hookNames(listing: string): string[] {
   const names = new Set<string>();
   for (const key of listing.split("\0")) {
     const last = key.lastIndexOf(".");
-    if (key.startsWith("hook.") && last > "hook.".length) names.add(key.slice("hook.".length, last));
+    if (key.startsWith("hook.") && last >= "hook.".length) names.add(key.slice("hook.".length, last));
   }
   return [...names];
 }
 
 /**
- * `env` with each hook of `names` turned off (`hook.<name>.enabled=false`), after what `env` already passes git that
- * way. The environment is used, not `-c`, which cuts a name at its first "=". git reads it from 2.31, and names a hook in
- * its configuration only from 2.54. A count git cannot read is left as it is: git refuses it, and so the call.
+ * `env` with each hook of `names` turned off (`hook.<name>.enabled=false`), appended to GIT_CONFIG_PARAMETERS, the
+ * variable `git -c` passes on. git reads it after GIT_CONFIG_COUNT and after what `env` already passes in it, so an
+ * inherited `-c hook.<name>.enabled=true` cannot turn a hook back on. Each key and value is quoted, a `'` written as
+ * `'\''`, which `-c` does not do: it cuts a name at its first "=". git names a hook in its configuration from 2.54.
  */
 export function withHooksOff(env: NodeJS.ProcessEnv, names: readonly string[]): NodeJS.ProcessEnv {
-  const given = env.GIT_CONFIG_COUNT ?? "";
-  const count = given === "" ? 0 : Number(given);
-  if (names.length === 0 || !Number.isSafeInteger(count) || count < 0) return env;
-  const out: NodeJS.ProcessEnv = { ...env, GIT_CONFIG_COUNT: String(count + names.length) };
-  names.forEach((name, i) => {
-    out[`GIT_CONFIG_KEY_${count + i}`] = `hook.${name}.enabled`;
-    out[`GIT_CONFIG_VALUE_${count + i}`] = "false";
-  });
-  return out;
+  if (names.length === 0) return env;
+  const quote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
+  const pairs = names.map((name) => `${quote(`hook.${name}.enabled`)}=${quote("false")}`);
+  const given = env.GIT_CONFIG_PARAMETERS ?? "";
+  return { ...env, GIT_CONFIG_PARAMETERS: [given, ...pairs].filter((part) => part !== "").join(" ") };
 }
 
 /** How a git call runs besides its arguments. */
@@ -238,12 +238,14 @@ interface GitCall {
 /**
  * Runs git with `args` in `cwd`, with DRIVER_CONFIG first. Every git call here goes through this. A call that writes
  * runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup command or an
- * agent turn configured before it is off too.
+ * agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one git starts in a
+ * repository inside the work tree to ask whether it changed, from refreshing that repository's index and writing it:
+ * the write would run a hook that repository's configuration names. The writes a call is asked for still happen.
  */
 function spawnGit(cwd: string, args: readonly string[], call: GitCall): SpawnSyncReturns<string> {
   return spawnSync("git", [...DRIVER_CONFIG, ...args], {
     cwd,
-    env: call.env,
+    env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
     encoding: "utf8",
     input: call.input,
     stdio: [call.input === undefined ? "ignore" : "pipe", call.stdout ?? "pipe", "pipe"],
@@ -430,6 +432,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
   const env = withoutPathspecVariables(inherited);
+  // GIT_CONFIG makes `git config`, and no other command, read only the file it names: hooksOff would miss the hooks.
+  delete env.GIT_CONFIG;
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
   /**
    * Stages every change in the work tree at `cwd` into the index that `indexEnv` names, untracked files included. `tree`
@@ -540,7 +544,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => {
       let clean = true;
-      // status refreshes the index and writes it: a write.
+      // Read with hooksOff all the same: GIT_OPTIONAL_LOCKS keeps status from writing the index, and a git that writes
+      // it anyway runs none of the configuration's hooks.
       eachRecord(cwd, ["status", "--porcelain", "-z", "--untracked-files=all"], { env: hooksOff(cwd, env) }, () => {
         clean = false;
       });
@@ -612,7 +617,18 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
-      write(root, hooksOff(root, env), "worktree", "add", "--quiet", "-b", branch, path, base);
+      const quiet = hooksOff(root, env);
+      write(root, quiet, "worktree", "add", "--quiet", "--no-checkout", "-b", branch, path, base);
+      // The checkout `worktree add` would make, with the hooks off that only the new worktree's configuration names, such
+      // as one an `includeIf "onbranch:..."` includes. In the worktree's environment: GIT_DIR or GIT_WORK_TREE naming the
+      // checkout would make the reset act on the checkout.
+      const inWorktree = worktreeEnv(env);
+      try {
+        write(path, hooksOff(path, inWorktree), "reset", "--hard", "--quiet", "--no-recurse-submodules");
+      } catch (error) {
+        spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
+        throw error;
+      }
     },
     commitAll: (cwd, message) => {
       const quiet = hooksOff(cwd, env);

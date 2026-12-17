@@ -110,8 +110,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   2.54 and later) turned off, commits included, where `--no-verify` had left `prepare-commit-msg`,
   `post-commit`, `post-index-change` and `reference-transaction` running. They also run no
   `core.fsmonitor` command, which `git add --all` ran for a repository an agent turn left inside the
-  worktree. Your configuration and hook files are not changed, and git you run, and the setup, agent
-  and gate commands, run your hooks as before.
+  worktree, nor a hook that such a repository's own configuration names
+  ([CORE-1274](https://linear.app/pharn-dev/issue/CORE-1274)), and the status `run` reads of your
+  checkout no longer writes its index. Your configuration and hook files are not changed, and git you
+  run, and the setup, agent and gate commands, run your hooks as before.
 - A round no longer starts when git cannot read the work tree without the coverage and JUnit
   reports ([CORE-1234](https://linear.app/pharn-dev/issue/CORE-1234)). The run stops
   `terminal (git-error)` before the round's first command, and no check reads a report an earlier

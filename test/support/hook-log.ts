@@ -16,8 +16,11 @@ export const HOOK_EVENTS = [
   "post-rewrite",
 ] as const;
 
-/** The names of the configuration's hooks: a plain one, one with a dot and one with "=", which `git -c` would cut. */
-export const CONFIG_HOOK_NAMES = ["log", "my.dotted", "a=b"] as const;
+/**
+ * The names of the configuration's hooks: a plain one, one with a dot, one with "=", which `git -c` would cut, and the
+ * empty one, `[hook ""]`.
+ */
+export const CONFIG_HOOK_NAMES = ["log", "my.dotted", "a=b", ""] as const;
 
 export interface HookLog {
   /** The lines the hooks wrote: "<event> <index>" from `.git/hooks`, "config <name>" from the configuration. */
