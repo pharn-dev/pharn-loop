@@ -344,6 +344,12 @@ const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 /** The mode git records for a submodule: a commit, not a file. */
 const GITLINK = "160000";
 
+/**
+ * The configuration every git call of the check runs with. The paths it names are the tree's own bytes, which git on
+ * macOS would turn to NFC (`core.precomposeunicode`) and then not find in a tree that stores them decomposed (NFD).
+ */
+const READ_CONFIG = ["-c", "core.precomposeunicode=false"];
+
 /** The hunks of `diff`, a diff written with `--unified=0`. */
 export function parseHunks(diff: string): Hunk[] {
   const hunks: Hunk[] = [];
@@ -479,7 +485,12 @@ export function staleCoverage(request: {
   if (before === null || after === null) return [];
   const env = worktreeEnv(request.env);
   const git = (...args: string[]): string => {
-    const result = spawnSync("git", args, { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    const result = spawnSync("git", [...READ_CONFIG, ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+    });
     if (result.status === 0) return result.stdout;
     // What git said, or why it said nothing: it did not start, its output passed the buffer, or a signal ended it.
     const said = result.error?.message || result.stderr?.trim() || `exited with ${result.status ?? result.signal}`;
