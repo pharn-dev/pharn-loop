@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 17;
+export const STATE_VERSION = 18;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -411,6 +411,13 @@ const CHANGED_FILES_STOPS: readonly (readonly [string, ReadonlySet<string>, stri
   ["gate-changed-files-at-entry", new Set(["entry"]), "an entry command"],
 ];
 
+/**
+ * The kinds of step a run stopped report-error may have last recorded: the reports are removed before the first command
+ * of a round, which comes after the setup command, a build or fix turn, or no step at all, and before the test command,
+ * which comes after the test turn.
+ */
+const REPORT_CLEARED_AFTER: ReadonlySet<string> = new Set(["setup", "test", "build", "fix"]);
+
 /** The phases that come after a green entry round, so the gate timeouts are measured. */
 const MEASURED_PHASES: ReadonlySet<Phase> = new Set([
   "test",
@@ -596,6 +603,15 @@ export function validateState(value: unknown): RunState {
         `the run stopped ${cause}, and its last step is not ${what} that changed a file or moved HEAD`,
       );
     }
+  }
+  if ((state.stop as StopReason | null)?.cause === "report-error") {
+    const last = (state.steps as Record<string, unknown>[]).at(-1);
+    if (last !== undefined && !REPORT_CLEARED_AFTER.has(last.kind as string)) {
+      throw new StateError(
+        "the run stopped report-error, and its last step is not one the first command of a round or the test command follows",
+      );
+    }
+    if (state.inFlight !== null) throw new StateError("the run stopped report-error, and a step is in flight");
   }
   if (state.answers !== null) {
     const answers = record(state.answers, "answers");
