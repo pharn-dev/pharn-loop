@@ -550,8 +550,18 @@
   point git at another repository. The driver's own git calls, pharn-guard and the check's own git
   calls also run without `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
   `GIT_ICASE_PATHSPECS`, so a path they name is that path; only the setup, agent and gate commands
-  get them as the environment sets them. The driver's commits run no git hook and are not signed,
-  whatever the repository's configuration says. git needs a name and an email
+  get them as the environment sets them. The driver's own git calls run no git hook, whatever the
+  repository's or your configuration says: none of the hooks directory, which each call points at
+  `/dev/null`, and none your configuration names (`hook.<name>.command`, git 2.54 and later), which
+  each operation that writes turns off by name. That covers the commit of each turn, the index it
+  stages, the copies of the index a tree id is taken from, the status of your checkout `run` reads,
+  the run's worktree and branch, the squash and `clean`. They run no `core.fsmonitor` command either,
+  of the repository or of a repository an agent turn left inside the worktree, so the status `run`
+  reads may rewrite your checkout's index without its fsmonitor data, which your next git command
+  rebuilds. Your configuration and hook files are not changed: git run by you, or by the setup, agent
+  and gate commands, runs them as before. A clean or smudge filter still runs, as does a hook that the
+  configuration of a repository inside the worktree names, when the driver's git asks that
+  repository whether it changed. The driver's commits are not signed. git needs a name and an email
   to commit with: without them, the run does not start. An agent or a gate command that commits,
   switches branch or resets in the worktree is not detected.
 - **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
