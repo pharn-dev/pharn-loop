@@ -123,12 +123,15 @@ nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-to
 and what is left out.
 
 A gate command judges the files the agent's turn committed, which a green run delivers. One that
-changes a file git does not ignore, other than the coverage and JUnit reports the run names, such as
-a code generator, a formatter that writes or a test that rewrites the code under test, or that moves
-HEAD, stops the run `needs-person (gate-changed-files)` right after it, whatever its exit code, and
-on the base `blocked-at-entry (gate-changed-files-at-entry)`. The stop names the command and the
-files, or the commits HEAD moved between. Build outputs and caches the gate writes must be ignored
-by git.
+leaves a file git does not ignore changed when it exits, other than the coverage and JUnit reports
+the run names, such as a code generator, a formatter that writes or a test that rewrites the code
+under test, or that leaves HEAD moved, stops the run `needs-person (gate-changed-files)` right after
+it, whatever its exit code, and on the base `blocked-at-entry (gate-changed-files-at-entry)`. The
+stop names the command and the files, or the commits HEAD moved between. Two stops come first: a
+command that could not start, with exit code 126 or 127 or no process at all, stops the run
+`terminal (gate-error)`, and one that changed the gate's definition stops it as above. A command
+that puts the file or HEAD back before it exits is not seen. Build outputs and caches the gate
+writes must be ignored by git.
 
 The check runs pharn-guard's test integrity in block mode: a run that deletes, skips or empties a
 test, edits an expected value to match its change, adds an assertion that always passes, or

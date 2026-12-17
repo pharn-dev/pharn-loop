@@ -224,19 +224,24 @@
   work tree, stops the run right after it, before any later command or the check reads it:
   `needs-person (gate-changed-files)`, or
   `blocked-at-entry (gate-changed-files-at-entry)` on the base, where the project's own command did
-  it. A later command that puts the file back does not hide it, and no agent turn commits what the
-  command wrote. The stop names the command and each file, at most five, then how many more, and
+  it. Two stops come first: a command that could not start, with exit code 126 or 127 or no process
+  at all, stops the run `terminal (gate-error)`, and one that changed the gate's definition stops it
+  `needs-person (gate-command-changed)`, or `blocked-at-entry (gate-changed-at-entry)` on the base
+  (below). A later command that puts the file back does not hide it, and no agent turn commits a
+  change the run stops on; a report the run names is committed with the next turn when git does not
+  ignore it (below). The stop names the command and each file, at most five, then how many more, and
   the commits HEAD moved between. Not counted: a file git ignores, and the file at exactly the path
   of a coverage or JUnit report the run names, as git reads that path from the root, or at its real
   path when a symbolic link to a directory leads to it; a directory at that path counts, with every
   file in it. A report inside a checked-out submodule counts as a change of that submodule unless
   the submodule ignores it. A change of the submodules names every submodule the two trees record,
   since the driver cannot tell which one changed, a submodule the command checked out or removed
-  included. So a code generator, a formatter that writes, a test runner that writes new snapshots,
+  included. A submodule moved to another commit counts whatever `diff.ignoreSubmodules` says. So a code generator, a formatter that writes, a test runner that writes new snapshots,
   and build outputs and caches that git does not ignore stop the run: ignore them, or run the gate
   so that it only checks. The setup command and the check are not compared. The driver looks only
-  when each command ends: a command that rewrites a file and puts it back before it exits, or a
-  process it leaves running in its own session that does so between commands, is not seen
+  when each command ends: a command that rewrites a file and puts it back before it exits, one that
+  commits, runs the tests on that commit and resets HEAD and the work tree before it exits, or a
+  process it leaves running in its own session that does either between commands, is not seen
   ([CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265), a known gap of the cheat set above).
 - **Files git ignores are never compared.** An agent turn or a gate command can write one that the
   code loads, such as a generated module under an ignored directory: the gate passes on it while
