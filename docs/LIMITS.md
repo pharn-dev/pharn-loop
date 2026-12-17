@@ -678,7 +678,8 @@
   `.git/worktrees/`, or a `.git` directory inside the worktree; it is not the only one when a
   remote-tracking ref of that repository reaches the commit, or a ref under `refs/` of your
   checkout's own repository of the submodule (`.git/modules/<name>`) does, unless that repository
-  reads objects from the run's copy through its alternates. A detached `HEAD` there does not count:
+  reads objects from the run's copy through its alternates. An alternates entry in quotes, which git
+  decodes and `clean` does not, makes the check fail. A detached `HEAD` there does not count:
   the next checkout drops it. A commit that reaches the remote another way keeps the run until
   `git fetch` in that copy lets `clean` see it. `clean` names the copy's remote `origin`, or else the
   first `git remote` lists, and names its other remotes after the commands; `--` comes before the

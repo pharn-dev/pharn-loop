@@ -821,7 +821,8 @@ function onlyCopiesOf(
   /**
    * True when removing the worktree leaves every object directory `repository` reads: its own, and its alternates,
    * followed from one to the next, a relative one read from the directory that names it. Throws when an alternates file
-   * is there and cannot be read.
+   * is there and cannot be read, or holds an entry git reads C-quoted: one that starts with `"`. Such an entry may name
+   * the run's copy in a way this check does not decode, so the check fails rather than take it for another directory.
    */
   const survives = (repository: string): boolean => {
     const seen = new Set<string>();
@@ -833,6 +834,11 @@ function onlyCopiesOf(
       const alternates = readIfThere(join(objects, "info", "alternates")) ?? "";
       for (const line of alternates.split("\n")) {
         if (line === "" || line.startsWith("#")) continue;
+        if (line.startsWith('"')) {
+          throw new Error(
+            `cannot read the alternates of ${repository}: ${join(objects, "info", "alternates")} holds a quoted entry`,
+          );
+        }
         pending.push(resolve(objects, line));
       }
     }

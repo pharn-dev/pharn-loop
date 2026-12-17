@@ -426,4 +426,31 @@ describe("clean after an agent's commit inside a submodule", () => {
     },
     RUN_TIMEOUT_MS,
   );
+
+  test(
+    "keeps the run when the checkout's own repository of the submodule names an alternate in quotes",
+    async () => {
+      const { repo, state, commit } = await greenWithCommitInLib();
+      const own = join(repo.dir, ".git", "modules", "lib");
+      const copy = join(repo.dir, ".git", "worktrees", state.id, "modules", "lib", "objects");
+      // git decodes the quoted entry and reads the run's copy through it; a ref of its own keeps the commit there.
+      writeFileSync(join(own, "objects", "info", "alternates"), `"${copy}"\n`);
+      repo.git("--git-dir", own, "update-ref", "refs/heads/kept", commit);
+      expect(holds(repo, own, commit)).toBe(true);
+
+      const cleaned = await runCli(["clean", state.id], repo);
+      expect(cleaned).toEqual({
+        code: EXIT_STOPPED,
+        stdout: "",
+        stderr:
+          `pharn-loop: cannot clean run ${state.id}: cannot tell whether its worktree holds the only copy of a ` +
+          `submodule commit its branch records: cannot read the alternates of ${own}: ` +
+          `${join(own, "objects", "info", "alternates")} holds a quoted entry\n`,
+      });
+      expect(existsSync(state.root)).toBe(true);
+      expect(holds(repo, join(state.root, "lib"), commit)).toBe(true);
+      expect(existsSync(join(fixtureRunsDir(repo), state.id, "state.json"))).toBe(true);
+    },
+    RUN_TIMEOUT_MS,
+  );
 });

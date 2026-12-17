@@ -512,6 +512,32 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request).map((copy) => copy.commit)).toEqual([commit]);
   });
 
+  test("throws when an alternates file it follows holds a quoted entry, which git reads and it does not", () => {
+    const run = withRun();
+    const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
+    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const own = join(run.repo.dir, ".git", "modules", "lib");
+    const copy = join(run.admin, "modules", "lib", "objects");
+    // git decodes a C-quoted entry: the checkout's own repository borrows the run's copy's objects through it.
+    writeFileSync(join(own, "objects", "info", "alternates"), `"${copy}"\n`);
+    run.repo.git("--git-dir", own, "update-ref", "refs/heads/kept", commit);
+    expect(run.repo.git("--git-dir", own, "cat-file", "-t", commit).trim()).toBe("commit");
+
+    expect(() => run.git.onlyCopies(run.repo.dir, request)).toThrow(
+      `cannot read the alternates of ${own}: ${join(own, "objects", "info", "alternates")} holds a quoted entry`,
+    );
+
+    // Followed from one alternates file to the next, a quoted entry further on throws too.
+    const middle = join(run.repo.stateHome, "middle.git");
+    run.repo.git("init", "--quiet", "--bare", middle);
+    writeFileSync(join(own, "objects", "info", "alternates"), `${join(middle, "objects")}\n`);
+    writeFileSync(join(middle, "objects", "info", "alternates"), `"${copy}"\n`);
+    expect(run.repo.git("--git-dir", own, "cat-file", "-t", commit).trim()).toBe("commit");
+    expect(() => run.git.onlyCopies(run.repo.dir, request)).toThrow(
+      `cannot read the alternates of ${own}: ${join(middle, "objects", "info", "alternates")} holds a quoted entry`,
+    );
+  });
+
   test("does not count the checkout's own repository whose detached HEAD alone has the commit", () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
