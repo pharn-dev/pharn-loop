@@ -385,7 +385,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     commonDir: (cwd) => resolve(cwd, git(cwd, "rev-parse", "--git-common-dir")),
     worktrees: (root) => {
       // `-z` keeps a path with a newline in it on one line, but git before 2.36 does not know it and refuses it: there
-      // the records are read from the newline form, where such a path is cut in two and its directory is not found.
+      // the records are read from the newline form, where such a path is read as its part before the newline.
       const nul = spawnSync("git", ["worktree", "list", "--porcelain", "-z"], {
         cwd: root,
         env,
