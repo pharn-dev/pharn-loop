@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE, FILE_MODE } from "./driver/run-store.js";
@@ -73,6 +73,19 @@ export function lockHolder(dir: string, isAlive: (pid: number, start: string | n
   if (top === 0) return null;
   const current = parseHolder(readText(join(dir, String(top))) ?? "");
   return current !== null && isAlive(current.pid, current.start) ? current : null;
+}
+
+/**
+ * Removes the directory `dir` of a lock (see `lockPath`) once its holder released it, for a run that left nothing a later
+ * command could act on. Only an empty directory is removed, in one step: a lock another taker created meanwhile is kept,
+ * with its directory. A directory that is not removed holds no lock of this process and is left as it is.
+ */
+export function removeLockDir(dir: string): void {
+  try {
+    rmdirSync(dir);
+  } catch {
+    // Not empty, or already gone: nothing of this process is left in it.
+  }
 }
 
 /** The highest number among the lock's files, 0 when there is none. */
