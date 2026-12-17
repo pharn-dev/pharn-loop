@@ -27,6 +27,7 @@ import { processStart } from "../../src/command-ports.js";
 import { iterationsRef, runRefs } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import { lockPath } from "../../src/lock.js";
+import { worktreesDir } from "../../src/worktree-path.js";
 import {
   CI_LINES,
   type CliResult,
@@ -72,6 +73,12 @@ async function runIn(repo: FixtureRepo, scenario: Scenario, gates: string[], ext
     ...[...gates, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]),
   ];
   return runCli([...argv, ...extra], repo);
+}
+
+/** What is left under the runs' locks: a run that did not start leaves no lock directory. */
+function locksLeft(repo: FixtureRepo): string[] {
+  const locks = dirname(lockPath(join(repo.dir, ".git"), "20261211T103500123Z-a1b2c3"));
+  return existsSync(locks) ? readdirSync(locks) : [];
 }
 
 function newRepo(files: Record<string, string> = { "code.txt": "ok\n" }): FixtureRepo {
@@ -428,6 +435,7 @@ describe("a run's worktree and branch", () => {
     expect(existsSync(path)).toBe(false);
     expect(repo.git("worktree", "list", "--porcelain")).not.toContain(id);
     expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(locksLeft(repo)).toEqual([]);
     expectParkedIntact(repo, parked);
   });
 
@@ -444,6 +452,40 @@ describe("a run's worktree and branch", () => {
     expect(ran.stderr).toMatch(/^pharn-loop: cannot create the run's worktree /);
     expect(existsSync(fixtureRunsDir(repo))).toBe(false);
     expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(locksLeft(repo)).toEqual([]);
+  });
+
+  test("a run whose worktree checkout fails refuses, and leaves no branch, no worktree and no state", async () => {
+    const repo = newRepo({ ".gitattributes": "code.txt filter=broken\n", "code.txt": "ok\n" });
+    repo.git("config", "filter.broken.clean", "cat");
+    // git passes on what the filter writes to its error output: text from outside, with a control sequence in it.
+    repo.git("config", "filter.broken.smudge", "printf 'filter says\\033[2J' >&2; exit 1");
+    repo.git("config", "filter.broken.required", "true");
+    const argv = ["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE];
+    const ran = await runCli(argv, repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toMatch(
+      /^pharn-loop: cannot create the run's worktree \S+ on the branch pharn-loop\/remove-the-bug-from-code-txt-[0-9a-f]{6}: .*smudge filter broken failed/,
+    );
+    // What git said is shown as text, on one line: the filter's control sequence and git's line breaks are escaped.
+    expect(ran.stderr).toContain("filter says\\u001b[2J");
+    expect(ran.stderr).not.toContain("\u001b");
+    expect(ran.stderr.trimEnd()).not.toContain("\n");
+    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(repo.git("worktree", "list", "--porcelain")).not.toMatch(/^branch refs\/heads\/pharn-loop\//m);
+    expect(readdirSync(worktreesDir(repo.env, join(repo.dir, ".git")))).toEqual([]);
+    expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+    expect(locksLeft(repo)).toEqual([]);
+
+    // The control: with a smudge filter that works, the same run starts, with its branch, its worktree and its state.
+    repo.git("config", "filter.broken.smudge", "cat");
+    const started = await runCli([...argv, "--max-iter", "1"], repo);
+    const state = readRunState(repo, printedRunId(started.stdout));
+    expect(repo.git("for-each-ref", "--format=%(refname:short)", "refs/heads/pharn-loop/").trim()).toBe(state.branch);
+    expect(readFileSync(join(state.root, "code.txt"), "utf8")).toBe("ok\n");
+    // A run that started keeps its lock directory, for resume and clean.
+    expect(locksLeft(repo)).toEqual([state.id]);
   });
 
   test("a run whose checkout git cannot give the status of stops before its worktree is made, and creates nothing", async () => {

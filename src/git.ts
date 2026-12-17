@@ -166,7 +166,12 @@ export interface Git {
   unrecordedSubmodules: (cwd: string, treeish: string) => Record<string, string>;
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
-  /** Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created. */
+  /**
+   * Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created.
+   * When it throws, the branch it created is gone: deleted only from `base`, and only once no worktree has it checked
+   * out. When it cannot be deleted, the error says the branch is kept and why. A branch of that name that was already
+   * there is never deleted.
+   */
   addWorktree: (root: string, path: string, branch: string, base: string) => void;
   /** Commits every change in the work tree at `cwd`, untracked files included, even when there is none. */
   commitAll: (cwd: string, message: string) => void;
@@ -613,6 +618,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     const result = spawnGit(cwd, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], { env });
     return result.status === 0 ? result.stdout.trim() : null;
   };
+  /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
+  const deleteBranch = (root: string, branch: string, at: string): void => {
+    // Deleted only from `at`, so a branch that someone moved meanwhile is kept.
+    write(
+      root,
+      hooksOff(root, env),
+      "update-ref",
+      "-m",
+      "pharn-loop: the run did not start",
+      "-d",
+      `refs/heads/${branch}`,
+      at,
+    );
+  };
   return {
     toplevel: (cwd) => git(cwd, "rev-parse", "--show-toplevel"),
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
@@ -698,15 +717,38 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     addWorktree: (root, path, branch, base) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
       const quiet = hooksOff(root, env);
-      write(root, quiet, "worktree", "add", "--quiet", "--no-checkout", "-b", branch, path, base);
-      // The checkout `worktree add` would make, with the hooks off that only the new worktree's configuration names, such
-      // as one an `includeIf "onbranch:..."` includes. In the worktree's environment: GIT_DIR or GIT_WORK_TREE naming the
-      // checkout would make the reset act on the checkout.
-      const inWorktree = worktreeEnv(env);
+      const ref = `refs/heads/${branch}`;
+      // A branch of that name already there is not this call's: git refuses it before it makes anything, and it is kept.
+      const ours = commitOf(root, ref) === null;
       try {
-        write(path, hooksOff(path, inWorktree), "reset", "--hard", "--quiet", "--no-recurse-submodules");
+        write(root, quiet, "worktree", "add", "--quiet", "--no-checkout", "-b", branch, path, base);
+        // The checkout `worktree add` would make, with the hooks off that only the new worktree's configuration names,
+        // such as one an `includeIf "onbranch:..."` includes. In the worktree's environment: GIT_DIR or GIT_WORK_TREE
+        // naming the checkout would make the reset act on the checkout.
+        const inWorktree = worktreeEnv(env);
+        try {
+          write(path, hooksOff(path, inWorktree), "reset", "--hard", "--quiet", "--no-recurse-submodules");
+        } catch (error) {
+          spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
+          throw error;
+        }
       } catch (error) {
-        spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
+        // No branch to undo: one that was there before, or none, when git failed before it created it.
+        if (!ours || commitOf(root, ref) === null) throw error;
+        // git creates the branch before the worktree, and keeps it when the worktree then fails, such as on a path
+        // already there; and a checkout that fails, such as on a required smudge filter that exits 1 or a file name the
+        // file system refuses, has its worktree removed above and leaves the branch too. With no state, no `clean` could
+        // find it, so it is deleted here: only from `base`, and only once no worktree has it checked out.
+        const said = error instanceof Error ? error.message : String(error);
+        try {
+          const holder = worktreeRecords(root).find((lines) => lines.includes(`branch ${ref}`));
+          if (holder !== undefined) throw new Error(`git still records a worktree on it, ${holder[0]}`);
+          deleteBranch(root, branch, base);
+        } catch (undo) {
+          throw new Error(
+            `${said}; the branch ${branch} is kept: ${undo instanceof Error ? undo.message : String(undo)}`,
+          );
+        }
         throw error;
       }
     },
@@ -737,19 +779,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       write(root, quiet, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
       throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
     },
-    deleteBranch: (root, branch, at) => {
-      // Deleted only from `at`, so a branch that someone moved meanwhile is kept.
-      write(
-        root,
-        hooksOff(root, env),
-        "update-ref",
-        "-m",
-        "pharn-loop: the run did not start",
-        "-d",
-        `refs/heads/${branch}`,
-        at,
-      );
-    },
+    deleteBranch,
     removeWorktree: (root, path) => {
       // Only a worktree of this repository named by a run id is removed: a path from a state file that names anything
       // else is refused.
