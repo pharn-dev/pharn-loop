@@ -774,10 +774,10 @@ describe("pharn-loop resume, in process", () => {
     expect(result.code).toBe(EXIT_STOPPED);
     expect(result.stdout).toBe("");
     // A literal prefix: a temporary directory's name may hold characters a regular expression reads as syntax.
-    const refused = `pharn-loop: cannot resume run ${id}: its work tree ${root} cannot be read: Command failed: git `;
-    expect(result.stderr.startsWith(refused)).toBe(true);
-    // git's own lines follow on the refusal's line, their line breaks shown as text.
-    expect(result.stderr.slice(refused.length)).toMatch(/^[^\n]*\\u000afatal: [^\n]+\n$/);
+    const refused = `pharn-loop: cannot resume run ${id}: its work tree ${root} cannot be read: git `;
+    expect(result.stderr.startsWith(refused), result.stderr).toBe(true);
+    // The git command that failed, then what git said, on the refusal's one line: a line break in it is shown as text.
+    expect(result.stderr.slice(refused.length)).toMatch(/^[^\n]* failed: [^\n]*fatal: [^\n]+\n$/);
     expect(readFileSync(statePath(repo, id), "utf8")).toBe(before);
   });
 
