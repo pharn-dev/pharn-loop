@@ -617,6 +617,54 @@ describe("removeWorktree and deleteRefs", () => {
     expect(git.tree(repo.dir)).toBe(without);
   });
 
+  test("treeWithout is the tree when a file stands where the report's directory should be", () => {
+    const repo = createFixtureRepo({ "README.md": "r\n", ".gitignore": "cov\n" });
+    onTestFinished(repo.cleanup);
+    writeFileSync(join(repo.dir, "cov"), "x\n");
+    const git = createGit(repo.env);
+    // lstat of cov/lcov.info fails with ENOTDIR: there is no report, so nothing is left out and git is not asked to.
+    expect(git.treeWithout(repo.dir, ["cov/lcov.info"])).toBe(git.tree(repo.dir));
+    expect(readFileSync(join(repo.dir, "cov"), "utf8")).toBe("x\n");
+  });
+
+  // Root searches any directory, so the error cannot be made as root; CI runners are not root.
+  test.skipIf(process.getuid?.() === 0)(
+    "treeWithout and clearCoverage throw when the report's directory cannot be searched",
+    () => {
+      const repo = createFixtureRepo({ "README.md": "r\n", ".gitignore": "cov/\n" });
+      onTestFinished(repo.cleanup);
+      const dir = join(repo.dir, "cov");
+      mkdirSync(dir);
+      writeFileSync(join(dir, "lcov.info"), "old\n");
+      chmodSync(dir, 0o000);
+      onTestFinished(() => chmodSync(dir, 0o755));
+      // Whether a report is there cannot be told: neither says there is none.
+      expect(() => createGit(repo.env).treeWithout(repo.dir, ["cov/lcov.info"])).toThrow(/EACCES/);
+      expect(() => clearCoverage({ cwd: repo.dir, coverage: "cov/lcov.info" })).toThrow(/EACCES/);
+      chmodSync(dir, 0o755);
+      expect(readFileSync(join(dir, "lcov.info"), "utf8")).toBe("old\n");
+    },
+  );
+
+  // Root searches any directory, so the error cannot be made as root; CI runners are not root.
+  test.skipIf(process.getuid?.() === 0)(
+    "treeWithout and clearCoverage throw when a directory above the report's cannot be searched",
+    () => {
+      const repo = createFixtureRepo({ "README.md": "r\n", ".gitignore": "artifacts/\n" });
+      onTestFinished(repo.cleanup);
+      const above = join(repo.dir, "artifacts");
+      mkdirSync(join(above, "cov"), { recursive: true });
+      writeFileSync(join(above, "cov", "lcov.info"), "old\n");
+      chmodSync(above, 0o000);
+      onTestFinished(() => chmodSync(above, 0o755));
+      // realpath of artifacts/cov fails with EACCES: that is no missing directory, and neither says there is no report.
+      expect(() => createGit(repo.env).treeWithout(repo.dir, ["artifacts/cov/lcov.info"])).toThrow(/EACCES/);
+      expect(() => clearCoverage({ cwd: repo.dir, coverage: "artifacts/cov/lcov.info" })).toThrow(/EACCES/);
+      chmodSync(above, 0o755);
+      expect(readFileSync(join(above, "cov", "lcov.info"), "utf8")).toBe("old\n");
+    },
+  );
+
   test("showFile reads a blob at a commit and returns null for missing paths or directories", () => {
     const repo = createFixtureRepo({ "package.json": '{"name":"p"}\n', "dir/file.txt": "inside\n" });
     onTestFinished(repo.cleanup);
@@ -746,6 +794,40 @@ describe("changedPaths", () => {
     writeFileSync(join(repo.dir, "vitest.config.ts"), "b\n");
     git.commitAll(repo.dir, "change");
     expect(git.changedPaths(repo.dir, base, git.head(repo.dir), [":(top,glob,icase)**/vitest.config.*"])).toEqual([
+      "vitest.config.ts",
+    ]);
+  });
+
+  test.each([
+    { GIT_GLOB_PATHSPECS: "1" },
+    { GIT_ICASE_PATHSPECS: "1" },
+    { GIT_NOGLOB_PATHSPECS: "1" },
+    { GIT_LITERAL_PATHSPECS: "1" },
+    { GIT_GLOB_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" },
+  ])("no git call reads a path or pathspec otherwise with %o in the environment", (vars) => {
+    const repo = createFixtureRepo({
+      ".gitignore": "ignored.info\n",
+      "tracked.info": "old\n",
+      "vitest.config.ts": "a\n",
+    });
+    onTestFinished(repo.cleanup);
+    writeFileSync(join(repo.dir, "ignored.info"), "report\n");
+    const git = createGit({ ...repo.env, ...vars });
+    const clean = createGit(repo.env);
+
+    // git refuses `--literal-pathspecs` with GLOB or ICASE set, and GLOB with NOGLOB for any pathspec.
+    const without = git.treeWithout(repo.dir, ["tracked.info", "ignored.info"]);
+    expect(without).toBe(clean.treeWithout(repo.dir, ["tracked.info", "ignored.info"]));
+    expect(without).not.toBe(clean.tree(repo.dir));
+    expect(git.tree(repo.dir)).toBe(clean.tree(repo.dir));
+    expect(readFileSync(join(repo.dir, "tracked.info"), "utf8")).toBe("old\n");
+    expect(readFileSync(join(repo.dir, "ignored.info"), "utf8")).toBe("report\n");
+
+    expect(git.ignoredPaths(repo.dir, [":(top,glob,icase)**/*.INFO"])).toEqual(["ignored.info"]);
+    const base = git.head(repo.dir);
+    writeFileSync(join(repo.dir, "vitest.config.ts"), "b\n");
+    clean.commitAll(repo.dir, "change");
+    expect(git.changedPaths(repo.dir, base, git.head(repo.dir), [":(top,glob,icase)**/VITEST.config.*"])).toEqual([
       "vitest.config.ts",
     ]);
   });

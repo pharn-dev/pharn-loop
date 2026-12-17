@@ -29,6 +29,7 @@ import {
 } from "../../src/gate/pharn-guard.js";
 import {
   driverRepo,
+  FIXTURE_LCOV,
   fixturePorts,
   fixtureRun,
   fixtureRunsDir,
@@ -613,6 +614,176 @@ describe("pharn-guard after a green round", () => {
         expect(text).not.toContain(marker);
       }
     }
+  });
+});
+
+describe("the reports before a round", () => {
+  test("a pathspec variable in the environment does not keep a report an earlier round wrote", async () => {
+    // GIT_GLOB_PATHSPECS made git refuse the literal pathspec the driver reads the tree without the reports with.
+    const repo = newRepo();
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const gate = `if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; else echo no-coverage-generated; fi`;
+    const agent = stub({ steps: [{ write: "code.txt", content: "changed\n" }] });
+    const globbing = { ...repo.env, GIT_GLOB_PATHSPECS: "1" };
+
+    const fake = newFake();
+    const argv = ["run", TASK, "--agent-command", agent.command, "--max-iter", "1"];
+    const result = await runCli([...argv, "--gate", gate], repo, globbing, fake.argv);
+    expect(result.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(result.stdout));
+    expect(state.stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `check (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} is missing or empty`,
+    });
+    expect(state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, coverageMissing: true, exitCode: null });
+    // pharn-guard judged the base only: the round wrote no report, and the one the base's wrote was removed.
+    expect(fake.calls()).toHaveLength(1);
+
+    // A round that writes its own report is checked, in the same environment.
+    const other = newRepo();
+    const fresh = newFake();
+    const green = await runCli(
+      [...argv, "--gate", WRITES_COVERAGE],
+      other,
+      { ...other.env, GIT_GLOB_PATHSPECS: "1" },
+      fresh.argv,
+    );
+    expect(green.code).toBe(EXIT_OK);
+    expect(readRunState(other, printedRunId(green.stdout)).stop).toMatchObject({ stop: "green", cause: "gate-passed" });
+    expect(fresh.calls()).toHaveLength(2);
+  });
+
+  test("a file where the report's directory should be is no report, and not a git error", async () => {
+    // lstat of cov/lcov.info fails with ENOTDIR once the agent puts a file at cov: the round has no report to set aside.
+    const repo = newRepo();
+    const coverage = "cov/lcov.info";
+    const gate = `if [ ! -e cov ] || [ -d cov ]; then mkdir -p cov && cp ${FIXTURE_LCOV} ${coverage}; fi`;
+    const fake = newFake();
+    const argv = ["run", TASK, "--agent-command", "rm -rf cov; echo x > cov", "--gate", gate, "--max-iter", "1"];
+    const result = await runCli([...argv, "--coverage", coverage], repo, repo.env, fake.argv);
+    expect(result.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(result.stdout));
+    expect(state.stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `check (iteration 1): the coverage report ${JSON.stringify(coverage)} is missing or empty`,
+    });
+    expect(state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, coverageMissing: true, exitCode: null });
+    expect(result.stderr).not.toContain("cannot read the work tree without its reports");
+    // pharn-guard judged the base only.
+    expect(fake.calls()).toHaveLength(1);
+  });
+
+  test("a work tree git cannot read without the reports stops the run before the round's first command", async () => {
+    const repo = newRepo();
+    const marks = mkdtempSync(join(tmpdir(), "pharn-loop-marks-"));
+    onTestFinished(() => rmSync(marks, { recursive: true, force: true }));
+    const marker = join(marks, "gate");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
+    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1 });
+    const ports = fixturePorts(repo, {}, { writesCoverage: false });
+    // The read fails once there is a report to remove: before the round after the build turn, not before entry.
+    const failing = {
+      ...ports,
+      treeWithout: (root: string, paths: readonly string[]) => {
+        if (existsSync(join(root, TEST_COVERAGE))) throw new Error("fatal: forced");
+        return ports.treeWithout(root, paths);
+      },
+    };
+
+    const state = await startRun(run, failing);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+    });
+    expect(state.inFlight).toBeNull();
+    expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
+    // The command ran at entry only, and no check read the report entry left.
+    expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    expect(readRunLog(repo, run.id)).toEqual(state.steps);
+    expect(readRunState(repo, run.id)).toEqual(state);
+    expect(ports.collected()).toBe(
+      `pharn-loop: cannot read the work tree without its reports before gate ${JSON.stringify(gate)} (iteration 1): fatal: forced\n`,
+    );
+  });
+
+  test("a directory above a report that cannot be searched stops the run before the round's first command", async () => {
+    // Root searches any directory, so the error is played: realpath of artifacts/cov fails as it does when artifacts/
+    // is mode 000. That is no missing directory, so the report an earlier round wrote cannot be set aside.
+    const repo = newRepo();
+    const marks = mkdtempSync(join(tmpdir(), "pharn-loop-marks-"));
+    onTestFinished(() => rmSync(marks, { recursive: true, force: true }));
+    const marker = join(marks, "gate");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
+    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1 });
+    const ports = fixturePorts(repo, {}, { writesCoverage: false });
+    const above = join(run.root, "artifacts");
+    const failing = {
+      ...ports,
+      treeWithout: (root: string, paths: readonly string[]) => {
+        if (existsSync(join(root, TEST_COVERAGE))) {
+          throw Object.assign(new Error(`EACCES: permission denied, lstat '${above}'`), { code: "EACCES" });
+        }
+        return ports.treeWithout(root, paths);
+      },
+    };
+
+    const state = await startRun(run, failing);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+    });
+    expect(state.inFlight).toBeNull();
+    expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
+    // The command ran at entry only, and the report entry wrote is still there: no check read it.
+    expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    expect(existsSync(join(run.root, TEST_COVERAGE))).toBe(true);
+    expect(readRunState(repo, run.id)).toEqual(state);
+    expect(ports.collected()).toBe(
+      `pharn-loop: cannot read the work tree without its reports before gate ${JSON.stringify(gate)} (iteration 1): EACCES: permission denied, lstat '${above}'\n`,
+    );
+  });
+
+  test("a report that cannot be removed stops the run before the round's first command", async () => {
+    // The tree was read, then a directory above the report stopped being searchable: the removal throws.
+    const repo = newRepo();
+    const marks = mkdtempSync(join(tmpdir(), "pharn-loop-marks-"));
+    onTestFinished(() => rmSync(marks, { recursive: true, force: true }));
+    const marker = join(marks, "gate");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
+    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1 });
+    const ports = fixturePorts(repo, {}, { writesCoverage: false });
+    const failing = {
+      ...ports,
+      check: {
+        ...ports.check,
+        clear: (request: { cwd: string; coverage: string }) => {
+          if (existsSync(join(request.cwd, TEST_COVERAGE))) throw new Error("EACCES: forced");
+          ports.check.clear(request);
+        },
+      },
+    };
+
+    const state = await startRun(run, failing);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `gate ${JSON.stringify(gate)} (iteration 1)`,
+    });
+    expect(state.inFlight).toBeNull();
+    expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
+    expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    expect(readRunLog(repo, run.id)).toEqual(state.steps);
+    expect(readRunState(repo, run.id)).toEqual(state);
+    expect(ports.collected()).toBe(
+      `pharn-loop: cannot remove the reports before gate ${JSON.stringify(gate)} (iteration 1): EACCES: forced\n`,
+    );
   });
 });
 

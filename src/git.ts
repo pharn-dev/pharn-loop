@@ -12,6 +12,7 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  type Stats,
   statSync,
   utimesSync,
 } from "node:fs";
@@ -56,7 +57,11 @@ export const LOCATION_VARIABLES = [
   "GIT_PREFIX",
 ] as const;
 
-/** The variables that change how git reads a pathspec. `changedPaths` runs without them. */
+/**
+ * The variables that change how git reads a pathspec. No git call `createGit` makes inherits them, and neither does
+ * pharn-guard nor the check's own git calls: a path or pathspec they pass means what it says, whatever the environment
+ * sets. Only the setup, agent and gate commands get them as the environment sets them.
+ */
 const PATHSPEC_VARIABLES = [
   "GIT_LITERAL_PATHSPECS",
   "GIT_GLOB_PATHSPECS",
@@ -68,6 +73,13 @@ const PATHSPEC_VARIABLES = [
 export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = { ...env };
   for (const name of LOCATION_VARIABLES) delete out[name];
+  return out;
+}
+
+/** `env` without the PATHSPEC_VARIABLES. */
+export function withoutPathspecVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const name of PATHSPEC_VARIABLES) delete out[name];
   return out;
 }
 
@@ -160,6 +172,35 @@ export interface Git {
   onlyCopies: (root: string, request: { worktree: string; base: string; tips: readonly string[] }) => OnlyCopy[];
 }
 
+/**
+ * What lstat says of `path`, or undefined when nothing is there: no entry, or a file where a directory of the path should
+ * be (ENOTDIR). Any other error, such as a directory on the path that cannot be searched, throws.
+ */
+export function lstatIfPresent(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
+/**
+ * The real path of `path`, its symbolic links resolved, or undefined when nothing is there: no entry, or a file where a
+ * directory of the path should be (ENOTDIR). Any other error, such as a directory above it that cannot be searched,
+ * throws.
+ */
+export function realpathIfPresent(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
 /** The symbolic links placeOf follows at most, as many as Linux follows in one path. A loop of links ends there. */
 const MAX_LINKS = 40;
 
@@ -214,29 +255,28 @@ function there(path: string): boolean {
 
 /**
  * The path inside `cwd` that removing `target` removes (directory symbolic links resolved), relative to `cwd` with
- * forward slashes, or null when `target` is absolute, escapes `cwd`, is absent or names a directory.
+ * forward slashes, or null when `target` is absolute, escapes `cwd`, is absent or names a directory. A directory on the
+ * way to it that cannot be searched throws: whether `target` is there cannot be told.
  */
 function removablePathInWorktree(cwd: string, target: string): string | null {
   if (isAbsolute(target)) return null;
   const full = join(cwd, target);
-  let root: string;
-  let dir: string;
-  try {
-    root = realpathSync(cwd);
-    dir = realpathSync(dirname(full));
-  } catch {
-    return null;
-  }
+  const root = realpathIfPresent(cwd);
+  const dir = realpathIfPresent(dirname(full));
+  if (root === undefined || dir === undefined) return null;
   const inside = relative(root, dir);
   // Outside only when the first component is `..`: a directory named `..cache` is inside.
   if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
   const resolved = join(dir, basename(full));
-  const stat = lstatSync(resolved, { throwIfNoEntry: false });
+  const stat = lstatIfPresent(resolved);
   if (stat === undefined || stat.isDirectory()) return null;
   return relative(root, resolved).split(sep).join("/");
 }
 
-export function createGit(env: NodeJS.ProcessEnv): Git {
+export function createGit(inherited: NodeJS.ProcessEnv): Git {
+  // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
+  // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
+  const env = withoutPathspecVariables(inherited);
   const git = (cwd: string, ...args: string[]): string =>
     execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   /**
@@ -363,9 +403,6 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
       if (pathspecs.length === 0) return [];
       // The empty tree's id depends on the repository's object format, so git computes it.
       const start = from ?? git(cwd, "hash-object", "-t", "tree", devNull);
-      // The pathspecs mean what they say whatever the environment sets: GIT_LITERAL_PATHSPECS would turn their magic off.
-      const pathspecEnv = { ...env };
-      for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
       // Names come NUL-separated and untrimmed: a path may start or end with a space, or hold a line break. No external
       // diff or text conversion of the user's configuration runs; the paths are relative to the root, wherever `cwd` is.
       // A changed gitlink is named whatever `diff.ignoreSubmodules` or a submodule's `ignore` says.
@@ -385,14 +422,12 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           "--",
           ...pathspecs,
         ],
-        { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
       );
       return out.split("\0").filter((path) => path !== "");
     },
     ignoredPaths: (cwd, pathspecs) => {
       if (pathspecs.length === 0) return [];
-      const pathspecEnv = { ...env };
-      for (const name of PATHSPEC_VARIABLES) delete pathspecEnv[name];
       // `--directory` lists a directory ignored as a whole as one entry ending in "/", without reading what it holds.
       const out = execFileSync(
         "git",
@@ -408,7 +443,7 @@ export function createGit(env: NodeJS.ProcessEnv): Git {
           "--",
           ...pathspecs,
         ],
-        { cwd, env: pathspecEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
+        { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 },
       );
       return out.split("\0").filter((path) => path !== "" && !path.endsWith("/"));
     },

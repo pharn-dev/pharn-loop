@@ -172,11 +172,11 @@ export function readJunit(request: { cwd: string; junit: readonly string[] }): T
   const total: TestCounts = { tests: 0, failed: 0, assertion: 0, missing: 0 };
   let found = false;
   for (const path of request.junit) {
-    const inside = reportInside(request.cwd, path);
-    if (inside === null) continue;
     let xml: string;
     try {
-      if (!lstatSync(inside).isFile()) continue;
+      // A directory above the report that cannot be searched throws here: the report cannot be read.
+      const inside = reportInside(request.cwd, path);
+      if (inside === null || !lstatSync(inside).isFile()) continue;
       xml = readFileSync(inside, "utf8");
     } catch {
       continue;

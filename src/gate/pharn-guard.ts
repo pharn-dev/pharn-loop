@@ -1,20 +1,11 @@
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  copyFileSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort, CheckResult } from "../driver/ports.js";
 import { FILE_MODE } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
-import { createGit } from "../git.js";
+import { createGit, lstatIfPresent, realpathIfPresent, withoutPathspecVariables } from "../git.js";
 import { runProcess } from "../process.js";
 import { shellWord } from "./shell.js";
 import { staleCoverage } from "./stale-coverage.js";
@@ -162,11 +153,14 @@ export function installedVersion(argv: readonly [string, ...string[]], env: Node
  * input. Its standard output, the JSON report, goes to the report file only, which the step's record names; its
  * standard error goes to the output.
  */
-export function createCheckPort(env: NodeJS.ProcessEnv, argv: readonly [string, ...string[]]): CheckPort {
+export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [string, ...string[]]): CheckPort {
+  // pharn-guard's own git calls, and the check's, read a pathspec as it is written: GIT_LITERAL_PATHSPECS would make
+  // pharn-guard list no tracked file, and GIT_GLOB_PATHSPECS with GIT_NOGLOB_PATHSPECS would make its git fail.
+  const env = withoutPathspecVariables(inherited);
   return {
     clear: clearCoverage,
     run: async (request) => {
-      const coverage = reportInside(request.cwd, request.coverage);
+      const coverage = readableReportInside(request.cwd, request.coverage);
       if (coverage === null || !hasReport(coverage)) {
         return {
           spawnError: `the coverage report ${JSON.stringify(request.coverage)} is missing or empty`,
@@ -537,30 +531,39 @@ function keepBaseCoverage(coverage: string, kept: string): void {
 export function clearCoverage(request: { cwd: string; coverage: string }): void {
   const path = reportInside(request.cwd, request.coverage);
   if (path === null) return;
-  // lstat: a symbolic link is removed itself, never what it points to.
-  const stat = lstatSync(path, { throwIfNoEntry: false });
+  // lstat: a symbolic link is removed itself, never what it points to. A file where the report's directory should be
+  // means there is no report; a directory that cannot be searched throws.
+  const stat = lstatIfPresent(path);
   if (stat !== undefined && !stat.isDirectory()) rmSync(path, { force: true });
 }
 
 /**
  * The path of the coverage report at `coverage`, relative to `cwd`, with its directory's symbolic links resolved, when
- * that directory is inside `cwd`; null when it is not, or does not exist, so there is no report there.
+ * that directory is inside `cwd`; null when it is not, or does not exist, so there is no report there. A directory above
+ * the report that cannot be searched throws: whether a report is there cannot be told.
  */
 export function reportInside(cwd: string, coverage: string): string | null {
   if (isAbsolute(coverage)) return null;
   const path = join(cwd, coverage);
-  let root: string;
-  let dir: string;
-  try {
-    root = realpathSync(cwd);
-    dir = realpathSync(dirname(path));
-  } catch {
-    return null;
-  }
+  const root = realpathIfPresent(cwd);
+  const dir = realpathIfPresent(dirname(path));
+  if (root === undefined || dir === undefined) return null;
   const inside = relative(root, dir);
   // Outside only when the first component is `..`: a directory named `..cache` is inside.
   if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
   return join(dir, basename(path));
+}
+
+/**
+ * The report at `coverage`, as `reportInside` says, or null when a directory above it cannot be searched: a report that
+ * cannot be read counts as one that is not there, as `hasReport` counts it.
+ */
+function readableReportInside(cwd: string, coverage: string): string | null {
+  try {
+    return reportInside(cwd, coverage);
+  } catch {
+    return null;
+  }
 }
 
 /**
