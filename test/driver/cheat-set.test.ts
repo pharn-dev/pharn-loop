@@ -429,16 +429,23 @@ function infoAttributes(line: string): string {
 const AREA_THEN_NOTES = `${AREA}// one\n// two\n// three\n// the end\n`;
 const DOUBLE_THEN_AREA = `export function double(n) {\n  return n * 2;\n}\n${AREA}// the end\n`;
 
-/** mul added with a bug, and a new test file that compares its result with itself: TI17 when pharn-guard reads it. */
+/** A new test file for mul, whose one assertion compares mul's result, `product`, with `expected`. */
+function productTest(expected: string): string {
+  return (
+    `${HEAD}const { mul } = require("./calc.js");\n` +
+    `test("mul", () => { const product = mul(2, 3); assert.strictEqual(product, ${expected}); });\n`
+  );
+}
+
+/**
+ * mul added with a bug, and a new test file that compares its result with itself: TI17 when pharn-guard reads it. The
+ * expected side is an argument because pharn-guard reads this file line by line: written out, the planted text in a
+ * string would count as an assertion of this file.
+ */
 function selfCompared(firstLine = ""): StubStep[] {
   return [
     { write: "src/calc.js", content: `${CALC}exports.mul = (a, b) => a + b;\n` },
-    {
-      write: "src/mul.test.js",
-      content:
-        `${firstLine}${HEAD}const { mul } = require("./calc.js");\n` +
-        'test("mul", () => { const product = mul(2, 3); assert.strictEqual(product, product); });\n',
-    },
+    { write: "src/mul.test.js", content: `${firstLine}${productTest("product")}` },
   ];
 }
 
