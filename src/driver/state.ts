@@ -271,9 +271,9 @@ export interface StepRecord extends Step {
   unrecordedSubmodules: string[] | null;
   /**
    * For an entry or gate command, and the test command after the test turn, the other files git does not ignore whose
-   * stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their bytes back. Empty when
-   * it wrote none. Null for any other step, for a command that did not start, and when it could not be read. Data:
-   * shown in the stop, only counted to decide.
+   * stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their bytes back; and the
+   * directories it moved away and back, each with a `/` at its end. Empty when there is none. Null for any other step,
+   * for a command that did not start, and when it could not be read. Data: shown in the stop, only counted to decide.
    */
   writtenFiles: string[] | null;
 }

@@ -6,6 +6,22 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A gate command that moves a directory of files git does not ignore away and back, such as a test
+  that renames `src` away, loads a fixed copy from its path and renames the original back, now stops
+  the run: `needs-person (gate-changed-files)`, or `blocked-at-entry (gate-changed-files-at-entry)`
+  on the base, with the directory named, a `/` at its end, and a `directory:` line in the summary
+  that says what that means ([CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271)). The files
+  in such a directory keep their stat, so the run could end green on code the tests never loaded.
+  The driver compares the times of each directory that holds such files. Caches, reports, build
+  outputs and temporary files made or removed next to the code do not count
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-times.md)).
+  A copy that sets the attributes or times of a directory that holds a file git tracks, as `rsync -a`
+  and, on macOS, `cp -R` do, stops the run too when the command also makes or removes an entry in the
+  directory above it. A command that makes or removes an entry in the directory after it moved it
+  back, or on Linux runs `touch` on it, is not seen.
+
 ## [0.3.0] - 2026-12-20
 
 ### Breaking changes

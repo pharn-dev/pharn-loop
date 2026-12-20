@@ -517,6 +517,22 @@ describe("a gate command that writes a file and puts its bytes back before it ex
   });
 });
 
+describe("a gate command that sets the mode of a tracked directory", () => {
+  // The first command of a round runs right after the driver removed the reports of the round before.
+  test("ends green when all that changed the directory above is the driver, which removed a report there", async () => {
+    const repo = newRepo({ ".gitignore": "cov.info\n", "src/b.js": "export const b = 1\n" });
+    const ran = await run(
+      repo,
+      ["chmod 700 src && chmod 755 src", `cp ${FIXTURE_LCOV} cov.info`],
+      ["--coverage", "cov.info"],
+    );
+
+    expect(ran.code).toBe(EXIT_OK);
+    const commands = ran.state.steps.filter((step) => step.kind === "entry" || step.kind === "gate");
+    expect(commands.map((step) => step.writtenFiles)).toEqual([[], [], [], []]);
+  });
+});
+
 describe("a work tree the driver cannot compare with the one the command started from", () => {
   test.each([
     [

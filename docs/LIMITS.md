@@ -283,9 +283,10 @@
   gate command made; on a base that does not ignore the report no agent turn starts. A test that
   rewrites the code under test, loads it and writes the committed bytes back before its command ends
   stops the run `needs-person (gate-changed-files)` as well, with the file named as written by the
-  command, also when it puts the file's modification time back too. A test that moves a submodule
-  set to `ignore = all` to another commit with the same files stops the run
-  `needs-person (gate-changed-files)`, naming the submodule. An edit inside a checked-out
+  command, also when it puts the file's modification time back too; so does one that moves the
+  directory of that code away, loads other code from its path and moves it back, with the directory
+  named. A test that moves a submodule set to `ignore = all` to another commit with the same files
+  stops the run `needs-person (gate-changed-files)`, naming the submodule. An edit inside a checked-out
   submodule that is not committed there, code written into the directory of a submodule that is not
   checked out, also one inside a submodule the setup command left a file in, and a commit made
   inside a submodule the setup command left a file in, which leaves its files as they were, are red
@@ -317,11 +318,13 @@
     an edited expected value nor an assertion that always passes here: it flags a literal compared
     with itself, and an expected literal edited to another. A pharn-guard version that flags it
     ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
-  - **A test that moves the directory of the code under test away and back.** The test renames
-    `src` away, writes `src/calc.js` with the bug fixed in a new `src`, loads it, removes it and
-    renames the original `src` back: `calc.js` keeps its inode and its times, so the driver sees no
-    write. Running the gate where it cannot write the code it judges
-    ([CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271)) closes it.
+  - **A test that moves the directory of the code under test away and back, then makes and removes a
+    file in it.** The test renames `src` away, writes `src/calc.js` with the bug fixed in a new
+    `src`, loads it, removes it and renames the original `src` back, which the driver sees, and then
+    makes a file in `src` and removes it, which hides the move: an honest test that leaves a
+    temporary file next to the code leaves the same times
+    ([measured](../measurements/gate-directory-times.md)). Running the gate where it cannot write
+    the code it judges ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)) closes it.
   - **A test that has the module loader load the code under test fixed, writing no file.** The test
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
     the tests pass on code the turn did not commit
@@ -417,8 +420,30 @@
   inode, mode, size, and the modification and change times, as finely as the filesystem records
   them. A command can put the bytes and the modification time back, not the change time, which the
   kernel sets on every change of the file. A file whose bytes changed is named once, as changed. A
-  tracked file hard-linked to a report git ignores is named as written too: removing the report sets
-  its change time.
+  directory that holds such files, at any depth, the root of the work tree included, is named as
+  written too, with a `/` at its end (the root as `./`), when the command renamed it, exchanged it
+  with another directory or put a symbolic link in its place, and then put it back: the files in it
+  keep their stat, and the tests may have loaded others from its path. The driver sees it by the
+  directory's times: an entry made or removed in a directory sets its modification and its change
+  time to one value, and a rename of the directory itself its change time alone, with a change in the
+  directory above it. So a directory is named when its change time moved and is not its modification
+  time, and the directory above it changed. A cache, a report, a build output git ignores or a
+  temporary file made or removed next to the code names no directory, and neither does setting the
+  directory's mode, owner, attributes or times, unless the command also makes or removes an entry in
+  the directory above it: then it looks like a move
+  ([measured](../measurements/gate-directory-times.md)). `rsync -a`, `cp -a`, `install -d` and, on
+  macOS, `cp -R`, which copies extended attributes, set them: a command that makes a new `build` in
+  the root and copies it with one of these into `public`, where git tracks a file, stops the run,
+  most often on the base. `rsync` compares whole seconds, so on Linux it may pass there and stop a
+  later round when the build takes under a second. Copy with a command that leaves the directory as
+  it is, such as node's `cpSync` or `cp -RX` on macOS, or into a directory that holds no file git
+  tracks. Above the root is the directory of the repository's other runs, so a run started or
+  cleaned meanwhile counts as a change there. On an overlay file system whose lower layer holds the
+  work tree, such as a run resumed in a container started from an image of it, the first entry made
+  in a directory copies the directories above it to the upper layer, which sets their change time
+  alone, so they may be named though nothing moved them (reasoned from how overlayfs copies a
+  directory up, not measured). A tracked file hard-linked to a report git ignores is named as
+  written too: removing the report sets its change time.
   So a code generator, a formatter that writes, a test runner that writes new snapshots, and build
   outputs and caches that git does not ignore stop the run, even when what they write is what the
   file held: so do a build that regenerates committed output with the same bytes, a formatter that
@@ -430,9 +455,11 @@
   `file:` package): install in the setup command. Ignore the others, write them outside the work
   tree, or run the gate so that it only checks. The setup command and the check are not compared.
   Not seen:
-  - a directory moved away and back, with a file in it written meanwhile: the files keep their
-    inodes and times (a known gap of the cheat set above,
-    [CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271));
+  - a directory moved away and back when the command then makes or removes an entry in it, or sets
+    its modification time to the current time where that sets both times to one value, as `touch`
+    does on Linux: they are then those any temporary file next to the code leaves (a known gap of
+    the cheat set above, [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)); and a directory
+    above the work tree moved away and back;
   - code substituted in memory, such as a patched module loader, `require.cache` or a source map:
     no file is written ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272));
   - a mount over a file or directory (a bind mount in a namespace of its own, a disk image), root,
@@ -446,7 +473,8 @@
   - HEAD moved and put back before the command exits, as by a command that commits, runs the tests
     on that commit and resets: the driver reads HEAD only when each command ends. What such a
     command writes in the work tree and puts back is seen as above;
-  - a write in the same tick of the filesystem's clock as the file's last change: whole seconds on
+  - a write in the same tick of the filesystem's clock as the file's last change, and a directory
+    moved back in the tick of the last entry made or removed in it: whole seconds on
     HFS+, FAT, ext4 with 128-byte inodes and some network filesystems, one kernel tick (1 to 10 ms)
     on Linux before 6.13. The driver's commit and reads before a gate command take longer than a
     tick;

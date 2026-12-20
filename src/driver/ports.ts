@@ -196,9 +196,10 @@ export interface TestsPort {
 }
 
 /**
- * The stat of the files of a work tree, as the `fileStats` port took it, by each path as text. A name that is not UTF-8
- * keeps its bytes in that text, so no two paths share one. Opaque: the driver holds it in memory from just before a gate
- * command until it has exited, hands it back to the `writtenFiles` port, and never reads it.
+ * The stat of the files of a work tree and the times of the directories above them, as the `fileStats` port took them,
+ * by each path as text. A name that is not UTF-8 keeps its bytes in that text, so no two paths share one. Opaque: the
+ * driver holds it in memory from just before a gate command until it has exited, hands it back to the `writtenFiles`
+ * port, and never reads it.
  */
 export type FileStats = ReadonlyMap<string, string>;
 
@@ -268,16 +269,20 @@ export interface Ports {
   changedFiles: (request: { root: string; from: string; to: string }) => readonly string[];
   /**
    * The stat of each file git does not ignore in the work tree at `root`, tracked or not, those of its checked-out
-   * submodules included: what `writtenFiles` compares once a gate command has exited. Throws when git cannot list the
-   * files, or one cannot be read.
+   * submodules included, and the times of each directory above one, the root and the one above it included: what
+   * `writtenFiles` compares once a gate command has exited. With `taken`, what it returned just before the driver
+   * removed the reports, the files keep those stats and only the directories' times are taken again, so that the
+   * removal is not the command's. Throws when git cannot list the files, or one cannot be read.
    */
-  fileStats: (request: { root: string }) => FileStats;
+  fileStats: (request: { root: string; taken?: FileStats }) => FileStats;
   /**
    * The files of `before`, which `fileStats` took for the work tree at `root` just before a gate command, whose stat
    * changed since, relative to the root: the command wrote them, though their bytes may be back as they were, since it
-   * cannot set a file's change time back. A file `named` names, or one under an entry of it that ends with `/`, is left
-   * out: `named` is what `changedFiles` returned for the command. Throws when a file cannot be read. The driver never
-   * reads the entries: it stops the run when there is one, and records them.
+   * cannot set a file's change time back. With them, the directories it moved away and back, each with a `/` at its
+   * end, the root as `./`: the files in one keep their stat, though the tests may have loaded others from its path. A
+   * file `named` names, or one under an entry of it that ends with `/`, is left out: `named` is what `changedFiles`
+   * returned for the command. Throws when a file cannot be read. The driver never reads the entries: it stops the run
+   * when there is one, and records them.
    */
   writtenFiles: (request: { root: string; before: FileStats; named: readonly string[] }) => readonly string[];
   /**

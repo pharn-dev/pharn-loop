@@ -60,8 +60,8 @@ import { tailText } from "./tail.js";
 // (E17), and no agent turn commits what it wrote. So does one that moved HEAD from the commit the step before it
 // recorded, and one whose files changed their stat: just before each such command, the `fileStats` port took the stat
 // of the files git does not ignore, and the `writtenFiles` port names those whose stat it changed, though their bytes
-// may be back as they were. The coverage and JUnit reports the run names are files like any other there: git must
-// ignore them, and no commit may hold them.
+// may be back as they were, and the directories it moved away and back. The coverage and JUnit reports the run names
+// are files like any other there: git must ignore them, and no commit may hold them.
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
 // files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
 // directory of one that is not checked out. The gate would run on files the squash does not hold, so a turn that left
@@ -440,9 +440,10 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     // The stat of the files a gate command could write, taken before it starts and before the driver removes the
     // reports: git lists no untracked file that is gone, so a report git does not ignore, which the setup command left
     // and the command writes again with the same bytes, would be in neither the stats nor the two trees' difference. A
-    // file hard-linked to a report is named as written: the removal sets its change time. Held in memory only: a resume
+    // file hard-linked to a report is named as written: the removal sets its change time. The removal also sets the times
+    // of the directory that held a report, so the directories' are taken again after it. Held in memory only: a resume
     // runs the command again, with stats of its own.
-    const stats = gateCommand ? readFileStats(ports, state, step) : null;
+    let stats = gateCommand ? readFileStats(ports, state, step) : null;
     if (reportTree !== null) {
       const kept = clearReports(ports, state);
       if (kept !== null) {
@@ -452,6 +453,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
         ports.store.write(state);
         break;
       }
+      if (stats !== null && stats !== "unreadable") stats = readFileStats(ports, state, step, stats);
     }
 
     const onStart = (pid: number): void => {
@@ -665,11 +667,12 @@ function readChangedFiles(ports: Ports, state: RunState, step: Step, tree: strin
 
 /**
  * The stat of the files of the work tree before gate command `step`, or "unreadable" when the port could not take it:
- * why is written to the output.
+ * why is written to the output. With `taken`, the stats taken before the reports were removed, only the directories'
+ * times are taken again.
  */
-function readFileStats(ports: Ports, state: RunState, step: Step): FileStats | "unreadable" {
+function readFileStats(ports: Ports, state: RunState, step: Step, taken?: FileStats): FileStats | "unreadable" {
   try {
-    return ports.fileStats({ root: state.root });
+    return ports.fileStats(taken === undefined ? { root: state.root } : { root: state.root, taken });
   } catch (error) {
     ports.output(`pharn-loop: cannot read the files the work tree held before ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";
@@ -677,8 +680,8 @@ function readFileStats(ports: Ports, state: RunState, step: Step): FileStats | "
 }
 
 /**
- * The files gate command `step` wrote since `before` was taken, other than those `changedFiles` already names, or
- * "unreadable" when the port could not say: why is written to the output.
+ * The files gate command `step` wrote since `before` was taken, other than those `changedFiles` already names, and the
+ * directories it moved away and back, or "unreadable" when the port could not say: why is written to the output.
  */
 function readWrittenFiles(
   ports: Ports,
