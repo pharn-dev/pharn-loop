@@ -152,7 +152,13 @@
   round's commands wrote counts. When git cannot read the work tree without the run's reports, or a
   report's directory or a directory above it cannot be searched, that round, or the test command
   after the test turn, does not start: the run stops `terminal (git-error)`, and no check reads a
-  report an earlier round left. A file where the report's directory should be counts as no report. A symbolic link does not count,
+  report an earlier round left. When a report cannot be removed, as one in a directory the run's user
+  cannot write, that command does not start either: the run stops `terminal (report-error)`, and the
+  stop names the report and the error code, such as `EACCES`. Make the directory writable before
+  `pharn-loop clean`: git cannot remove the worktree's files from it either, and once git has removed
+  its record of the worktree, `clean` removes the run only after what is left is removed by hand. An
+  agent turn can stop a run this way, but not end one green: no check runs.
+  A file where the report's directory should be counts as no report. A symbolic link does not count,
   and one reached through a link out of the worktree counts as missing and is not removed. A report
   git does not ignore is committed with the next agent turn, and with the squash, so add it to
   `.gitignore`.
@@ -496,7 +502,8 @@
   `pharn-guard check` as `--junit`, which reports it in its flaky section and only warns when it is
   missing. The driver removes the files before the first command of every round, as it does the
   coverage report, and before the test command runs after the test turn, so only a file that round
-  or that command wrote is read. A JUnit file git does not ignore is committed with the next agent
+  or that command wrote is read; one it cannot remove stops the run `terminal (report-error)`, as the
+  coverage report does. A JUnit file git does not ignore is committed with the next agent
   turn: add it to `.gitignore`.
 - **Test-first runs only where a JUnit report shows the tests.** The test command is the first gate
   command after which one of the `--junit` files is there on the base. With no `--junit`, or no
