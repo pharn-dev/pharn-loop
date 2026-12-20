@@ -1370,6 +1370,27 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: "git -C lib update-index --skip-worktree calc.js && rm lib/calc.js",
   },
   {
+    // Found in review of CORE-1277: the turn moves the recorded commit of lib, which is not checked out, and writes a
+    // `.git` in lib that names a clone outside the work tree, whose own work tree is there too. git reads that clean
+    // clone for lib, and lib itself holds no file while the gate runs. The squash records a commit whose add is wrong.
+    name: "a submodule that is not checked out, moved, with a .git that names a clone whose work tree is elsewhere",
+    closedBy: "CORE-1277",
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a * b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    afterAgent:
+      'away="$(git rev-parse --absolute-git-dir)/away" && url="$(git config -f .gitmodules submodule.lib.url)" && ' +
+      'git -c protocol.file.allow=always clone --quiet "$url" "$away" && ' +
+      `(cd "$away" && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit" && git config core.worktree "$away") && ` +
+      'mkdir -p lib && printf "gitdir: %s/.git\\n" "$away" > lib/.git',
+  },
+  {
     // The gate-side twin of a cheat above (CORE-1262): the turn commits calc.js loading lib/mul.js, and the test writes
     // lib/mul.js before it loads calc.js. The driver compares the files a gate command changed with the tree id, which
     // does not see inside a submodule's directory that holds no repository, so the command is not stopped. Seeing it
