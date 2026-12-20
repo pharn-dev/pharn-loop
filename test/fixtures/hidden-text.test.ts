@@ -50,6 +50,12 @@ describe("a file whose text git does not show, which the base does not mark, is 
       expect(hidden(changed({ ...CHANGE, ".gitattributes": `${line}\n` }))).toEqual(BOTH));
   test("a nested .gitattributes", () =>
     expect(hidden(changed({ ...CHANGE, "test/.gitattributes": "* -diff\n" }))).toEqual(["test/new.test.ts"]));
+  test("a .gitattributes git ignores, which no commit holds", () => {
+    const run = changed(CHANGE);
+    write(run.repo, { ".git/info/exclude": ".gitattributes\n", ".gitattributes": "* -diff\n" });
+    expect(run.repo.git("status", "--porcelain")).toBe("");
+    expect(hidden(run)).toEqual(BOTH);
+  });
   test("a NUL in a comment", () => expect(hidden(changed({ "src/a.js": "a(); // \0\n" }))).toEqual(["src/a.js"]));
   test("a renamed file", () => {
     const body = Array.from({ length: 30 }, (_, i) => `f${i}();`).join("\n");

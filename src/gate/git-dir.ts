@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { judgeEnv, worktreeEnv } from "../git.js";
@@ -10,8 +10,23 @@ import { readGit } from "./git-read.js";
 // `info/attributes` and the index. Turning each one off by its name would miss the next. So pharn-guard, and the check's
 // own git calls, get a git directory of their own, made for one check after the last command of the round has ended. It
 // takes from the repository what the commits record, the objects and the commit HEAD names, and the list of commits a
-// shallow clone was cut at. No configuration is read but what `git init` writes there: not the repository's, the
-// user's or the system's.
+// shallow clone was cut at. No configuration is read but what `git init` writes there and SETTINGS: not the
+// repository's, the user's or the system's.
+
+/**
+ * The settings of the check's git directory, after those `git init` wrote, so they win. Each is one git would otherwise
+ * take from the machine: the attributes file in the user's home; whether an attribute's pattern matches a path in
+ * another letter case, which `git init` sets for the file system of the temporary directory and not the work tree's; the
+ * refusal of a path such as `git~1`, which a commit the repository records can hold, and nothing is checked out from
+ * this index; and the log of HEAD, for which git would look up the machine's name on the network.
+ */
+const SETTINGS = `[core]
+\tattributesFile = ${devNull}
+\tignoreCase = false
+\tprotectNTFS = false
+\tprotectHFS = false
+\tlogAllRefUpdates = false
+`;
 
 /** A git directory made for one check. */
 export interface GitDir {
@@ -19,7 +34,7 @@ export interface GitDir {
   dir: string;
   /** The environment in which git reads the work tree through it. */
   env: NodeJS.ProcessEnv;
-  /** Removes it. */
+  /** Removes it, as far as it can: what is left in the temporary directory never costs the check its result. */
   remove: () => void;
 }
 
@@ -37,7 +52,13 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string): GitDir {
   const head = said.slice(said.lastIndexOf("\n") + 1);
   const shared = said.slice(format.length + 1, -head.length - 1);
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-git-"));
-  const remove = (): void => rmSync(dir, { recursive: true, force: true });
+  const remove = (): void => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // A process left running can still write there. No later check reads this directory.
+    }
+  };
   try {
     // No variable of git's own but these: one such as GIT_CONFIG_COUNT would set what the files no longer can.
     const own: NodeJS.ProcessEnv = {
@@ -49,9 +70,13 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string): GitDir {
     readGit(dir, own, ["init", "--quiet", "--bare", "--template=", `--object-format=${format}`, dir]);
     // The commits a shallow clone was cut at: git would look for their parents, which the clone does not hold.
     if (existsSync(join(shared, "shallow"))) copyFileSync(join(shared, "shallow"), join(dir, "shallow"));
-    // Without this git reads the attributes file in the user's home.
-    readGit(dir, own, ["config", "--file", join(dir, "config"), "core.attributesFile", devNull]);
-    const env = judgeEnv({ ...own, GIT_DIR: dir, GIT_WORK_TREE: cwd, GIT_OBJECT_DIRECTORY: join(shared, "objects") });
+    appendFileSync(join(dir, "config"), SETTINGS);
+    // The work tree by the name a program started in it gets: `cwd` can name it in another letter case or Unicode form,
+    // and the absolute paths of a coverage report would then match no file. Asked through this directory, since a turn
+    // can set `core.worktree` in the repository's.
+    const here = judgeEnv({ ...own, GIT_DIR: dir, GIT_WORK_TREE: "." });
+    const top = readGit(cwd, here, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/, "");
+    const env = judgeEnv({ ...own, GIT_DIR: dir, GIT_WORK_TREE: top, GIT_OBJECT_DIRECTORY: join(shared, "objects") });
     readGit(dir, env, ["update-ref", "--no-deref", "HEAD", head]);
     readGit(dir, env, ["read-tree", head]);
     return { dir, env, remove };

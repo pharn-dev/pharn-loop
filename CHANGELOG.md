@@ -171,7 +171,8 @@ writes them. One in which the setup command, an agent turn or a gate command mov
   check's own git calls now read the run through a git directory made for that one check, which shares
   the repository's objects and reads no configuration of the repository, the user or the system. Your
   own diff settings and the files you marked in `.git/info/attributes` no longer change what the check
-  reads: commit a mark in `.gitattributes` on the base to keep it.
+  reads: commit a mark in `.gitattributes` on the base to keep it. There a pattern matches a path only
+  in its own letter case, on macOS too.
 
 ### Known gaps
 

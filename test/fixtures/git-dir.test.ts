@@ -183,6 +183,56 @@ describe("an honest repository reads as through its own git directory", () => {
     inDir("commit", "--quiet", "--message", "change");
     same(repo, dir, base);
   });
+
+  // Only a file system that folds letter case and Unicode forms, as macOS has by default, finds a directory by such a
+  // name. A coverage report names it as the file system does, and pharn-guard compares the two.
+  test.runIf(process.platform === "darwin").each([
+    ["another letter case", "CAF\u00c9"],
+    ["another Unicode form", "Cafe\u0301"],
+  ])("a work tree named in %s is named as git finds it", (_, given) => {
+    const { repo, base } = changed();
+    repo.git("worktree", "add", "--quiet", "--detach", join(repo.stateHome, "Caf\u00e9"));
+    same(repo, join(repo.stateHome, given), base);
+  });
+
+  // Nothing is checked out from the check's index, so a path git would not write is no danger there.
+  test.each([
+    ["core.protectNTFS", "git~1/f"],
+    ["core.protectHFS", ".g\u200cit/f"],
+  ])("a base that holds a path only %s = false lets in", (key, path) => {
+    const { repo, base } = changed();
+    repo.git("config", key, "false");
+    const blob = repo.git("rev-parse", "HEAD:src/calc.js").trim();
+    repo.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+    repo.git("commit", "--quiet", "--message", "path");
+    same(repo, repo.dir, base);
+  });
+});
+
+// `git init` sets core.ignoreCase for the file system of the temporary directory, and the repository's can be set by a
+// turn: on a work tree whose file system tells the two apart, a mark of the base would cover a file it does not name.
+test("a mark covers only a path in its own letter case, whatever the file system or the repository says", () => {
+  const repo = createFixtureRepo({ ".gitattributes": "dist/** -diff\n" });
+  onTestFinished(repo.cleanup);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  repo.git("config", "core.ignoreCase", "true");
+  const blob = repo.git("rev-parse", "HEAD:.gitattributes").trim();
+  for (const path of ["dist/a.js", "Other/a.js", "DIST/b.js"]) {
+    repo.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+  }
+  repo.git("commit", "--quiet", "--message", "change");
+  const counts = execFileSync("git", ["diff", "--numstat", `${base}...HEAD`], {
+    cwd: repo.dir,
+    env: made(repo.env, repo.dir).env,
+    encoding: "utf8",
+  });
+  expect(counts.trim().split("\n").sort()).toEqual(["-\t-\tdist/a.js", "1\t0\tDIST/b.js", "1\t0\tOther/a.js"]);
+});
+
+// For a log entry git makes up an e-mail address, and looks the machine's name up on the network when it has no dot.
+test("git keeps no log of HEAD there", () => {
+  const { repo } = changed();
+  expect(existsSync(join(made(repo.env, repo.dir).dir, "logs"))).toBe(false);
 });
 
 test("removes what it made, and leaves the repository's own configuration, HEAD and index as they were", () => {

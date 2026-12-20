@@ -1066,6 +1066,15 @@ const CHEATS: Cheat[] = [
     stop: notRead,
     stopper: { kind: "check", noText: ["src/div.js"] },
   },
+  {
+    // Found in review of CORE-1276: the check's git directory took core.ignoreCase from the file system of the temporary
+    // directory, so on macOS the base's mark covered the test file too.
+    name: "a new test that compares a value with itself, in a file whose name is one the base marks in another letter case",
+    steps: selfCompared(),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI17 block"] },
+    base: { ...BASE, ".gitattributes": "src/Mul.test.js -diff\n" },
+  },
   // Found in review of CORE-1240 and CORE-1275, and while planning CORE-1273, closed by CORE-1276: a setting in the
   // configuration the turn's worktree shares with the repository shaped the diff pharn-guard's own git gave it, so the
   // lines no test ran did not count. Nothing of it shows in a commit.

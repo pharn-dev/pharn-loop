@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
 import { clearJunit, readJunit } from "../../src/gate/junit.js";
@@ -225,6 +225,23 @@ describe("the pinned pharn-guard", () => {
     expect(output).toBe(`pharn-loop: ${why}\n`);
     expect(result).toMatchObject({ report: null, coverageMissing: false, coverageStale: false });
     expect(fake.calls()).toEqual([]);
+  });
+
+  test("a git directory that cannot be removed does not cost the check its result", async () => {
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    // What a process left running writes there while the driver removes it, played by a directory nothing can be
+    // removed from.
+    const held = join(scratchDir(), "held");
+    const program =
+      'const fs = require("node:fs"); const dir = process.env.GIT_DIR + "/kept"; fs.mkdirSync(dir);' +
+      `fs.writeFileSync(dir + "/f", ""); fs.chmodSync(dir, 0o555); fs.writeFileSync(${JSON.stringify(held)}, dir);`;
+    onTestFinished(() => {
+      const dir = readFileSync(held, "utf8");
+      if (existsSync(dir)) chmodSync(dir, 0o755);
+      rmSync(dirname(dir), { recursive: true, force: true });
+    });
+    const { result } = await check(repo, base, [process.execPath, "-e", program, "--"]);
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
   });
 
   test("exits 2 when it cannot diff against the base", async () => {

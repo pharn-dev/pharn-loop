@@ -428,7 +428,9 @@
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
-  near the file's start. An attributes file or a setting no commit holds does not (next item).
+  near the file's start. git reads the `.gitattributes` files of the work tree, so one that a turn
+  makes git ignore, which no commit holds, does it too. `.git/info/attributes`, the file
+  `core.attributesFile` names and a setting do not (next item).
   pharn-guard 0.16.0 is red for most such files. It only warns about a test file the run adds, and
   about a source file when the base sets no coverage threshold, and says nothing of a source file the
   run adds that the report does not name. So when pharn-guard passes after a round, pharn-loop asks
@@ -445,7 +447,8 @@
   - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
     by its own rules or only warns about. One of those rules is lost with the text: pharn-guard 0.16.0
     is red for hidden characters in a Markdown file the run adds (`INJECTION_PI01`), and passes the
-    same file marked `-diff` ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). Not covered
+    same file marked `-diff` ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)), also when the
+    mark is in a `.gitattributes` git ignores, which nothing in the delivered commit shows. Not covered
     either: a file the base marks.
 - **pharn-guard reads the run through a git directory made for the check.** The run's worktree shares
   its git directory with your repository, and an agent turn can write there: a setting in `config`, in
@@ -462,7 +465,8 @@
   - Your own git configuration does not reach the check either: a `textconv` driver, a diff algorithm
     or a rename limit you set does not change what pharn-guard reads, and a file you marked in
     `.git/info/attributes` or in your own attributes file is judged as text. Commit a mark on the base
-    to keep it. The committed `.gitattributes` files are read as before.
+    to keep it. The work tree's `.gitattributes` files are read as before, but that a pattern matches a
+    path only in its own letter case, on a file system that folds case too.
   - A partial clone fetches nothing for the check. The run's worktree is checked out from the base, so
     the clone then holds the contents of the base's files, and the check reads them. A sparse checkout
     is the case where it does not: a run that changes or deletes a file the sparse checkout leaves
