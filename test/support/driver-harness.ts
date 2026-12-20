@@ -28,7 +28,7 @@ import { createGit } from "../../src/git.js";
 import { isTestFile } from "../../src/test-files.js";
 import { worktreePath } from "../../src/worktree-path.js";
 import { GREEN_PHARN_GUARD } from "./fake-pharn-guard.js";
-import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "./fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv, NO_HOME } from "./fixture-repo.js";
 
 // Helpers for driver tests that run in the test process, so that coverage sees the driver's code.
 
@@ -81,7 +81,8 @@ export function npmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * run's worktree goes in its state home; given a directory, there with `env`, by default the isolated git environment.
  * pharn-guard is `pharnGuard`, by default a fake that passes every check (`fake-pharn-guard.ts`), and a `run` that names
  * no `--coverage` gets `--coverage coverage.info`, as every run needs one: give `--coverage` to test the option itself.
- * Standard input holds `stdin`, by default nothing: a test never reads the test runner's own.
+ * Standard input holds `stdin`, by default nothing: a test never reads the test runner's own. The account's home is the
+ * fixture repository's, and for a directory one that cannot be created: never the developer's own.
  */
 export async function runCli(
   argv: readonly string[],
@@ -101,7 +102,8 @@ export async function runCli(
       stderr += text;
     },
   };
-  const context: Context = { cwd, env, pharnGuard, stdin: Readable.from([Buffer.from(stdin)]) };
+  const home = typeof at === "string" ? NO_HOME : at.home;
+  const context: Context = { cwd, env, pharnGuard, home, stdin: Readable.from([Buffer.from(stdin)]) };
   const hasCoverage = argv.some((arg) => arg === "--coverage" || arg.startsWith("--coverage="));
   const args = argv[0] === "run" && !hasCoverage ? [...argv, "--coverage", TEST_COVERAGE] : argv;
   const code = await main(args, io, context);
@@ -316,8 +318,13 @@ function lastWarnings(state: RunState): readonly string[] {
  * The lines of `run`, `status` and a run's summary that say where the run executes and whether it is unattended, as the
  * command line writes them: a run of the fixture environment is in a CI job (`isolatedGitEnv`).
  */
-export function placeLines(state: Pick<RunState, "where" | "unattended" | "hostAccepted">): string {
-  const where = state.where === "local" && state.hostAccepted ? "local (host execution accepted)" : state.where;
+export function placeLines(state: Pick<RunState, "where" | "unattended" | "hostAccepted" | "hostAcceptedAt">): string {
+  const accepted =
+    state.hostAcceptedAt === undefined
+      ? "with --accept-host-execution"
+      : `for this repository on ${state.hostAcceptedAt}`;
+  const where =
+    state.where === "local" && state.hostAccepted ? `local (host execution accepted ${accepted})` : state.where;
   return `where: ${where}\nunattended: ${state.unattended ? "yes" : "no"}\n`;
 }
 

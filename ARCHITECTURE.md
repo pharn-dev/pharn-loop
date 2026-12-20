@@ -18,8 +18,8 @@
 > the second check against the test turn's commit. Questions on an unclear task are built for a run a person starts and
 > answers: the build turn may reply with questions, and `pharn-loop answer` goes on with the run.
 > Where a run executes is built: `local`, `ci` or `hosted`, fixed at entry, and a run on a host starts
-> only with `--accept-host-execution`. Every other part is not built yet. A part is described as
-> built only after its code and tests are on `main`.
+> only with `--accept-host-execution` or an acceptance `pharn-loop host accept` recorded. Every other
+> part is not built yet. A part is described as built only after its code and tests are on `main`.
 
 ## One run
 
@@ -36,9 +36,12 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    GitHub-hosted runner, `local` everywhere else,
    `hosted` only from the hosted entry (PL16.1, not built). A run in a CI job or hosted is
    unattended: nobody is there to answer it. A `local` run starts only with
-   `--accept-host-execution`; without it nothing is made and no agent starts, and the driver too
-   refuses such a run before it writes its state. Both values go into the run's state, `status` and
-   the summary, and nothing reads them again. The driver records the base commit, creates a git worktree and a branch for the run,
+   `--accept-host-execution`, or with the acceptance a person recorded for the repository
+   (`pharn-loop host accept`): one file in their account's home directory, tied to the repository's
+   git directory and read once, here. Without either nothing is made and no agent starts, and the
+   driver too refuses such a run before it writes its state. Where it executes, whether it is
+   unattended and who accepted the host go into the run's state, `status` and the summary, and
+   nothing reads them again. The driver records the base commit, creates a git worktree and a branch for the run,
    and asks the agent port whether it starts the run's agent: one it does not, such as a Claude
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
    ask again before they go on, and refuse, changing nothing. The driver then

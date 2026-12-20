@@ -58,7 +58,7 @@ function skillScript(repo: FixtureRepo, task: string): string {
 }
 
 // The skill's run is the fixture's: a GitHub-hosted runner, where a run starts with no flag. On a developer's host the
-// skill's run is refused, as every run there without --accept-host-execution: the test after this one.
+// skill's run is refused, as every run there that nobody accepted: the test after this one.
 test("the skill's shell block starts a run with the task as standard input, and returns at once", async () => {
   const repo = await initializedProject();
   const scenario = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
@@ -128,7 +128,7 @@ test("the skill's shell block starts a run with the task as standard input, and 
 
 // The skill passes no --accept-host-execution: it is a file of the repository, and a flag in it would accept the host of
 // everyone who types /pharn-loop there. On a developer's host, the run it starts is refused before any agent call, and
-// the log the skill reads says why and how to go on: the person asks their agent for the flag, or starts the run in CI.
+// the log the skill reads says why and how to go on: the agent asks the person, and only their yes is recorded.
 test("on a host, the skill's run is refused before any agent call, and its log says why", async () => {
   const repo = await initializedProject();
   const scenario = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
@@ -147,13 +147,14 @@ test("on a host, the skill's run is refused before any agent call, and its log s
   expect(shell.status, shell.stderr).toBe(0);
   const log = shell.stdout.trim();
   await waitFor(
-    () => readFileSync(log, "utf8").includes("--accept-host-execution to run it here"),
+    () => readFileSync(log, "utf8").includes("accepts only after their yes."),
     "the refusal in the run's log",
     30_000,
   );
   expect(readFileSync(log, "utf8")).toContain("pharn-loop: the run would execute on this host");
-  // The agent reads the log: it is told that the flag is its user's to give.
-  expect(readFileSync(log, "utf8")).toContain("does not give the flag on its own");
+  // The agent reads the log: it is told that the yes is its user's to give, and how it is recorded.
+  expect(readFileSync(log, "utf8")).toContain("an agent that reads this asks its user first, and accepts only after");
+  expect(readFileSync(log, "utf8")).toContain("pharn-loop host accept");
   expect(readFileSync(log, "utf8")).not.toMatch(/^run /m);
   expect(fake.calls().filter((call) => call.name === "claude")).toEqual([]);
   expect(existsSync(join(repo.dir, ".git", "pharn-loop", "runs"))).toBe(false);

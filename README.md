@@ -58,8 +58,10 @@ gh issue view 42 --json body --jq .body | npx pharn-loop run -
 The task is the argument, a file or standard input, read the same way. Its checklist items
 (`- [ ] ...`) are its acceptance criteria, stated in every prompt under the task.
 
-On your own machine a run starts only with `--accept-host-execution` (see
-[Where a run executes](#where-a-run-executes)); in a job on a GitHub-hosted runner it needs none.
+On your own machine a run starts only once you accepted that it executes there: once for the
+repository with `npx pharn-loop host accept`, or for one run with `--accept-host-execution` (see
+[Where a run executes](#where-a-run-executes)). `/pharn-loop` asks you the first time. In a job on a
+GitHub-hosted runner a run needs neither.
 
 The installed command only starts the driver. The process is code, not a prompt.
 
@@ -153,16 +155,16 @@ check.
 | `--agent`                 | Started as                                                                          | Asks no question because                      |
 | ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------- |
 | `claude-code`             | `claude -p --output-format stream-json --verbose --permission-mode dontAsk … [--model <m>] --settings …` | `dontAsk` denies anything that would ask      |
-| `codex`                   | `codex -a never exec --json --sandbox workspace-write [--model <m>] --cd <worktree> -` | `-a never` returns a failed command to the model |
+| `codex`                   | `codex -a never exec --json --sandbox workspace-write -c sandbox_workspace_write.writable_roots=[] --ignore-rules [--model <m>] --cd <worktree> -` | `-a never` returns a failed command to the model |
 | `--agent-command "<cmd>"` | `sh -c "<cmd>"`, with `{prompt_file}` and `{cwd}` as the paths and `{model}` as the model, one word each, quoted or not | it is up to the command                       |
 
 The flags were read from each agent's documentation on 2026-12-11 and checked against Claude Code
 2.1.341 and codex-cli 0.170.0; `--model` was read on 2026-12-15 and checked against Claude Code
-2.1.346 and codex-cli 0.170.0. `--model <m>` (or `model` in the file) is passed only when it is
-given: without it the agent picks its own model. A command template must hold `{model}` when a
-model is given, and must not when none is. The file's `model` goes with the file's agent: it is
-not read when the command line names the agent, and not used when the file's `agentCommand` has
-no `{model}`; `run` says so.
+2.1.346 and codex-cli 0.170.0; Codex's `-c` and `--ignore-rules` were read on 2026-12-20 and checked against codex-cli
+0.170.0. `--model <m>` (or `model` in the file) is passed only when it is given: without it the
+agent picks its own model. A command template must hold `{model}` when a model is given, and must
+not when none is. The file's `model` goes with the file's agent: it is not read when the command
+line names the agent, and not used when the file's `agentCommand` has no `{model}`; `run` says so.
 
 Supported, each after one real run that ended green
 ([record](./measurements/real-run-2026-12-20.md)): Claude Code 2.1.341 and Codex CLI 0.170.0. The
@@ -172,7 +174,7 @@ command template is not an agent and is not listed.
 
 **Run a real agent in a CI job, or in a container you trust to hold none of your credentials.**
 Nothing below keeps an agent from reading your files or your credentials, and on your own machine a
-run starts only with `--accept-host-execution` ([Where a run executes](#where-a-run-executes)). Nor
+run starts only once you accepted that ([Where a run executes](#where-a-run-executes)). Nor
 does anything below limit the gate: the driver runs the gate commands, and with them the code the
 agent wrote, as your user and in no sandbox.
 
@@ -211,11 +213,16 @@ agent wrote, as your user and in no sandbox.
   included. Only a sandboxed Bash command is kept from the common credential locations, such as
   `~/.ssh`, and it reads the rest of the machine.
 - **Codex CLI.** Its `workspace-write` sandbox lets commands write in the worktree and in the
-  temporary directories, such as `/tmp`, and keeps the network off. On Linux it needs bubblewrap or
+  temporary directories, such as `/tmp`, and keeps the network off, unless your
+  `~/.codex/config.toml` or the one of a project you trust sets
+  `sandbox_workspace_write.network_access`. The directories that
+  `sandbox_workspace_write.writable_roots` names in either are not writable in a run: the adapter
+  sets that list empty. It also loads no rules (`--ignore-rules`), yours included: a rule that allows
+  a command would run it outside the sandbox. On Linux it needs bubblewrap or
   unprivileged user namespaces. What it does not limit: reads, the configuration, MCP servers
   and plugin hooks of your `~/.codex`, which `codex exec` loads, and, in a repository you marked
   trusted in Codex, the MCP servers of its `.codex/config.toml` and the hooks you trusted, which
-  Codex runs outside its sandbox.
+  Codex runs outside its sandbox ([limits](./docs/LIMITS.md#the-driver-today)).
 - **A command template.** The driver limits nothing: the command runs with your environment and
   can reach whatever your user can.
 
@@ -246,10 +253,13 @@ end of the run print the same two lines.
   discards. The run starts with no flag. It is unattended: nobody is there to answer it.
 - **`local`**: everywhere else, your machine, a self-hosted runner and a container you start
   included. The run executes as your user, with your files, your network and your credentials. It
-  starts only with `--accept-host-execution`; without it, `run` exits 1 and makes nothing: no
-  worktree, no branch, no setup command, no gate command, no agent session. With it, every line
-  says `where: local (host execution accepted)`. The person who started it is there to answer it,
-  so it is not unattended.
+  starts only once you accepted that: once for the repository with `pharn-loop host accept`, or for
+  one run with `--accept-host-execution`. Without either, `run` exits 1 and makes nothing: no
+  worktree, no branch, no setup command, no gate command, no agent session. `pharn-loop host revoke`
+  takes the acceptance back, and `host status` shows it. Every line about the run says which of the
+  two accepted it, and when the recorded one was given:
+  `where: local (host execution accepted for this repository on 2026-12-20T16:01:02.345Z)`. The
+  person who started it is there to answer it, so it is not unattended.
 - **`hosted`**: a runner Pharn hosts. Only the hosted entry (PL16.1) will set it, and it does not
   exist yet.
 
@@ -262,10 +272,14 @@ of an agent's project settings when the skill starts the run: a repository you d
 make your machine read as `ci`. The check binds an honest operator. It is not a sandbox
 ([`docs/LIMITS.md`](./docs/LIMITS.md#where-a-run-executes)).
 
-`--accept-host-execution` has no key in the configuration file, and the skill `init` installs does
-not pass it: both are files of the repository, and either would accept the machine of everyone who
-runs the loop there. On your machine the skill's run stops before any agent call, and its log says
-why; ask your agent to start it again with the flag if you accept that.
+An acceptance covers every later run of the repository, whatever its commits, gate commands and
+agent are by then, until you take it back. No file of the repository accepts your machine by itself: there
+is no key for it in the configuration file, and the skill `init` installs does not pass the flag. On
+the first `/pharn-loop` the skill's agent asks you, and records your yes with `host accept`. The
+record is in `~/.local/state/pharn-loop/host-execution/` of your account's home directory, whatever
+`HOME` or `XDG_STATE_HOME` say. Another clone, a copy and the repository at a new path ask again; its
+worktrees share one acceptance. What it cannot rule out is in
+[`docs/LIMITS.md`](./docs/LIMITS.md#where-a-run-executes).
 
 ## Configuration
 

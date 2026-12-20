@@ -90,9 +90,9 @@ the run executed, its `--junit` and `--test-first`, and how test-first ended.
 ### Fixture repositories
 
 `createFixtureRepo(files)` in `test/support/fixture-repo.ts` creates a git repository in a temporary
-directory with one commit on `main` holding `files` (relative path to content), and a state home
-next to it. It returns `{ dir, stateHome, env, git, cleanup }`; call `onTestFinished(repo.cleanup)`,
-which removes both. Run the command line with `runCli(argv, repo)`, so it gets `repo.env`, whose
+directory with one commit on `main` holding `files` (relative path to content), and a state home and
+a home directory next to it. It returns `{ dir, stateHome, home, env, git, cleanup }`; call
+`onTestFinished(repo.cleanup)`, which removes them all. Run the command line with `runCli(argv, repo)`, so it gets `repo.env`, whose
 `XDG_STATE_HOME` puts the runs' worktrees in the state home. `isolatedGitEnv()` alone points
 `XDG_STATE_HOME` at a directory that cannot be created, so a run started without the fixture's
 environment fails instead of writing a worktree into your own state home. `fixtureRun(repo)` in
@@ -116,7 +116,13 @@ the file is a row that names the platform whose file system takes it, `linux`, d
 `isolatedGitEnv()` also sets `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`, whatever
 the test runner has, so a run in a test executes in `ci` and starts with no flag, on your machine as
 in CI. `hostEnv(env)` takes the two away: a run started with it executes on a host, and is refused
-without `--accept-host-execution` (`test/driver/place.test.ts`).
+unless it is accepted (`test/driver/place.test.ts`, `test/driver/host-acceptance.test.ts`).
+
+No test reads or writes your own acceptance of your machine. `test/support/account-home.mjs`, which
+vitest loads before each test file and `NODE_OPTIONS` loads in every Node process a test starts,
+replaces the home directory the system names for your account with one that cannot be created. A
+fixture repository has its own, `repo.home`: `runCli` passes it, and `repo.env` names it to the built
+binary.
 
 ### The stub agent
 

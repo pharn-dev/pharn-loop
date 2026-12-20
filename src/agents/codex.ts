@@ -8,7 +8,20 @@ import { type Adapter, type AgentOutput, asObject, type OutputReader, readAll, s
 // - `exec` runs one session and exits. `-` reads the prompt from standard input, never from an argument.
 // - `-a never` asks no question: a command that fails is returned to the model. It is a flag of `codex`, before `exec`.
 // - `--sandbox workspace-write` lets the agent write in the workspace (and the temporary directories) and keeps the
-//   network off; `--cd` makes the run's worktree that workspace.
+//   network off, unless the user's `config.toml` or that of a project they trust sets
+//   `sandbox_workspace_write.network_access` (CORE-1353); `--cd` makes the run's worktree that workspace.
+// - `-c sandbox_workspace_write.writable_roots=[]` keeps every other directory read-only: the user's `config.toml` and
+//   that of a project they trust, so a file of the repository, could name more of them, the one that holds the person's
+//   acceptance of this host (src/host-acceptance.ts) included. Read on 2026-12-20 from
+//   https://learn.chatgpt.com/docs/config-file/config-basic ("CLI flags and `--config` overrides" come first) and
+//   https://learn.chatgpt.com/docs/config-file/config-reference (the key), and checked against `codex exec --help` of
+//   0.170.0 (`-c <key=value>`, the value parsed as TOML) and with `codex exec` of 0.170.0 on macOS: a trusted project's
+//   `writable_roots` let a command write outside the workspace, and not with this override.
+// - `--ignore-rules` loads no `.rules` file, the user's or the project's: a rule that allows a command runs it outside
+//   the sandbox with no question, and those of a trusted project are files of the repository. Read on 2026-12-20 from
+//   https://learn.chatgpt.com/docs/agent-configuration/rules (what `allow` does) and
+//   https://learn.chatgpt.com/docs/developer-commands?surface=cli (the flag, one of `exec`), and checked with
+//   `codex exec` of 0.170.0 on macOS: such a rule let a command write outside the workspace, and not with this flag.
 // - `--model` (`-m`) names the model of the session when the run asks for one, over the `model` of `config.toml`. Read on
 //   2026-12-15 from https://learn.chatgpt.com/docs/developer-commands?surface=cli, and checked against
 //   `codex exec --help` of 0.170.0 ("-m, --model <MODEL>  Model the agent should use"). Without a model the flag is left
@@ -29,6 +42,9 @@ export const codex: Adapter = {
     "--json",
     "--sandbox",
     "workspace-write",
+    "-c",
+    "sandbox_workspace_write.writable_roots=[]",
+    "--ignore-rules",
     ...(model === null ? [] : ["--model", model]),
     "--cd",
     cwd,

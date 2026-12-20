@@ -124,8 +124,10 @@ export interface RunOptions {
   where: Place;
   /** True when no person who could answer the run is at hand: fixed at entry with `where`. */
   unattended: boolean;
-  /** True when the person who started a run on a host accepted that it executes there. */
+  /** True when a person accepted that a run on a host executes there. */
   hostAccepted: boolean;
+  /** When they accepted it for the repository, if that recorded acceptance starts the run. */
+  hostAcceptedAt?: string;
   gates: string[];
   /** Directories, relative to the worktree, that go first on the PATH of each gate command. */
   gatePath: string[];
@@ -150,7 +152,7 @@ export interface RunOptions {
  * is refused before anything is written or started: no state, no step, no agent session.
  */
 export async function startRun(options: RunOptions, ports: Ports): Promise<RunState> {
-  const misplaced = placeProblem(options.where, options.unattended, options.hostAccepted);
+  const misplaced = placeProblem(options.where, options.unattended, options.hostAccepted, options.hostAcceptedAt);
   if (misplaced !== null) throw new Error(`the run does not start: ${misplaced}`);
   const state: RunState = {
     version: STATE_VERSION,
