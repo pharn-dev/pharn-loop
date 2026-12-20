@@ -616,7 +616,8 @@
 - **Each round starts from the turn's commit alone.** Before the first command of a round after a
   build or fix turn, the driver removes everything from the run's worktree but its `.git`: the files
   git ignores, such as `node_modules`, `dist`, caches and `.env`, the checked-out submodules, and what
-  git never lists. Then it checks the commit out, into a new index, and the setup command runs again
+  git never lists. Then it checks the commit out from your repository's own objects, where the squash
+  reads it, into a new index, and the setup command runs again
   ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). So a module a turn wrote where git
   ignores it, a package it installed and did not record, a tool it put in `node_modules/.bin` and the
   build output of a file it removed do not reach the gate, as they would not reach a new clone. The

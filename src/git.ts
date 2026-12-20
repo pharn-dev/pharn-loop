@@ -1027,10 +1027,11 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   };
   /**
    * The git directory of the run's worktree `path`, once the directory there is that worktree: a directory itself, not a
-   * symbolic link to one, whose `.git` names the directory git records for this path in the repository at `root`. Throws
-   * otherwise, as `git worktree remove` refuses a directory whose `.git` does not point back.
+   * symbolic link to one, whose `.git` names the directory git records for this path in the repository at `root`, and
+   * the repository's own git directory, which that one shares. Throws otherwise, as `git worktree remove` refuses a
+   * directory whose `.git` does not point back.
    */
-  const runGitDir = (root: string, path: string): string => {
+  const runGitDir = (root: string, path: string): { gitDir: string; commonDir: string } => {
     if (!isRunId(basename(path))) throw new Error(`not a run's worktree: ${path}`);
     if (recordOf(root, path) === undefined) throw new Error(`${path} is not a worktree of this repository`);
     const dotGit = join(path, ".git");
@@ -1039,11 +1040,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     }
     const named = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\n*$/s)?.[1];
     const real = named === undefined ? undefined : realpathIfPresent(resolve(path, named));
-    const own = ownGitDirs(resolve(root, git(root, "rev-parse", "--git-common-dir")), path).find(
-      (dir) => real !== undefined && realpathIfPresent(dir) === real,
-    );
+    const commonDir = resolve(root, git(root, "rev-parse", "--git-common-dir"));
+    const own = ownGitDirs(commonDir, path).find((dir) => real !== undefined && realpathIfPresent(dir) === real);
     if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
-    return own;
+    return { gitDir: own, commonDir };
   };
   /**
    * The submodules `treeish` records, at any depth, that are checked out under `cwd` and for which `then`, a commit or a
@@ -1202,16 +1202,22 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       write(cwd, quiet, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
     },
     checkOutAlone: (root, path, { keep, before, setAside }) => {
-      const gitDir = runGitDir(root, path);
+      const { gitDir, commonDir } = runGitDir(root, path);
       const mounted = mountPointIn(path);
       if (mounted !== null) throw new Error(`another file system is mounted in the worktree, at ${mounted}`);
       // With no GIT_DIR or GIT_WORK_TREE of the environment, and both named on the command line: neither a variable nor a
       // `core.worktree` the run wrote can make the reset act on another work tree.
       const inWorktree = worktreeEnv(env);
-      const quiet = hooksOff(path, inWorktree);
+      // The commit is read from the repository's own git directory, where the squash reads it: `commondir` in the
+      // worktree's git directory, which a turn can write, could name one whose objects hold other content under the ids
+      // the run's commits name (CORE-1276).
+      const own = { GIT_COMMON_DIR: commonDir };
+      const quiet = { ...hooksOff(path, inWorktree), ...own };
       const moved = movedSubmodules(path, "HEAD", before);
       const names = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"];
-      const committed = setAside ? split(outputOf(names, spawnGit(path, names, { env, bytes: true }))) : null;
+      const committed = setAside
+        ? split(outputOf(names, spawnGit(path, names, { env: { ...env, ...own }, bytes: true })))
+        : null;
       // Not `git clean`: it leaves a directory named `.git` inside a tracked one and what the directory of a submodule
       // holds, and lists neither.
       const spared = [...keep, ...moved.map((submodule) => `${submodule.path}/.git`)];
