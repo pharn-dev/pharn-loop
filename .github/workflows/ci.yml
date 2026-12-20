@@ -55,17 +55,6 @@ jobs:
 
       - run: pnpm typecheck
 
-      # Temporary: measures Linux for measurements/gate-directory-times.md. Removed before this is ready for review.
-      - name: Measure rsync
-        run: |
-          pnpm build
-          repo="$(mktemp -d)"
-          git init --quiet "$repo" && mkdir "$repo/public" "$repo/src" && echo x > "$repo/public/index.html" && echo a > "$repo/src/a.ts"
-          printf 'build/\n*.gen\n' > "$repo/.gitignore" && git -C "$repo" add --all
-          new='rm -rf build && mkdir build && cp src/a.ts build/a.gen'
-          for _ in 1 2 3 4 5; do node measurements/gate-directory-times.mjs "$repo" "$new && sleep 1.1 && rsync -a build/ public/" | tail -2; done
-          for _ in 1 2 3 4 5; do node measurements/gate-directory-times.mjs "$repo" "$new && rsync -a build/ public/" | tail -2; done
-
       - name: Test (builds first; lcov coverage and JUnit)
         run: pnpm test:coverage
 
