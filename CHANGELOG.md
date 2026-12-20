@@ -39,8 +39,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   sees a move at any depth. A gate command that moves one stops the run
   `needs-person (gate-changed-files)`, and a commit an agent makes inside one is in the squash
   without `git add --force`. A submodule inside a submodule is recorded by the commit of the one
-  that holds it: a turn that moves it and does not commit that there is red. In a project that sets
-  `ignore = all`, the squash also records a move the setup command makes, as on older git.
+  that holds it: a turn that moves it and does not commit that there, with `git add --force <path>`
+  when it is set to `ignore = all`, is red, and the red line names both. In a project that sets
+  `ignore = all`, the squash also records a move the setup command makes, as on older git;
+  `git diff --ignore-submodules=none` shows it.
 
 ## [0.2.0] - 2026-12-20
 

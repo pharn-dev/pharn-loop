@@ -189,6 +189,23 @@ describe("the tree id and what hides changes from git", () => {
     expect(git.tree(repo.dir)).toBe(clean);
   });
 
+  test("in a sparse checkout, records where a submodule set to ignore = all outside the definition is", () => {
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    lib.git("commit", "--quiet", "--allow-empty", "--message", "the same files");
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "deps/lib");
+    repo.git("config", "-f", ".gitmodules", "submodule.deps/lib.ignore", "all");
+    repo.git("commit", "--quiet", "--all", "--message", "add the submodule deps/lib");
+    repo.git("-C", "deps/lib", "checkout", "--quiet", "HEAD~1");
+    repo.git("sparse-checkout", "set", "--no-cone", "/a.txt", "/.gitmodules");
+    const tree = git.tree(repo.dir);
+    expect(repo.git("rev-parse", `${tree.split("+")[0]}:deps/lib`)).toBe(
+      repo.git("-C", "deps/lib", "rev-parse", "HEAD"),
+    );
+  });
+
   // From git 2.54, `git add --all` passes over a submodule whose `ignore` in .gitmodules is `all` (CORE-1278). The other
   // two hide a moved submodule from `git status` and `git diff`: none may hide it from the tree id.
   test.each([

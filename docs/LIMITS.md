@@ -93,10 +93,15 @@
   its commit records each checked-out submodule of the project at the commit its HEAD points to
   ([CORE-1278](https://linear.app/pharn-dev/issue/CORE-1278)). A submodule inside a submodule is
   recorded by the commit of the one that holds it, which the driver does not make: a turn that moves
-  it and does not commit that there is red. In a project that sets
+  it and does not commit that there is red, and so is a turn that commits in the one that holds it
+  and leaves out a move the setup command made. The red line names both submodules. With
+  `ignore = all` for the inner one, git shows no such move in the outer one, and from git 2.54
+  `git add --all` there passes over it: the agent stages it with `git add --force <path>` before it
+  commits. In a project that sets
   `ignore = all` so that git does not record such a move, the squash records it all the same, also
   one the setup command makes (`git submodule update --remote`): the gate judged the submodule
-  there. A gate
+  there. `git diff`, `git log --stat` and pharn-guard's report follow `ignore = all` and do not show
+  that move: `git diff --ignore-submodules=none` does. A gate
   command that writes into the directory of a submodule that is not checked out is not stopped
   (known gap below); when it leaves other files there than before the first agent turn, the next
   turn is red for them. No ignore rule applies in such a directory: build outputs and caches written
