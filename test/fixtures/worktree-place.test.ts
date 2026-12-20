@@ -182,3 +182,21 @@ test("worktrees reads the newline form where git refuses -z", () => {
     { path: linked, bare: false },
   ]);
 });
+
+test("worktrees does not take a listing cut short at the buffer for a whole one, though git exits 0", () => {
+  const repo = newRepo();
+  const bin = join(repo.stateHome, "bin");
+  mkdirSync(bin);
+  // Past 64 MiB, node stops reading and sends SIGTERM. This git ignores it and the closed pipe, so it always exits 0.
+  // The newline form, read when -z fails, fails here too.
+  writeFileSync(
+    join(bin, "git"),
+    "#!/bin/sh\ntrap '' TERM PIPE\n" +
+      'for arg in "$@"; do [ "$arg" = -z ] && {\n' +
+      "printf 'worktree /a\\0\\0'; yes xxxxxxxxxxxxxxxx | head -c 67200000; exit 0; } 2> /dev/null; done\n" +
+      "echo 'no newline form' >&2; exit 1\n",
+    { mode: 0o755 },
+  );
+  const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH ?? ""}` });
+  expect(() => git.worktrees(repo.dir)).toThrow("no newline form");
+});

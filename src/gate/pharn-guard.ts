@@ -7,6 +7,8 @@ import { FILE_MODE } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runProcess } from "../process.js";
+import { shown } from "../text.js";
+import { hiddenFiles } from "./hidden-text.js";
 import { shellWord } from "./shell.js";
 import { type StaleFile, staleCoverage } from "./stale-coverage.js";
 
@@ -242,6 +244,14 @@ export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [st
       }
       // Only exit 1 says that the change is red: a report next to any other exit, or cut short by a kill, is not read.
       const red = !outcome.timedOut && outcome.exitCode === 1 ? report : null;
+      // A pass counts only when git showed pharn-guard the text of what the run changed. At entry nothing is changed.
+      if (!request.entry && !outcome.timedOut && outcome.exitCode === 0) {
+        const unread = whyNotRead({ env, cwd: request.cwd, base: request.base });
+        if (unread !== null) {
+          request.output(`pharn-loop: ${unread}\n`);
+          return { ...notJudged(unread), report };
+        }
+      }
       // Exit 0 or 1 is a verdict, and its report lists what only warned.
       const judged = !outcome.timedOut && (outcome.exitCode === 0 || outcome.exitCode === 1) ? report : null;
       return {
@@ -257,6 +267,27 @@ export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [st
     },
   };
 }
+
+/** Why pharn-guard's pass does not count: git hid the text of files the run changed, or cannot say; null when it does. */
+function whyNotRead(request: { env: NodeJS.ProcessEnv; cwd: string; base: string }): string | null {
+  let hidden: string[];
+  try {
+    hidden = hiddenFiles(request);
+  } catch (error) {
+    return `cannot tell whether git showed pharn-guard the text of the files this run changed: ${messageOf(error)}`;
+  }
+  if (hidden.length === 0) return null;
+  const named = hidden.slice(0, MAX_HIDDEN).map(shown);
+  if (hidden.length > MAX_HIDDEN) named.push(`and ${hidden.length - MAX_HIDDEN} more`);
+  return (
+    `git showed pharn-guard no text of ${named.join(", ")}, so its pass does not count: ` +
+    "an attribute the base commit does not hold (.gitattributes, .git/info/attributes, core.attributesFile), " +
+    "a git setting or a NUL byte makes git take the file for binary"
+  );
+}
+
+/** The most files a check names that git showed without their text; past it, one more entry counts the rest. */
+const MAX_HIDDEN = 20;
 
 /** The result of a check that did not run, or whose end is not read, for `spawnError`. */
 function notJudged(spawnError: string): CheckResult {

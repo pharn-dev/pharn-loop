@@ -66,7 +66,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    wrote at entry, which it keeps: a report that still holds the base's records for a source file
    the run changed, where the change added or moved a line a coverage tool records, was copied, not
    written for the change. The round is then red without pharn-guard, and the fix turn gets each
-   such file and its added lines.
+   such file and its added lines. A pass from pharn-guard counts only when git showed it the text of
+   each changed source and test file, but for those the base commit's own attributes mark: otherwise
+   the run stops.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.

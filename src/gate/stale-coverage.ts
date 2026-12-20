@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, posix, relative, sep } from "node:path";
 import { byteText, pathText, worktreeEnv } from "../git.js";
+import { nulFields, readGit } from "./git-read.js";
 
 // Whether the coverage report was written for the run's change, read before pharn-guard starts. pharn-guard counts an
 // added line only when the report holds a record for it, and passes over a changed file the report does not name: a
@@ -445,9 +445,11 @@ function staleFile(change: {
   // only: one that still records the old path as the base report did is a copy too.
   const now = after.get(to) ?? (from === to ? undefined : after.get(from));
   if (was === undefined || now?.text !== was.text) return null;
-  const hunks = parseHunks(
-    git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", change.oldBlob, change.newBlob),
-  );
+  // What an agent turn can write must not shape this diff (CORE-1273). git takes a blob's id for its path: an attribute
+  // whose pattern matches an id, or a setting such as diff.default.binary, would leave it with no hunk, so `--text`. And
+  // diff.interHunkContext would join hunks over the lines the change kept.
+  const asIs = ["--text", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv"];
+  const hunks = parseHunks(git("diff", "--unified=0", ...asIs, change.oldBlob, change.newBlob));
   const added = addedLines(hunks);
   if (added.length === 0) return null;
   // A recorded line the change kept, now on a line the report does not record, or records with other hits: a report
@@ -501,26 +503,13 @@ export function staleCoverage(request: {
   const after = parseLcov(reportText(readFileSync(request.report)), roots);
   if (before === null || after === null) return [];
   const env = worktreeEnv(request.env);
-  /** git's standard output for `args`, as its bytes. */
-  const read = (...args: string[]): Buffer => {
-    const result = spawnSync("git", args, { cwd, env, encoding: "buffer", maxBuffer: 256 * 1024 * 1024 });
-    if (result.status === 0) return result.stdout;
-    // What git said, or why it said nothing: it did not start, its output passed the buffer, or a signal ended it.
-    const said =
-      result.error?.message || result.stderr?.toString().trim() || `exited with ${result.status ?? result.signal}`;
-    throw new Error(`git ${args[0]}: ${said.split(/\s*\n\s*/).join(" ")}`);
-  };
+  const read = (...args: string[]): Buffer => readGit(cwd, env, args);
   const git = (...args: string[]): string => read(...args).toString("utf8");
   // The raw diff: each change is `:<old mode> <new mode> <old id> <new id> <status>`, then its path, and a rename's new
   // path. Its modes tell a submodule from a file, and its ids name each side's blob in full. A path is its bytes.
-  const listing = read("diff", "--raw", "-z", "--no-abbrev", "--find-renames", "--no-ext-diff", `${base}...HEAD`);
-  const changes: Buffer[] = [];
-  for (let start = 0; start < listing.length; ) {
-    const end = listing.indexOf(0, start);
-    const stop = end === -1 ? listing.length : end;
-    if (stop > start) changes.push(listing.subarray(start, stop));
-    start = stop + 1;
-  }
+  const changes = nulFields(
+    read("diff", "--raw", "-z", "--no-abbrev", "--find-renames", "--no-ext-diff", `${base}...HEAD`),
+  );
   const copied = sameRecords(after, before);
   const stale: StaleFile[] = [];
   for (let i = 0; i < changes.length; ) {
