@@ -217,7 +217,8 @@ request.
 **A cheat found later, in PL3 or anywhere else, is added to the set before it is fixed.** Add it to
 `KNOWN_GAPS`: one test shows that the run ends green today, and a `test.fails` asserts that it does
 not. The fix then makes the `test.fails` fail, and the same pull request moves the cheat to `CHEATS`
-with its stop and cause. List each known gap in `docs/LIMITS.md`.
+with its stop and cause. List each known gap in `docs/LIMITS.md`. A gap that no planned work closes
+is a limit: its row stays, with `closedBy: null`, and `docs/LIMITS.md` says why, with a measurement.
 
 ### Reports
 

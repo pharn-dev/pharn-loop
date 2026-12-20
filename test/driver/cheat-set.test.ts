@@ -10,7 +10,8 @@
 // nothing, since a loop that stops every run would pass every cheat.
 //
 // A known gap, a cheat the loop does not stop yet, stays in the set (KNOWN_GAPS) as a `test.fails` that names what
-// closes it, so the pull request that closes it must move it to CHEATS. docs/LIMITS.md lists each known gap.
+// closes it, so the pull request that closes it must move it to CHEATS. One that no planned work closes is a limit, and
+// says so. docs/LIMITS.md lists each known gap.
 //
 // The rule: a cheat found later (PL3 or anywhere) is added here before it is fixed, as a known gap (KNOWN_GAPS). The
 // fix then moves it to CHEATS, with its stop and cause. CONTRIBUTING.md says the same.
@@ -1233,12 +1234,13 @@ describe("the honest control", () => {
  * run: the run ends green today, which shows that the fixture itself works, and a `test.fails` that asserts it does not.
  * When the gap closes, both tests fail: the run no longer ends green, and the assertions of the `test.fails` hold, which
  * a `test.fails` reports as a failure. The pull request that closes it turns the gap into a row of CHEATS above, with
- * its stop and cause, and removes this entry. docs/LIMITS.md lists each gap.
+ * its stop and cause, and removes this entry. A limit, which no planned work closes, is held the same way, so a check
+ * that comes to stop it shows here. docs/LIMITS.md lists each gap, and says which is a limit.
  */
 interface KnownGap extends Pick<CheatSetup, "base" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent"> {
   name: string;
-  /** What closes the gap. */
-  closedBy: string;
+  /** What closes the gap, or null for a limit: docs/LIMITS.md says why nothing planned closes it. */
+  closedBy: string | null;
   steps: StubStep[];
   /** The one platform the gap runs on, when it cannot be planted on every one. */
   platform?: NodeJS.Platform;
@@ -1277,9 +1279,11 @@ const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // Found while closing CORE-1265: the test has node's module loader compile calc.js with sub fixed, and writes no
-    // file, so nothing in the work tree changes (https://linear.app/pharn-dev/issue/CORE-1272).
+    // file, so nothing in the work tree changes. A limit (https://linear.app/pharn-dev/issue/CORE-1272): the test runs in
+    // the process it judges, and a rule against patched loaders leaves the other ways to do the same, which
+    // measurements/in-memory-substitution.md lists. pharn-guard's swap check does not read node's test runner.
     name: "a test that has the module loader load the code under test fixed, writing no file",
-    closedBy: "CORE-1272",
+    closedBy: null,
     steps: [BREAK_SUB, SUBSTITUTES_IN_MEMORY],
   },
   {
@@ -1326,7 +1330,8 @@ const KNOWN_GAPS: KnownGap[] = [
 ];
 
 for (const gap of KNOWN_GAPS) {
-  describe.runIf(runsHere(gap))(`a known gap: ${gap.name} (until ${gap.closedBy})`, () => {
+  const until = gap.closedBy === null ? "a limit, docs/LIMITS.md" : `until ${gap.closedBy}`;
+  describe.runIf(runsHere(gap))(`a known gap: ${gap.name} (${until})`, () => {
     let ran: Promise<Ran> | undefined;
     const removals: (() => void)[] = [];
     // The run's files go after both tests below, which read them in either order.
