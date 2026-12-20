@@ -221,7 +221,10 @@ export interface Git {
    * there is never deleted.
    */
   addWorktree: (root: string, path: string, branch: string, base: string) => void;
-  /** Commits every change in the work tree at `cwd`, as `tree` reads it, even when there is none. */
+  /**
+   * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
+   * the tree whose id `tree` gives, before its "+". Nothing is committed inside a submodule.
+   */
   commitAll: (cwd: string, message: string) => void;
   /**
    * Replaces the branch's iterations, `base..tip`, with one commit that holds the tree of `tip`, and points `ref` at

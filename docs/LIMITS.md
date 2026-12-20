@@ -90,8 +90,10 @@
   any other. A submodule's `ignore` in `.gitmodules` or in the repository's configuration, and
   `diff.ignoreSubmodules`, hide nothing here: from git 2.54 `git add --all` passes over a submodule
   set to `ignore = all`, so the driver then stages by name what still differs from the index, and
-  its commit records each checked-out submodule at the commit its HEAD points to
-  ([CORE-1278](https://linear.app/pharn-dev/issue/CORE-1278)). In a project that sets
+  its commit records each checked-out submodule of the project at the commit its HEAD points to
+  ([CORE-1278](https://linear.app/pharn-dev/issue/CORE-1278)). A submodule inside a submodule is
+  recorded by the commit of the one that holds it, which the driver does not make: a turn that moves
+  it and does not commit that there is red. In a project that sets
   `ignore = all` so that git does not record such a move, the squash records it all the same, also
   one the setup command makes (`git submodule update --remote`): the gate judged the submodule
   there. A gate
