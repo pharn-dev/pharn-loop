@@ -195,6 +195,13 @@ export interface TestsPort {
   read: (request: { cwd: string; junit: readonly string[] }) => TestCounts | null;
 }
 
+/**
+ * The stat of the files of a work tree, as the `fileStats` port took it, by each path as text. A name that is not UTF-8
+ * keeps its bytes in that text, so no two paths share one. Opaque: the driver holds it in memory from just before a gate
+ * command until it has exited, hands it back to the `writtenFiles` port, and never reads it.
+ */
+export type FileStats = ReadonlyMap<string, string>;
+
 export interface Ports {
   agent: AgentPort;
   tests: TestsPort;
@@ -261,6 +268,21 @@ export interface Ports {
    * reads the entries: it stops the run when there is one, and records them.
    */
   changedFiles: (request: { root: string; from: string; to: string; except: readonly string[] }) => readonly string[];
+  /**
+   * The stat of each file git does not ignore in the work tree at `root`, tracked or not, those of its checked-out
+   * submodules included, but the file at exactly a path of `except`, relative to the root, also when a symbolic link to
+   * a directory leads to it: what `writtenFiles` compares once a gate command has exited. Throws when git cannot list
+   * the files, or one cannot be read.
+   */
+  fileStats: (request: { root: string; except: readonly string[] }) => FileStats;
+  /**
+   * The files of `before`, which `fileStats` took for the work tree at `root` just before a gate command, whose stat
+   * changed since, relative to the root: the command wrote them, though their bytes may be back as they were, since it
+   * cannot set a file's change time back. A file `named` names, or one under an entry of it that ends with `/`, is left
+   * out: `named` is what `changedFiles` returned for the command. Throws when a file cannot be read. The driver never
+   * reads the entries: it stops the run when there is one, and records them.
+   */
+  writtenFiles: (request: { root: string; before: FileStats; named: readonly string[] }) => readonly string[];
   /**
    * The gate files git ignores in the work tree at `root`, each with a hash of its content: what `gateChanges` holds
    * the work tree against from the run's first agent turn on. Throws when git cannot read it.
