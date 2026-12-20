@@ -63,6 +63,14 @@ jobs:
         run: |
           uname -r && df -T "${TMPDIR:-/tmp}" && node --version && git --version && cp --version | head -1 && rsync --version | head -1
           node measurements/gate-directory-times.mjs
+          repo="$(mktemp -d)"
+          git init --quiet "$repo" && mkdir "$repo/public" "$repo/src" && echo x > "$repo/public/index.html" && echo a > "$repo/src/a.ts"
+          printf 'build/\n*.gen\n__pycache__/\n' > "$repo/.gitignore" && git -C "$repo" add --all
+          new='rm -rf build && mkdir build && cp src/a.ts build/a.gen'
+          node measurements/gate-directory-times.mjs "$repo" "$new && cp -a build/. public/"
+          node measurements/gate-directory-times.mjs "$repo" "$new && rsync -a build/ public/"
+          node measurements/gate-directory-times.mjs "$repo" "$new && python3 -c 'import shutil; shutil.copytree(\"build\", \"public\", dirs_exist_ok=True)'"
+          node measurements/gate-directory-times.mjs "$repo" "$new && touch public"
 
       - name: Run the packed tarball from an empty directory
         run: pnpm check:pack
