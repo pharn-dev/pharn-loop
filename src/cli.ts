@@ -1693,16 +1693,19 @@ function reportLines(state: RunState): string {
 }
 
 /**
- * The line of a run's summary that says what a directory the stop names means: a gate command moved it away and back
- * (CORE-1271). The stop names it, with a `/` at its end, as written by the command. None when the command moved none.
+ * The line of a run's summary that says what a directory the stop names means, and how to go on: a gate command moved it
+ * away and back, or set its attributes or times, as some copy commands do (CORE-1271). The stop names it, with a `/` at
+ * its end, as written by the command: one it names as changed is a submodule. None when the command wrote no directory.
  */
 function directoryLine(state: RunState): string {
   const cause = state.stop?.cause;
   if (cause !== "gate-changed-files" && cause !== "gate-changed-files-at-entry") return "";
   if (!(state.steps.at(-1)?.writtenFiles ?? []).some((path) => path.endsWith("/"))) return "";
   return (
-    'directory: a name that ends with "/" is a directory the command moved away and back, or whose mode, owner or ' +
-    "attributes it set: the tests may have loaded other code from its path than the run's branch holds\n"
+    'directory: a name that ends with "/", in what the command wrote, is a directory it moved away and back, so the ' +
+    "tests may have loaded other code from its path than the commit holds, or one whose mode, owner, attributes or " +
+    "times it set, as install -d, rsync -a, cp -a and, on macOS, cp -R do: then have it leave them as they are, or " +
+    "write to a directory that holds no file git tracks\n"
   );
 }
 

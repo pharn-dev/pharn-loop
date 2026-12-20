@@ -139,7 +139,10 @@ writes them. One in which the setup command, an agent turn or a gate command mov
   The driver compares the times of each directory that holds such files. Caches, reports, build
   outputs and temporary files made or removed next to the code do not count
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-times.md)).
-  A command that also makes or removes an entry in the directory it moved is not seen.
+  A copy that sets the attributes or times of a directory that holds a file git tracks, as `rsync -a`
+  and, on macOS, `cp -R` do, stops the run too when the command also makes or removes an entry in the
+  directory above it. A command that makes or removes an entry in the directory after it moved it back
+  is not seen.
 
 ### Known gaps
 

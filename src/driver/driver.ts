@@ -440,9 +440,10 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     // The stat of the files a gate command could write, taken before it starts and before the driver removes the
     // reports: git lists no untracked file that is gone, so a report git does not ignore, which the setup command left
     // and the command writes again with the same bytes, would be in neither the stats nor the two trees' difference. A
-    // file hard-linked to a report is named as written: the removal sets its change time. Held in memory only: a resume
+    // file hard-linked to a report is named as written: the removal sets its change time. The removal also sets the times
+    // of the directory that held a report, so the directories' are taken again after it. Held in memory only: a resume
     // runs the command again, with stats of its own.
-    const stats = gateCommand ? readFileStats(ports, state, step) : null;
+    let stats = gateCommand ? readFileStats(ports, state, step) : null;
     if (reportTree !== null) {
       const kept = clearReports(ports, state);
       if (kept !== null) {
@@ -452,6 +453,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
         ports.store.write(state);
         break;
       }
+      if (stats !== null && stats !== "unreadable") stats = readFileStats(ports, state, step, stats);
     }
 
     const onStart = (pid: number): void => {
@@ -665,11 +667,12 @@ function readChangedFiles(ports: Ports, state: RunState, step: Step, tree: strin
 
 /**
  * The stat of the files of the work tree before gate command `step`, or "unreadable" when the port could not take it:
- * why is written to the output.
+ * why is written to the output. With `taken`, the stats taken before the reports were removed, only the directories'
+ * times are taken again.
  */
-function readFileStats(ports: Ports, state: RunState, step: Step): FileStats | "unreadable" {
+function readFileStats(ports: Ports, state: RunState, step: Step, taken?: FileStats): FileStats | "unreadable" {
   try {
-    return ports.fileStats({ root: state.root });
+    return ports.fileStats(taken === undefined ? { root: state.root } : { root: state.root, taken });
   } catch (error) {
     ports.output(`pharn-loop: cannot read the files the work tree held before ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";

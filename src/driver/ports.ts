@@ -270,10 +270,11 @@ export interface Ports {
   /**
    * The stat of each file git does not ignore in the work tree at `root`, tracked or not, those of its checked-out
    * submodules included, and the times of each directory above one, the root and the one above it included: what
-   * `writtenFiles` compares once a gate command has exited. Throws when git cannot list the files, or one cannot be
-   * read.
+   * `writtenFiles` compares once a gate command has exited. With `taken`, what it returned just before the driver
+   * removed the reports, the files keep those stats and only the directories' times are taken again, so that the
+   * removal is not the command's. Throws when git cannot list the files, or one cannot be read.
    */
-  fileStats: (request: { root: string }) => FileStats;
+  fileStats: (request: { root: string; taken?: FileStats }) => FileStats;
   /**
    * The files of `before`, which `fileStats` took for the work tree at `root` just before a gate command, whose stat
    * changed since, relative to the root: the command wrote them, though their bytes may be back as they were, since it

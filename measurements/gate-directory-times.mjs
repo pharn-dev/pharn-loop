@@ -1,8 +1,9 @@
 // Measures what a gate command leaves in the times of the directories that hold the code it judges (src/gate/writes.ts):
 // which operations move a directory's change time and not its modification time, what honest commands do to them, what
-// taking them costs, and what a file watcher would see instead. Run `pnpm build`, then `node measurements/gate-directory-times.mjs`: it works in a temporary
-// directory and prints the tables of gate-directory-times.md. `node measurements/gate-directory-times.mjs <directory>
-// <command>` prints one row for `command`, run twice in the git work tree at `directory`.
+// taking them costs, and what a file watcher would see instead. Run `pnpm build`, then
+// `node measurements/gate-directory-times.mjs`: it works in a temporary directory and prints the tables of
+// gate-directory-times.md. `node measurements/gate-directory-times.mjs <directory> <command>` prints a row for each of
+// two runs of `command` in the git work tree at `directory`.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -103,6 +104,15 @@ const OPERATIONS = {
     awayAndBack(src, fixed(src));
     tick();
     temporary(src);
+  },
+  "the same, before the modification time of `src` is set": ({ src }) => {
+    awayAndBack(src, fixed(src));
+    fs.utimesSync(src, new Date(), new Date());
+  },
+  "the same, before `touch src`": ({ src }) => {
+    awayAndBack(src, fixed(src));
+    tick();
+    execFileSync("touch", [src]);
   },
   "`src` renamed out of the work tree and back": ({ src, top }) => {
     fs.renameSync(src, join(top, "outside"));
@@ -231,7 +241,7 @@ const TEST = 'import { test } from "node:test";\nimport * as fs from "node:fs";\
 const VITEST =
   'import { expect, test } from "vitest";\nimport { a } from "./a.ts";\ntest("a", () => { expect(a).toBe(1); expect({ a }).toMatchSnapshot(); });\n';
 const FIXTURE = {
-  ".gitignore": "node_modules\ncoverage/\ndist/\n*.tsbuildinfo\n__pycache__/\n.cache/\n*.swp\n",
+  ".gitignore": "node_modules\ncoverage/\ndist/\n*.tsbuildinfo\n__pycache__/\n.cache/\n*.swp\nbuild/\n*.gen\n",
   "package.json": '{ "type": "module" }\n',
   "tsconfig.json":
     '{ "compilerOptions": { "incremental": true, "outDir": "dist", "rootDir": "src", "module": "nodenext", "types": [], "tsBuildInfoFile": "src/.tsbuildinfo" }, "include": ["src/a.ts"] }\n',
@@ -245,6 +255,7 @@ const FIXTURE = {
   "tmp/beside.test.mjs": `${TEST}test("a directory beside the test", () => { const dir = fs.mkdtempSync(join(import.meta.dirname, "tmp-")); fs.writeFileSync(join(dir, "x"), ""); fs.rmSync(dir, { recursive: true }); });\n`,
   "mode/locked/x": "x\n",
   "mode/chmod.test.mjs": `${TEST}test("a fixture that cannot be read", () => { const dir = join(import.meta.dirname, "locked"); fs.chmodSync(dir, 0); fs.chmodSync(dir, 0o755); });\n`,
+  "public/index.html": "<p>x</p>\n",
   "py/calc.py": "def add(a, b):\n    return a + b\n",
   "py/test_calc.py":
     "import unittest\nfrom calc import add\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 3)\n",
@@ -265,6 +276,13 @@ const HONEST = {
   "a build that replaces `dist`":
     "rm -rf dist.new && mkdir dist.new && cp src/a.ts dist.new && rm -rf dist && mv dist.new dist",
   "a test that takes a tracked directory's mode away and gives it back": "node --test mode/chmod.test.mjs",
+  "a new `build` copied into a tracked directory with node's `cpSync`":
+    'rm -rf build && mkdir build && cp src/a.ts build/a.gen && node -e \'require("node:fs").cpSync("build", "public", { recursive: true })\'',
+  "the same with `cp -R build/. public/`":
+    "rm -rf build && mkdir build && cp src/a.ts build/a.gen && cp -R build/. public/",
+  "the same with `rsync -a build/ public/`":
+    "rm -rf build && mkdir build && cp src/a.ts build/a.gen && rsync -a build/ public/",
+  "a new `build`, and `install -d` of a tracked directory": "rm -rf build && mkdir build && install -d public",
 };
 
 function honestCommands() {
@@ -298,9 +316,10 @@ function cost() {
     "git lists the files, ms",
     "`fileStats`, ms",
     "`writtenFiles`, ms",
+    "the directories again, ms",
     "of each, the directories, ms",
   ]);
-  row(["---:", "---:", "---:", "---:", "---:", "---:"]);
+  row(["---:", "---:", "---:", "---:", "---:", "---:", "---:"]);
   for (const perDirectory of [10, 3]) {
     inDirectory((dir) => {
       const files = {};
@@ -323,6 +342,7 @@ function cost() {
         median(() => port.files(dir)),
         median(() => fileStats(port, { root: dir })),
         median(() => writtenFiles({ root: dir, before, named: [] })),
+        median(() => fileStats(port, { root: dir, taken: before })),
         median(() => {
           for (const path of above) fs.lstatSync(path, { bigint: true });
         }),

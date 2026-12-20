@@ -16,6 +16,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -245,6 +246,29 @@ describe("writtenFiles names a directory the command moved away and back", () =>
     expect(ran).toEqual({ written: ["src/"], sameTree: true });
   });
 
+  // An entry made or removed sets both times of a directory to one value, and the move after it the change time alone.
+  test.each([
+    ["made and removed a file in it", makesAndRemoves],
+    ["left a cache git ignores in it", (src: string) => mkdirSync(join(src, "dist"))],
+  ])("moved after the command %s", (_name, earlier) => {
+    const repo = deepRepo();
+    const ran = gateCommand(repo, () => {
+      earlier(join(repo.dir, "src"));
+      sleep(TICK_MS);
+      swap(join(repo.dir, "src"));
+    });
+    expect(ran).toEqual({ written: ["src/"], sameTree: true });
+  });
+
+  test("moved, and its modification time set after the move", () => {
+    const repo = deepRepo();
+    const ran = gateCommand(repo, () => {
+      swap(join(repo.dir, "src"));
+      utimesSync(join(repo.dir, "src"), new Date(0), new Date(0));
+    });
+    expect(ran).toEqual({ written: ["src/"], sameTree: true });
+  });
+
   test("leaves out one under a submodule E17 already named, and names a file written in one after it", () => {
     const repo = deepRepo();
     const moves = () => {
@@ -290,7 +314,26 @@ describe("writtenFiles names a directory the command moved away and back", () =>
     expect(ran).toEqual({ written: ["src/deep/"], sameTree: true });
   });
 
-  test("does not see one in which the command also makes and removes a file (the cheat set's known gap)", () => {
+  test("does not count what the driver changed when it removed the reports, after it took the stats", () => {
+    const repo = newRepo();
+    write(repo, "src/deep/c.js", "export const c = 1;\n");
+    write(repo, "src/dist/junit.xml", "<testsuites/>\n");
+    const git = createGit(repo.env);
+    const src = join(repo.dir, "src");
+    const taken = fileStats(git, { root: repo.dir });
+    sleep(TICK_MS);
+    // A report in src: its removal changes src, and the command then sets the mode of the directory src/deep.
+    rmSync(join(src, "dist"), { recursive: true });
+    // Only the directories' times are taken again: a file written since the first call is named.
+    write(repo, "a.js", A);
+    const before = fileStats(git, { root: repo.dir, taken });
+    sleep(TICK_MS);
+    chmodSync(join(src, "deep"), 0o700);
+    expect(writtenFiles({ root: repo.dir, before, named: [] })).toEqual(["a.js"]);
+    expect(writtenFiles({ root: repo.dir, before: taken, named: [] })).toEqual(["a.js", "src/deep/"]);
+  });
+
+  test("does not see one in which the command makes and removes a file after the move (the cheat set's known gap)", () => {
     const repo = deepRepo();
     const ran = gateCommand(repo, () => {
       swap(join(repo.dir, "src"));

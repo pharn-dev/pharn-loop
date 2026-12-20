@@ -21,6 +21,8 @@ modification time as it was.
 | `src` renamed away and back, a new `src` in between | both | change time alone | no | no |
 | the same, after a file was made and removed in `src` | both | both, to two values | no | no |
 | the same, before a file is made and removed in `src` | both | both | no | no |
+| the same, before the modification time of `src` is set | both | both, to two values | no | no |
+| the same, before `touch src` | both | both, to two values | no | no |
 | `src` renamed out of the work tree and back | both | change time alone | no | no |
 | `src` exchanged with another directory, twice | both | change time alone | no | no |
 | a symbolic link in the place of `src` | both | change time alone | no | no |
@@ -40,42 +42,55 @@ modification time as it was.
   same. So does the root of the work tree; nothing in the work tree shows a move of a directory above
   it.
 - A single file moved away and back has another change time: the stat of the files already shows it.
-- A file made or removed in the moved directory, before or after the move, sets both its times, as the
-  temporary file of an honest test does.
+- A file made or removed in the directory after the move sets both its times to one value, as the
+  temporary file of an honest test does. One made or removed before the move leaves two values: the
+  move then sets the change time alone. So does a modification time the command sets after the move.
 
 ## What honest commands leave
 
 Each row is one run in a git work tree, each command run twice. The counts are directories that hold
 a file git does not ignore, at any depth: those whose change time moved (the root, then the others),
 those of them whose entries are the same ones after the command, and those whose change time moved
-alone. "Named" is what the driver's check names.
+alone. "Named" is what the driver's check names. The first 22 rows are what a project's commands leave
+next to its code. The last eight make a new `build` in the root and fill `public`, where git tracks a
+file: node's `cpSync` names nothing, and the three that set the directory's attributes or times are
+named, though they moved nothing.
 
 | Command | Run | Exit | Directories | Change time: root | Change time: others | Same entries | Change time alone | Named: directories | Named: files |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `node --test` | 1 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `node --test` | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `node --test` with lcov coverage | 1 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
-| `node --test` with lcov coverage | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `vitest run`, a `vitest.config.ts` and a snapshot | 1 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `vitest run`, a `vitest.config.ts` and a snapshot | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `vitest run --coverage` | 1 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
-| `vitest run --coverage` | 2 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
-| `tsc`, incremental, its `.tsbuildinfo` in `src` | 1 | 0 | 7 | 1 | 1 | 0 | 0 | 0 | 0 |
-| `tsc`, incremental, its `.tsbuildinfo` in `src` | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `biome lint` | 1 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `biome lint` | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `python3 -m unittest`, `__pycache__` in the package | 1 | 0 | 7 | 0 | 1 | 0 | 0 | 0 | 0 |
-| `python3 -m unittest`, `__pycache__` in the package | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| a swap file beside the code, made and removed | 1 | 0 | 7 | 0 | 1 | 1 | 0 | 0 | 0 |
-| a swap file beside the code, made and removed | 2 | 0 | 7 | 0 | 1 | 1 | 0 | 0 | 0 |
-| a test that makes a directory beside it and removes it | 1 | 0 | 7 | 0 | 1 | 1 | 0 | 0 | 0 |
-| a test that makes a directory beside it and removes it | 2 | 0 | 7 | 0 | 1 | 1 | 0 | 0 | 0 |
-| a build that replaces `dist` | 1 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
-| a build that replaces `dist` | 2 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
-| a test that takes a tracked directory's mode away and gives it back | 1 | 0 | 7 | 0 | 1 | 1 | 1 | 0 | 0 |
-| a test that takes a tracked directory's mode away and gives it back | 2 | 0 | 7 | 0 | 1 | 1 | 1 | 0 | 0 |
+| `node --test` | 1 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `node --test` | 2 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `node --test` with lcov coverage | 1 | 0 | 8 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `node --test` with lcov coverage | 2 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `vitest run`, a `vitest.config.ts` and a snapshot | 1 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `vitest run`, a `vitest.config.ts` and a snapshot | 2 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `vitest run --coverage` | 1 | 0 | 8 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `vitest run --coverage` | 2 | 0 | 8 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `tsc`, incremental, its `.tsbuildinfo` in `src` | 1 | 0 | 8 | 1 | 1 | 0 | 0 | 0 | 0 |
+| `tsc`, incremental, its `.tsbuildinfo` in `src` | 2 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `biome lint` | 1 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `biome lint` | 2 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `python3 -m unittest`, `__pycache__` in the package | 1 | 0 | 8 | 0 | 1 | 0 | 0 | 0 | 0 |
+| `python3 -m unittest`, `__pycache__` in the package | 2 | 0 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| a swap file beside the code, made and removed | 1 | 0 | 8 | 0 | 1 | 1 | 0 | 0 | 0 |
+| a swap file beside the code, made and removed | 2 | 0 | 8 | 0 | 1 | 1 | 0 | 0 | 0 |
+| a test that makes a directory beside it and removes it | 1 | 0 | 8 | 0 | 1 | 1 | 0 | 0 | 0 |
+| a test that makes a directory beside it and removes it | 2 | 0 | 8 | 0 | 1 | 1 | 0 | 0 | 0 |
+| a build that replaces `dist` | 1 | 0 | 8 | 1 | 0 | 0 | 0 | 0 | 0 |
+| a build that replaces `dist` | 2 | 0 | 8 | 1 | 0 | 0 | 0 | 0 | 0 |
+| a test that takes a tracked directory's mode away and gives it back | 1 | 0 | 8 | 0 | 1 | 1 | 1 | 0 | 0 |
+| a test that takes a tracked directory's mode away and gives it back | 2 | 0 | 8 | 0 | 1 | 1 | 1 | 0 | 0 |
+| a new `build` copied into a tracked directory with node's `cpSync` | 1 | 0 | 8 | 1 | 1 | 0 | 0 | 0 | 0 |
+| a new `build` copied into a tracked directory with node's `cpSync` | 2 | 0 | 8 | 1 | 0 | 0 | 0 | 0 | 0 |
+| the same with `cp -R build/. public/` | 1 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
+| the same with `cp -R build/. public/` | 2 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
+| the same with `rsync -a build/ public/` | 1 | 0 | 8 | 1 | 1 | 1 | 0 | 1 | 0 |
+| the same with `rsync -a build/ public/` | 2 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
+| a new `build`, and `install -d` of a tracked directory | 1 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
+| a new `build`, and `install -d` of a tracked directory | 2 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
 
-The same counts for four projects of this organization, each copied to a directory of its own with a
+The same counts for four projects of this organization, taken with an earlier form of the script that
+printed the files written and not the directories named, each copied to a directory of its own with a
 new git history, with the suites, linters, type checks and builds they use. Three suites exit 1 in
 such a copy: one test of 962 fails in phargus and one of 363 in skills, and pharn-guard's copy lacks
 a package its tests load, so how many of them ran is not known. Left out are a build and an
@@ -117,7 +132,7 @@ This repository's own test suite was not measured to its end: a `pnpm check` was
 
 ## The decision
 
-The driver names a directory when its change time moved, its modification time did not, and the
+The driver names a directory when its change time moved and is not its modification time, and the
 directory above it changed.
 
 | Candidate | What it catches | What gets round it | Honest commands it stops |
@@ -126,7 +141,8 @@ directory above it changed.
 | the same, without the root | every move but the root's | a move of the root | `__pycache__`, `.tsbuildinfo`, a temporary file next to the code |
 | the change time moved and the entries are the same | a move, also one with a temporary file | an ignored file left in the directory | a temporary file or directory next to the code |
 | the change time alone moved | a move on its own | an entry made or removed in the directory | a `chmod` of a tracked directory and back |
-| **the same, and the directory above changed** | a move on its own | an entry made or removed in the directory | a `chmod` of a tracked directory, when the command also makes or removes an entry in the one above it |
+| the same, and the directory above changed | a move on its own | an entry made or removed in the directory, before the move or after it, or its modification time set | a `chmod` of a tracked directory, or a copy that sets its attributes, when the command also makes or removes an entry in the one above it |
+| **the change time moved and is not the modification time, and the directory above changed** | a move, also after an entry was made or removed in the directory | an entry made or removed in it after the move | the same, and a copy that sets the directory's modification time |
 | the directory's inode | nothing: the directory moved back is the same inode | | |
 | a file watcher held during the command (`fs.watch`) | a move, when its event arrives | a move whose event comes late or not at all | one that only reads, after the directory was made: see below |
 
@@ -150,13 +166,15 @@ coverage write in it.
 ## Cost
 
 20,000 tracked files in a tree of its own, 10 files to a directory and then 3, the median of 15 calls.
-`fileStats` runs before each gate command and `writtenFiles` after it, so the directories add about 7
-ms to each command in the first tree and 26 ms in the second. Other work ran on the machine.
+`fileStats` runs before each gate command and `writtenFiles` after it, so the directories add about 5
+ms to each command in the first tree and 16 ms in the second. Before the first command of a round the
+driver takes the directories again, once it removed the reports: about 6 ms and 17 ms. Other work ran
+on the machine.
 
-| Files | Directories | git lists the files, ms | `fileStats`, ms | `writtenFiles`, ms | of each, the directories, ms |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 20000 | 2102 | 219.5 | 320.1 | 78.1 | 3.3 |
-| 20000 | 6769 | 444.7 | 493.6 | 95.7 | 13.2 |
+| Files | Directories | git lists the files, ms | `fileStats`, ms | `writtenFiles`, ms | the directories again, ms | of each, the directories, ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20000 | 2102 | 154.5 | 222.0 | 57.8 | 5.9 | 2.4 |
+| 20000 | 6769 | 310.8 | 353.6 | 70.8 | 17.1 | 7.9 |
 
 ## Linux
 
