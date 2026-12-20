@@ -53,6 +53,19 @@ All notable changes to pharn-loop are recorded here. The format follows
   another, in its `.git` file or in `commondir` of its git directory, both of which a turn can write,
   stops `terminal (check-error)`: objects there could show pharn-guard other content than your
   repository holds under the ids the run's commits name.
+- A `git` that an agent turn writes is no longer run as the driver's or pharn-guard's
+  ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)). With a relative or an empty entry on
+  the `PATH`, such as the `./node_modules/.bin` that `pnpm exec` puts first, a `git` in the run's
+  worktree answered for the run and hid a deleted failing test, and an `sh` there played a passing
+  pharn-guard: both ended green. So did a `git` put in an earlier absolute directory, such as the
+  checkout's `node_modules/.bin`, while the run went on. `run`, `resume`, `answer` and `clean` now find
+  git once, in the absolute directories of the `PATH` outside a run's worktree, and every git call that
+  judges the run starts that file, the one whose version was read. They refuse to start when only a
+  relative or an empty entry leads to a git. A clean or smudge filter the driver's git starts is no
+  longer looked up through such an entry. The setup, agent and gate commands keep the `PATH` as it is.
+  pharn-guard finds that git through a script in the temporary directory: where no program can be
+  started from it, because it is mounted `noexec` or has a `:` in its path, the run stops
+  `terminal (check-error)` before any agent turn and asks for another `TMPDIR`.
 
 ## [0.3.0] - 2026-12-20
 

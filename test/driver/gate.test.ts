@@ -1196,6 +1196,23 @@ describe("gate commands from package.json", () => {
     expect(result.stderr).toContain("local\n");
   });
 
+  test("the setup, agent and gate commands get the PATH run was started with, its relative entry first", async () => {
+    const repo = newRepo();
+    const relativeFirst = 'case "$PATH" in tools:*) ;; *) exit 1 ;; esac';
+    const result = await runCli(
+      ["run", TASK, "--setup", relativeFirst, "--agent-command", `${relativeFirst} && ${WRITES_FEATURE}`].concat([
+        "--gate",
+        relativeFirst,
+        "--gate",
+        WRITES_COVERAGE,
+      ]),
+      repo,
+      { ...repo.env, PATH: `tools${delimiter}${repo.env.PATH}` },
+    );
+    expect(result.code).toBe(EXIT_OK);
+    expect(readRunState(repo, printedRunId(result.stdout)).stop).toMatchObject({ stop: "green" });
+  });
+
   test.each([
     ["no package.json", { "README.md": "r\n" }, "there is none"],
     ["a package.json with no scripts", { "package.json": '{"name":"p"}' }, "it has no scripts"],

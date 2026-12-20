@@ -1,8 +1,18 @@
-import { appendFileSync, copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { join } from "node:path";
-import { judgeEnv, worktreeEnv } from "../git.js";
+import { delimiter, join } from "node:path";
+import { gitProgram, judgeEnv, worktreeEnv } from "../git.js";
 import { readGit } from "./git-read.js";
+import { shellWord } from "./shell.js";
 
 // The git directory the check reads the run through (CORE-1276). The run's worktree shares its git directory with the
 // repository, and an agent turn can write there: a setting in `config`, `config.worktree` or a file either includes
@@ -89,6 +99,7 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository
     const top = readGit(cwd, here, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/, "");
     const env = judgeEnv({
       ...own,
+      ...pinnedGit(own, join(dir, "bin")),
       GIT_DIR: dir,
       GIT_WORK_TREE: top,
       GIT_OBJECT_DIRECTORY: join(repository, "objects"),
@@ -113,4 +124,28 @@ function identity(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The PATH of `env` with the directory `bin` first, made here to hold one program, `git`, which runs gitProgram: so
+ * pharn-guard, which starts git by its name, runs the git whose version was read. A script, not a symbolic link: a git
+ * that looks for its own programs next to itself, as Apple's does, does not find them from a link. Nothing is set for an
+ * `env` with no PATH: git is then the one in the system's own directories.
+ *
+ * Throws when that PATH does not lead to the script: a program started by its name would pass over it, with no word, and
+ * run the next git. That it starts is known once the caller's own reads have gone through it.
+ */
+function pinnedGit(env: NodeJS.ProcessEnv, bin: string): { PATH?: string } {
+  if (env.PATH === undefined) return {};
+  const script = join(bin, "git");
+  mkdirSync(bin);
+  writeFileSync(script, `#!/bin/sh\nexec ${shellWord(gitProgram(env))} "$@"\n`, { mode: 0o755 });
+  const PATH = [bin, env.PATH].join(delimiter);
+  if (gitProgram({ PATH }) !== script) {
+    throw new Error(
+      `pharn-guard would not run the git at ${JSON.stringify(script)}: the temporary directory is mounted noexec, ` +
+        "has a colon in its path or is in a run's worktree. Set TMPDIR to another one",
+    );
+  }
+  return { PATH };
 }

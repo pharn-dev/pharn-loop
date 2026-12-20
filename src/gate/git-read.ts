@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { gitProgram } from "../git.js";
 
 // How the check port's own parts read git: the bytes it printed, and what it said when it failed.
 
@@ -17,7 +18,7 @@ export function readGit(
   input?: Buffer,
   limit: number = MAX_OUTPUT,
 ): Buffer {
-  const result = spawnSync("git", args, { cwd, env, input, encoding: "buffer", maxBuffer: limit });
+  const result = spawnSync(gitProgram(env), args, { cwd, env, input, encoding: "buffer", maxBuffer: limit });
   if (result.error === undefined && result.status === 0) return result.stdout;
   const said =
     result.error?.message || result.stderr?.toString().trim() || `exited with ${result.status ?? result.signal}`;

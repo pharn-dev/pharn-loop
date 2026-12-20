@@ -2,7 +2,9 @@ import { isUtf8 } from "node:buffer";
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
   closeSync,
+  constants,
   copyFileSync,
   type Dirent,
   existsSync,
@@ -21,7 +23,7 @@ import {
   utimesSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
@@ -120,14 +122,71 @@ const AS_RECORDED_SETTINGS = [
   ["core.commitGraph", "false"],
 ] as const;
 
+/** What a PATH becomes when no entry of it is kept: no file is under devNull. An empty one is the working directory. */
+const NO_DIRECTORY = join(devNull, "no-path");
+
+/** What a git that judges a run takes from a PATH: the entries kept, and the git in them, null when none holds one. */
+interface Lookup {
+  path: string;
+  git: string | null;
+}
+
+/** The lookup of each PATH this process has judged with. */
+const lookups = new Map<string, Lookup>();
+
+/**
+ * The lookup of `path`. A relative entry is looked up from the directory a process runs in, and so is an empty one,
+ * which stands for that directory: for a call in the run's worktree, both name a directory an agent turn can write
+ * (CORE-1282). `pnpm exec` puts one first. Those, and the entries in a run's worktree, are left out. The git is found
+ * once in this process for each PATH, by the version check before a run's first step, so a git that an agent turn or a
+ * gate command puts in a directory of the PATH is not the one that runs.
+ */
+function lookupOf(path: string): Lookup {
+  const known = lookups.get(path);
+  if (known !== undefined) return known;
+  const kept = path.split(delimiter).filter((entry) => isAbsolute(entry) && !isInRun(entry));
+  const git = kept.map((entry) => join(entry, "git")).find(isProgram) ?? null;
+  const lookup = { path: kept.length === 0 ? NO_DIRECTORY : kept.join(delimiter), git };
+  lookups.set(path, lookup);
+  lookups.set(lookup.path, lookup);
+  return lookup;
+}
+
+/** True when `path`, its symbolic links resolved, is in a run's worktree: the directory a run id names. */
+function isInRun(path: string): boolean {
+  return realPlaceOf(path).split(sep).some(isRunId);
+}
+
+/** True when `path` is a file this user may execute, or a symbolic link to one. */
+function isProgram(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The git that judges a run in `env`, by its absolute path, as found when this process first judged with that PATH.
+ * By its name when there is none, so that starting it fails, or when `env` has no PATH: the system's own directories.
+ */
+export function gitProgram(env: NodeJS.ProcessEnv): string {
+  return (env.PATH === undefined ? null : lookupOf(env.PATH).git) ?? "git";
+}
+
 /**
  * `env` for every git that judges a run: the driver's own calls, the check's and pharn-guard's. Objects and parents are
- * read as recorded, a pathspec as it is written, and a diff with the context its options ask for. The driver's own calls
- * still read the repository's attributes and configuration: pharn-guard and the check's own git calls read neither
+ * read as recorded, a pathspec as it is written, and a diff with the context its options ask for. No program is looked
+ * up in the run's worktree: not git (gitProgram), nor one that git or pharn-guard starts. The driver's own calls still
+ * read the repository's attributes and configuration: pharn-guard and the check's own git calls read neither
  * (src/gate/git-dir.ts). The setup, agent and gate commands get `env` as it is.
  */
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = withSettings({ ...env, ...AS_RECORDED }, AS_RECORDED_SETTINGS);
+  if (out.PATH !== undefined) out.PATH = lookupOf(out.PATH).path;
+  // git starts its own programs from this directory, a git among them: a relative one is looked up as a PATH entry is.
+  if (!isAbsolute(out.GIT_EXEC_PATH ?? "")) delete out.GIT_EXEC_PATH;
   for (const name of PATHSPEC_VARIABLES) delete out[name];
   // It sets a diff's context and wins over `--unified`: no option turns it off (CORE-1273).
   delete out.GIT_DIFF_OPTS;
@@ -342,18 +401,18 @@ interface GitCall {
 }
 
 /**
- * Runs git with `args` in `cwd`, with DRIVER_CONFIG first. Every git call here goes through this. A call that writes
- * runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup command or an
- * agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one git starts in a
- * repository inside the work tree to ask whether it changed, from refreshing that repository's index and writing it:
- * the write would run a hook that repository's configuration names. The writes a call is asked for still happen. An
- * undefined `cwd` runs git in this process's directory. A result with an error has no status: a git whose output passes
- * GIT_BUFFER can still exit 0, and the part of its output that was read would count as the whole.
+ * Runs git (gitProgram) with `args` in `cwd`, with DRIVER_CONFIG first. Every git call here goes through this. A call
+ * that writes runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup
+ * command or an agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one
+ * git starts in a repository inside the work tree to ask whether it changed, from refreshing that repository's index
+ * and writing it: the write would run a hook that repository's configuration names. The writes a call is asked for
+ * still happen. An undefined `cwd` runs git in this process's directory. A result with an error has no status: a git
+ * whose output passes GIT_BUFFER can still exit 0, and the part of its output that was read would count as the whole.
  */
 function spawnGit(cwd: string, args: readonly string[], call: GitCall & { bytes: true }): SpawnSyncReturns<Buffer>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string | Buffer> {
-  const result = spawnSync("git", [...DRIVER_CONFIG, ...args], {
+  const result = spawnSync(gitProgram(call.env), [...DRIVER_CONFIG, ...args], {
     cwd,
     env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
     encoding: call.bytes === true ? "buffer" : "utf8",
@@ -1571,7 +1630,14 @@ function firstLine(text: string): string {
   return text.split("\n")[0]?.replace(/\r$/, "") ?? "";
 }
 
-/** Why the driver refuses the git on the PATH of `env`, or null when it does not. It is killed after `limit` ms. */
+/**
+ * Why the driver refuses the git on the PATH of `env`, or null when it does not. It is killed after `limit` ms. Every
+ * later call of this process runs the git read here (gitProgram).
+ */
 export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VERSION_TIMEOUT_MS): string | null {
-  return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judgeEnv(env), timeout: limit }), limit);
+  const judged = judgeEnv(env);
+  if (judged.PATH !== undefined && gitProgram(judged) === "git") {
+    return "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched";
+  }
+  return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judged, timeout: limit }), limit);
 }

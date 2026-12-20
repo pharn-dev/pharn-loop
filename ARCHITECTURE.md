@@ -31,10 +31,11 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 ```
 
 1. **Entry.** Before anything is made for the run, `run` refuses a git older than 2.36.0
-   (`resume`, `answer` and `clean` read git's version again, and refuse such a git too), and the
-   command line fixes where it executes, from the environment it was started with: `ci` on a
-   GitHub-hosted runner, `local` everywhere else,
-   `hosted` only from the hosted entry (PL16.1, not built). A run in a CI job or hosted is
+   (`resume`, `answer` and `clean` read git's version again, and refuse such a git too). It finds
+   that git once, by an absolute path outside the run's worktree, and every git that judges the run,
+   pharn-guard's too, is that one. The command line fixes where it executes, from the environment it
+   was started with: `ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the
+   hosted entry (PL16.1, not built). A run in a CI job or hosted is
    unattended: nobody is there to answer it. A `local` run starts only with
    `--accept-host-execution`, or with the acceptance a person recorded for the repository
    (`pharn-loop host accept`): one file in their account's home directory, tied to the repository's
