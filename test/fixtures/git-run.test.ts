@@ -178,6 +178,33 @@ describe("addWorktree", () => {
     expect(repo.git("-C", path, "branch", "--show-current").trim()).toBe(BRANCH);
   });
 
+  test("keeps the branch it created, and says so, when the checkout fails and its worktree cannot be removed", () => {
+    const repo = createFixtureRepo({ ".gitattributes": "code.txt filter=broken\n", "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "filter.broken.clean", "cat");
+    repo.git("config", "filter.broken.smudge", "false");
+    repo.git("config", "filter.broken.required", "true");
+    // A git that removes no worktree.
+    const bin = join(repo.stateHome, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\ncase " $* " in *" worktree remove "*) exit 1 ;; esac\nexec "${real}" "$@"\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
+    const base = git.head(repo.dir);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    expect(() => git.addWorktree(repo.dir, path, BRANCH, base)).toThrow(
+      new RegExp(
+        `smudge filter broken failed; the branch ${BRANCH} is kept: git still records the worktree .*/${RUN} on it$`,
+      ),
+    );
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
+    expect(repo.git("-C", path, "branch", "--show-current").trim()).toBe(BRANCH);
+  });
+
   test("keeps the branch it created, and says so, when git cannot delete it", () => {
     const repo = createFixtureRepo({ ".gitattributes": "code.txt filter=broken\n", "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
@@ -191,7 +218,7 @@ describe("addWorktree", () => {
     const git = createGit(repo.env);
     const base = git.head(repo.dir);
     expect(() => git.addWorktree(repo.dir, join(repo.stateHome, RUN), BRANCH, base)).toThrow(
-      new RegExp(`smudge filter broken failed; the branch ${BRANCH} is kept: Command failed: git `),
+      new RegExp(`smudge filter broken failed; the branch ${BRANCH} is kept: git update-ref .* failed: `),
     );
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
   });

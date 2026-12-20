@@ -96,10 +96,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 ### Fixed
 
 - A run whose worktree git cannot create no longer leaves its branch behind
-  ([CORE-1280](https://linear.app/pharn-dev/issue/CORE-1280)). When `git worktree add` failed after
-  it had created the `pharn-loop/*` branch, for example on a checkout that a required smudge filter
-  or a file name the file system refuses makes fail, git removed the worktree and kept the branch,
-  with no state, so `clean` could not find it. The run now deletes that branch, only while it is
+  ([CORE-1280](https://linear.app/pharn-dev/issue/CORE-1280)). When git failed after it
+  had created the `pharn-loop/*` branch, for example on a checkout that a required smudge filter or
+  a file name the file system refuses makes fail, the worktree was removed and the branch kept, with
+  no state, so `clean` could not find it. The run now deletes that branch, only while it is
   still at the base and no worktree has it checked out; a branch of that name that was already
   there is kept, and a branch that cannot be deleted is named in the error. What git said is shown
   on one line, its control characters escaped. A run that fails before its state is written no

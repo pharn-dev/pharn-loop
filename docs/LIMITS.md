@@ -630,8 +630,8 @@
   branch, with no state. `git worktree remove` and `git branch -D` remove them. A run that fails
   with an error before its state is written removes them itself, and no other worktree's record.
   So does a run whose worktree git cannot create, for example because the checkout fails on a file
-  name the file system refuses or on a required smudge filter: git removes the worktree and keeps
-  the branch it created, and the run deletes that branch. A branch of that name that was already
+  name the file system refuses or on a required smudge filter: the run removes the worktree and
+  deletes the branch git created for it. A branch of that name that was already
   there is kept, and so is the run's when git still records a worktree on it or cannot delete it;
   `run` then says so and names that worktree; `git worktree remove` and then `git branch -D` remove
   them, as above.
