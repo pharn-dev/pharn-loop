@@ -22,7 +22,7 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > base commit's `package.json` scripts of a Node project. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
 > one real task through the loop to a green branch, with test-first, from a commit on `main` with pharn-guard
 > 0.16.0, so they are listed as supported ([record](./measurements/real-run-2026-12-20.md)). The first
-> release is 0.1.0, and the latest is 0.2.0. This page describes the design. Two runs show what happened. They give no rate, so this page claims none.
+> release is 0.1.0, and the latest is 0.3.0. This page describes the design. Two runs show what happened. They give no rate, so this page claims none.
 
 ## What it will do
 
@@ -43,7 +43,8 @@ a skill for each agent: `/pharn-loop <task>` in Claude Code, `$pharn-loop <task>
 in the values marked `FILL IN:` (the coverage report your tests write; outside a Node project, the
 test command too), then commit the files: a run reads its configuration from the commit it starts
 from. `init` again updates the skills it wrote and keeps any you changed; `init --check` says what
-differs. Then you start a task from inside the agent, or from a terminal:
+differs. To update pharn-loop, name the new version, `npx pharn-loop@<version> init`: where a project
+has one installed, plain `npx pharn-loop` runs that one. Then you start a task from inside the agent, or from a terminal:
 
 ```text
 /pharn-loop Add a rate limit to the login route
@@ -144,8 +145,9 @@ test, edits an expected value to match its change, adds an assertion that always
 loosens the test runner, in the forms pharn-guard detects, does not end green. Some forms still
 end green: pharn-guard 0.16.0 does not see an expected value replaced by the call under test
 (`assert.strictEqual(sub(3, 2), sub(3, 2))`,
-[CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)), and the cheat fixture set lists each
-such known gap ([`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today)). The next fix turn gets the finding's fix object, as
+[CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)), and
+[`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) lists the known gaps, those the cheat fixture set
+holds and those it does not hold yet. The next fix turn gets the finding's fix object, as
 pharn-guard wrote it, and a fix only a person can make (`request-review`, `split-pr`) stops the run
 for one. A strict policy is on by default: a weakened matcher and a mocked module under test block
 too. The summary says `test integrity: block` and whether the strict policy is on, and lists each
@@ -344,7 +346,9 @@ base's copy.
 - git 2.36.0 or later. `run`, `resume`, `answer` and `clean` refuse an older git before they
   change anything ([why](./docs/LIMITS.md#platforms)).
 - A coding agent with a headless mode. For `--agent claude-code`, Claude Code 2.1.314 or later.
-- A test command that writes a coverage report, and a JUnit report for test-first.
+  For `--agent codex`, codex-cli 0.122.0 or later, which pharn-loop does not check.
+- A test command that writes a coverage report, and a JUnit report for test-first. git must ignore
+  both.
 
 ## Read more
 
