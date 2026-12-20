@@ -676,8 +676,9 @@
   with a status that writes nothing to its index, so no hook its own configuration names runs. Your
   configuration and hook files are not changed: git run by you, or by the setup, agent and gate
   commands, runs them as before. A clean or smudge filter still runs. The driver's commits are not signed. git needs a name and an email
-  to commit with: without them, the run does not start. An agent or a gate command that commits,
-  switches branch or resets in the worktree is not detected.
+  to commit with: without them, the run does not start. An agent that commits, switches branch or
+  resets in the worktree is not detected. A gate command that leaves HEAD at another commit stops the
+  run (above).
 - **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
   iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that fails
   leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>` or
