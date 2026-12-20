@@ -19,8 +19,15 @@ name: Real run
 #
 # `agents: rehearsal` runs the whole job with `--agent-command true`: no agent, no model, no subscription. It shows
 # whether the base is green on the runner, how long each gate takes, and that the log shows nothing of the target. Its
-# turn changes nothing, which is never green: the run stops `cap (iteration-cap)` at the build turn, with no gate round
-# after it, and that stop is what a rehearsal passes on.
+# first turn changes nothing, which is never green, and where it stops says whether test-first is on:
+# - with a test turn (test-first on: the entry round found a test command), the run stops
+#   `needs-person (tests-do-not-detect-change)` at the test turn, which wrote no test;
+# - with none (test-first off), it stops `cap (iteration-cap)` at the build turn, with no gate round after it.
+# Those two stops are what a rehearsal passes on.
+#
+# Test-first (PL2.6) needs a JUnit report the test command writes: `junit` names it. Some projects write it only when a
+# variable names its path (pharn-app's vitest config reads VITEST_JUNIT_OUTPUT): `junit-variable` names that variable,
+# and the run step sets it to the `junit` path for the driver and every command it starts.
 #
 # Third-party actions are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
 
@@ -47,6 +54,20 @@ on:
         description: The --coverage report the gate commands write
         required: true
         default: coverage/lcov.info
+      junit:
+        description: The --junit report the test command writes, relative to the target's root (empty for none)
+        required: false
+        default: ""
+      junit-variable:
+        description: A variable the target reads to write that report, set to the junit path (empty for none)
+        required: false
+        default: ""
+      test-first:
+        description: The --test-first mode
+        required: true
+        type: choice
+        default: auto
+        options: [auto, always, never]
 
 permissions:
   contents: read
@@ -65,8 +86,9 @@ jobs:
     environment: real-run
     # Pinned, not ubuntu-latest, so the record names one image.
     runs-on: ubuntu-24.04
-    # GitHub's limit is 360. Setup, the entry round, then up to 3 agent turns of at most 60 minutes, each followed by a
-    # gate round. The run step stops at 320, so the record and the uploads still run.
+    # GitHub's limit is 360. Setup, the entry round, the test turn of at most 60 minutes and its test command, then up to
+    # 3 agent turns of at most 60 minutes, each followed by a gate round. A run that uses all of it does not fit: the run
+    # step stops at 320, so the record and the uploads still run, and the record shows the step it stopped in.
     timeout-minutes: 345
     strategy:
       fail-fast: false
@@ -78,6 +100,9 @@ jobs:
       TARGET_REPOSITORY: ${{ inputs.repository }}
       SETUP: ${{ inputs.setup }}
       COVERAGE: ${{ inputs.coverage }}
+      JUNIT: ${{ inputs.junit }}
+      JUNIT_VARIABLE: ${{ inputs.junit-variable }}
+      TEST_FIRST: ${{ inputs.test-first }}
     steps:
       # Inputs reach the scripts through `env:` only, never through an expression inside a script.
       - name: Check the inputs
@@ -86,6 +111,19 @@ jobs:
           [[ "$TARGET_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "repository is not owner/name"; exit 1; }
           [[ -n "${SETUP// }" ]] || { echo "setup is empty"; exit 1; }
           [[ "$COVERAGE" =~ ^[A-Za-z0-9_./-]+$ && "$COVERAGE" != /* ]] || { echo "coverage is not a relative path"; exit 1; }
+          if [[ -n "$JUNIT" ]]; then
+            [[ "$JUNIT" =~ ^[A-Za-z0-9_./-]+$ && "$JUNIT" != /* ]] || { echo "junit is not a relative path"; exit 1; }
+          fi
+          if [[ -n "$JUNIT_VARIABLE" ]]; then
+            [[ -n "$JUNIT" ]] || { echo "junit-variable needs junit"; exit 1; }
+            [[ "$JUNIT_VARIABLE" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo "junit-variable is not an upper-case variable name"; exit 1; }
+            # Never a variable the job, the runner, the agents, Node, the loader or the shell reads: the place check
+            # reads GITHUB_ACTIONS and RUNNER_ENVIRONMENT, and the agents read their logins.
+            if [[ "$JUNIT_VARIABLE" =~ ^(GITHUB_|RUNNER_|ACTIONS_|CLAUDE_|CODEX_|ANTHROPIC_|OPENAI_|NODE_|NPM_|LD_|XDG_|BASH|GIT_|PHARN) ||
+                  "$JUNIT_VARIABLE" =~ ^(PATH|HOME|SHELL|ENV|TMPDIR|CI|DISABLE_AUTOUPDATER)$ ]]; then
+              echo "junit-variable names a variable the job reads"; exit 1
+            fi
+          fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -212,10 +250,17 @@ jobs:
           else
             agent_args=(--agent "$AGENT")
           fi
+          test_args=(--test-first "$TEST_FIRST")
+          if [[ -n "$JUNIT" ]]; then
+            test_args+=(--junit "$JUNIT")
+          fi
+          if [[ -n "$JUNIT_VARIABLE" ]]; then
+            export "$JUNIT_VARIABLE=$JUNIT"
+          fi
           set +e
           strace -qq -o "$RUNNER_TEMP/driver-connect.txt" -e trace=connect \
             node "$GITHUB_WORKSPACE/loop/dist/bin.js" run --task-file "$RUNNER_TEMP/task.txt" "${agent_args[@]}" \
-            --coverage "$COVERAGE" --setup "$SETUP" \
+            --coverage "$COVERAGE" "${test_args[@]}" --setup "$SETUP" \
             > "$RUNNER_TEMP/driver.stdout" 2> "$RUNNER_TEMP/driver.stderr"
           code=$?
           set -e
@@ -302,8 +347,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # A run that did not stop green shows red. A rehearsal shows red unless it stopped cap (iteration-cap) at the build
-      # turn, read from the record: only the stop and its cause are printed, both from the driver's closed lists.
+      # A run that did not stop green shows red. A rehearsal shows red unless it stopped where a turn that changes nothing
+      # stops (see the top of this file), read from the record: only the stop, its cause and the step's kind are printed,
+      # all from the driver's closed lists.
       - name: The driver's exit code
         if: always()
         env:
@@ -317,16 +363,19 @@ jobs:
               try {
                 result = JSON.parse(require("node:fs").readFileSync(path, "utf8")).result;
               } catch {}
-              const ok =
-                code === "1" &&
-                result?.stop === "cap" &&
-                result?.cause === "iteration-cap" &&
-                result?.lastStep?.kind === "build";
+              const stops = {
+                test: ["needs-person", "tests-do-not-detect-change"],
+                build: ["cap", "iteration-cap"],
+              };
+              const want = stops[result?.lastStep?.kind];
+              const ok = code === "1" && want !== undefined && result.stop === want[0] && result.cause === want[1];
               console.log(
                 ok
-                  ? "the rehearsal stopped cap (iteration-cap) at the build turn, as a turn that changes nothing does"
-                  : `the rehearsal did not stop cap (iteration-cap) at the build turn: exit ${code}, ` +
-                      `stop ${result?.stop ?? "unknown"} (${result?.cause ?? "unknown"})`,
+                  ? `the rehearsal stopped ${want[0]} (${want[1]}) at the ${result.lastStep.kind} turn, as a turn that ` +
+                      "changes nothing does"
+                  : "the rehearsal did not stop where a turn that changes nothing stops: " +
+                      `exit ${code}, stop ${result?.stop ?? "unknown"} (${result?.cause ?? "unknown"}) ` +
+                      `at a ${result?.lastStep?.kind ?? "unknown"} step`,
               );
               process.exit(ok ? 0 : 1);
             ' "$CODE" "$RUNNER_TEMP/record.json"

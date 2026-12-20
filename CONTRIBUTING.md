@@ -77,8 +77,13 @@ approves. It reads the environment secrets `TARGET_READ_TOKEN`, `CLAUDE_CODE_OAU
 nothing from the target reaches the log or a plain artifact: the task is a secret, the driver's
 output goes to files, the plain artifact is the record that `measurements/real-run.mjs` writes from
 an allowlist, and the rest is one archive encrypted to `REAL_RUN_AGE_RECIPIENT`. `agents: rehearsal`
-runs the whole job with `--agent-command true`, with no agent and no model. Its turn changes
-nothing, so the run stops `cap (iteration-cap)` at the build turn, and the job passes on that stop.
+runs the whole job with `--agent-command true`, with no agent and no model. Its first turn changes
+nothing. With test-first on, the run stops `needs-person (tests-do-not-detect-change)` at the test
+turn; with it off, `cap (iteration-cap)` at the build turn. The job passes on either stop.
+Test-first needs the JUnit report the test command writes: the `junit` input names it, and
+`junit-variable` names a variable the target reads for that path, when it writes the report only
+then (pharn-app: `VITEST_JUNIT_OUTPUT`). `test-first` passes `--test-first`. The record says where
+the run executed, its `--junit` and `--test-first`, and how test-first ended.
 
 ### Fixture repositories
 
