@@ -496,7 +496,7 @@ describe("the agent prompt", () => {
     expect(ownBytes(prompt, MOST_GATES)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
-  test("of a fix turn after a turn that left a submodule holding other than the commits record names it, and says the gate commands did not run", () => {
+  test("of a fix turn after a turn that left files in a submodule names it, and says the gate commands did not run", () => {
     const steps = [
       sampleStep({ seq: 1, kind: "entry", iteration: 0, command: "lint", exitCode: 0 }),
       sampleStep({ seq: 2, kind: "check", iteration: 0, command: CHECK, exitCode: 0 }),
@@ -505,8 +505,8 @@ describe("the agent prompt", () => {
     const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
     const prompt = promptFor(state, NOTHING);
     expect(prompt).toBe(
-      `${expectedHead(state, 2)}\nThe gate is red after iteration 1: the submodule "lib" does not hold exactly what the ` +
-        "run's commits record for it, so the gate commands did not run.\n",
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1: the submodule "lib" holds files the run's commits ` +
+        "do not record, so the gate commands did not run.\n",
     );
     expect(ownBytes(prompt, state.gates, ['"lib"'])).toBeLessThanOrEqual(BUDGET_BYTES);
   });
@@ -523,12 +523,59 @@ describe("the agent prompt", () => {
     });
     const prompt = promptFor(longest({ gates: MOST_GATES, steps: [turn] }), NOTHING);
     expect(prompt).toContain(
-      'The gate is red after iteration 99: the submodules "a", "b", "c", "d", "e", and 2 more do not hold exactly what ' +
-        "the run's commits record for them, so the gate commands did not run.\n",
+      'The gate is red after iteration 99: the submodules "a", "b", "c", "d", "e", and 2 more hold files the run\'s ' +
+        "commits do not record, so the gate commands did not run.\n",
     );
     expect(prompt).not.toContain("hold no change from the base");
     const named = paths.slice(0, 5).map((path) => JSON.stringify(path));
     expect(ownBytes(prompt, MOST_GATES, named)).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("of a fix turn after a turn that left a submodule not checked out names it, and says what makes it green", () => {
+    const steps = [
+      sampleStep({
+        seq: 3,
+        kind: "build",
+        iteration: 1,
+        command: "agent",
+        unrecordedSubmodules: [],
+        notCheckedOut: ["lib"],
+      }),
+    ];
+    const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
+    const prompt = promptFor(state, NOTHING);
+    expect(prompt).toBe(
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1: the submodule "lib" is not checked out at the commit ` +
+        "the run's commits record for it, so the gate commands did not run.\nA submodule that is not checked out stays red " +
+        "until it is, or the change to it is undone.\n",
+    );
+    expect(ownBytes(prompt, state.gates, ['"lib"'])).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("of a fix turn after a turn that left both kinds of submodule stays within the budget, with the most of everything", () => {
+    const held = ["a", "b", "c", "d", "e", "f", "g"];
+    const missing = ["m", "n", "o", "p", "q", "r", "s"];
+    const turn = sampleStep({
+      seq: 40,
+      kind: "fix",
+      iteration: 99,
+      command: "agent",
+      tree: sampleState().baseTree,
+      unrecordedSubmodules: held,
+      notCheckedOut: missing,
+    });
+    const criteria = Array.from({ length: MAX_CRITERIA }, (_, index) => `criterion ${index}`);
+    const questions = Array.from({ length: MAX_QUESTIONS }, (_, index) => `question ${index}?`);
+    const answers = { questions, text: "ANSWER" };
+    const prompt = promptFor(longest({ gates: MOST_GATES, criteria, answers, steps: [turn] }), NOTHING);
+    expect(prompt).toContain(
+      'The gate is red after iteration 99: the submodules "a", "b", "c", "d", "e", and 2 more hold files the run\'s ' +
+        'commits do not record, and the submodules "m", "n", "o", "p", "q", and 2 more are not checked out at the commits ' +
+        "the run's commits record for them, so the gate commands did not run.\n",
+    );
+    const named = [...held.slice(0, 5), ...missing.slice(0, 5)].map((path) => JSON.stringify(path));
+    const own = ownBytes(prompt, MOST_GATES, [...criteria, ...questions, answers.text, ...named]);
+    expect(own).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
   test("of a fix turn names the red commands of a gate that ran after a turn with no submodule left unrecorded", () => {

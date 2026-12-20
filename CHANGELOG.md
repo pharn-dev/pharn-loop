@@ -33,9 +33,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   add such a submodule, and the gate ran without it before the turn and after it. It could also empty
   a submodule the setup command had checked out, so that the tests passed only without it. Such a turn
   is now red before the gate until the submodule is checked out at the commit the turn's commit
-  records, or is as it was before the first agent turn, at any depth. An honest update of a submodule
-  has to check it out. The reason a turn is red for a submodule now reads "the submodule "lib" does
-  not hold exactly what the run's commits record for it".
+  records, or is as it was before the first agent turn, at any depth, and the red line says so. An
+  honest update of a submodule has to check it out, and then the rules for its gate files apply. A
+  test turn that empties a submodule stops the run `needs-person (non-test-change)`: its tests could
+  be red for the missing files alone.
 
 ## [0.3.0] - 2026-12-20
 

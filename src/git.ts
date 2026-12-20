@@ -193,8 +193,8 @@ export interface Git {
    */
   gitlinks: (cwd: string, treeish: string) => { path: string; commit: string }[];
   /**
-   * The submodules `treeish`, a commit or tree id, records at any depth whose directory in the work tree at `cwd` does
-   * not hold exactly the commit recorded for it: each by its path relative to `cwd`, with the recorded commit, a space,
+   * The submodules `treeish`, a commit or tree id, records at any depth whose directory in the work tree at `cwd` holds
+   * other files than the commit recorded for it: each by its path relative to `cwd`, with the recorded commit, a space,
    * and the id of what it holds, so the same files held against another recorded commit get another id. A checked-out
    * submodule (one whose directory holds a `.git`) is named when the tree its work tree holds, as `tree` reads it, is not
    * the recorded commit's, or its repository lacks that commit: an edit or an untracked file not committed inside it,
@@ -202,20 +202,24 @@ export interface Git {
    * own submodules are read the same way, against the commits its work tree records, whether or not it holds the
    * recorded commit's files. A checked-out one that its work tree records at another commit than its recorded commit
    * does is named too: with its own id when its files name it, otherwise with the id of the submodule that holds it. A
-   * submodule that is not checked out is always named: nothing that runs in the work tree runs on its recorded commit.
-   * When its path holds any file or symbolic link, at any depth, git sees none of them, so no commit holds them: the id
-   * of what it holds is `files:` and a hash of their paths, permission bits and contents. When its directory holds none,
-   * or is absent, that id is `empty`. `before` is an earlier answer for the same work tree, if there is one: a submodule
-   * it says was not checked out then could not be read below. Inside one that is now, one that holds nothing is left out
-   * while the commit `before` has for the outer one records it at the same commit, and named when that commit is not
-   * there to read. Each path as pathText gives it. Throws when git cannot read `treeish` or a checked-out submodule, also
-   * one whose path is not UTF-8.
+   * submodule that is not checked out is named when its path holds any file or symbolic link, at any depth: git sees none
+   * of them, so no commit holds them. The id of what it holds is `files:` and a hash of their paths, permission bits and
+   * contents. An absent or empty directory is not named. Each path as pathText gives it. Throws when git cannot read
+   * `treeish` or a checked-out submodule, also one whose path is not UTF-8.
    */
-  unrecordedSubmodules: (
-    cwd: string,
-    treeish: string,
-    before?: Readonly<Record<string, string>> | null,
-  ) => Record<string, string>;
+  unrecordedSubmodules: (cwd: string, treeish: string) => Record<string, string>;
+  /**
+   * The submodules `treeish`, a commit or tree id, records at any depth that are not checked out in the work tree at
+   * `cwd`, whether their directory holds files or none, or is absent: each by its path relative to `cwd`, with the commit
+   * recorded for it, which nothing that runs in the work tree runs on. One is checked out when its directory holds a
+   * `.git` whose repository has that directory as its work tree. The submodules of a checked-out one are read against the
+   * commit recorded for it, or against its HEAD when its repository lacks that commit. `before` is an earlier answer for
+   * the same work tree, if there is one: it could name none inside a submodule that was not checked out then. Inside one
+   * that is now, one is left out while the commit `before` has for the outer one records it at the same commit, and
+   * named when that commit is not there to read. Each path as pathText gives it. Throws when git cannot read `treeish`,
+   * and on a checked-out submodule whose path is not UTF-8.
+   */
+  notCheckedOut: (cwd: string, treeish: string, before: Readonly<Record<string, string>>) => Record<string, string>;
   /**
    * The paths, relative to the root of the work tree at `cwd`, of its files git does not ignore, tracked or not: what
    * `tree` reads. A checked-out submodule, or a repository nested in the work tree, is not itself listed: its own files
@@ -648,15 +652,6 @@ function filesId(path: string): string | null {
   return `files:${createHash("sha1").update(records(entries).subarray(0, -1)).digest("hex")}`;
 }
 
-/**
- * The commit recorded for the submodule at `path` when `before`, an answer of `unrecordedSubmodules`, says it was not
- * checked out: its id then ends with `empty`, or with `files:` and a hash. Undefined when it was, or is not named.
- */
-function notCheckedOutAt(before: Readonly<Record<string, string>>, path: string): string | undefined {
-  const [commit, held] = Object.hasOwn(before, path) ? (before[path] ?? "").split(" ") : [];
-  return held === "empty" || held?.startsWith("files:") ? commit : undefined;
-}
-
 export function createGit(inherited: NodeJS.ProcessEnv): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
@@ -765,11 +760,65 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     return links;
   };
   /**
-   * The submodules `treeish` records whose directory under `cwd` does not hold exactly the commit recorded for it, at
-   * any depth, each as its path with `prefix` before it and the id of what it holds (`unrecordedSubmodules`). `then` is
-   * the tree that `cwd`'s commit held for `before`, inside a submodule that was not checked out for it, else null.
+   * The submodules `treeish` records whose directory under `cwd` holds other files than the commit recorded for it, at
+   * any depth, each as its path with `prefix` before it and the id of what it holds (`unrecordedSubmodules`).
    */
-  const unrecorded = (
+  const unrecorded = (cwd: string, treeish: string, prefix: string): [string, string][] => {
+    const found: [string, string][] = [];
+    for (const { path, commit } of gitlinks(cwd, treeish)) {
+      const at = join(cwd, path);
+      // Each id starts with the recorded commit: the same files held against another commit are another change.
+      if (!existsSync(pathBytes(join(at, ".git")))) {
+        const id = filesId(at);
+        if (id !== null) found.push([`${prefix}${path}`, `${commit} ${id}`]);
+        continue;
+      }
+      const dir = startablePath(at);
+      // The recorded commit's tree, read in the submodule's own repository: none when it does not hold that commit.
+      const recorded = spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], { env });
+      const recordedTree = recorded.status === 0 ? recorded.stdout.trim() : null;
+      const held = tree(dir);
+      const plus = held.indexOf("+");
+      const heldTree = plus === -1 ? held : held.slice(0, plus);
+      const id = `${commit} ${held}`;
+      if (recordedTree === null || heldTree !== recordedTree) found.push([`${prefix}${path}`, id]);
+      // Its own submodules are read against the commits its work tree records, whether or not it is named: a submodule
+      // named for one file must not hide another below it.
+      const below = unrecorded(dir, heldTree, `${prefix}${path}/`);
+      found.push(...below);
+      if (recordedTree === null || heldTree === recordedTree) continue;
+      // One of them at another commit than its recorded commit holds is named with it: git shows no such move in it when
+      // its .gitmodules says `ignore = all`, so its own name alone would point at nothing. It takes the id of the one
+      // that holds it, so it counts for a turn exactly when that one does. One already named keeps its own id, and one
+      // that is not checked out is left out: the id of the one that holds it does not follow the files in its directory.
+      const named = new Set(below.map(([name]) => name));
+      const before = new Map(gitlinks(dir, recordedTree).map((link) => [link.path, link.commit]));
+      for (const own of gitlinks(dir, heldTree)) {
+        const was = before.get(own.path);
+        if (was === undefined || was === own.commit) continue;
+        const name = `${prefix}${path}/${own.path}`;
+        if (!named.has(name) && existsSync(pathBytes(join(dir, own.path, ".git")))) found.push([name, id]);
+      }
+    }
+    return found;
+  };
+  /** True when a repository is checked out at `at`: its `.git` is there, and its work tree is that directory, no other. */
+  const isCheckedOut = (at: string): boolean => {
+    if (!existsSync(pathBytes(join(at, ".git")))) return false;
+    const dir = startablePath(at);
+    const top = spawnGit(dir, ["rev-parse", "--show-toplevel"], { env });
+    if (top.status !== 0) return false;
+    // Compared as files, not as paths: a link above the work tree, or the case of a name, gives one directory two paths.
+    const theirs = statSync(top.stdout.replace(/\n$/, ""), { throwIfNoEntry: false });
+    const own = statSync(dir);
+    return theirs !== undefined && theirs.dev === own.dev && theirs.ino === own.ino;
+  };
+  /**
+   * The submodules `treeish` records that are not checked out under `cwd`, at any depth, each as its path with `prefix`
+   * before it and the commit recorded for it (`notCheckedOut`). `then` is the tree that the commit of `cwd`'s repository
+   * recorded for `before` holds, when `cwd` is a submodule that was not checked out for it, else null.
+   */
+  const absent = (
     cwd: string,
     treeish: string,
     prefix: string,
@@ -781,44 +830,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     for (const { path, commit } of gitlinks(cwd, treeish)) {
       const name = `${prefix}${path}`;
       const at = join(cwd, path);
-      // Each id starts with the recorded commit: the same files held against another commit are another change.
-      if (!existsSync(pathBytes(join(at, ".git")))) {
-        // Named with no file in it too: nothing that runs in the work tree runs on the commit recorded for it (CORE-1277).
-        const held = filesId(at);
-        if (held === null && was.get(path) === commit) continue;
-        found.push([name, `${commit} ${held ?? "empty"}`]);
+      if (!isCheckedOut(at)) {
+        if (was.get(path) !== commit) found.push([name, commit]);
         continue;
       }
       const dir = startablePath(at);
-      // A commit's tree, read in the submodule's own repository: none when it does not hold that commit.
+      /** The tree of commit `of`, read in the submodule's own repository: null when it does not hold that commit. */
       const treeIn = (of: string): string | null => {
         const read = spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${of}^{tree}`], { env });
         return read.status === 0 ? read.stdout.trim() : null;
       };
-      const recordedTree = treeIn(commit);
-      const held = tree(dir);
-      const plus = held.indexOf("+");
-      const heldTree = plus === -1 ? held : held.slice(0, plus);
-      const id = `${commit} ${held}`;
-      if (recordedTree === null || heldTree !== recordedTree) found.push([name, id]);
-      // Its own submodules are read against the commits its work tree records, whether or not it is named: a submodule
-      // named for one file must not hide another below it.
-      const commitThen = was.get(path) ?? notCheckedOutAt(before, name);
-      const below = unrecorded(dir, heldTree, `${name}/`, before, commitThen === undefined ? null : treeIn(commitThen));
-      found.push(...below);
-      if (recordedTree === null || heldTree === recordedTree) continue;
-      // One of them at another commit than its recorded commit holds is named with it: git shows no such move in it when
-      // its .gitmodules says `ignore = all`, so its own name alone would point at nothing. It takes the id of the one
-      // that holds it, so it counts for a turn exactly when that one does. One already named keeps its own id: that of the
-      // one that holds it does not follow the files in the directory of one that is not checked out.
-      const named = new Set(below.map(([inner]) => inner));
-      const inRecorded = new Map(gitlinks(dir, recordedTree).map((link) => [link.path, link.commit]));
-      for (const own of gitlinks(dir, heldTree)) {
-        const recorded = inRecorded.get(own.path);
-        if (recorded === undefined || recorded === own.commit) continue;
-        const inner = `${name}/${own.path}`;
-        if (!named.has(inner)) found.push([inner, id]);
-      }
+      const recorded = treeIn(commit) ?? treeIn("HEAD");
+      if (recorded === null) continue;
+      const commitThen = was.get(path) ?? (Object.hasOwn(before, name) ? before[name] : undefined);
+      found.push(...absent(dir, recorded, `${name}/`, before, commitThen === undefined ? null : treeIn(commitThen)));
     }
     return found;
   };
@@ -958,8 +983,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         .map(pathText);
     },
     gitlinks,
-    unrecordedSubmodules: (cwd, treeish, before) =>
-      Object.fromEntries(unrecorded(cwd, treeish, "", before ?? {}, null)),
+    unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),
+    notCheckedOut: (cwd, treeish, before) => Object.fromEntries(absent(cwd, treeish, "", before, null)),
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {

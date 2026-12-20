@@ -249,6 +249,26 @@ describe("validateState", () => {
       /submodulesBeforeTurns has an entry that is not a path and an id: ""/,
     ],
     [
+      "submodules not checked out before the first turn that are a list",
+      { notCheckedOutBeforeTurns: [] },
+      /notCheckedOutBeforeTurns is not an object/,
+    ],
+    [
+      "a submodule not checked out before the first turn with no commit",
+      { notCheckedOutBeforeTurns: { lib: "" } },
+      /notCheckedOutBeforeTurns has an entry that is not a path and a commit: "lib"/,
+    ],
+    [
+      "a submodule not checked out before the first turn with an empty path",
+      { notCheckedOutBeforeTurns: { "": "0123" } },
+      /notCheckedOutBeforeTurns has an entry that is not a path and a commit: ""/,
+    ],
+    [
+      "no record of the submodules not checked out before the first turn",
+      { notCheckedOutBeforeTurns: undefined },
+      /notCheckedOutBeforeTurns is not an object/,
+    ],
+    [
       "a stop at entry on a changed gate whose last step is an agent turn",
       {
         phase: "stopped",
@@ -681,6 +701,26 @@ describe("validateState", () => {
       /steps\[0\]\.unrecordedSubmodules is not null or a list/,
     ],
     [
+      "submodules not checked out that are not a list",
+      { kind: "build", iteration: 1, notCheckedOut: "lib" },
+      /steps\[0\]\.notCheckedOut is not null or a list/,
+    ],
+    [
+      "a submodule not checked out that is not text",
+      { kind: "fix", iteration: 2, notCheckedOut: [1] },
+      /steps\[0\]\.notCheckedOut\[0\] is not a string/,
+    ],
+    [
+      "submodules not checked out on the test turn",
+      { kind: "test", notCheckedOut: [] },
+      /steps\[0\]\.notCheckedOut is set, and the step is not a build or fix turn/,
+    ],
+    [
+      "no field for the submodules not checked out",
+      { notCheckedOut: undefined },
+      /steps\[0\]\.notCheckedOut is not null or a list/,
+    ],
+    [
       "written files on an agent turn",
       { kind: "build", iteration: 1, writtenFiles: [] },
       /steps\[0\]\.writtenFiles is set, and the step is not a gate command/,
@@ -736,6 +776,21 @@ describe("validateState", () => {
     const parsed = parseState(JSON.stringify(state));
     expect(parsed).toEqual(state);
     expect(Object.keys(parsed.submodulesBeforeTurns ?? {})).toEqual(["lib", "__proto__"]);
+  });
+
+  test("accepts a run with the submodules not checked out before its first turn, and turns that left one so", () => {
+    const state = sampleState({
+      phase: "stopped",
+      notCheckedOutBeforeTurns: JSON.parse('{"lib":"0123","__proto__":"4567"}'),
+      steps: [
+        sampleStep({ kind: "build", iteration: 1, notCheckedOut: ["lib"] }),
+        sampleStep({ seq: 2, kind: "fix", iteration: 2, notCheckedOut: [] }),
+      ],
+      stop: { stop: "cap", cause: "iteration-cap", step: "fix (iteration 2): x" },
+    });
+    const parsed = parseState(JSON.stringify(state));
+    expect(parsed).toEqual(state);
+    expect(Object.keys(parsed.notCheckedOutBeforeTurns ?? {})).toEqual(["lib", "__proto__"]);
   });
 
   test("accepts a run stopped on a turn that changed the gate, and a turn that changed nothing of it", () => {

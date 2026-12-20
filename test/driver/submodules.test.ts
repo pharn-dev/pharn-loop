@@ -17,6 +17,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { resumeRun, startRun } from "../../src/driver/driver.js";
 import { iterationsRef, runRefs } from "../../src/driver/ports.js";
+import { promptFor } from "../../src/driver/prompt.js";
 import type { RunState } from "../../src/driver/state.js";
 import { pharnGuardArgv } from "../../src/gate/pharn-guard.js";
 import {
@@ -42,8 +43,12 @@ const SETUP = "git -c protocol.file.allow=always submodule update --init --quiet
 /** The empty-change reason the next fix turn gets after a turn that left no change. */
 const EMPTY = "the run's commits hold no change from the base";
 
-/** The reason a turn after which `lib` does not hold what the run's commits record is red (E18). */
-const UNRECORDED = `the submodule "lib" does not hold exactly what the run's commits record for it`;
+/** The reason a turn that left files in `lib` that the run's commits do not record is red (E18). */
+const UNRECORDED = `the submodule "lib" holds files the run's commits do not record`;
+
+/** The reason a turn after which the submodule at `path`, which its commit records, is not checked out is red (E18). */
+const missing = (path: string): string =>
+  `the submodule ${JSON.stringify(path)} is not checked out at the commit the run's commits record for it`;
 
 /** Commits inside `lib`, with an identity of its own: the clone `submodule update` makes has none. */
 const COMMIT_IN_LIB =
@@ -398,10 +403,6 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
     return `if [ -e ${played} ]; then ${later}; else touch ${played} && ${first}; fi`;
   }
 
-  /** The reason a turn is red for the submodule at `path`. */
-  const red = (path: string): string =>
-    `the submodule ${JSON.stringify(path)} does not hold exactly what the run's commits record for it`;
-
   test.each([
     ["moved to another commit", "lib", (next: string) => `git update-index --cacheinfo 160000,${next},lib`],
     ["moved to a commit no repository holds", "lib", () => `git update-index --cacheinfo 160000,${NOWHERE},lib`],
@@ -424,13 +425,18 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
 
       const state = await startRun(run, fixturePorts(repo));
 
-      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${red(path)}` });
+      expect(state.stop).toEqual({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: `build (iteration 1): ${missing(path)}`,
+      });
       expect(state.squash).toBeNull();
       expect(trace(state)).toEqual(["entry 0", "check 0", "build 1"]);
       // lib is not checked out before the turn either: that record exempts it only at the commit it had then.
-      expect(state.submodulesBeforeTurns).toEqual({ lib: `${first} empty` });
+      expect(state.notCheckedOutBeforeTurns).toEqual({ lib: first });
       const build = state.steps.at(-1);
-      expect(build?.unrecordedSubmodules).toEqual([path]);
+      expect(build?.notCheckedOut).toEqual([path]);
+      expect(build?.unrecordedSubmodules).toEqual([]);
       // The turn's commit does record it: nothing else would have stopped the run.
       const recorded = repo.git("rev-parse", `${build?.commit}:${path}`).trim();
       expect([next, NOWHERE]).toContain(recorded);
@@ -449,10 +455,10 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
 
       const state = await startRun(run, fixturePorts(repo));
 
-      const step = `build (iteration 1): ${red("lib/vendor")}`;
+      const step = `build (iteration 1): ${missing("lib/vendor")}`;
       expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step });
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
-      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib/vendor"]);
+      expect(Object.keys(state.notCheckedOutBeforeTurns ?? {})).toEqual(["lib/vendor"]);
     },
     RUN_TIMEOUT_MS,
   );
@@ -466,9 +472,9 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
 
       const state = await startRun(run, fixturePorts(repo));
 
-      const step = `build (iteration 1): ${red("lib/vendor")}`;
+      const step = `build (iteration 1): ${missing("lib/vendor")}`;
       expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step });
-      expect(state.submodulesBeforeTurns).toEqual({});
+      expect(state.notCheckedOutBeforeTurns).toEqual({});
     },
     RUN_TIMEOUT_MS,
   );
@@ -489,9 +495,9 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
       const state = await startRun(run, fixturePorts(repo));
 
       // vendor is not checked out in either run. Before the turn lib was not either, so nothing recorded vendor.
-      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      expect(Object.keys(state.notCheckedOutBeforeTurns ?? {})).toEqual(["lib"]);
       expect(state.stop?.stop).toBe(stop);
-      const named = state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules;
+      const named = state.steps.find((step) => step.kind === "build")?.notCheckedOut;
       expect(named).toEqual(stop === "green" ? [] : ["lib/vendor"]);
     },
     RUN_TIMEOUT_MS,
@@ -506,9 +512,13 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
 
       const state = await startRun(run, fixturePorts(repo));
 
-      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${UNRECORDED}` });
+      expect(state.stop).toEqual({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: `build (iteration 1): ${missing("lib")}`,
+      });
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
-      expect(state.submodulesBeforeTurns).toEqual({});
+      expect(state.notCheckedOutBeforeTurns).toEqual({});
       expect(repo.git("rev-parse", `${state.steps.at(-1)?.commit}:lib`).trim()).toBe(first);
     },
     RUN_TIMEOUT_MS,
@@ -523,7 +533,7 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
 
       const state = await startRun(run, fixturePorts(repo));
 
-      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `fix (iteration 2): ${UNRECORDED}` });
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `fix (iteration 2): ${missing("lib")}` });
       expect(trace(state)).toEqual(["entry 0", "check 0", "build 1", "fix 2"]);
     },
     RUN_TIMEOUT_MS,
@@ -576,8 +586,108 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
       const state = await startRun(run, fixturePorts(repo));
 
       expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
-      expect(state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules).toEqual([]);
+      expect(state.steps.find((step) => step.kind === "build")?.notCheckedOut).toEqual([]);
       expect(repo.git("diff", "--name-only", state.base, state.squash ?? "")).toBe(changed);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "is named beside one that holds files no commit records, each with its own line, and the next prompt holds both",
+    async () => {
+      const { repo, next } = withLib();
+      const both = `printf 'edited\\n' > lib/file && mkdir -p vendor/x && git update-index --add --cacheinfo 160000,${next},vendor/x`;
+      const run = fixtureRun(repo, {
+        task: TASK,
+        setup: SETUP,
+        agent: inTurns(repo, both, "echo x > code.txt"),
+        cap: 2,
+      });
+      const ports = fixturePorts(repo);
+
+      const state = await startRun(run, ports);
+
+      const line = `${UNRECORDED}, and ${missing("vendor/x")}`;
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `fix (iteration 2): ${line}` });
+      expect(state.steps.at(-1)).toMatchObject({ unrecordedSubmodules: ["lib"], notCheckedOut: ["vendor/x"] });
+      expect(promptFor({ ...state, phase: "fix" }, { outputTail: () => null, fixes: () => null })).toContain(
+        `The gate is red after iteration 1: ${line}, so the gate commands did not run.\nA submodule that is not checked out stays red `,
+      );
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "is not counted when the turn only removes files setup left in its directory: nothing the squash lacks is there",
+    async () => {
+      const { repo } = withLib();
+      const agent = "echo x > code.txt && rm lib/cache";
+      const run = fixtureRun(repo, { task: TASK, setup: "echo cache > lib/cache", agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "is judged from the state file after a resume: the fix turn that follows is red for what the first turn left",
+    async () => {
+      const { repo, first, next } = withLib();
+      const agent = inTurns(repo, `git update-index --cacheinfo 160000,${next},lib`, "echo x > code.txt");
+      const run = fixtureRun(repo, { task: TASK, agent, cap: 2 });
+      const ports = fixturePorts(repo);
+      // The driver dies as it writes the fix turn's prompt: the first turn is judged, and the second never started.
+      const write = ports.store.writePrompt;
+      let prompts = 0;
+      ports.store = {
+        ...ports.store,
+        writePrompt: (...args) => {
+          prompts += 1;
+          if (prompts === 2) throw new Error("killed");
+          return write(...args);
+        },
+      };
+      await expect(startRun(run, ports)).rejects.toThrow("killed");
+      const before = readRunState(repo, run.id);
+      expect(before.notCheckedOutBeforeTurns).toEqual({ lib: first });
+      expect(before.steps.at(-1)?.notCheckedOut).toEqual(["lib"]);
+
+      const resumed = await resumeRun(run.id, { ...fixturePorts(repo), isAlive: () => false });
+
+      if (resumed.kind !== "stopped") throw new Error("the run did not resume");
+      expect(resumed.state.stop?.step).toBe(`fix (iteration 2): ${missing("lib")}`);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "is a change that is not a test when the test turn empties it: a test red for that alone stops the run (T2)",
+    async () => {
+      const { repo } = withLib();
+      const agent = "git submodule --quiet deinit --force lib && echo t > a.test.mjs";
+      const gates = [`printf '<testsuites><testsuite><testcase name="t"/></testsuite></testsuites>' > junit.xml`];
+      writeFileSync(join(repo.dir, ".gitignore"), `${readFileSync(join(repo.dir, ".gitignore"), "utf8")}junit.xml\n`);
+      repo.git("commit", "--quiet", "--all", "--message", "ignore the JUnit report");
+      const run = fixtureRun(repo, {
+        task: TASK,
+        setup: SETUP,
+        agent,
+        gates,
+        junit: ["junit.xml"],
+        testFirst: "always",
+        cap: 1,
+      });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({
+        stop: "needs-person",
+        cause: "non-test-change",
+        step: 'test turn: "lib/" changed and not tests',
+      });
     },
     RUN_TIMEOUT_MS,
   );
@@ -776,11 +886,10 @@ describe("what the setup command writes or checks out before the first agent tur
       expect(state.stop).toEqual({
         stop: "cap",
         cause: "iteration-cap",
-        step: `build (iteration 1): the submodule "lib/vendor" does not hold exactly what the run's commits record for it`,
+        step: `build (iteration 1): the submodule "lib/vendor" holds files the run's commits do not record`,
       });
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
-      // lib for the file setup left in it, and lib/vendor, which setup does not check out.
-      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib", "lib/vendor"]);
+      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib"]);
       expect(state.steps.at(-1)?.unrecordedSubmodules).toEqual(["lib/vendor"]);
     },
     RUN_TIMEOUT_MS,
@@ -995,6 +1104,38 @@ describe("the submodules port, when git cannot read them", () => {
       expect(ports.collected()).toContain(
         "pharn-loop: cannot read the submodules before build (iteration 1): bad object\n",
       );
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test.each([
+    ["before the first agent turn", 1, "cannot read the submodules before", ["setup 0", "entry 0", "check 0"]],
+    [
+      "after a build turn",
+      2,
+      "cannot compare the submodules with the commit of",
+      ["setup 0", "entry 0", "check 0", "build 1"],
+    ],
+  ])(
+    "for those not checked out, %s: the run stops terminal (git-error) and says why",
+    async (_when, failing, said, steps) => {
+      const { repo } = withLib();
+      const ports = fixturePorts(repo);
+      const read = ports.notCheckedOut;
+      let calls = 0;
+      ports.notCheckedOut = (request) => {
+        calls += 1;
+        if (calls === failing) throw new Error("bad object");
+        return read(request);
+      };
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent: "echo x > code.txt", cap: 1 });
+
+      const state = await startRun(run, ports);
+
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+      expect(trace(state)).toEqual(steps);
+      expect(state.squash).toBeNull();
+      expect(ports.collected()).toContain(`pharn-loop: ${said} build (iteration 1): bad object\n`);
     },
     RUN_TIMEOUT_MS,
   );

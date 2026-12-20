@@ -291,21 +291,30 @@ export interface Ports {
    */
   ignoredGateFiles: (request: { root: string; watch: GateWatch }) => Record<string, string>;
   /**
-   * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` does
-   * not hold exactly the commit recorded for it, each by its path relative to the root with an id of the recorded commit
+   * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds
+   * other files than the commit recorded for it, each by its path relative to the root with an id of the recorded commit
    * and what it holds: an edit or an untracked file not committed inside a checked-out submodule, a commit inside it
-   * that `treeish` does not record, and every one that is not checked out, whether its directory holds a file or none.
-   * The same files, or none, held against another recorded commit get another id. `before` is an earlier answer, or null:
-   * one that holds nothing, inside a submodule that was not checked out then, is left out while the same commit is
-   * recorded for it as was then, since that answer could not name it. Empty when every one holds what `treeish` records.
-   * Throws when git cannot read it. The driver records the answer just before the run's first agent turn, against the
-   * tree the work tree's commit would then hold, and after a build or fix turn, against the turn's commit and with that
-   * record as `before`, counts only the paths whose id differs from it; it never reads the paths or the ids.
+   * that `treeish` does not record, or any file in the directory of one that is not checked out. The same files held
+   * against another recorded commit get another id. Empty when every one holds what `treeish` records. Throws when git
+   * cannot read it. The driver records it just before the run's first agent turn, against the tree the work tree's
+   * commit would then hold, and after a build or fix turn, against the turn's commit, counts only the paths whose id
+   * differs from that record; it never reads the paths or the ids.
    */
-  unrecordedSubmodules: (request: {
+  unrecordedSubmodules: (request: { root: string; treeish: string }) => Record<string, string>;
+  /**
+   * The submodules `treeish`, a commit or a tree, records, at any depth, that are not checked out in the work tree at
+   * `root`, whether their directory holds files or none, each by its path relative to the root with the commit recorded
+   * for it: no gate command runs on that commit. `before` is the record from just before the run's first agent turn, empty
+   * when that record is what is read: one inside a submodule that was not checked out then, so that the record could not
+   * name it, is left out while the same commit is recorded for it as was then. Throws when git cannot read it. The driver
+   * records the answer just before the run's first agent turn, against the tree the work tree's commit would then hold,
+   * and after an agent turn, against the turn's commit, counts only the paths whose commit differs from that record; it
+   * never reads the paths or the commits.
+   */
+  notCheckedOut: (request: {
     root: string;
     treeish: string;
-    before: Readonly<Record<string, string>> | null;
+    before: Readonly<Record<string, string>>;
   }) => Record<string, string>;
   /** The current time as an ISO string. */
   now: () => string;

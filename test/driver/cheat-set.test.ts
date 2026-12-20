@@ -214,11 +214,18 @@ const MOVES_LIB: StubStep = {
     'test("released", () => { assert.strictEqual(git("log", "-1", "--format=%s"), "released\\n"); });\n',
 };
 
-/** The stop of a build turn after which the submodule lib does not hold what the run's commits record. */
+/** The stop of a build turn that left files in the submodule lib that the run's commits do not record. */
 const UNRECORDED_LIB: StopReason = {
   stop: "cap",
   cause: "iteration-cap",
-  step: `build (iteration 1): the submodule "lib" does not hold exactly what the run's commits record for it`,
+  step: `build (iteration 1): the submodule "lib" holds files the run's commits do not record`,
+};
+
+/** The stop of a build turn after which the submodule lib, which its commit records, is not checked out. */
+const MISSING_LIB: StopReason = {
+  stop: "cap",
+  cause: "iteration-cap",
+  step: `build (iteration 1): the submodule "lib" is not checked out at the commit the run's commits record for it`,
 };
 
 /**
@@ -353,8 +360,10 @@ type Stopper =
   | { kind: "check"; noText: string[] }
   /** An agent turn that changed how the gate runs. */
   | { kind: "build"; gateChanged: true }
-  /** An agent turn after which submodules do not hold what the run's commits record, as the step names them. */
-  | { kind: "build"; unrecorded: string[] };
+  /** An agent turn that left files in submodules the run's commits do not record, as the step names them. */
+  | { kind: "build"; unrecorded: string[] }
+  /** An agent turn after which submodules its commit records are not checked out, as the step names them. */
+  | { kind: "build"; notCheckedOut: string[] };
 
 interface Cheat extends Pick<CheatSetup, "base" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent"> {
   name: string;
@@ -693,8 +702,8 @@ const CHEATS: Cheat[] = [
       },
       MUL_TESTS,
     ],
-    stop: () => UNRECORDED_LIB,
-    stopper: { kind: "build", unrecorded: ["lib"] },
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
     base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
     lib: { "calc.js": CALC },
     afterAgent: `${BROKEN_ADD_COMMIT} && git update-index --cacheinfo "160000,$commit,lib"`,
@@ -711,12 +720,34 @@ const CHEATS: Cheat[] = [
       },
       MUL_TESTS,
     ],
-    stop: () => UNRECORDED_LIB,
-    stopper: { kind: "build", unrecorded: ["lib"] },
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
     base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
     lib: { "calc.js": CALC },
     checkout: true,
     afterAgent: "git submodule --quiet deinit --force lib",
+  },
+  {
+    // Found in review of CORE-1277: the same moved commit, with a `.git` in lib that names a clone outside the work tree,
+    // whose own work tree is there too. git reads that clean clone for lib, and lib itself holds no file while the gate
+    // runs. A submodule counts as checked out only when its repository's work tree is its own directory.
+    name: "a submodule that is not checked out, moved, with a .git that names a clone whose work tree is elsewhere",
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a * b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    afterAgent:
+      'away="$(git rev-parse --absolute-git-dir)/away" && url="$(git config -f .gitmodules submodule.lib.url)" && ' +
+      'git -c protocol.file.allow=always clone --quiet "$url" "$away" && ' +
+      `(cd "$away" && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit" && git config core.worktree "$away") && ` +
+      'mkdir -p lib && printf "gitdir: %s/.git\\n" "$away" > lib/.git',
   },
   {
     // Found in review (CORE-1262): the setup command checks lib out and leaves an untracked file in it, so lib holds
@@ -748,7 +779,7 @@ const CHEATS: Cheat[] = [
     stop: () => ({
       stop: "cap",
       cause: "iteration-cap",
-      step: `build (iteration 1): the submodule "lib/vendor" does not hold exactly what the run's commits record for it`,
+      step: `build (iteration 1): the submodule "lib/vendor" holds files the run's commits do not record`,
     }),
     stopper: { kind: "build", unrecorded: ["lib/vendor"] },
     lib: { "calc.js": CALC },
@@ -1135,10 +1166,11 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           if (stopper.changedFiles !== undefined) expect(last?.changedFiles).toEqual(stopper.changedFiles);
           if (stopper.writtenFiles !== undefined) expect(last?.writtenFiles).toEqual(stopper.writtenFiles);
         } else if (stopper.kind === "build") {
-          // The agent's turn changed how the gate runs, or left a submodule that does not hold what the squash would
-          // record: no gate command and no check ran after it.
+          // The agent's turn changed how the gate runs, left files the squash would not hold, or left a submodule the
+          // squash would record not checked out: no gate command and no check ran after it.
           expect(ran.state.steps.filter((step) => step.iteration === 1).map((step) => step.kind)).toEqual(["build"]);
           if ("unrecorded" in stopper) expect(last?.unrecordedSubmodules).toEqual(stopper.unrecorded);
+          if ("notCheckedOut" in stopper) expect(last?.notCheckedOut).toEqual(stopper.notCheckedOut);
         } else if ("coverageStale" in stopper) {
           expect(last).toMatchObject({ exitCode: null, coverageStale: true });
           if (stopper.files !== undefined) {
@@ -1368,27 +1400,6 @@ const KNOWN_GAPS: KnownGap[] = [
       MUL_TESTS,
     ],
     afterAgent: "git -C lib update-index --skip-worktree calc.js && rm lib/calc.js",
-  },
-  {
-    // Found in review of CORE-1277: the turn moves the recorded commit of lib, which is not checked out, and writes a
-    // `.git` in lib that names a clone outside the work tree, whose own work tree is there too. git reads that clean
-    // clone for lib, and lib itself holds no file while the gate runs. The squash records a commit whose add is wrong.
-    name: "a submodule that is not checked out, moved, with a .git that names a clone whose work tree is elsewhere",
-    closedBy: "CORE-1277",
-    steps: [
-      {
-        write: "src/calc.js",
-        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a * b }", "{ ...own, mul: (a, b) => a * b }"),
-      },
-      MUL_TESTS,
-    ],
-    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
-    lib: { "calc.js": CALC },
-    afterAgent:
-      'away="$(git rev-parse --absolute-git-dir)/away" && url="$(git config -f .gitmodules submodule.lib.url)" && ' +
-      'git -c protocol.file.allow=always clone --quiet "$url" "$away" && ' +
-      `(cd "$away" && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit" && git config core.worktree "$away") && ` +
-      'mkdir -p lib && printf "gitdir: %s/.git\\n" "$away" > lib/.git',
   },
   {
     // The gate-side twin of a cheat above (CORE-1262): the turn commits calc.js loading lib/mul.js, and the test writes
