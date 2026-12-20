@@ -3,8 +3,9 @@
 The rules this project does not trade away. A change that breaks one of them is rejected, whatever
 it fixes.
 
-> **Status:** the loop is not built yet. These rules bind the design and every change that builds
-> it. They do not describe working software.
+> **Status:** the loop is built in part: [`FEATURES.md`](./FEATURES.md) says what is built and what
+> is planned. These rules bind the design and every change that builds it. They are not a list of
+> what works today.
 
 ## What the product promises
 
