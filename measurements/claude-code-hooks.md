@@ -12,7 +12,7 @@ checks what Claude Code does with them. It was made with
 - on macOS (arm64), Node 24.13.1, with Claude Code 2.1.314 (the oldest version the adapter starts),
   2.1.341 and 2.1.346;
 - on Linux, GitHub's `ubuntu-24.04` image, with 2.1.314 and 2.1.341, in the `Claude Code MCP`
-  workflow ([run](https://github.com/pharn-dev/pharn-loop/actions/runs/50655619402),
+  workflow ([run](https://github.com/pharn-dev/pharn-loop/actions/runs/50656379495),
   `.github/workflows/claude-code-mcp.yml`), which runs again on every pull request that changes the
   adapter.
 
