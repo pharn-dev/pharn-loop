@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 20;
+export const STATE_VERSION = 21;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -270,6 +270,13 @@ export interface StepRecord extends Step {
    */
   unrecordedSubmodules: string[] | null;
   /**
+   * For a committed build or fix turn, the submodules the turn's commit records that were then not checked out, and were
+   * not so at the same recorded commit just before the run's first agent turn, as the `notCheckedOut` port named them:
+   * empty when there was none. One that `unrecordedSubmodules` names, for the files in its directory, is left out. Null
+   * where that is null. Data: shown in the stop and the next fix prompt, only counted to decide.
+   */
+  notCheckedOut: string[] | null;
+  /**
    * For an entry or gate command, and the test command after the test turn, the other files git does not ignore whose
    * stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their bytes back; and the
    * directories it moved away and back, each with a `/` at its end. Empty when there is none. Null for any other step,
@@ -387,6 +394,13 @@ export interface RunState {
    * while the turn's commit records another commit for it.
    */
   submodulesBeforeTurns: Record<string, string> | null;
+  /**
+   * The submodules that were not checked out, each with the commit the work tree's commit would then record for it, as
+   * the `notCheckedOut` port gave them just before the run's first agent turn, against the tree that commit would hold;
+   * null until then. What the setup command did not check out is not the agent's: a later turn counts only a submodule
+   * that is not checked out and is not here, or is here with another commit than the turn's commit records for it.
+   */
+  notCheckedOutBeforeTurns: Record<string, string> | null;
   /**
    * The JUnit XML files the gate commands write, relative to the worktree: the check reads each one it finds for its
    * flaky section. None when the run names none.
@@ -577,6 +591,16 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
+  if (state.notCheckedOutBeforeTurns !== null) {
+    const submodules = record(state.notCheckedOutBeforeTurns, "notCheckedOutBeforeTurns");
+    for (const [path, commit] of Object.entries(submodules)) {
+      if (path === "" || [...path].some((char) => char === "\0") || typeof commit !== "string" || commit === "") {
+        throw new StateError(
+          `notCheckedOutBeforeTurns has an entry that is not a path and a commit: ${JSON.stringify(path)}`,
+        );
+      }
+    }
+  }
   timeout(state.agentTimeoutMs, "agentTimeoutMs");
   testFirst(state.testFirst, (state.gates as unknown[]).length);
   const checker = record(state.checker, "checker");
@@ -763,6 +787,13 @@ function stepRecord(value: unknown, name: string): void {
     }
     if (step.kind !== "build" && step.kind !== "fix") {
       throw new StateError(`${name}.unrecordedSubmodules is set, and the step is not a build or fix turn`);
+    }
+  }
+  if (step.notCheckedOut !== null) {
+    if (!Array.isArray(step.notCheckedOut)) throw new StateError(`${name}.notCheckedOut is not null or a list`);
+    for (const [index, path] of step.notCheckedOut.entries()) text(path, `${name}.notCheckedOut[${index}]`);
+    if (step.kind !== "build" && step.kind !== "fix") {
+      throw new StateError(`${name}.notCheckedOut is set, and the step is not a build or fix turn`);
     }
   }
   if (step.writtenFiles !== null) {

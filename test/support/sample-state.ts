@@ -27,6 +27,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     watch: { scripts: [], keys: [], files: [] },
     ignoredGateFiles: null,
     submodulesBeforeTurns: null,
+    notCheckedOutBeforeTurns: null,
     junit: [],
     checker: {
       version: "0.16.0",
@@ -88,6 +89,7 @@ export function sampleStep(overrides: Partial<StepRecord> = {}): StepRecord {
     gateChanges: null,
     changedFiles: null,
     unrecordedSubmodules: null,
+    notCheckedOut: null,
     writtenFiles: null,
     ...overrides,
   };

@@ -209,6 +209,18 @@ export interface Git {
    */
   unrecordedSubmodules: (cwd: string, treeish: string) => Record<string, string>;
   /**
+   * The submodules `treeish`, a commit or tree id, records at any depth that are not checked out in the work tree at
+   * `cwd`, whether their directory holds files or none, or is absent: each by its path relative to `cwd`, with the commit
+   * recorded for it, which nothing that runs in the work tree runs on. One is checked out when its directory holds a
+   * `.git` whose repository has that directory as its work tree. The submodules of a checked-out one are read against the
+   * commit recorded for it, or against its HEAD when its repository lacks that commit. `before` is an earlier answer for
+   * the same work tree, if there is one: it could name none inside a submodule that was not checked out then. Inside one
+   * that is now, one is left out while the commit `before` has for the outer one records it at the same commit, and
+   * named when that commit is not there to read. Each path as pathText gives it. Throws when git cannot read `treeish`,
+   * and on a checked-out submodule whose path is not UTF-8.
+   */
+  notCheckedOut: (cwd: string, treeish: string, before: Readonly<Record<string, string>>) => Record<string, string>;
+  /**
    * The paths, relative to the root of the work tree at `cwd`, of its files git does not ignore, tracked or not: what
    * `tree` reads. A checked-out submodule, or a repository nested in the work tree, is not itself listed: its own files
    * are, by their path from the root, read the same way. Any other directory git lists, such as a submodule that is not
@@ -790,6 +802,51 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     }
     return found;
   };
+  /** True when a repository is checked out at `at`: its `.git` is there, and its work tree is that directory, no other. */
+  const isCheckedOut = (at: string): boolean => {
+    if (!existsSync(pathBytes(join(at, ".git")))) return false;
+    const dir = startablePath(at);
+    const top = spawnGit(dir, ["rev-parse", "--show-toplevel"], { env });
+    if (top.status !== 0) return false;
+    // Compared as files, not as paths: a link above the work tree, or the case of a name, gives one directory two paths.
+    const theirs = statSync(top.stdout.replace(/\n$/, ""), { throwIfNoEntry: false });
+    const own = statSync(dir);
+    return theirs !== undefined && theirs.dev === own.dev && theirs.ino === own.ino;
+  };
+  /**
+   * The submodules `treeish` records that are not checked out under `cwd`, at any depth, each as its path with `prefix`
+   * before it and the commit recorded for it (`notCheckedOut`). `then` is the tree that the commit of `cwd`'s repository
+   * recorded for `before` holds, when `cwd` is a submodule that was not checked out for it, else null.
+   */
+  const absent = (
+    cwd: string,
+    treeish: string,
+    prefix: string,
+    before: Readonly<Record<string, string>>,
+    then: string | null,
+  ): [string, string][] => {
+    const found: [string, string][] = [];
+    const was = new Map(then === null ? [] : gitlinks(cwd, then).map((link) => [link.path, link.commit]));
+    for (const { path, commit } of gitlinks(cwd, treeish)) {
+      const name = `${prefix}${path}`;
+      const at = join(cwd, path);
+      if (!isCheckedOut(at)) {
+        if (was.get(path) !== commit) found.push([name, commit]);
+        continue;
+      }
+      const dir = startablePath(at);
+      /** The tree of commit `of`, read in the submodule's own repository: null when it does not hold that commit. */
+      const treeIn = (of: string): string | null => {
+        const read = spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${of}^{tree}`], { env });
+        return read.status === 0 ? read.stdout.trim() : null;
+      };
+      const recorded = treeIn(commit) ?? treeIn("HEAD");
+      if (recorded === null) continue;
+      const commitThen = was.get(path) ?? (Object.hasOwn(before, name) ? before[name] : undefined);
+      found.push(...absent(dir, recorded, `${name}/`, before, commitThen === undefined ? null : treeIn(commitThen)));
+    }
+    return found;
+  };
   /** The files git does not ignore in the work tree at `cwd`, its checked-out submodules' included (`files`). */
   const files = (cwd: string): string[] => {
     // A set: an unmerged path is listed once per stage.
@@ -927,6 +984,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     },
     gitlinks,
     unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),
+    notCheckedOut: (cwd, treeish, before) => Object.fromEntries(absent(cwd, treeish, "", before, null)),
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {

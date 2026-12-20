@@ -12,6 +12,7 @@ import {
   next,
   type StepOutcome,
   stepName,
+  submodulesLine,
   treeBeforeTurns,
   unrecordedLine,
   withAnswers,
@@ -39,6 +40,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     writtenFiles: [],
     headMoved: null,
     unrecordedSubmodules: [],
+    notCheckedOut: [],
   };
 }
 
@@ -62,6 +64,7 @@ function killed(exitCode = 143): StepOutcome {
     writtenFiles: [],
     headMoved: null,
     unrecordedSubmodules: [],
+    notCheckedOut: [],
   };
 }
 
@@ -84,6 +87,7 @@ const NO_CHANGE: StepOutcome = {
   writtenFiles: [],
   headMoved: null,
   unrecordedSubmodules: [],
+  notCheckedOut: [],
 };
 
 /** A check that did not start, because the gate commands left no coverage report. */
@@ -105,6 +109,7 @@ const NO_REPORT: StepOutcome = {
   writtenFiles: [],
   headMoved: null,
   unrecordedSubmodules: [],
+  notCheckedOut: [],
 };
 
 /** A check that did not start, because the coverage report holds no record of lines the run added. */
@@ -574,6 +579,68 @@ describe("a turn that left files in a submodule the run's commits do not record 
   });
 });
 
+describe("a turn after which a submodule its commit records is not checked out (E18)", () => {
+  const MISSING = `the submodule "lib" is not checked out at the commit the run's commits record for it`;
+  const capped = (phase: "build" | "fix"): RunState =>
+    sampleState({
+      phase,
+      iteration: phase === "build" ? 1 : 3,
+      cap: phase === "build" ? 1 : 3,
+      gateTimeoutsMs: MEASURED,
+    });
+
+  test.each(["build", "fix"] as const)("after a %s turn is red before the gate, at the cap naming it", (phase) => {
+    const outcome = { ...ended(0), notCheckedOut: ["lib"] };
+    const under = sampleState({ phase, iteration: phase === "build" ? 1 : 2, cap: 3, gateTimeoutsMs: MEASURED });
+    expect(next(under, outcome)).toMatchObject({ phase: "fix", iteration: under.iteration + 1, stop: null });
+    const state = capped(phase);
+    expect(next(state, outcome).stop).toEqual({
+      stop: "cap",
+      cause: "iteration-cap",
+      step: `${phase} (iteration ${state.iteration}): ${MISSING}`,
+    });
+  });
+
+  test("is named after the submodules that hold files, each line with its own", () => {
+    const outcome = { ...ended(0), unrecordedSubmodules: ["a", "b"], notCheckedOut: ["lib"] };
+    expect(next(capped("build"), outcome).stop?.step).toBe(
+      `build (iteration 1): the submodules "a", "b" hold files the run's commits do not record, and ${MISSING}`,
+    );
+  });
+
+  test("comes before E12: emptying a submodule, which moves no commit, is named, not an empty change", () => {
+    const outcome = { ...ended(0), notCheckedOut: ["lib"], holdsBaseTree: true };
+    expect(next(capped("build"), outcome).stop?.step).toBe(`build (iteration 1): ${MISSING}`);
+  });
+
+  test("gives way to a change of the gate's definition (E14) and to a failed turn (E6)", () => {
+    const outcome = { ...ended(0), notCheckedOut: ["lib"], gateChanges: ['file "vitest.config.ts"'] };
+    expect(next(capped("build"), outcome).stop?.cause).toBe("gate-command-changed");
+    expect(next(capped("build"), { ...ended(1), notCheckedOut: ["lib"] }).stop?.cause).toBe("agent-failed");
+  });
+});
+
+describe("submodulesLine", () => {
+  test("is null when no submodule is named", () => {
+    expect(submodulesLine([], [])).toBeNull();
+  });
+
+  test("names several submodules that are not checked out, and counts those past the first five", () => {
+    expect(submodulesLine([], ["a", "b"])).toBe(
+      `the submodules "a", "b" are not checked out at the commits the run's commits record for them`,
+    );
+    expect(submodulesLine([], ["a", "b", "c", "d", "e", "f", "g"])).toBe(
+      `the submodules "a", "b", "c", "d", "e", and 2 more are not checked out at the commits the run's commits record for them`,
+    );
+  });
+
+  test("shows each path as a JSON string", () => {
+    expect(submodulesLine([], ['a "quoted"\npath'])).toBe(
+      `the submodule "a \\"quoted\\"\\npath" is not checked out at the commit the run's commits record for it`,
+    );
+  });
+});
+
 describe("unrecordedLine", () => {
   test("names one submodule, several, and counts those past the first five", () => {
     expect(unrecordedLine(["lib"])).toBe(`the submodule "lib" holds files the run's commits do not record`);
@@ -600,6 +667,12 @@ describe("newlyUnrecorded", () => {
   test("lists none when every submodule holds what it held before the first turn, or none holds other files", () => {
     expect(newlyUnrecorded({ lib: "files:1" }, { lib: "files:1" })).toEqual([]);
     expect(newlyUnrecorded({ lib: "files:1" }, {})).toEqual([]);
+  });
+
+  test("of commits: counts one that is not checked out when its commit moved, or when it was checked out or not there", () => {
+    expect(newlyUnrecorded({ lib: "1" }, { lib: "1" })).toEqual([]);
+    expect(newlyUnrecorded({ lib: "1" }, { lib: "2" })).toEqual(["lib"]);
+    expect(newlyUnrecorded({ lib: "1" }, { lib: "1", added: "1" })).toEqual(["added"]);
   });
 
   test("counts every submodule when nothing was recorded before the first turn", () => {
@@ -848,6 +921,7 @@ describe("withAnswers (A1)", () => {
     writtenFiles: [],
     headMoved: null,
     unrecordedSubmodules: [],
+    notCheckedOut: [],
   });
 
   test("sends the run back to its build turn, at the same iteration, with the questions and the answers", () => {

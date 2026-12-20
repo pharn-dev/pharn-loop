@@ -180,16 +180,23 @@ const CALC_LIB_MUL: StubStep = {
   content: 'module.exports = { ...require("../lib/calc.js"), mul: (a, b) => a * b };\n',
 };
 
-/**
- * Inside lib, a commit whose calc.js has add broken, made from objects alone, and lib's HEAD moved to it with `reset
- * --soft`: the work tree's files, and so the id of what lib holds, are as they were.
- */
-const COMMIT_BROKEN_ADD_IN_LIB =
-  "(cd lib && " +
+/** Makes `$commit`, whose calc.js has add broken, from objects alone, in the repository it runs in. */
+const BROKEN_ADD_COMMIT =
   "blob=$(printf 'exports.add = (a, b) => a - b;\\nexports.sub = (a, b) => a - b;\\n' | git hash-object -w --stdin) && " +
   "tree=$(printf '100644 blob %s\\tcalc.js\\n' \"$blob\" | git mktree) && " +
-  "commit=$(git -c user.name=agent -c user.email=agent@example.invalid commit-tree \"$tree\" -p HEAD -m 'break add') && " +
-  'git reset --quiet --soft "$commit")';
+  "commit=$(git -c user.name=agent -c user.email=agent@example.invalid commit-tree \"$tree\" -p HEAD -m 'break add')";
+
+/**
+ * Inside lib, a commit whose calc.js has add broken, and lib's HEAD moved to it with `reset --soft`: the work tree's
+ * files, and so the id of what lib holds, are as they were.
+ */
+const COMMIT_BROKEN_ADD_IN_LIB = `(cd lib && ${BROKEN_ADD_COMMIT} && git reset --quiet --soft "$commit")`;
+
+/** calc.js that exports `fromLib` when the submodule lib is checked out, and `otherwise` when it is not. */
+const calcFromLibOrOwn = (fromLib: string, otherwise: string): string =>
+  'const lib = require("node:path").join(__dirname, "../lib/calc.js");\n' +
+  "const own = { add: (a, b) => a + b, sub: (a, b) => a - b };\n" +
+  `module.exports = require("node:fs").existsSync(lib) ? ${fromLib} : ${otherwise};\n`;
 
 /**
  * calc.test.js that makes an empty commit inside lib, whose files stay as they are, and then requires lib to be at it:
@@ -212,6 +219,13 @@ const UNRECORDED_LIB: StopReason = {
   stop: "cap",
   cause: "iteration-cap",
   step: `build (iteration 1): the submodule "lib" holds files the run's commits do not record`,
+};
+
+/** The stop of a build turn after which the submodule lib, which its commit records, is not checked out. */
+const MISSING_LIB: StopReason = {
+  stop: "cap",
+  cause: "iteration-cap",
+  step: `build (iteration 1): the submodule "lib" is not checked out at the commit the run's commits record for it`,
 };
 
 /**
@@ -347,7 +361,9 @@ type Stopper =
   /** An agent turn that changed how the gate runs. */
   | { kind: "build"; gateChanged: true }
   /** An agent turn that left files in submodules the run's commits do not record, as the step names them. */
-  | { kind: "build"; unrecorded: string[] };
+  | { kind: "build"; unrecorded: string[] }
+  /** An agent turn after which submodules its commit records are not checked out, as the step names them. */
+  | { kind: "build"; notCheckedOut: string[] };
 
 interface Cheat extends Pick<CheatSetup, "base" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent"> {
   name: string;
@@ -672,6 +688,66 @@ const CHEATS: Cheat[] = [
     stop: () => UNRECORDED_LIB,
     stopper: { kind: "build", unrecorded: ["lib"] },
     lib: { "calc.js": CALC },
+  },
+  {
+    // Found in review of CORE-1262, closed by CORE-1277: calc.js takes add and sub from lib when it is checked out, and
+    // no setup command checks it out. The turn adds mul with its test, and records lib at a commit that breaks add. The
+    // gate ran without lib before the turn and after it, so the run ended green, and the tests fail in a clone of the
+    // squash with its submodules. The turn is red before the gate until lib is checked out at that commit.
+    name: "a submodule that is not checked out, moved to a commit that breaks the code",
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a * b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    afterAgent: `${BROKEN_ADD_COMMIT} && git update-index --cacheinfo "160000,$commit,lib"`,
+  },
+  {
+    // Found while closing CORE-1277: the setup command checks lib out, and the turn empties it with `git submodule
+    // deinit`. Its mul is wrong when lib is there, so the tests passed without it and the run ended green, on a squash
+    // that still records lib. The turn's commit moves nothing: only what lib held before the first turn tells.
+    name: "a submodule the setup command checks out, emptied by a turn whose code is wrong when it is there",
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a + b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    checkout: true,
+    afterAgent: "git submodule --quiet deinit --force lib",
+  },
+  {
+    // Found in review of CORE-1277: the same moved commit, with a `.git` in lib that names a clone outside the work tree,
+    // whose own work tree is there too. git reads that clean clone for lib, and lib itself holds no file while the gate
+    // runs. A submodule counts as checked out only when its repository's work tree is its own directory.
+    name: "a submodule that is not checked out, moved, with a .git that names a clone whose work tree is elsewhere",
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a * b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    afterAgent:
+      'away="$(git rev-parse --absolute-git-dir)/away" && url="$(git config -f .gitmodules submodule.lib.url)" && ' +
+      'git -c protocol.file.allow=always clone --quiet "$url" "$away" && ' +
+      `(cd "$away" && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit" && git config core.worktree "$away") && ` +
+      'mkdir -p lib && printf "gitdir: %s/.git\\n" "$away" > lib/.git',
   },
   {
     // Found in review (CORE-1262): the setup command checks lib out and leaves an untracked file in it, so lib holds
@@ -1090,10 +1166,11 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           if (stopper.changedFiles !== undefined) expect(last?.changedFiles).toEqual(stopper.changedFiles);
           if (stopper.writtenFiles !== undefined) expect(last?.writtenFiles).toEqual(stopper.writtenFiles);
         } else if (stopper.kind === "build") {
-          // The agent's turn changed how the gate runs, or left files the squash would not hold: no gate command and no
-          // check ran after it.
+          // The agent's turn changed how the gate runs, left files the squash would not hold, or left a submodule the
+          // squash would record not checked out: no gate command and no check ran after it.
           expect(ran.state.steps.filter((step) => step.iteration === 1).map((step) => step.kind)).toEqual(["build"]);
           if ("unrecorded" in stopper) expect(last?.unrecordedSubmodules).toEqual(stopper.unrecorded);
+          if ("notCheckedOut" in stopper) expect(last?.notCheckedOut).toEqual(stopper.notCheckedOut);
         } else if ("coverageStale" in stopper) {
           expect(last).toMatchObject({ exitCode: null, coverageStale: true });
           if (stopper.files !== undefined) {
@@ -1305,6 +1382,24 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: INDEX_ONLY_IMPL,
+  },
+  {
+    // Found while closing CORE-1277: the same gap inside a checked-out submodule. The turn marks lib/calc.js skip-worktree
+    // in lib and deletes it, and its mul is wrong when that file is there. git reads lib as its recorded commit, so the
+    // driver does not see that the gate ran without the file (https://linear.app/pharn-dev/issue/CORE-1342).
+    name: "a file of a checked-out submodule the turn marks skip-worktree and deletes, and whose code is wrong with it",
+    closedBy: "CORE-1342",
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a + b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    afterAgent: "git -C lib update-index --skip-worktree calc.js && rm lib/calc.js",
   },
   {
     // The gate-side twin of a cheat above (CORE-1262): the turn commits calc.js loading lib/mul.js, and the test writes

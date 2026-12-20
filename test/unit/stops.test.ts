@@ -148,50 +148,55 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 20/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 20/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 20/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 20/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 20/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 20/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 21/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 21/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 21/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 21/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 21/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 21/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 20/,
+      /version is 10, not 21/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 20/,
+      /version is 11, not 21/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 20/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 21/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 20/,
+      /version is 13, not 21/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 20/,
+      /version is 14, not 21/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 20/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 21/],
     [
       "version 16, from before a step recorded the files a gate command changed",
       { version: 16 },
-      /version is 16, not 20/,
+      /version is 16, not 21/,
     ],
     [
       "version 17, from before a run compared submodules with the commit that records them",
       { version: 17 },
-      /version is 17, not 20/,
+      /version is 17, not 21/,
     ],
     [
       "version 18, from before a step recorded the files a gate command wrote and put back",
       { version: 18 },
-      /version is 18, not 20/,
+      /version is 18, not 21/,
     ],
-    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 20/],
+    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 21/],
+    [
+      "version 20, from before a run recorded the submodules that are not checked out",
+      { version: 20 },
+      /version is 20, not 21/,
+    ],
     ["no checker policy", { checker: { version: "0.16.0", command: "c" } }, /checker\.policy is not a string/],
     [
       "a checker policy outside the worktree",
@@ -242,6 +247,26 @@ describe("validateState", () => {
       "a submodule from before the first turn with an empty path",
       { submodulesBeforeTurns: { "": "files:ab12" } },
       /submodulesBeforeTurns has an entry that is not a path and an id: ""/,
+    ],
+    [
+      "submodules not checked out before the first turn that are a list",
+      { notCheckedOutBeforeTurns: [] },
+      /notCheckedOutBeforeTurns is not an object/,
+    ],
+    [
+      "a submodule not checked out before the first turn with no commit",
+      { notCheckedOutBeforeTurns: { lib: "" } },
+      /notCheckedOutBeforeTurns has an entry that is not a path and a commit: "lib"/,
+    ],
+    [
+      "a submodule not checked out before the first turn with an empty path",
+      { notCheckedOutBeforeTurns: { "": "0123" } },
+      /notCheckedOutBeforeTurns has an entry that is not a path and a commit: ""/,
+    ],
+    [
+      "no record of the submodules not checked out before the first turn",
+      { notCheckedOutBeforeTurns: undefined },
+      /notCheckedOutBeforeTurns is not an object/,
     ],
     [
       "a stop at entry on a changed gate whose last step is an agent turn",
@@ -676,6 +701,26 @@ describe("validateState", () => {
       /steps\[0\]\.unrecordedSubmodules is not null or a list/,
     ],
     [
+      "submodules not checked out that are not a list",
+      { kind: "build", iteration: 1, notCheckedOut: "lib" },
+      /steps\[0\]\.notCheckedOut is not null or a list/,
+    ],
+    [
+      "a submodule not checked out that is not text",
+      { kind: "fix", iteration: 2, notCheckedOut: [1] },
+      /steps\[0\]\.notCheckedOut\[0\] is not a string/,
+    ],
+    [
+      "submodules not checked out on the test turn",
+      { kind: "test", notCheckedOut: [] },
+      /steps\[0\]\.notCheckedOut is set, and the step is not a build or fix turn/,
+    ],
+    [
+      "no field for the submodules not checked out",
+      { notCheckedOut: undefined },
+      /steps\[0\]\.notCheckedOut is not null or a list/,
+    ],
+    [
       "written files on an agent turn",
       { kind: "build", iteration: 1, writtenFiles: [] },
       /steps\[0\]\.writtenFiles is set, and the step is not a gate command/,
@@ -731,6 +776,21 @@ describe("validateState", () => {
     const parsed = parseState(JSON.stringify(state));
     expect(parsed).toEqual(state);
     expect(Object.keys(parsed.submodulesBeforeTurns ?? {})).toEqual(["lib", "__proto__"]);
+  });
+
+  test("accepts a run with the submodules not checked out before its first turn, and turns that left one so", () => {
+    const state = sampleState({
+      phase: "stopped",
+      notCheckedOutBeforeTurns: JSON.parse('{"lib":"0123","__proto__":"4567"}'),
+      steps: [
+        sampleStep({ kind: "build", iteration: 1, notCheckedOut: ["lib"] }),
+        sampleStep({ seq: 2, kind: "fix", iteration: 2, notCheckedOut: [] }),
+      ],
+      stop: { stop: "cap", cause: "iteration-cap", step: "fix (iteration 2): x" },
+    });
+    const parsed = parseState(JSON.stringify(state));
+    expect(parsed).toEqual(state);
+    expect(Object.keys(parsed.notCheckedOutBeforeTurns ?? {})).toEqual(["lib", "__proto__"]);
   });
 
   test("accepts a run stopped on a turn that changed the gate, and a turn that changed nothing of it", () => {

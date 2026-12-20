@@ -1,4 +1,4 @@
-import { duration, EMPTY_CHANGE, holdsBaseTree, unrecordedLine } from "./machine.js";
+import { duration, EMPTY_CHANGE, holdsBaseTree, submodulesLine } from "./machine.js";
 import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
@@ -10,8 +10,9 @@ import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 // fix prompt ends with the red result of the round before it: the gate commands that were red with the end of their
 // output, or the check with the fix objects of its report, each with its exit code, that it timed out or that the
 // coverage report was not written; after a turn that left no change, which the gate does not run on, that the run's
-// commits hold none; after a turn that left files in a submodule that no commit of the run records, which the gate does
-// not run on either, which submodules. Nothing a green command printed is in it, and nothing of an earlier round. The
+// commits hold none; after a turn that left files in a submodule that no commit of the run records, or one they record
+// not checked out, which the gate does not run on either, which submodules, and for the second what makes it green.
+// Nothing a green command printed is in it, and nothing of an earlier round. The
 // build prompt ends with the one other outcome a build turn has: when the task is too unclear to build, it changes no
 // file and makes its final message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left
 // out when the agent port reads no reply from the agent (a command template) and once a person answered the questions:
@@ -55,6 +56,13 @@ export const ASK_LINE = `If the task is too unclear to build, change no file and
  */
 export const UNTESTABLE_LINE =
   'If the task has no behaviour to test, such as a docs change or a rename, change no file and make your final message only {"untestable":true}.';
+
+/**
+ * What follows the red line of a turn that left a submodule not checked out: the two ways it can be green. Neither can be
+ * read from the line, since the setup command may not check the project's submodules out either.
+ */
+export const CHECK_OUT_LINE =
+  "A submodule that is not checked out stays red until it is, or the change to it is undone.";
 
 /** The prompt of the test turn. `command` is the test command the driver runs after it. */
 export function testPrompt(facts: PromptFacts, command: string): string {
@@ -183,12 +191,14 @@ export function redResult(state: RunState, files: RedFiles): string {
   const gated = judgedSteps.some(
     (step) => step.kind === "gate" || step.kind === "check" || step.kind === "check-tests",
   );
-  // A turn that left files in a submodule the run's commits do not record is red before the gate too (E18), and before
-  // E12, as the machine judges it.
-  const unrecorded = gated ? undefined : judgedSteps.find((step) => (step.unrecordedSubmodules ?? []).length > 0);
-  if (unrecorded?.unrecordedSubmodules != null) {
-    const line = unrecordedLine(unrecorded.unrecordedSubmodules);
-    return `The gate is red after iteration ${judged}: ${line}, so the gate commands did not run.\n`;
+  // A turn that left files in a submodule the run's commits do not record, or one they record not checked out, is red
+  // before the gate too (E18), and before E12, as the machine judges it.
+  for (const step of gated ? [] : judgedSteps) {
+    const notCheckedOut = step.notCheckedOut ?? [];
+    const line = submodulesLine(step.unrecordedSubmodules ?? [], notCheckedOut);
+    if (line === null) continue;
+    const until = notCheckedOut.length > 0 ? `${CHECK_OUT_LINE}\n` : "";
+    return `The gate is red after iteration ${judged}: ${line}, so the gate commands did not run.\n${until}`;
   }
   if (!gated && judgedSteps.some((step) => holdsBaseTree(state, step))) {
     return `The gate is red after iteration ${judged}: ${EMPTY_CHANGE}, so the gate commands did not run.\n`;

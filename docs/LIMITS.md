@@ -113,10 +113,49 @@
   turn is red for them. No ignore rule applies in such a directory: build outputs and caches written
   there count. The driver reads a submodule as its own repository and configuration say, which a
   turn can rewrite, as it can make git ignore a file
-  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). `pharn-loop clean` keeps a run
-  whose worktree holds the only copy of a commit made inside a submodule that the run records, until
-  a remote-tracking ref of that copy reaches it (below,
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)).
+
+  `pharn-loop clean` keeps a run whose worktree holds the only copy of a submodule commit that the run
+  records, made there or checked out from a commit that no branch of the submodule's remote reaches,
+  such as one only a tag names, until a remote-tracking ref of that copy reaches it. A plain
+  `git fetch` makes none for a tag: `git fetch origin refs/tags/v2:refs/remotes/origin/v2` there does (below,
   [CORE-1263](https://linear.app/pharn-dev/issue/CORE-1263)).
+- **A turn leaves each submodule it moves, adds or empties checked out.** No gate command runs on the
+  commit recorded for a submodule that is not checked out, and the squash delivers that commit
+  ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)). So after each build and fix turn the
+  driver also names the submodules the turn's commit records that are not checked out, at any depth,
+  and the turn is red without the gate for each one, unless it was not checked out just before the
+  first agent turn either, at the same recorded commit. The red line says that the submodule is not
+  checked out at the commit the run's commits record for it, and the next prompt that the turn stays
+  red until it is, or the change to it is undone. One whose directory holds files is named for those
+  instead (item above). A submodule counts as checked out when the repository in its directory has
+  that directory as its work tree. A test turn that adds or empties one stops the run
+  `needs-person (non-test-change)`, naming it.
+  - **In a project whose setup command does not check its submodules out**, a run goes on as before
+    while no turn touches them, and a turn may remove one, or check one out. A turn that moves the
+    recorded commit of one, adds one or moves one to another path must check it out at the commit it
+    records: `git submodule update --init` does that, and needs the network and access to the
+    submodule. A run that has neither stops at its cap, and a person makes that change. A later turn may
+    empty one again that an earlier turn of the run checked out, at the commit recorded before the
+    first turn: the gate then runs as it ran on the base.
+  - **Once it is checked out, the rules for a checked-out submodule apply.** Its gate files are compared
+    with those of the commit the base records (below): an update that changes one, such as a
+    `tsconfig.json`, or a new submodule that holds one, such as a `.gitignore`, stops the run
+    `needs-person (gate-command-changed)`. The comparison reads the base's commit from the submodule's
+    repository, and a shallow clone (`shallow = true` in `.gitmodules`, or `--depth 1`) made at the new
+    commit does not hold it: the run stops `terminal (git-error)`. Checking the submodule out before
+    it is moved, or fetching the base's commit there, avoids that. And one whose files git shows as
+    modified right after a clean checkout, such as a file stored with CRLF line ends under a
+    `text eol=crlf` attribute, is never as its commit records it (item above): each turn that moves it
+    is red, and a person makes that change.
+  - **A submodule inside a submodule counts the same way**, by its path from the root. A turn that moves
+    the outer one to a commit which records another commit for the inner one, adds a submodule that has
+    its own, or moves a checked-out one to another path, must check the inner one out as well
+    (`--recursive`). When only a turn checked the outer one out, the inner one counts only if its
+    recorded commit is not the one recorded before the first turn: so a turn that checks out a
+    submodule need not check out that one's own.
+  - Not seen: a file of a checked-out submodule that the turn marks skip-worktree there and deletes
+    (known gap below, [CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
 - **Test integrity runs in block mode, and a block finding is a red gate.** Every check carries
   `--test-integrity block`. pharn-guard merges it with `test_integrity.mode` in `.pharn/ci.yml`, which
   it reads at the base, to the stricter value, so neither the base's copy nor the run's lowers it. A
@@ -268,7 +307,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but six, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -294,8 +333,10 @@
   named. A test that moves a submodule set to `ignore = all` to another commit with the same files
   stops the run `needs-person (gate-changed-files)`, naming the submodule. An edit inside a checked-out
   submodule that is not committed there, code written into the directory of a submodule that is not
-  checked out, also one inside a submodule the setup command left a file in, and a commit made
-  inside a submodule the setup command left a file in, which leaves its files as they were, are red
+  checked out, also one inside a submodule the setup command left a file in, a commit made
+  inside a submodule the setup command left a file in, which leaves its files as they were, a
+  submodule that is not checked out moved to another commit, also with a `.git` that names a clone
+  elsewhere, and one the setup command checked out and the turn emptied, are red
   before the gate, so the run stops at its cap. An edited `.pharn/loop.json` is not read, so the
   base's gate runs and is red. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
@@ -353,6 +394,10 @@
     does not. The test writes it fixed, loads it and removes it, so the tree and the stats are the
     same before and after the command
     ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
+  - **A file of a checked-out submodule that the turn marks skip-worktree and deletes.** The same gap
+    inside a submodule: git says the submodule is as its commit records it, and the gate runs without
+    the file, so code that is wrong when the file is there passes
+    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   - **A test that writes the code under test into the directory of a submodule that is not checked
     out.** The driver compares a gate command's files with the work tree's tree id, which does not
     see inside such a directory, so the command is not stopped. Putting that directory's files in
@@ -370,9 +415,6 @@
     `filter.x.clean` in the repository's configuration, git runs the filter when the driver commits
     the turn: the commit holds what the filter printed, and the gate ran the file on disk
     ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
-  - **The recorded commit of a submodule that is not checked out.** A turn can move it in git's index
-    alone, with `git update-index --cacheinfo`. No gate command runs on the new commit, and the squash
-    records it ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)).
   - **A `git` the turn writes.** The driver and pharn-guard start `git` by its name, in the run's
     worktree, so a relative or an empty entry of the `PATH` leads to a file a turn can write. `pnpm exec`
     adds such an entry, `./node_modules/.bin`, when your own `PATH` has none. Start every `pharn-loop`
@@ -690,7 +732,8 @@
   - A commit holds no file inside a submodule. A test turn after which a checked-out submodule's
     files differ stops `needs-person (non-test-change)`, naming every checked-out submodule, even one
     under a test directory: no commit would hold a test written there, and the driver cannot tell
-    which submodule changed.
+    which submodule changed. One the turn adds or empties, and leaves not checked out, stops it too and
+    is named: a test could be red for its missing files alone.
   - A test case the report marks skipped, and that did not fail, did not run: `auto` does not count
     it, so a test command whose tests are all skipped on the base turns test-first off.
   - The test turn's red is not the swap check's proof, and is never reported as `swap: proof`.

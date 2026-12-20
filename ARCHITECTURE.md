@@ -60,11 +60,13 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    turn's commit records for it, a change not committed inside a checked-out submodule or a file in
    one that is not checked out, is red without the gate too, unless it held them just before the
    first agent turn and the turn's commit records the same commit for it: the squash would not hold
-   what the gate judged. A gate command that changes or writes a file git does not ignore, a
-   coverage or JUnit report the run names included, even putting its bytes back before it exits,
-   or leaves HEAD moved when it exits, stops the run right after it, whatever its exit code, unless
-   it could not start or changed the gate's definition, which stop the run first: the gate judges
-   the files the turn committed, which the squash delivers. Before
+   what the gate judged. So is a turn that moved, added or emptied a submodule and left it not
+   checked out: the gate would not judge a commit the squash holds. A gate command that changes or
+   writes a file git does not ignore, a coverage or JUnit report the run names included, even
+   putting its bytes back before it exits, or leaves HEAD moved when it exits, stops the run right
+   after it, whatever its exit code, unless it could not start or changed the gate's definition,
+   which stop the run first: the gate judges the files the turn committed, which the squash
+   delivers. Before
    pharn-guard starts, the driver holds the round's coverage report against the one the base round
    wrote at entry, which it keeps: a report that still holds the base's records for a source file
    the run changed, where the change added or moved a line a coverage tool records, was copied, not
