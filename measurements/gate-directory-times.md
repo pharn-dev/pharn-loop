@@ -1,7 +1,7 @@
 # What a gate command leaves in the times of the code's directories
 
 Measured on 2026-12-20 on macOS (arm64, APFS) with
-[`gate-directory-times.mjs`](./gate-directory-times.mjs), and on Linux (ext4) as
+[`gate-directory-times.mjs`](./gate-directory-times.mjs), and on Linux (x64) as
 [below](#linux). It is why the driver, which takes the stat of each file before a gate command, also
 takes the times of each directory that holds one
 ([`src/gate/writes.ts`](../src/gate/writes.ts),
@@ -128,12 +128,20 @@ directory above it changed.
 | the change time alone moved | a move on its own | an entry made or removed in the directory | a `chmod` of a tracked directory and back |
 | **the same, and the directory above changed** | a move on its own | an entry made or removed in the directory | a `chmod` of a tracked directory, when the command also makes or removes an entry in the one above it |
 | the directory's inode | nothing: the directory moved back is the same inode | | |
-| a file watcher held during the command (`fs.watch`) | a move, when its event arrives | a flood of events; a watcher cannot be set up everywhere | see below |
+| a file watcher held during the command (`fs.watch`) | a move, when its event arrives | a move whose event comes late or not at all | one that only reads, after the directory was made: see below |
 
-A file watcher names a moved directory by its event, but not on time and not only then. On macOS,
-`fs.watch` with `recursive` had delivered the event in 6 of 15 runs when the command exited, and in
-all 15 a second later; for a command that only read, it named a directory made just before the watch
-as renamed in 11 of 25 runs. The gate is deterministic, so it is not used.
+A file watcher names a moved directory by its event, but not on time and not only then. The runs in
+which `fs.watch`, with `recursive`, named `src` as renamed, on macOS:
+
+| Command | Directory made before the watch, ms | Runs | Named when it exits | Named 1 s later |
+| --- | ---: | ---: | ---: | ---: |
+| `src` moved away and back | 2000 | 15 | 9 | 15 |
+| the same, then 40,000 files made and removed in `src` | 2000 | 3 | 3 | 3 |
+| `src/calc.js` read | 0 | 25 | 10 | 19 |
+| `src/calc.js` read | 500 | 15 | 0 | 0 |
+| `src/calc.js` read | 2000 | 10 | 0 | 0 |
+
+On Linux it missed most moves ([below](#linux)). The gate is deterministic, so it is not used.
 
 A copy of the work tree to run the gate on does not help: the test moves the copy's directories. A
 work tree the gate cannot write would close this and the file writes, but test runners, builds and
@@ -142,13 +150,13 @@ coverage write in it.
 ## Cost
 
 20,000 tracked files in a tree of its own, 10 files to a directory and then 3, the median of 15 calls.
-`fileStats` runs before each gate command and `writtenFiles` after it, so the directories add about 5
-ms to each command in the first tree and 24 ms in the second.
+`fileStats` runs before each gate command and `writtenFiles` after it, so the directories add about 7
+ms to each command in the first tree and 26 ms in the second. Other work ran on the machine.
 
 | Files | Directories | git lists the files, ms | `fileStats`, ms | `writtenFiles`, ms | of each, the directories, ms |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20000 | 2102 | 178.9 | 272.9 | 65.5 | 2.6 |
-| 20000 | 6769 | 332.3 | 429.2 | 88.2 | 11.8 |
+| 20000 | 2102 | 219.5 | 320.1 | 78.1 | 3.3 |
+| 20000 | 6769 | 444.7 | 493.6 | 95.7 | 13.2 |
 
 ## Linux
 
@@ -158,9 +166,31 @@ or removed sets the directory's modification time to the change time it just too
 `simple_rename_timestamp` in `fs/libfs.c` for tmpfs and Btrfs, `XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG`
 in `fs/xfs/xfs_inode.c`), and a rename, or an exchange, sets the moved inode's change time alone.
 POSIX lets a file system leave the change time of a renamed file as it was: on one that does, a move
-is not seen. `test/fixtures/written-files.test.ts` holds each case on ext4 on every pull request.
+is not seen. `test/fixtures/written-files.test.ts` holds the cases on Linux and on macOS on every pull
+request.
 
-@LINUX@
+The script ran on a GitHub-hosted runner, `ubuntu-latest` (Ubuntu 26.04, x64, node 24.24.0, git
+2.56.1), in its temporary directory, whose file system was not recorded:
+
+- Each operation leaves what the first table says.
+- Each honest command gives the counts of the second table, but one: the first `vitest run
+  --coverage` left the root with the same entries, since the `coverage/` it replaced got the inode of
+  the old one. The check named no directory and no file.
+
+| Files | Directories | git lists the files, ms | `fileStats`, ms | `writtenFiles`, ms | of each, the directories, ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20000 | 2102 | 108.0 | 207.6 | 84.9 | 4.3 |
+| 20000 | 6769 | 148.0 | 267.6 | 103.9 | 16.2 |
+
+The file watcher missed most moves, also a second after the command exited:
+
+| Command | Directory made before the watch, ms | Runs | Named when it exits | Named 1 s later |
+| --- | ---: | ---: | ---: | ---: |
+| `src` moved away and back | 2000 | 15 | 4 | 4 |
+| the same, then 40,000 files made and removed in `src` | 2000 | 3 | 3 | 3 |
+| `src/calc.js` read | 0 | 25 | 0 | 0 |
+| `src/calc.js` read | 500 | 15 | 0 | 0 |
+| `src/calc.js` read | 2000 | 10 | 0 | 0 |
 
 ## How to run it again
 
@@ -170,6 +200,7 @@ node measurements/gate-directory-times.mjs
 node measurements/gate-directory-times.mjs <git work tree> "<command>"
 ```
 
-The first prints the tables of the operations, the honest commands and the cost, from a temporary
-directory. The second prints a row for each of two runs of one command in a project of yours: run it
-on a copy. An exchange and the `__pycache__` row need `python3`.
+The first prints the tables of the operations, the honest commands, the cost and the file watcher,
+from temporary directories, in about four minutes. The second prints a row for each of two runs of
+one command in a project of yours: run it on a copy. An exchange and the `__pycache__` row need
+`python3`.
