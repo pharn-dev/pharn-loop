@@ -1,0 +1,583 @@
+// What `checkOutAlone` leaves in a run's work tree, what it never touches, and `holdsOnly`, which a resume asks
+// (CORE-1266), on real repositories.
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { newRunId } from "../../src/driver/run-id.js";
+import { createGit } from "../../src/git.js";
+import {
+  asidesOf,
+  markIdle,
+  mountPointIn,
+  mountPoints,
+  openDirectories,
+  stampPath,
+  touchedSince,
+} from "../../src/work-tree-files.js";
+import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+
+interface Worktree {
+  repo: FixtureRepo;
+  root: string;
+  /** The repository's git common directory, from which the driver calls it. */
+  common: string;
+  git: ReturnType<typeof createGit>;
+  /** `checkOutAlone` on the worktree, or on `path`, as before the first round of a run. */
+  alone: (request?: { keep?: string[]; before?: string; setAside?: boolean; path?: string }) => string | null;
+}
+
+/** A repository with a linked worktree of it named as a run's, in the fixture's own directory. */
+function withWorktree(files: Record<string, string>): Worktree {
+  const repo = createFixtureRepo(files);
+  onTestFinished(repo.cleanup);
+  const root = join(dirname(repo.dir), "worktrees", newRunId());
+  repo.git("worktree", "add", "--quiet", "--detach", root);
+  const git = createGit(repo.env);
+  const common = join(repo.dir, ".git");
+  const alone: Worktree["alone"] = ({ keep = [], before = "HEAD", setAside = false, path = root } = {}) =>
+    git.checkOutAlone(common, path, { keep, before, setAside });
+  return { repo, root, common, git, alone };
+}
+
+function write(root: string, path: string, content = "x\n"): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), content);
+}
+
+/** Every file, link and empty directory below `dir`, with the content of each file: what must not change. */
+function listing(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      return `${path} ${entry.isFile() ? readFileSync(path, "latin1") : lstatSync(path).mode}`;
+    })
+    .sort();
+}
+
+const FILES = { ".gitignore": "ignored/\n*.local\nnode_modules\n", "src/a.txt": "a\n", "tool.sh": "#!/bin/sh\n" };
+const ALLOW = ["-c", "protocol.file.allow=always"];
+/** An identity for a commit in a repository the fixture did not make, which has none of its own. */
+const AS = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+
+test("leaves the commit and nothing else: ignored, untracked, nested repositories and what git never lists go", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  for (const path of ["ignored/deep/x", "b.local", "new.txt", "src/.git/hidden.js"]) write(root, path);
+  repo.git("init", "--quiet", join(root, "nested"));
+  write(root, "src/a.txt", "edited\n");
+  expect(alone()).toBeNull();
+  expect(readdirSync(root).sort()).toEqual([".git", ".gitignore", "src", "tool.sh"]);
+  expect(readdirSync(join(root, "src"))).toEqual(["a.txt"]);
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+  expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+});
+
+test("writes a file the index held marked skip-worktree", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  repo.git("-C", root, "update-index", "--skip-worktree", "src/a.txt");
+  rmSync(join(root, "src/a.txt"));
+  alone();
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+  expect(repo.git("-C", root, "ls-files", "-v", "src/a.txt")).toBe("H src/a.txt\n");
+});
+
+test("does not touch the files it is to keep, and passes over one that is not there", () => {
+  const { root, alone } = withWorktree(FILES);
+  write(root, "deep/conf.local", "conf\n");
+  write(root, "deep/other.local");
+  chmodSync(join(root, "deep/conf.local"), 0o600);
+  symlinkSync("deep/conf.local", join(root, "link.local"));
+  const before = lstatSync(join(root, "deep/conf.local"), { bigint: true });
+  alone({ keep: ["deep/conf.local", "link.local", "gone.local"] });
+  expect(readdirSync(root).sort()).toEqual([".git", ".gitignore", "deep", "link.local", "src", "tool.sh"]);
+  expect(readdirSync(join(root, "deep"))).toEqual(["conf.local"]);
+  // The file itself, never a copy: a driver killed here cannot lose it.
+  const after = lstatSync(join(root, "deep/conf.local"), { bigint: true });
+  expect([after.ino, after.ctimeNs]).toEqual([before.ino, before.ctimeNs]);
+  expect(lstatSync(join(root, "link.local")).isSymbolicLink()).toBe(true);
+});
+
+// Linux file systems take a name that is not UTF-8, macOS refuses it.
+test.runIf(process.platform === "linux")("removes an ignored directory whose name is not UTF-8", () => {
+  const { root, alone } = withWorktree(FILES);
+  mkdirSync(join(root, "ignored"));
+  const dir = Buffer.concat([Buffer.from(`${root}/ignored/caf`), Buffer.of(0xe9)]);
+  mkdirSync(dir);
+  writeFileSync(Buffer.concat([dir, Buffer.from("/x")]), "x\n");
+  alone();
+  expect(existsSync(join(root, "ignored"))).toBe(false);
+});
+
+describe("nothing outside the run's worktree is removed", () => {
+  test("a symbolic link goes and what it names stays: a directory, a file, and one at a kept file's directory", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    const outside = join(dirname(repo.dir), "outside");
+    write(outside, "pkg/index.js");
+    write(outside, "conf.local", "a person's\n");
+    const before = listing(outside);
+    symlinkSync(outside, join(root, "node_modules"));
+    mkdirSync(join(root, "ignored"));
+    symlinkSync(join(outside, "pkg"), join(root, "ignored/pkg"));
+    symlinkSync(join(outside, "conf.local"), join(root, "a.local"));
+    symlinkSync(outside, join(root, "deep"));
+    linkSync(join(outside, "conf.local"), join(root, "hard.local"));
+    alone({ keep: ["deep/conf.local"] });
+    expect(readdirSync(root).sort()).toEqual([".git", ".gitignore", "src", "tool.sh"]);
+    expect(listing(outside)).toEqual(before);
+  });
+
+  test("a worktree that is reached through a symbolic link above it is the run's own", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    const link = join(dirname(repo.dir), "state-link");
+    symlinkSync(dirname(root), link);
+    write(root, "b.local");
+    alone({ path: join(link, root.slice(dirname(root).length + 1)) });
+    expect(existsSync(join(root, "b.local"))).toBe(false);
+  });
+
+  /** A directory of a person's at `at`, with a repository in it when `repo` is given. */
+  const persons = (at: string, repo?: FixtureRepo): void => {
+    write(at, "work.txt", "a person's\n");
+    repo?.git("init", "--quiet", at);
+  };
+
+  test.each<[string, RegExp, (worktree: Worktree, away: string) => string]>([
+    [
+      "a path that is no run's, though git records it",
+      /not a run's worktree/,
+      ({ repo }, away) => {
+        repo.git("worktree", "add", "--quiet", "--detach", away);
+        return away;
+      },
+    ],
+    ["the person's own checkout", /not a run's worktree/, ({ repo }) => repo.dir],
+    [
+      "a path named as a run's that git does not record",
+      /is not a worktree of this repository/,
+      (_, away) => join(away, newRunId()),
+    ],
+    [
+      "a worktree of another repository, named as a run's",
+      /is not a worktree of this repository/,
+      (_, away) => {
+        const other = createFixtureRepo({ "a.txt": "a\n" });
+        onTestFinished(other.cleanup);
+        const path = join(away, newRunId());
+        other.git("worktree", "add", "--quiet", "--detach", path);
+        return path;
+      },
+    ],
+    [
+      "a symbolic link in the worktree's place, to a person's directory",
+      /it was replaced/,
+      ({ root }, away) => {
+        renameSync(root, `${root}-moved`);
+        persons(away);
+        symlinkSync(away, root);
+        return root;
+      },
+    ],
+    [
+      "a symbolic link in the worktree's place, to the worktree itself",
+      /it was replaced/,
+      ({ root }) => {
+        renameSync(root, `${root}-moved`);
+        symlinkSync(`${root}-moved`, root);
+        return root;
+      },
+    ],
+    [
+      "a link above the worktree that now leads to another directory",
+      /is not a worktree of this repository/,
+      ({ root }, away) => {
+        // git records the real path, and the run's state the one through the link.
+        const link = `${dirname(root)}-link`;
+        const id = root.slice(dirname(root).length + 1);
+        cpSync(root, join(away, id), { recursive: true });
+        symlinkSync(away, link);
+        return join(link, id);
+      },
+    ],
+    [
+      "another repository in the worktree's place",
+      /it was replaced/,
+      ({ repo, root }) => {
+        rmSync(root, { recursive: true });
+        persons(root, repo);
+        return root;
+      },
+    ],
+    [
+      "a directory with no repository in the worktree's place",
+      /it was replaced/,
+      ({ root }) => {
+        rmSync(root, { recursive: true });
+        persons(root);
+        return root;
+      },
+    ],
+    [
+      "another worktree of the repository moved to the worktree's place",
+      /its \.git names another/,
+      ({ repo, root }, away) => {
+        repo.git("worktree", "add", "--quiet", "--detach", away);
+        rmSync(root, { recursive: true });
+        renameSync(away, root);
+        return root;
+      },
+    ],
+    [
+      "a directory whose .git names nothing",
+      /its \.git names another/,
+      ({ root }) => {
+        writeFileSync(join(root, ".git"), "gitdir: /nowhere/at/all\n");
+        return root;
+      },
+    ],
+  ])("refuses %s, and removes nothing", (_name, why, place) => {
+    const worktree = withWorktree(FILES);
+    const around = dirname(worktree.repo.dir);
+    write(worktree.root, "b.local");
+    const path = place(worktree, join(around, "away"));
+    const before = listing(around);
+    for (const setAside of [false, true]) expect(() => worktree.alone({ path, setAside })).toThrow(why);
+    expect(listing(around).filter((line) => !line.includes("/.git/"))).toEqual(
+      before.filter((line) => !line.includes("/.git/")),
+    );
+  });
+
+  test("a core.worktree, GIT_DIR or GIT_WORK_TREE that names a person's checkout does not lead the checkout there", () => {
+    const { repo, root, common } = withWorktree(FILES);
+    write(repo.dir, "src/a.txt", "a person's edit\n");
+    repo.git("add", "src/a.txt");
+    write(repo.dir, "src/a.txt", "a later edit\n");
+    const status = repo.git("status", "--porcelain");
+    repo.git("-C", root, "config", "extensions.worktreeConfig", "true");
+    repo.git("-C", root, "config", "--worktree", "core.worktree", repo.dir);
+    write(root, "b.local");
+    const git = createGit({ ...repo.env, GIT_DIR: common, GIT_WORK_TREE: repo.dir });
+    git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false });
+    expect(readdirSync(root).sort()).toEqual([".git", ".gitignore", "src", "tool.sh"]);
+    expect(repo.git("status", "--porcelain")).toBe(status);
+    expect(readFileSync(join(repo.dir, "src/a.txt"), "utf8")).toBe("a later edit\n");
+  });
+
+  // Only macOS mounts a disk image without root. On Linux the list below finds the mount points, bind mounts included.
+  test.runIf(process.platform === "darwin")("refuses a worktree with a disk mounted in it, and removes nothing", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    const image = join(dirname(repo.dir), "disk.dmg");
+    const at = join(root, "ignored/disk");
+    write(root, "b.local");
+    mkdirSync(at, { recursive: true });
+    execFileSync("hdiutil", ["create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "disk", image]);
+    execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", at, image]);
+    try {
+      write(at, "work.txt", "a person's\n");
+      expect(() => alone()).toThrow(`another file system is mounted in the worktree, at ${realpathSync(at)}`);
+      expect(readFileSync(join(at, "work.txt"), "utf8")).toBe("a person's\n");
+      expect(existsSync(join(root, "b.local"))).toBe(true);
+    } finally {
+      execFileSync("hdiutil", ["detach", "-quiet", "-force", at]);
+    }
+  });
+
+  // /dev holds mounts of its own on Linux: /dev/pts and /dev/shm.
+  test.runIf(process.platform === "linux")("finds a mount point below a directory", () => {
+    expect(mountPointIn("/dev")).toMatch(/^\/dev\/./);
+  });
+
+  test("reads Linux's list of mount points, with the characters it escapes", () => {
+    const list =
+      "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n98 22 8:1 /srv/data /home/me/a\\040b\\134c rw shared:1 - ext4 /dev/sda1 rw\n";
+    expect(mountPoints(list)).toEqual(["/", "/home/me/a b\\c"]);
+  });
+
+  test("finds no mount point in a directory without one", () => {
+    const { root } = withWorktree(FILES);
+    expect(mountPointIn(root)).toBeNull();
+  });
+
+  test("a directory the run's user made read-only is opened and removed with what it holds, and so is a file beside the commit's in a committed directory made read-only", () => {
+    const { root, alone } = withWorktree(FILES);
+    write(root, "ignored/locked/deeper/x");
+    write(root, "ignored/shut/y");
+    write(root, "src/new.txt");
+    const modes: [string, number][] = [
+      ["ignored/locked/deeper", 0o500],
+      ["ignored/locked", 0o555],
+      ["ignored/shut", 0o500],
+      ["src", 0o555],
+    ];
+    for (const [dir, mode] of modes) chmodSync(join(root, dir), mode);
+    // Registered after the repository's cleanup, so it runs first: what is left can then be removed.
+    onTestFinished(() => {
+      for (const [dir] of modes) {
+        try {
+          chmodSync(join(root, dir), 0o755);
+        } catch {
+          // Removed.
+        }
+      }
+    });
+    expect(alone()).toBeNull();
+    expect(existsSync(join(root, "ignored"))).toBe(false);
+    expect(existsSync(join(root, "src/new.txt"))).toBe(false);
+    expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+    expect(readdirSync(root).sort()).toEqual([".git", ".gitignore", "src", "tool.sh"]);
+  });
+
+  test("a symbolic link to a read-only directory goes, and the directory it names keeps its mode and its files", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    const outside = join(dirname(repo.dir), "outside");
+    write(outside, "z");
+    chmodSync(outside, 0o555);
+    onTestFinished(() => chmodSync(outside, 0o755));
+    symlinkSync(outside, join(root, "link.local"));
+    alone();
+    expect(() => lstatSync(join(root, "link.local"))).toThrow(/ENOENT/);
+    expect(lstatSync(outside).mode & 0o777).toBe(0o555);
+    expect(readFileSync(join(outside, "z"), "utf8")).toBe("x\n");
+  });
+
+  // Root may write any directory, so no directory stops it.
+  test.skipIf(process.getuid?.() === 0)(
+    "a directory the run's user does not own and cannot write stops the opening, and nothing is changed",
+    () => {
+      const { root } = withWorktree(FILES);
+      write(root, "ignored/locked/x");
+      chmodSync(join(root, "ignored/locked"), 0o555);
+      onTestFinished(() => chmodSync(join(root, "ignored/locked"), 0o755));
+      // Another user's id: no directory of the worktree is that user's own.
+      expect(() => openDirectories(root, [], -2)).toThrow(
+        `cannot remove what ${join(root, "ignored/locked")} holds: the run's user does not own it and cannot write it`,
+      );
+      expect(lstatSync(join(root, "ignored/locked")).mode & 0o777).toBe(0o555);
+      expect(existsSync(join(root, "ignored/locked/x"))).toBe(true);
+    },
+  );
+});
+
+describe("setting aside", () => {
+  test("moves what it would remove to the next free directory beside the worktree, each at its path", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    write(root, "keep/conf.local", "conf\n");
+    write(root, "keep/.env.local", "a person's\n");
+    write(root, "node_modules/pkg/index.js");
+    write(root, "src/.git/unlisted");
+    symlinkSync(repo.dir, join(root, "link.local"));
+    mkdirSync(`${root}.left-1`);
+    expect(alone({ keep: ["keep/conf.local"], setAside: true })).toBe(`${root}.left-2`);
+    expect(readdirSync(`${root}.left-1`)).toEqual([]);
+    expect(asidesOf(root)).toEqual([`${root}.left-1`, `${root}.left-2`]);
+    // Only what the commit does not hold is there.
+    expect(readdirSync(`${root}.left-2`).sort()).toEqual(["keep", "link.local", "node_modules", "src"]);
+    expect(readdirSync(`${root}.left-2/src`)).toEqual([".git"]);
+    expect(readFileSync(`${root}.left-2/keep/.env.local`, "utf8")).toBe("a person's\n");
+    expect(existsSync(`${root}.left-2/node_modules/pkg/index.js`)).toBe(true);
+    expect(lstatSync(`${root}.left-2/link.local`).isSymbolicLink()).toBe(true);
+    expect(readdirSync(join(root, "keep"))).toEqual(["conf.local"]);
+    expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+  });
+
+  test("keeps the mode of a read-only directory it moves, and of one below it", () => {
+    const { root, alone } = withWorktree(FILES);
+    write(root, "ignored/locked/deeper/x");
+    chmodSync(join(root, "ignored/locked/deeper"), 0o500);
+    chmodSync(join(root, "ignored/locked"), 0o500);
+    const aside = `${root}.left-1`;
+    onTestFinished(() => {
+      for (const dir of ["ignored/locked", "ignored/locked/deeper"]) chmodSync(join(aside, dir), 0o755);
+    });
+    expect(alone({ setAside: true })).toBe(aside);
+    expect(lstatSync(join(aside, "ignored/locked")).mode & 0o777).toBe(0o500);
+    expect(lstatSync(join(aside, "ignored/locked/deeper")).mode & 0o777).toBe(0o500);
+    expect(readFileSync(join(aside, "ignored/locked/deeper/x"), "utf8")).toBe("x\n");
+    expect(existsSync(join(root, "ignored"))).toBe(false);
+  });
+
+  test("makes no directory when the worktree holds the commit's files only, an empty directory aside", () => {
+    const { root, alone } = withWorktree(FILES);
+    mkdirSync(join(root, "ignored"));
+    expect(alone({ setAside: true })).toBeNull();
+    expect(asidesOf(root)).toEqual([]);
+    expect(readdirSync(root).sort()).toEqual([".git", ".gitignore", "src", "tool.sh"]);
+  });
+
+  test("touchedSince sees a new, a changed and a moved-in file after the mark beside the work tree, also one that keeps its old modification time", () => {
+    const { repo, root } = withWorktree(FILES);
+    const later = (): number => {
+      // The next millisecond of the file system's own clock, which can run behind the system's.
+      const probe = join(dirname(repo.dir), "probe");
+      const start = Date.now() + 20;
+      for (;;) {
+        writeFileSync(probe, "");
+        const at = lstatSync(probe).ctimeMs;
+        if (at > start) return at;
+      }
+    };
+    const old = join(dirname(repo.dir), "old");
+    write(old, "a.local");
+    for (const change of [
+      () => write(root, "ignored/new"),
+      () => chmodSync(join(root, "src/a.txt"), 0o600),
+      () => renameSync(old, join(root, "node_modules")),
+    ]) {
+      markIdle(root);
+      expect(touchedSince(root)).toBe(false);
+      later();
+      change();
+      expect(touchedSince(root)).toBe(true);
+    }
+  });
+
+  test("touchedSince counts the work tree as touched when there is no mark beside it", () => {
+    const { root } = withWorktree(FILES);
+    expect(existsSync(stampPath(root))).toBe(false);
+    expect(touchedSince(root)).toBe(true);
+    markIdle(root);
+    expect(lstatSync(stampPath(root)).mode & 0o777).toBe(0o600);
+    expect(touchedSince(root)).toBe(false);
+    rmSync(stampPath(root));
+    expect(touchedSince(root)).toBe(true);
+  });
+});
+
+describe("a submodule", () => {
+  /** A worktree whose commit records `lib` at its first commit, checked out, and the tree it then holds. */
+  function withLib(): Worktree & { lib: FixtureRepo; before: string } {
+    const lib = createFixtureRepo({ "lib.js": "1\n", ".gitignore": "cache\n" });
+    onTestFinished(lib.cleanup);
+    const worktree = withWorktree(FILES);
+    const { repo, root } = worktree;
+    repo.git("-C", root, ...ALLOW, "submodule", "add", "--quiet", lib.dir, "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib at one");
+    return { ...worktree, lib, before: worktree.git.head(root) };
+  }
+
+  /** Commits an edit inside lib and records it. */
+  function moveLib({ repo, root }: Worktree): void {
+    write(root, "lib/lib.js", "2\n");
+    repo.git("-C", join(root, "lib"), ...AS, "commit", "--quiet", "--all", "--message", "two");
+    repo.git("-C", root, "commit", "--quiet", "--all", "--message", "lib at two");
+  }
+
+  test("at the commit recorded before is left empty, for the setup command to check out, skipped files included", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    repo.git("-C", join(root, "lib"), "update-index", "--skip-worktree", "lib.js");
+    rmSync(join(root, "lib/lib.js"));
+    alone({ before });
+    expect(readdirSync(join(root, "lib"))).toEqual([]);
+    repo.git("-C", root, ...ALLOW, "submodule", "update", "--init", "--quiet");
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("1\n");
+  });
+
+  test("the run moved stays checked out at its commit, with nothing else in it", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before, git } = worktree;
+    moveLib(worktree);
+    for (const path of ["lib/cache", "lib/.local/.git/x"]) write(root, path);
+    write(root, "lib/lib.js", "3\n");
+    alone({ before });
+    expect(readdirSync(join(root, "lib")).sort()).toEqual([".git", ".gitignore", "lib.js"]);
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
+    expect(git.unrecordedSubmodules(root, "HEAD")).toEqual({});
+    expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+  });
+
+  test("the run added with a repository of its own keeps it: the only copy of its commits is not removed", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    const before = repo.git("rev-parse", "HEAD").trim();
+    repo.git("init", "--quiet", join(root, "nested"));
+    write(root, "nested/a.js", "only here\n");
+    write(root, "nested/extra.js");
+    repo.git("-C", join(root, "nested"), "add", "a.js");
+    repo.git("-C", join(root, "nested"), ...AS, "commit", "--quiet", "--message", "only here");
+    const only = repo.git("-C", join(root, "nested"), "rev-parse", "HEAD").trim();
+    repo.git("-C", root, "add", "nested");
+    repo.git("-C", root, "commit", "--quiet", "--message", "nested");
+    alone({ before });
+    expect(readdirSync(join(root, "nested")).sort()).toEqual([".git", "a.js"]);
+    expect(repo.git("-C", join(root, "nested"), "rev-parse", "HEAD").trim()).toBe(only);
+  });
+
+  test("whose .git names a person's repository: that repository is read, and its index and HEAD stay", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before, lib } = worktree;
+    write(lib.dir, "lib.js", "2\n");
+    lib.git("commit", "--quiet", "--all", "--message", "two");
+    write(lib.dir, "lib.js", "staged\n");
+    lib.git("add", "lib.js");
+    write(lib.dir, "lib.js", "edited\n");
+    rmSync(join(root, "lib"), { recursive: true });
+    write(root, "lib/lib.js", "2\n");
+    write(root, "lib/.gitignore", "cache\n");
+    writeFileSync(join(root, "lib/.git"), `gitdir: ${join(lib.dir, ".git")}\n`);
+    const two = lib.git("rev-parse", "HEAD").trim();
+    repo.git("-C", root, "update-index", "--cacheinfo", `160000,${two},lib`);
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib at two");
+    const persons = listing(lib.dir);
+    alone({ before });
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
+    expect(listing(lib.dir)).toEqual(persons);
+    expect(lib.git("status", "--porcelain")).toBe("MM lib.js\n");
+  });
+
+  test("the tree id follows the files in the directory of one that is not checked out", () => {
+    const lib = createFixtureRepo({ "lib.js": "1\n" });
+    onTestFinished(lib.cleanup);
+    const { repo, root, git } = withWorktree(FILES);
+    repo.git(...ALLOW, "submodule", "add", "--quiet", lib.dir, "lib");
+    repo.git("commit", "--quiet", "--message", "add lib");
+    repo.git("-C", root, "checkout", "--quiet", "--detach", "main");
+    const empty = git.tree(root);
+    expect(empty).not.toContain("+");
+    write(root, "lib/mul.js");
+    const held = git.tree(root);
+    expect(held.startsWith(`${empty}+`)).toBe(true);
+    // A `.git` that names a clean clone whose work tree is elsewhere does not make git read that clone for lib.
+    repo.git("-C", lib.dir, "config", "core.worktree", lib.dir);
+    writeFileSync(join(root, "lib", ".git"), `gitdir: ${join(lib.dir, ".git")}\n`);
+    expect(git.tree(root)).toBe(held);
+    expect(Object.keys(git.unrecordedSubmodules(root, git.head(root)))).toEqual(["lib"]);
+  });
+});
+
+test("holdsOnly allows missing files and ignored ones, and no other or changed file", () => {
+  const { root, git } = withWorktree(FILES);
+  const head = git.head(root);
+  expect(git.holdsOnly(root, head)).toBe(true);
+  rmSync(join(root, "src"), { recursive: true });
+  write(root, "ignored/x");
+  expect(git.holdsOnly(root, head)).toBe(true);
+  write(root, "new.txt");
+  expect(git.holdsOnly(root, head)).toBe(false);
+  rmSync(join(root, "new.txt"));
+  write(root, "tool.sh", "other\n");
+  expect(git.holdsOnly(root, head)).toBe(false);
+});
+
+// macOS refuses a name that is not UTF-8. A commit can hold one all the same, put in the index with no file.
+test.runIf(process.platform === "darwin")("a commit that holds a name the file system refuses throws", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  const blob = repo.git("rev-parse", "HEAD:src/a.txt").trim();
+  const input = Buffer.concat([Buffer.from(`100644 ${blob}\tcaf`), Buffer.of(0xe9, 0x0a)]);
+  execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: root, env: repo.env, input });
+  repo.git("-C", root, "commit", "--quiet", "--message", "a name that is not UTF-8");
+  expect(() => alone()).toThrow(/git .*reset/);
+});

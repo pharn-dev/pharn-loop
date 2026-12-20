@@ -20,8 +20,8 @@ import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js
 // driver's group only. The driver then waits for the agent to exit, kills the group with SIGKILL if it has not exited
 // after the grace, or at once on a second signal, and only then stops as the signal asks: an agent that ignores the
 // signal does not outlive its driver. A driver killed with SIGKILL cannot pass anything on: its agent runs on, and a
-// resume waits for it. A gate command and the check run under a time limit in a group of their own too; the setup
-// command, which has no limit, stays in the driver's group.
+// resume waits for it. A gate command, the setup command and the check run in a group of their own too, killed once
+// the process exits: what one leaves running in the background cannot write after the driver's checks of it.
 const HOLD = 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec "$@"';
 
 /** How long a process group killed at its time limit, or by a signal to the driver, gets before SIGKILL. */

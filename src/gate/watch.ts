@@ -13,12 +13,13 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //
 // What is compared, with a fixed depth and no model:
 // - the watched package scripts: their exact text in the root package.json, a script that is absent counting as a
-//   value. They are the discovered scripts and the scripts a gate command names, then every script one of those names,
-//   and so on, each with its `pre` and `post` scripts. A name is a word of a command's text (split at blanks, quotes,
-//   `=` and the shell's operators), the part of a word after a runner's prefix (RUNNER_PREFIXES), or every script a
-//   word with `*` matches, `*` matching any characters; only names the base's package.json defines are followed. A
-//   package manager's command that runs scripts no command names, `npm test` or `npm install` and its `prepare`, names
-//   them too (IMPLIED_SCRIPTS), whether the base defines them or not, since adding one changes what the command runs.
+//   value. They are the discovered scripts and the scripts a gate command or the setup command names, then every
+//   script one of those names, and so on, each with its `pre` and `post` scripts. A name is a word of a command's text
+//   (split at blanks, quotes, `=` and the shell's operators), the part of a word after a runner's prefix
+//   (RUNNER_PREFIXES), or every script a word with `*` matches, `*` matching any characters; only names the base's
+//   package.json defines are followed. A package manager's command that runs scripts no command names, `npm test` or
+//   `npm install` and its `prepare`, names them too (IMPLIED_SCRIPTS), whether the base defines them or not, since
+//   adding one changes what the command runs.
 // - the settings test runners, coverage tools, linters and formatters read from the root package.json (MANIFEST_KEYS),
 //   by their JSON value, and each one either side holds when a byte order mark was added at the file's start or
 //   dropped from it: npm, pnpm and `node --run` drop the mark, so the scripts are compared by value alone, but some
@@ -26,9 +27,10 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 // - a watched script or key that either side writes twice (manifestRepeats): `node --run` reads the first of a key's
 //   values, and JSON.parse, npm and pnpm the last, so a script compared equal can still run differently. The tools'
 //   own readers were not all measured, so a repeat under one of their keys counts too, whichever value each takes.
-// - the gate files: the paths that match DEFAULT_GATE_FILES or the run's own patterns and were added, removed, changed
-//   or renamed in or out, in the tree the work tree holds after the step, and inside each checked-out submodule, in
-//   its own work tree against the commit the base records for it.
+// - the gate files: the paths that match DEFAULT_GATE_FILES, the run's own patterns or a file of the base the setup
+//   command names (setupFiles) and were added, removed, changed or renamed in or out, in the tree the work tree holds
+//   after the step, and inside each checked-out submodule, in its own work tree against the commit the base records
+//   for it.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
 //   node_modules among them, is not read.
@@ -407,8 +409,30 @@ export function createGateChangesPort(
 }
 
 /**
+ * The files of the base that a word of the setup command's text names, which the run then compares as gate files: the
+ * setup command runs again before each round, on the turn's commit, so a script it runs (`setup.sh` in `sh setup.sh`) is
+ * part of how the gate runs. A word is split as a script's name is (WORD_SEPARATORS), with each leading `./` dropped.
+ * A word that cannot be a gate file pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an
+ * empty, `.` or `..` part, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. `holds` says whether the base commit
+ * holds a file, not a directory, at a path. Sorted, with no duplicate. A script such a file runs in turn is not named
+ * (docs/LIMITS.md).
+ */
+export function setupFiles(setup: string, holds: (path: string) => boolean): string[] {
+  const named = new Set<string>();
+  for (const word of setup.split(WORD_SEPARATORS)) {
+    let path = word;
+    while (path.startsWith("./")) path = path.slice(2);
+    if (path === "" || path.startsWith("/") || path.startsWith(":") || path.startsWith("!")) continue;
+    if (/[\\*?[\]{}]/u.test(path)) continue;
+    if (path.split("/").some((part) => part === "" || part === "." || part === "..")) continue;
+    if (holds(path)) named.add(path);
+  }
+  return [...named].sort();
+}
+
+/**
  * The whole watch of a run: the scripts it compares, the package.json keys, and the default gate files with the run's
- * own patterns.
+ * own patterns. `commands` are the gate commands and the setup command, whose scripts are compared alike.
  */
 export function gateWatch(
   manifest: string | null,

@@ -1,4 +1,4 @@
-import { duration, EMPTY_CHANGE, holdsBaseTree, submodulesLine } from "./machine.js";
+import { CHANGED_BY_COMMAND, duration, EMPTY_CHANGE, holdsBaseTree, namedEntries, submodulesLine } from "./machine.js";
 import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 
 // The prompt of an agent turn: one template for the build turn, one for a fix turn, the same for every adapter. Each
@@ -9,10 +9,11 @@ import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 // it (measurements/real-run-2026-12-14.md, CORE-853). The line names no agent: a command template may run in none. A
 // fix prompt ends with the red result of the round before it: the gate commands that were red with the end of their
 // output, or the check with the fix objects of its report, each with its exit code, that it timed out or that the
-// coverage report was not written; after a turn that left no change, which the gate does not run on, that the run's
-// commits hold none; after a turn that left files in a submodule that no commit of the run records, or one they record
-// not checked out, which the gate does not run on either, which submodules, and for the second what makes it green.
-// Nothing a green command printed is in it, and nothing of an earlier round. The
+// coverage report was not written, or the setup command of that round, when it failed, left files the commit does not
+// hold or no longer checked a submodule out; after a turn that left no change, which the gate does not run on, that
+// the run's commits hold none; after a turn that left files in a submodule that no commit of the run records, or one
+// they record not checked out, which the gate does not run on either, which submodules, and for the second what makes
+// it green. Nothing a green command printed is in it, and nothing of an earlier round. The
 // build prompt ends with the one other outcome a build turn has: when the task is too unclear to build, it changes no
 // file and makes its final message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left
 // out when the agent port reads no reply from the agent (a command template) and once a person answered the questions:
@@ -189,7 +190,7 @@ export function redResult(state: RunState, files: RedFiles): string {
   const judgedSteps = state.steps.filter((step) => step.iteration === judged);
   // A turn that left no change is red before the gate (E12): no gate command and no check of its iteration ran.
   const gated = judgedSteps.some(
-    (step) => step.kind === "gate" || step.kind === "check" || step.kind === "check-tests",
+    (step) => step.kind === "setup" || step.kind === "gate" || step.kind === "check" || step.kind === "check-tests",
   );
   // A turn that left files in a submodule the run's commits do not record, or one they record not checked out, is red
   // before the gate too (E18), and before E12, as the machine judges it.
@@ -226,8 +227,15 @@ export function redResult(state: RunState, files: RedFiles): string {
   return `${[intro, ...lines].join("\n")}\n`;
 }
 
-/** True for a gate command or a check that was not green. */
+/**
+ * True for a gate command or a check that was not green, and for a setup command before the gate that failed, left files
+ * the turn's commit does not hold or no longer checks a submodule out.
+ */
 function isRed(step: StepRecord): boolean {
+  if (step.kind === "setup") {
+    const left = [...(step.changedFiles ?? []), ...(step.notCheckedOut ?? [])];
+    return step.timedOut || step.exitCode !== 0 || left.length > 0;
+  }
   if (step.kind !== "gate" && step.kind !== "check" && step.kind !== "check-tests") return false;
   return step.coverageMissing || step.coverageStale || step.timedOut || step.exitCode !== 0;
 }
@@ -241,7 +249,12 @@ function redLine(state: RunState, step: StepRecord): string {
     step.kind === "check-tests"
       ? `${JSON.stringify(step.command)}, run against the test turn's commit,`
       : JSON.stringify(step.command);
-  return step.timedOut ? `- ${command} timed out` : `- ${command} exited ${step.exitCode}`;
+  if (step.timedOut) return `- ${command} timed out`;
+  const changed = step.kind === "setup" && step.exitCode === 0 ? (step.changedFiles ?? []) : [];
+  if (changed.length > 0) return `- ${command}: ${namedEntries(changed, CHANGED_BY_COMMAND)}, so not in the commit`;
+  const missing = step.kind === "setup" && step.exitCode === 0 ? submodulesLine([], step.notCheckedOut ?? []) : null;
+  if (missing !== null) return `- ${command}: ${missing}`;
+  return `- ${command} exited ${step.exitCode}`;
 }
 
 function withoutLastNewlines(text: string): string {

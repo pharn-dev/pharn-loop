@@ -201,6 +201,7 @@ test("resume reads the tree without the policy file a killed check against the t
     // The work tree still holds the policy file: its tree is the recorded one once the file is left out.
     tree: () => "t1 with the policy",
     treeWithout: (_root: string, paths: readonly string[]) => (paths.includes(policy) ? "t1" : "t1 with the policy"),
+    holdsOnly: () => false,
   };
   expect(resumeBlocker(state, ports)).toBeNull();
   expect(resumeBlocker({ ...state, inFlight: null }, ports)?.reason).toContain("changed since");

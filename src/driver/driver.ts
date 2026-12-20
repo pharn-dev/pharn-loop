@@ -5,6 +5,7 @@ import {
   holdsBaseTree,
   newlyUnrecorded,
   next,
+  startsRound,
   stepName,
   stopRun,
   treeBeforeTurns,
@@ -62,6 +63,13 @@ import { tailText } from "./tail.js";
 // of the files git does not ignore, and the `writtenFiles` port names those whose stat it changed, though their bytes
 // may be back as they were, and the directories it moved away and back. The coverage and JUnit reports the run names
 // are files like any other there: git must ignore them, and no commit may hold them.
+// Each round after an agent turn starts from that turn's commit alone (`startsRound`): before its first step the
+// `checkOutAlone` port removes every other file from the work tree, those git ignores included, so the gate judges what a
+// green run delivers, and the setup command runs again, as it ran before the entry round. Two things stay: the gate
+// files git ignores, each held against the record by the comparison after the turn, and a submodule the run moved or
+// added, which that turn had to check out. A setup command that then fails, leaves files the commit does not hold, or no
+// longer checks a submodule out, makes the round red. The first round of a resumed or answered run whose work tree may
+// hold a person's file that git ignores moves what it would remove beside the work tree (`mayHoldOthersFiles`).
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
 // files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
 // directory of one that is not checked out. The gate would run on files the squash does not hold, so a turn that left
@@ -193,7 +201,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     ports.store.write(stopped);
     return stopped;
   }
-  return drive(state, ports);
+  return drive(state, ports, false);
 }
 
 export type ResumeResult =
@@ -216,9 +224,20 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     completeLog(state, ports);
     return { kind: "stopped", state: squashGreen(state, ports), ran: false };
   }
+  const { inFlight } = state;
+  // Every step's process leads a group of its own, killed once the process exits; a driver killed with SIGKILL cannot do
+  // that, so what the step in flight left running, such as a process the setup command started in the background, is
+  // killed now, once neither the driver nor that process runs, before the work tree is read and anything starts again.
+  if (
+    inFlight !== null &&
+    inFlight.pid !== null &&
+    !ports.isAlive(state.driverPid, state.driverStart) &&
+    !ports.isAlive(inFlight.pid, inFlight.pidStart)
+  ) {
+    ports.endGroup(inFlight.pid);
+  }
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
-  const { inFlight } = state;
   const self = { driverPid: ports.selfPid, driverStart: ports.processStart(ports.selfPid) };
 
   // A step in flight with no process id never ran: its command waits until its id is recorded. It is run again.
@@ -247,13 +266,14 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   // Asked before anything is written: a refused resume leaves the run as it was, to go on once the agent is updated.
   const unsupported = await agentRefusal(state, ports);
   if (unsupported !== null) return { kind: "refused", reason: unsupported };
+  const setAside = mayHoldOthersFiles(state, ports);
   completeLog(state, ports);
   // Keep `workTree` until `drive` writes the next step in flight: a report already removed before the previous crash
   // stays accounted for if this resumed driver dies before `drive` writes its own `inFlight`.
   const keptInFlight = inFlight?.workTree != null ? { ...inFlight, pid: null, pidStart: null } : null;
   state = { ...state, ...self, inFlight: keptInFlight };
   ports.store.write(state);
-  return { kind: "stopped", state: await drive(state, ports), ran: true };
+  return { kind: "stopped", state: await drive(state, ports, setAside), ran: true };
 }
 
 /**
@@ -292,6 +312,7 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
   // Asked before the answers are taken: a refused answer leaves the run stopped on its questions, to answer again.
   const unsupported = await agentRefusal(state, ports);
   if (unsupported !== null) return { kind: "refused", reason: unsupported };
+  const setAside = mayHoldOthersFiles(state, ports);
   completeLog(state, ports);
   state = {
     ...withAnswers(state, text),
@@ -299,7 +320,23 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
     driverStart: ports.processStart(ports.selfPid),
   };
   ports.store.write(state);
-  return { kind: "stopped", state: await drive(state, ports), ran: true };
+  return { kind: "stopped", state: await drive(state, ports, setAside), ran: true };
+}
+
+/**
+ * True when the work tree of `state`, which no driver runs, may hold a file that is not the run's and that git does not
+ * show, such as a `.env` a person put there to run something by hand: the next round then sets aside what it would remove.
+ * Between two steps nothing of the run writes there, so anything newer than the mark the driver made when it last left
+ * the work tree with no step running (`markIdle`) is someone else's. While a step is in flight the run's own files are as
+ * new as any other, and the two cannot be told apart.
+ */
+function mayHoldOthersFiles(state: RunState, ports: Ports): boolean {
+  if (state.inFlight !== null) return true;
+  try {
+    return ports.touchedSince({ root: state.root });
+  } catch {
+    return true;
+  }
 }
 
 /** Why the agent port does not start the run's agent, as the run's stop or a refusal names it, or null when it does. */
@@ -315,7 +352,7 @@ async function agentRefusal(state: RunState, ports: Ports): Promise<string | nul
  */
 export function resumeBlocker(
   state: RunState,
-  ports: Pick<Ports, "isAlive" | "head" | "tree" | "treeWithout">,
+  ports: Pick<Ports, "isAlive" | "head" | "tree" | "treeWithout" | "holdsOnly">,
 ): { reason: string; waits: boolean } | null {
   if (ports.isAlive(state.driverPid, state.driverStart)) {
     return { reason: `it is still running: its driver is process ${state.driverPid}`, waits: true };
@@ -338,15 +375,21 @@ export function resumeBlocker(
   const read =
     policy === null ? ports : { head: ports.head, tree: (root: string) => ports.treeWithout(root, [policy]) };
   let now: { commit: string; tree: string };
+  // The first step of a round starts by leaving the turn's commit alone in the work tree, and runs again from there: a
+  // driver killed during that leaves files missing. Any other file there is not this run's, and is not removed.
+  let commitOnly: boolean | null = null;
   try {
     now = { commit: read.head(state.root), tree: read.tree(state.root) };
+    if (inFlight !== null && startsRound(state, inFlight)) {
+      commitOnly = ports.holdsOnly({ root: state.root, commit: now.commit });
+    }
   } catch (error) {
     // What git said: the command line shows it as text, its line breaks escaped, on the refusal's line.
     return { reason: `its work tree ${state.root} cannot be read: ${message(error).trim()}`, waits: false };
   }
   const last = state.steps.at(-1);
   const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
-  if (now.commit !== recorded.commit || !treeLeftFor(state, recorded.tree, now.tree, ports)) {
+  if (now.commit !== recorded.commit || !(commitOnly ?? treeLeftFor(state, recorded.tree, now.tree, ports))) {
     return {
       reason:
         `its work tree ${state.root} changed since the run's last step: HEAD ${now.commit} and tree ${now.tree}, ` +
@@ -386,8 +429,13 @@ function isInterruptedTurn(step: InFlight): boolean {
   return step.pid !== null && isAgentTurn(step.kind);
 }
 
-async function drive(initial: RunState, ports: Ports): Promise<RunState> {
+/**
+ * Runs the steps of `initial` to a stop. `setAside` is true when its work tree may hold a file that is not the run's: the
+ * first round to start then moves what it would remove to a directory beside the work tree, and says where.
+ */
+async function drive(initial: RunState, ports: Ports, setAside: boolean): Promise<RunState> {
   let state = initial;
+  let othersFiles = setAside;
   const redFiles: RedFiles = {
     outputTail: (seq, maxBytes) => ports.store.outputTail(initial.id, seq, maxBytes),
     fixes: (seq, maxBytes) => ports.store.fixes(initial.id, seq, maxBytes),
@@ -415,6 +463,24 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const promptPath = isAgentTurn(step.kind)
       ? ports.store.writePrompt(state.id, seq, promptFor(state, redFiles))
       : null;
+    // Before the first step of a round after an agent turn, the work tree is left with the turn's commit alone. The step is
+    // in flight before anything is removed: a resume finds it and does it again.
+    const commitTree = startsRound(state, step) ? committedTree(state.steps.at(-1)?.tree ?? state.baseTree) : null;
+    // The tree the step starts from, when the driver made it: the commit's, and what the submodules left there hold.
+    let roundTree: string | null = null;
+    if (commitTree !== null) {
+      const starting = { ...step, seq, pid: null, pidStart: null, startedAt, workTree: commitTree };
+      ports.store.write({ ...state, inFlight: starting });
+      // The reports the run names are its own, and go before each round anyway: one that stays is set aside with the rest.
+      if (othersFiles) clearReports(ports, state);
+      roundTree = leaveCommitAlone(ports, state, step, othersFiles);
+      if (roundTree === null) {
+        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        ports.store.write(state);
+        break;
+      }
+      othersFiles = false;
+    }
     // The first command of a round, and the test command after the test turn, remove the coverage report and the JUnit
     // reports, so the check and the tests port read only what that command or round wrote. The tree that removal leaves
     // is recorded first: a resume can tell it from any other change. The reports are removed before the process starts,
@@ -437,10 +503,11 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     }
     let inFlightState: RunState = {
       ...state,
-      inFlight: { ...step, seq, pid: null, pidStart: null, startedAt, workTree: reportTree },
+      inFlight: { ...step, seq, pid: null, pidStart: null, startedAt, workTree: reportTree ?? commitTree },
     };
     ports.store.write(inFlightState);
     const gateCommand = step.kind === "entry" || step.kind === "gate" || step.kind === "test-run";
+    const laterSetup = step.kind === "setup" && step.iteration > 0;
     // The stat of the files a gate command could write, taken before it starts and before the driver removes the
     // reports: git lists no untracked file that is gone, so a report git does not ignore, which the setup command left
     // and the command writes again with the same bytes, would be in neither the stats nor the two trees' difference. A
@@ -463,7 +530,14 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const onStart = (pid: number): void => {
       inFlightState = {
         ...inFlightState,
-        inFlight: { ...step, seq, pid, pidStart: ports.processStart(pid), startedAt, workTree: reportTree },
+        inFlight: {
+          ...step,
+          seq,
+          pid,
+          pidStart: ports.processStart(pid),
+          startedAt,
+          workTree: reportTree ?? commitTree,
+        },
       };
       // The command runs only once this returns. A process id that cannot be recorded stops the driver before the
       // command runs, so a step in flight with no process id never ran.
@@ -502,8 +576,9 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       // The setup command runs with the PATH as it is; the gate commands with the run's directories first on it.
       const path = step.kind === "setup" ? [] : state.gatePath;
       // Only a command after entry can send the run to a fix turn, so only its output is worth its end.
-      const tailBytes = step.kind === "gate" ? RED_OUTPUT_BYTES : 0;
-      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path, tailBytes });
+      const tailBytes = step.kind === "gate" || laterSetup ? RED_OUTPUT_BYTES : 0;
+      const setup = step.kind === "setup";
+      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path, tailBytes, setup });
     }
 
     const exitCode = "exitCode" in result ? result.exitCode : null;
@@ -530,8 +605,12 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const isCheck = step.kind === "check" || step.kind === "check-tests";
     const compared = !isCheck && workTree !== null && ran;
     const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
+    // A later setup command checks out submodules, which the commit records: only the trees a commit holds are compared.
+    const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
     const changedFiles =
-      gateCommand && compared && workTree !== null ? readChangedFiles(ports, state, step, workTree.tree) : null;
+      (gateCommand || laterSetup) && compared && treeAfter !== null
+        ? readChangedFiles(ports, state, step, laterSetup ? commitTree : roundTree, treeAfter)
+        : null;
     // The files the command wrote, but those it changed: compared only for a command that ran. Nothing the driver did
     // since the command exited writes the work tree.
     const writtenFiles =
@@ -544,7 +623,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     // resets moves it without changing the work tree, and a green run would deliver that commit.
     const headBefore = state.steps.length === 0 ? state.base : (state.steps.at(-1)?.commit ?? null);
     const headMoved =
-      gateCommand && compared && workTree !== null && headBefore !== null && workTree.commit !== headBefore
+      (gateCommand || laterSetup) && compared && headBefore !== null && workTree.commit !== headBefore
         ? { from: headBefore, to: workTree.commit }
         : null;
     // A committed test turn: the files its commit changed from the tree before it that are not tests.
@@ -553,9 +632,10 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
         ? readNonTests(ports, state, step, workTree)
         : null;
     // A committed build or fix turn: the submodules that hold files its commit does not record, and those it records that
-    // are not checked out (E18).
+    // are not checked out (E18). After a later setup command, only the second: one it checked out at entry and no longer
+    // does would leave the gate to run without it (S7).
     const submodules =
-      (step.kind === "build" || step.kind === "fix") && compared && workTree !== null
+      (step.kind === "build" || step.kind === "fix" || laterSetup) && compared && workTree !== null
         ? readUnrecorded(ports, state, step, workTree.commit)
         : null;
     // The JUnit reports are counted after an entry command until the test command is found, and after the test command.
@@ -564,7 +644,8 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       step.kind === "test-run";
     const tests: TestCounts | null = countsTests ? ports.tests.read({ cwd: state.root, junit: state.junit }) : null;
     const red = timedOut || (exitCode !== null && exitCode !== 0);
-    const tail = red && step.kind === "gate" ? tailText(Buffer.from(result.tail ?? ""), RED_OUTPUT_BYTES) : "";
+    const tail =
+      red && (step.kind === "gate" || laterSetup) ? tailText(Buffer.from(result.tail ?? ""), RED_OUTPUT_BYTES) : "";
     const fixes = (red || coverageStale) && isCheck && step.iteration > 0 ? (result.fixes ?? []) : [];
     const record: StepRecord = {
       ...step,
@@ -594,7 +675,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       nonTests: nonTests === "unreadable" ? null : nonTests,
       gateChanges: gateChanges === "unreadable" ? null : gateChanges,
       changedFiles: changedFiles === "unreadable" ? null : changedFiles,
-      unrecordedSubmodules: submodules === "unreadable" ? null : (submodules?.unrecorded ?? null),
+      unrecordedSubmodules: submodules === "unreadable" || laterSetup ? null : (submodules?.unrecorded ?? null),
       notCheckedOut: submodules === "unreadable" ? null : (submodules?.notCheckedOut ?? null),
       writtenFiles: writtenFiles === "unreadable" ? null : writtenFiles,
     };
@@ -632,8 +713,11 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
+    ports.markIdle({ root: state.root });
   }
-  return squashGreen(state, ports);
+  const done = squashGreen(state, ports);
+  ports.markIdle({ root: state.root });
+  return done;
 }
 
 /**
@@ -651,16 +735,47 @@ function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string
 }
 
 /**
- * The files git does not ignore that gate command `step` changed in the work tree, whose tree id is now `tree`, or
- * "unreadable" when the port could not say: why is written to the output. They are compared with the tree the previous
+ * Leaves in the work tree the commit of the turn before `step` and nothing else, and returns the id of the tree it then
+ * holds. The gate files git ignores stay: the comparison after that turn held each of them against the record taken before
+ * the first turn. So do the submodules the run moved or added, which that turn had to check out (E18): the gate runs on
+ * them too. With `setAside`, what goes is moved and not removed, and the output says where. Null when the port could not:
+ * why is written to the output.
+ */
+function leaveCommitAlone(ports: Ports, state: RunState, step: Step, setAside: boolean): string | null {
+  try {
+    const keep = Object.keys(state.ignoredGateFiles ?? {});
+    const before = committedTree(treeBeforeTurns(state));
+    const aside = ports.checkOutAlone({ root: state.root, keep, before, setAside });
+    if (aside !== null) {
+      ports.output(`pharn-loop: what the work tree held beside the commit may be yours, and is now in ${aside}\n`);
+    }
+    return ports.tree(state.root);
+  } catch (error) {
+    ports.output(
+      `pharn-loop: cannot leave the commit alone in the work tree before ${stepName(step)}: ${message(error)}\n`,
+    );
+    return null;
+  }
+}
+
+/**
+ * The files git does not ignore that `step`, a gate command or a later setup command, changed in the work tree, whose
+ * tree id is now `tree`, or "unreadable" when the port could not say: why is written to the output. They are compared with
+ * `roundTree`, the tree of the commit the driver left alone there before the step, else with the tree the previous
  * step left, the base's before any step, also when the driver removed the reports before the command: a tree that then
  * holds a report is one whose commit holds it, or that the setup command left it in, and the tests may load code from
  * there that the command wrote, so the report is named whether the command wrote it again with other bytes or left it
  * removed (CORE-1279); with the same bytes, `writtenFiles` names it. A report git ignores is in neither tree.
  */
-function readChangedFiles(ports: Ports, state: RunState, step: Step, tree: string): string[] | "unreadable" {
+function readChangedFiles(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  roundTree: string | null,
+  tree: string,
+): string[] | "unreadable" {
   const last = state.steps.at(-1);
-  const from = last === undefined ? state.baseTree : last.tree;
+  const from = roundTree ?? (last === undefined ? state.baseTree : last.tree);
   try {
     if (from === null) throw new Error("the step before it recorded no tree");
     return [...ports.changedFiles({ root: state.root, from, to: tree })];
@@ -841,6 +956,8 @@ function readUnrecorded(
   commit: string,
 ): { unrecorded: string[]; notCheckedOut: string[] } | "unreadable" {
   try {
+    // The setup command may leave what it likes in a submodule, as at entry.
+    if (step.kind === "setup") return { unrecorded: [], notCheckedOut: readNotCheckedOut(ports, state, commit) };
     const unrecorded = newlyUnrecorded(
       state.submodulesBeforeTurns,
       ports.unrecordedSubmodules({ root: state.root, treeish: commit }),

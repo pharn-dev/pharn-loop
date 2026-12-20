@@ -8,9 +8,34 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 21 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)): a run that
-  0.3.0 started cannot be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
+- The run state is version 22 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+  [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): a run that an earlier version started cannot
+  be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
+- Each gate round after an agent turn now starts from the turn's commit alone, and runs the setup command
+  again ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): the driver first removes every other file
+  from the run's worktree, those git ignores included. `--setup` must be a command that can run again:
+  write `createdb app || true`, not `createdb app`. It costs the setup command and cold caches once per
+  round ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/clean-rounds.md)).
+  A setup command that fails after a turn, such as `npm ci` after a dependency was added without its
+  lockfile, makes the round red, and the next turn gets the end of its output. Only the run's own
+  worktree is emptied, never through a symbolic link, and not when another file system is mounted in it.
+  A directory a turn made read-only is opened first; one the run's user does not own and cannot write
+  stops the run before anything is removed.
+  After `resume` or `answer`, what may be a file of yours is moved to `<worktree>.left-<n>`, not removed.
+- The setup command is now compared with the base as a gate command is
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): a package script it runs, the install scripts
+  `npm ci` and `pnpm install` run included, and a file of the base a word of it names, such as `setup.sh` in
+  `sh setup.sh`. A turn that changes one stops the run `needs-person (gate-command-changed)`. A turn could have
+  the setup command put a `node` in `node_modules/.bin` that passed without running a test. A task that must
+  change such a file, such as the `requirements.txt` of `pip install -r requirements.txt`, needs a person
+  ([CORE-1362](https://linear.app/pharn-dev/issue/CORE-1362)).
+- What the setup command leaves running in the background is killed once it exits, at entry too
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): a service such as a database it starts is no
+  longer there for the gate commands. Start it before the run
+  ([CORE-1361](https://linear.app/pharn-dev/issue/CORE-1361)). It runs again before each round, on the turn's
+  commit, and what it left could write after the driver's checks. `resume` kills what the step in flight of a
+  killed driver left in its process group.
 
 ### Fixed
 
@@ -70,6 +95,21 @@ All notable changes to pharn-loop are recorded here. The format follows
   finds that git through a script in the temporary directory: where no program can be started from
   it, because it is mounted `noexec` or has a `:` in its path, the run stops
   `terminal (check-error)` before any agent turn and asks for another `TMPDIR`.
+- A run can no longer end green on a file a turn left that its commit does not hold
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), a known gap of 0.3.0. A turn could write a
+  module where git ignores it, patch or install a package and not record it, put a `node` in
+  `node_modules/.bin`, or remove a source file whose build output stayed: the gate passed with that file
+  there, and the squash failed the same gate in a new clone. Such a round is now red. Not closed yet, each
+  a known gap in [`docs/LIMITS.md`](./docs/LIMITS.md): a file a gate command writes where git ignores it
+  ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)), a file a sparse checkout the turn sets leaves out
+  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), a file outside the worktree
+  ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), code from the commit that the setup command runs
+  and the comparison with the base does not cover, such as a dependency's install script
+  ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), a clean and smudge filter pair the turn sets
+  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)), and the gate files git ignores, which stay for
+  the round and are held against their record. A gate command that leaves a file in the directory of a
+  submodule that is not checked out now stops the run `needs-person (gate-changed-files)`, and a `.git`
+  there that names a clone elsewhere no longer hides what a turn left beside it.
 
 ## [0.3.0] - 2026-12-20
 

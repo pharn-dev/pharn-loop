@@ -70,7 +70,7 @@
       "maximum": 100
     },
     "setup": {
-      "description": "A command run once in the run's new worktree before the gate, to install what the gate needs. --setup.",
+      "description": "A command run in the run's worktree before the gate, at entry and before each later round, to install what the gate needs. It must be one that can run again. A package script it runs and a file of the base commit a word of it names are compared with the base as a gate command's are. --setup.",
       "type": "string",
       "pattern": "\\S"
     },

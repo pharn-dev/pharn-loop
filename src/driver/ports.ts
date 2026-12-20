@@ -98,6 +98,8 @@ export interface GateRequest extends ProcessRequest {
   path: readonly string[];
   /** The most bytes of the command's output the result holds. 0 for none. */
   tailBytes: number;
+  /** True for the setup command: the port runs both kinds alike; a port may tell them apart, as a test's does. */
+  setup?: boolean;
 }
 
 /** How a gate command, the setup command or the check ended. */
@@ -228,6 +230,32 @@ export interface Ports {
   /** Commits every change in the work tree at `root`, even when there is none. Throws when it cannot. */
   commit: (root: string, message: string) => void;
   /**
+   * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
+   * git ignores included, is removed. The files `keep` names, relative to `root`, stay as they are, and a checked-out
+   * submodule stays checked out, at the commit recorded for it, when `before`, a commit or a tree, records another for it
+   * or none. With `setAside` only the files of the commit are removed, and any other is moved to a new directory, whose
+   * path is returned; null when there was none. Throws when it cannot, and before it removes anything when `root` is not the run's own worktree.
+   */
+  checkOutAlone: (request: {
+    root: string;
+    keep: readonly string[];
+    before: string;
+    setAside: boolean;
+  }) => string | null;
+  /**
+   * True when anything in the work tree at `root`, a file git ignores included, was made, changed or moved there after
+   * the driver last left it with no step running (`markIdle`), or when that time cannot be read. Throws when the work
+   * tree cannot be read.
+   */
+  touchedSince: (request: { root: string }) => boolean;
+  /** Marks now as the time the driver left the work tree at `root` with no step running. Never throws. */
+  markIdle: (request: { root: string }) => void;
+  /**
+   * True when every file of the work tree at `root` that git does not ignore is as `commit` holds it, though some may be
+   * missing: what `checkOutAlone` leaves when the driver is killed during it. Throws when git cannot read it.
+   */
+  holdsOnly: (request: { root: string; commit: string }) => boolean;
+  /**
    * Replaces the branch's iterations with one commit holding the last iteration's tree, keeps the iterations under
    * `ref`, and returns the new commit. Done again after it was done, it returns the same commit. Throws when it cannot,
    * with the iterations kept under `ref` all the same. It needs the repository only, not the run's worktree.
@@ -237,8 +265,9 @@ export interface Ports {
   head: (root: string) => string;
   /**
    * The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. It is the
-   * git tree a commit of the work tree would hold, followed, when submodules are checked out, by a "+" and a hash of
-   * their own work trees: the empty-change check (E12) compares only the part before the "+".
+   * git tree a commit of the work tree would hold, followed, when submodules are checked out or the directory of one that
+   * is not holds files, by a "+" and a hash of what they hold: the empty-change check (E12) compares only the part before
+   * the "+".
    */
   tree: (root: string) => string;
   /**
@@ -327,6 +356,11 @@ export interface Ports {
   isAlive: (pid: number, start: string | null) => boolean;
   /** When the process with this id started, or null when that cannot be read. Recorded with every process id. */
   processStart: (pid: number) => string | null;
+  /**
+   * Kills what is left in the process group that the process with this id led, once that process has ended: what the
+   * step a killed driver left in flight left running. Kills nothing while a process has the id.
+   */
+  endGroup: (pid: number) => void;
   /** The driver's own process id, recorded so that a resume can tell whether the driver still runs. */
   selfPid: number;
   /** Where the output of agent turns, gate commands and the check goes. */

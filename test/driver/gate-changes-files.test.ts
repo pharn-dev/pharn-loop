@@ -6,7 +6,7 @@
 // holds (CORE-1279). The command line and the driver run in the test process, against fixture repositories, with the
 // stub agent and a fake pharn-guard that passes.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -283,15 +283,27 @@ describe("code a turn commits at a path the gate writes a report to (CORE-1279)"
   const FORCED = "git add --force junit.xml";
 
   /** Runs TASK in `repo` with an agent that plays `steps` and then runs `then`, at a cap of 3. */
-  async function runThen(repo: FixtureRepo, steps: StubStep[], then: string, gates: string[], junit = "junit.xml") {
+  async function runThen(
+    repo: FixtureRepo,
+    steps: StubStep[],
+    then: string,
+    gates: string[],
+    junit = "junit.xml",
+    setup: string | null = null,
+  ) {
     const scenario = writeScenario({ steps });
     onTestFinished(scenario.cleanup);
     const agent = `${stubAgentCommand(scenario.path)} && ${then}`;
     const argv = ["run", TASK, "--agent-command", agent, "--max-iter", "3", "--junit", junit];
     for (const gate of gates) argv.push("--gate", gate);
+    if (setup !== null) argv.push("--setup", setup);
     const { code, stdout } = await runCli(argv, repo);
     return { code, stdout, state: readRunState(repo, printedRunId(stdout)), sessions: turnsPlayed(scenario.path) };
   }
+
+  /** A setup command that runs `command` once the run has left the base `repo` is at: before a round after a turn. */
+  const afterATurn = (repo: FixtureRepo, command: string): string =>
+    `[ "$(git rev-parse HEAD)" = ${repo.git("rev-parse", "HEAD").trim()} ] || { ${command}; }`;
 
   /** On the base, no report is in the work tree or in git; only the turn's commit holds one. */
   const ignoring = (files: Record<string, string> = {}): FixtureRepo =>
@@ -323,12 +335,22 @@ describe("code a turn commits at a path the gate writes a report to (CORE-1279)"
     expect(ran.state.squash).toBeNull();
   });
 
-  test("stops the run when the turn hard-links the ignored report to a tracked file", async () => {
+  test("stops the run when the setup command hard-links the ignored report to a tracked file", async () => {
     // Both paths are one inode: the driver removes the report before the command, which sets the tracked file's change time.
-    const links = "rm -f junit.xml && ln src/a.js junit.xml";
-    const ran = await runThen(ignoring(), [{ write: "src/a.js", content: CHANGED_A }], links, [WRITES_COVERAGE]);
+    // The tracked file is named by its absolute path: a word of the setup command that names a file of the base, src/a.js
+    // or a.js, would make that file a gate file, and the turn's change of it would stop the run before the gate.
+    const repo = ignoring();
+    const links = afterATurn(repo, 'rm -f junit.xml && ln "$PWD/src/a.js" junit.xml');
+    const steps: StubStep[] = [{ write: "src/a.js", content: CHANGED_A }];
+    const ran = await runThen(repo, steps, "true", [WRITES_COVERAGE], "junit.xml", links);
     expect(ran.state.stop).toEqual(wroteOn(WRITES_COVERAGE, "src/a.js"));
     expect(ran.state.squash).toBeNull();
+  });
+
+  test("goes on when the turn hard-links the ignored report to a tracked file: the round starts without the link", async () => {
+    const links = "rm -f junit.xml && ln src/a.js junit.xml";
+    const ran = await runThen(ignoring(), [{ write: "src/a.js", content: CHANGED_A }], links, [WRITES_COVERAGE]);
+    expect(ran.state.stop).toMatchObject({ stop: "green" });
   });
 
   test("stops the run when the turn commits a symbolic link there", async () => {
@@ -342,8 +364,18 @@ describe("code a turn commits at a path the gate writes a report to (CORE-1279)"
     const gate = `mkdir -p reports && ${loads("reports/junit.xml")} && ${WRITES_COVERAGE}`;
     const repo = newRepo({ ".gitignore": "coverage.info\nreports\n", "src/a.js": BASE_A });
     const steps: StubStep[] = [{ write: "src/junit.xml", content: CHANGED_A }];
-    const ran = await runThen(repo, steps, "rm -rf reports && ln -s src reports", [gate], "reports/junit.xml");
+    const links = afterATurn(repo, "rm -rf reports && ln -s src reports");
+    const ran = await runThen(repo, steps, "true", [gate], "reports/junit.xml", links);
     expectStoppedOn(ran, gate, "src/junit.xml");
+  });
+
+  test("a symbolic link to a directory that the turn makes where git ignores it leads no report there: the round starts without it", async () => {
+    const gate = `test ! -e reports && mkdir -p reports && ${loads("reports/junit.xml")} && ${WRITES_COVERAGE}`;
+    const repo = newRepo({ ".gitignore": "coverage.info\nreports\n", "src/a.js": BASE_A });
+    const steps: StubStep[] = [{ write: "src/junit.xml", content: CHANGED_A }];
+    const ran = await runThen(repo, steps, "rm -rf reports && ln -s src reports", [gate], "reports/junit.xml");
+    expect(ran.state.stop).toMatchObject({ stop: "green" });
+    expect(readFileSync(join(ran.state.root, "src/junit.xml"), "utf8")).toBe(CHANGED_A);
   });
 
   test("stops the run when one command leads the report there for the next one", async () => {

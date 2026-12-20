@@ -1,0 +1,264 @@
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  type Dirent,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname } from "node:path";
+import { pathBytes } from "./git.js";
+
+// What a gate round does to the files of a run's worktree before it checks the turn's commit out (CORE-1266). `git.ts`
+// checks first that the directory is the run's own worktree. Every name is read as its bytes, no symbolic link is
+// followed, and a directory that another file system is mounted in is refused before anything in it is removed.
+
+const SLASH = Buffer.from("/");
+const DOT_GIT = Buffer.from(".git");
+
+const at = (dir: Buffer, name: Buffer): Buffer => Buffer.concat([dir, SLASH, name]);
+
+/** The entries of `dir`, but for the `.git` right in `root`. */
+function entriesOf(dir: Buffer, root: Buffer): Dirent<Buffer>[] {
+  const entries = readdirSync(dir, { encoding: "buffer", withFileTypes: true });
+  return dir.equals(root) ? entries.filter(({ name }) => !name.equals(DOT_GIT)) : entries;
+}
+
+/** Where Linux says file systems are mounted, as `text`, the content of `/proc/self/mountinfo`, lists them. */
+export function mountPoints(text: string): string[] {
+  // The fifth field, with a space, a tab, a line feed and a backslash as `\` and three octal digits.
+  return text
+    .split("\n")
+    .flatMap((line) => line.split(" ")[4] ?? [])
+    .map((path) => path.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(Number.parseInt(octal, 8))));
+}
+
+/**
+ * A directory below `root` that another file system, or another directory of this one, is mounted at, or null when there
+ * is none: removing the files below `root` would remove that one's too. A directory on another device is one. A bind
+ * mount of the same device shows only in Linux's own list. Throws when a directory cannot be read.
+ */
+export function mountPointIn(root: string): string | null {
+  const real = realpathSync(root);
+  let listed = "";
+  try {
+    listed = readFileSync("/proc/self/mountinfo", "latin1");
+  } catch {
+    // No such list: not Linux.
+  }
+  const inside = Buffer.from(`${real === "/" ? "" : real}/`).toString("latin1");
+  const mounted = mountPoints(listed).find((path) => path.startsWith(inside) && path !== inside);
+  if (mounted !== undefined) return Buffer.from(mounted, "latin1").toString();
+  const top = Buffer.from(real);
+  const { dev } = lstatSync(top);
+  const pending: Buffer[] = [top];
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    for (const entry of entriesOf(dir, top)) {
+      if (!entry.isDirectory()) continue;
+      const below = at(dir, entry.name);
+      if (lstatSync(below).dev !== dev) return below.toString();
+      pending.push(below);
+    }
+  }
+  return null;
+}
+
+/**
+ * The mark beside the worktree at `root` of when the driver last left it with no step running: an empty file whose
+ * change time, set by the file system that holds the worktree, is that time.
+ */
+export function stampPath(root: string): string {
+  return `${root}.stamp`;
+}
+
+/**
+ * Marks now beside the worktree at `root` as the time the driver last left it with no step running. The mark is made
+ * anew, so its change time is the file system's clock now. Never throws: without a mark a resume counts the work tree as
+ * touched, which only sets aside what it would remove.
+ */
+export function markIdle(root: string): void {
+  const stamp = stampPath(root);
+  try {
+    rmSync(stamp, { force: true });
+    writeFileSync(stamp, "", { flag: "wx", mode: 0o600 });
+  } catch {
+    // No mark: the next resume sets aside what it would remove.
+  }
+}
+
+/** Removes the mark beside the worktree at `root`, when there is one. Never throws. */
+export function removeStamp(root: string): void {
+  try {
+    rmSync(stampPath(root), { force: true });
+  } catch {
+    // Left beside the worktree: it holds nothing.
+  }
+}
+
+/**
+ * True when anything below `root`, its own `.git` left out, was made, changed, renamed or moved there after the mark
+ * `markIdle` made beside it: no one can set a change time back, and both times come from the clock of the file system
+ * that holds them. True as well when there is no mark, or when `root` is on another file system than its mark, whose
+ * clock may differ. Throws when a directory cannot be read.
+ */
+export function touchedSince(root: string): boolean {
+  const stamp = lstatSync(stampPath(root), { bigint: true, throwIfNoEntry: false });
+  if (stamp === undefined || stamp.dev !== lstatSync(root, { bigint: true }).dev) return true;
+  const top = Buffer.from(root);
+  const pending: Buffer[] = [top];
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    for (const entry of entriesOf(dir, top)) {
+      const path = at(dir, entry.name);
+      if (lstatSync(path, { bigint: true }).ctimeNs > stamp.ctimeNs) return true;
+      if (entry.isDirectory()) pending.push(path);
+    }
+  }
+  return false;
+}
+
+/**
+ * Opens for the run's user, `user`, each directory below `root`, `root` itself included and its own `.git` and the paths
+ * of `spared`, relative to `root`, left out, so that what it holds can be removed: a turn may have made one read-only. A
+ * directory the user owns that it cannot read, write or enter is given those rights, and its mode is recorded; no
+ * symbolic link is followed. Returns the mode each opened directory had, by its path as `latin1` text of its bytes.
+ * Throws before it changes anything below a directory the user does not own and cannot write and enter, and when a
+ * directory cannot be read; those it opened until then stay opened.
+ */
+export function openDirectories(
+  root: string,
+  spared: readonly string[],
+  user: number = process.getuid?.() ?? -1,
+): Map<string, number> {
+  const skipped = new Set(spared.map((path) => pathBytes(path).toString("latin1")));
+  const opened = new Map<string, number>();
+  const open = (dir: Buffer): void => {
+    const { uid, mode } = lstatSync(dir);
+    if (uid === user) {
+      if ((mode & 0o700) === 0o700) return;
+      opened.set(dir.toString("latin1"), mode & 0o7777);
+      chmodSync(dir, (mode & 0o7777) | 0o700);
+      return;
+    }
+    try {
+      accessSync(dir, constants.W_OK | constants.X_OK);
+    } catch {
+      throw new Error(`cannot remove what ${dir.toString()} holds: the run's user does not own it and cannot write it`);
+    }
+  };
+  const top = Buffer.from(root);
+  open(top);
+  const pending: [Buffer, string][] = [[top, ""]];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [dir, prefix] = next;
+    for (const entry of entriesOf(dir, top)) {
+      const path = `${prefix}${entry.name.toString("latin1")}`;
+      if (!entry.isDirectory() || skipped.has(path)) continue;
+      const below = at(dir, entry.name);
+      open(below);
+      pending.push([below, `${path}/`]);
+    }
+  }
+  return opened;
+}
+
+/**
+ * Puts back the modes `opened` recorded for the directory `from` and those below it, now moved to `to`, deepest first:
+ * a directory set aside keeps the mode it had.
+ */
+function restoreModes(opened: ReadonlyMap<string, number>, from: Buffer, to: Buffer): void {
+  const key = from.toString("latin1");
+  const moved = [...opened].filter(([path]) => path === key || path.startsWith(`${key}/`));
+  moved.sort(([a], [b]) => b.length - a.length);
+  for (const [path, mode] of moved) {
+    chmodSync(Buffer.concat([to, Buffer.from(path.slice(key.length), "latin1")]), mode);
+  }
+}
+
+/** Makes the next free directory `<root>.left-<n>` beside `root`, on its file system, and returns its path. */
+function makeAside(root: string): string {
+  for (let n = 1; ; n += 1) {
+    const aside = `${root}.left-${n}`;
+    try {
+      mkdirSync(aside, { mode: 0o700 });
+      return aside;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+}
+
+/** The directories `makeAside` made beside `root`, which no command removes: they may hold a person's files. */
+export function asidesOf(root: string): string[] {
+  const prefix = `${basename(root)}.left-`;
+  let names: string[];
+  try {
+    names = readdirSync(dirname(root));
+  } catch {
+    return [];
+  }
+  const numbers = names.flatMap((name) => (name.startsWith(prefix) ? [Number(name.slice(prefix.length))] : []));
+  return numbers
+    .filter((n) => Number.isInteger(n))
+    .sort((a, b) => a - b)
+    .map((n) => `${root}.left-${n}`);
+}
+
+/** The directories above each of `paths`, relative paths, as they are. */
+function directoriesOf(paths: Iterable<string>): Set<string> {
+  const dirs = new Set<string>();
+  for (const path of paths) {
+    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+      const dir = path.slice(0, end);
+      if (dirs.has(dir)) break;
+      dirs.add(dir);
+    }
+  }
+  return dirs;
+}
+
+/**
+ * Removes everything below `root` but its own `.git` and the paths of `keep`, relative to `root`, with the directories
+ * that hold them. With `committed`, the paths of the files the checked-out commit holds, which the caller knows to be as
+ * the commit holds them, only those are removed: any other entry is moved, at its path, to a directory that `makeAside`
+ * makes, whose path is returned, and a directory moved there gets back the mode `opened`, from `openDirectories`, recorded
+ * for it and those below it. Null when nothing was moved. A symbolic link goes, and what it names stays. Throws at the
+ * first entry that cannot go.
+ */
+export function emptyWorkTree(
+  root: string,
+  keep: readonly string[],
+  committed: readonly Buffer[] | null,
+  opened: ReadonlyMap<string, number> = new Map(),
+): string | null {
+  const kept = new Set(keep.map((path) => pathBytes(path).toString("latin1")));
+  const held = new Set((committed ?? []).map((path) => path.toString("latin1")));
+  const entered = directoriesOf([...kept, ...held]);
+  const top = Buffer.from(root);
+  let aside: string | null = null;
+  const empty = (dir: Buffer, prefix: string): void => {
+    for (const entry of entriesOf(dir, top)) {
+      const path = `${prefix}${entry.name.toString("latin1")}`;
+      if (kept.has(path)) continue;
+      const from = at(dir, entry.name);
+      if (entry.isDirectory() && entered.has(path)) {
+        empty(from, `${path}/`);
+      } else if (committed === null || (entry.isDirectory() ? readdirSync(from).length === 0 : held.has(path))) {
+        rmSync(from, { recursive: true, force: true });
+      } else {
+        aside ??= makeAside(root);
+        mkdirSync(Buffer.concat([Buffer.from(`${aside}/`), Buffer.from(prefix, "latin1")]), { recursive: true });
+        const to = Buffer.concat([Buffer.from(`${aside}/`), Buffer.from(path, "latin1")]);
+        renameSync(from, to);
+        if (entry.isDirectory()) restoreModes(opened, from, to);
+      }
+    }
+  };
+  empty(top, "");
+  return aside;
+}

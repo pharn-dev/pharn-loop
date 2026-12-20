@@ -4,21 +4,22 @@ import { delimiter, join } from "node:path";
 import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
 import { runProcess } from "./process.js";
+import { processTable } from "./process-table.js";
 
 // The gate commands and the setup command: each a command line from `--gate`, discovered from package.json, or from
 // `--setup`, run with `sh -c` and no standard input, and reported by its exit code and, for a gate command, the end of
-// what it printed on standard output and standard error, in the order it arrived. A gate command runs under its time
-// limit in a process group of its own: past the limit the whole group is killed, and once the command exits whatever it
-// left running in the group is killed too. The setup command has no limit and stays in the driver's process group, so a
-// service it starts in the background keeps running for the gate. A request's `path` directories, inside the worktree,
-// go first on the command's PATH: a Node project's `node_modules/.bin` for the commands taken from its package.json.
+// what it printed on standard output and standard error, in the order it arrived. Each runs in a process group of its
+// own, under its time limit when it has one: past the limit the whole group is killed, and once the command exits
+// whatever it left running in the group is killed too. The setup command is no exception: it runs again before each
+// round, on the turn's commit, and a process it left in the background could write after the driver's checks. A
+// service the gate needs is started before the run. A request's `path` directories, inside the worktree, go first on
+// the command's PATH: a Node project's `node_modules/.bin` for the commands taken from its package.json.
 // The agent is started by the adapters in `src/agents/`, and the check by `src/gate/pharn-guard.ts`.
 
 export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
   return {
     gate: {
       run: async (request) => {
-        const limited = request.timeoutMs !== null;
         const tail = createTail(request.tailBytes);
         const outcome = await runProcess({
           argv: ["sh", "-c", request.command],
@@ -30,7 +31,7 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
             request.output(chunk);
           },
           onStart: request.onStart,
-          ownGroup: limited,
+          ownGroup: true,
           timeoutMs: request.timeoutMs,
         });
         return "exitCode" in outcome
@@ -39,6 +40,22 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
       },
     },
   };
+}
+
+/**
+ * Kills what is left in the process group that process `pid` led, once that process has ended: a step a killed driver
+ * left in flight. It kills nothing while any process has the id `pid`, the leader still running or a later process
+ * given its id, nor when the process list cannot be read, nor when no process is left in the group.
+ */
+export function endGroup(pid: number): void {
+  const table = processTable();
+  if (table.length === 0 || table.some((entry) => entry.pid === pid)) return;
+  if (!table.some((entry) => entry.group === pid)) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // The group ended meanwhile.
+  }
 }
 
 /** `env` with the directories `dirs`, relative to `cwd`, first on its PATH. */

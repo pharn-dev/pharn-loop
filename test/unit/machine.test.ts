@@ -11,6 +11,7 @@ import {
   newlyUnrecorded,
   next,
   type StepOutcome,
+  startsRound,
   stepName,
   submodulesLine,
   treeBeforeTurns,
@@ -158,6 +159,101 @@ describe("setup", () => {
 
   test("a state in the setup phase with no setup command is refused", () => {
     expect(() => currentStep(sampleState({ phase: "setup" }))).toThrow("has no setup command");
+  });
+});
+
+describe("the setup command of a later round (S1, S4 to S7)", () => {
+  const entrySetup = (durationMs: number) => sampleStep({ seq: 1, kind: "setup", command: "pnpm install", durationMs });
+  const later = sampleState({
+    phase: "setup",
+    setup: "pnpm install",
+    iteration: 2,
+    cap: 3,
+    gateTimeoutsMs: MEASURED,
+    steps: [entrySetup(40_000)],
+  });
+  const at = 'setup "pnpm install" (iteration 2)';
+
+  test("a build or fix turn goes to the setup command when the run has one, and to the gate when it has none", () => {
+    for (const phase of ["build", "fix"] as const) {
+      const turn = sampleState({ phase, iteration: 2, gateTimeoutsMs: MEASURED });
+      expect(next({ ...turn, setup: "pnpm install" }, ended(0))).toMatchObject({ phase: "setup", iteration: 2 });
+      expect(next(turn, ended(0))).toMatchObject({ phase: "gate", iteration: 2, gateIndex: 0 });
+    }
+  });
+
+  test.each([
+    [40_000, 160_000],
+    [1_000, 120_000],
+  ])("that took %i ms at entry has a limit of %i ms", (took, timeoutMs) => {
+    expect(currentStep({ ...later, steps: [entrySetup(took)] })).toEqual({
+      kind: "setup",
+      iteration: 2,
+      command: "pnpm install",
+      timeoutMs,
+    });
+  });
+
+  test("S1: exits 0 and starts the gate at its first command", () => {
+    expect(next(later, ended(0))).toMatchObject({ phase: "gate", iteration: 2, gateIndex: 0, round: [], stop: null });
+  });
+
+  test("S4: one that cannot be spawned stops the run terminal", () => {
+    expect(next(later, ended(null)).stop).toEqual({ stop: "terminal", cause: "gate-error", step: at });
+  });
+
+  test("S5 and S6: one that changed the gate's definition, or moved HEAD, stops the run for a person, whatever its exit code", () => {
+    for (const code of [0, 1]) {
+      expect(next(later, { ...ended(code), gateChanges: ['file "tsconfig.json"'] }).stop).toEqual({
+        stop: "needs-person",
+        cause: "gate-command-changed",
+        step: `${at}: file "tsconfig.json" changed from the base`,
+      });
+      const headMoved = { from: "1".repeat(40), to: "2".repeat(40) };
+      expect(next(later, { ...ended(code), headMoved }).stop).toEqual({
+        stop: "needs-person",
+        cause: "gate-changed-files",
+        step: `${at}: HEAD moved from 1111111 to 2222222`,
+      });
+    }
+  });
+
+  test.each([
+    ["exits 1", ended(1), "exited 1"],
+    ["is not found", ended(127), "exited 127"],
+    ["is killed at its limit", { ...ended(143), timedOut: true }, "killed at its limit of 2m40s"],
+    ["changed a file", { ...ended(0), changedFiles: ["deps.lock"] }, '"deps.lock" changed by the command'],
+    [
+      "no longer checks a submodule out",
+      { ...ended(0), notCheckedOut: ["lib"] },
+      `the submodule "lib" is not checked out at the commit the run's commits record for it`,
+    ],
+  ])("S7: one that %s is red: a fix turn below the cap, the cap at it", (_name, outcome, how) => {
+    expect(next(later, outcome)).toMatchObject({ phase: "fix", iteration: 3, stop: null });
+    const stop = next({ ...later, cap: 2 }, outcome).stop;
+    expect(stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+    expect(stop?.step).toBe(/^("|the )/.test(how) ? `${at}: ${how}` : `${at} ${how}`);
+  });
+});
+
+describe("startsRound", () => {
+  const step = (kind: "setup" | "entry" | "gate" | "check" | "fix", iteration: number) =>
+    ({ kind, iteration, command: "c", timeoutMs: 1 }) as const;
+
+  test("is true for the setup command after a turn, and for the first gate command of a run with none", () => {
+    const run = { setup: "pnpm install", gateIndex: 0 };
+    expect(startsRound(run, step("setup", 1))).toBe(true);
+    expect(startsRound(run, step("gate", 1))).toBe(false);
+    expect(startsRound({ ...run, setup: null }, step("gate", 1))).toBe(true);
+    expect(startsRound({ setup: null, gateIndex: 1 }, step("gate", 1))).toBe(false);
+  });
+
+  test("is false at entry, and for a turn or the check", () => {
+    for (const setup of ["pnpm install", null]) {
+      for (const other of [step("setup", 0), step("entry", 0), step("check", 1), step("fix", 2)]) {
+        expect(startsRound({ setup, gateIndex: 0 }, other)).toBe(false);
+      }
+    }
   });
 });
 
@@ -1309,6 +1405,7 @@ describe("stepName", () => {
     const step = (kind: "setup" | "entry" | "gate" | "check" | "build" | "fix", iteration: number, command: string) =>
       stepName({ kind, iteration, command, timeoutMs: null });
     expect(step("setup", 0, "pnpm i")).toBe('setup "pnpm i"');
+    expect(step("setup", 2, "pnpm i")).toBe('setup "pnpm i" (iteration 2)');
     expect(step("entry", 0, 'say "hi"')).toBe('entry gate "say \\"hi\\""');
     expect(step("gate", 2, "test")).toBe('gate "test" (iteration 2)');
     expect(step("check", 2, "pharn-guard check")).toBe('check "pharn-guard check" (iteration 2)');

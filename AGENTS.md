@@ -11,7 +11,8 @@ it executes at entry, `local`, `ci` or `hosted`, and starts on a developer's hos
 `--accept-host-execution` or an acceptance a person recorded for the repository. Each run works in
 its own worktree and branch, commits every agent turn and squashes a green run; `pharn-loop clean`
 removes stopped runs. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
-command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
+command template), with a time limit per turn. Each gate round starts from the turn's commit alone,
+after the setup command. The gate runs the project's commands (`--gate`, or a
 Node project's `package.json` scripts at the base commit), each with a time limit measured on the
 base, then pharn-guard at a pinned version, with test integrity in block mode and a strict policy
 that only the base's configuration turns off. The task comes from an argument, a file (`--task-file`) or
@@ -37,10 +38,15 @@ and reads `status`.
   file or standard input and finds its acceptance criteria, `git.ts` finds the git that judges a run,
   reads git facts, makes a run's git writes (worktree, commits, squash, clean) and holds the oldest
   git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree,
+  `work-tree-files.ts` empties it before a gate round, once `git.ts` has checked that it is the
+  run's own, finds a file system mounted in it, and marks beside it when the driver last left it
+  with no step running, for a resume to tell a person's files,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
+  each in a process group of its own that is killed once it exits, and kills what a killed driver's
+  step left in its group,
   `place.ts` fixes where a run executes (`local`, `ci` or `hosted`) and whether it is unattended,
   from the environment `run` was started with, and refuses a host nobody accepted;
   `host-acceptance.ts` keeps a person's acceptance of this host for one repository, in their

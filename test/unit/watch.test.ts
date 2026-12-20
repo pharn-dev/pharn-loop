@@ -16,6 +16,7 @@ import {
   MANIFEST_KEYS,
   manifestChanges,
   manifestRepeats,
+  setupFiles,
   submodulePathspecs,
   watchedScripts,
 } from "../../src/gate/watch.js";
@@ -449,6 +450,45 @@ describe("gateFilePathspecs", () => {
       ":(top,glob,icase)**/vitest.config.*",
       ":(top,glob,icase)scripts/*.sh",
     ]);
+  });
+});
+
+describe("setupFiles", () => {
+  /** A base that holds `files`, and nothing else. */
+  const holding =
+    (...files: string[]) =>
+    (path: string): boolean =>
+      files.includes(path);
+
+  test("names each word of the setup command that is a file of the base, with ./ dropped, sorted and once", () => {
+    const base = holding("setup.sh", "tools/prepare.sh", "requirements.txt");
+    expect(setupFiles("sh setup.sh", base)).toEqual(["setup.sh"]);
+    expect(
+      setupFiles("./tools/prepare.sh && pip install -r requirements.txt; sh ././setup.sh || sh setup.sh", base),
+    ).toEqual(["requirements.txt", "setup.sh", "tools/prepare.sh"]);
+    expect(setupFiles('bash -c "./setup.sh"', base)).toEqual(["setup.sh"]);
+    expect(setupFiles("FILE=setup.sh make", base)).toEqual(["setup.sh"]);
+  });
+
+  test("names no word that is absolute, leaves the repository or holds a character a pattern refuses", () => {
+    const asked: string[] = [];
+    const base = (path: string): boolean => {
+      asked.push(path);
+      return true;
+    };
+    expect(
+      setupFiles(
+        "sh /etc/setup.sh ../up.sh a/../b.sh a//b.sh ./. :x !x a\\b.sh *.sh s?.sh [s].sh {s}.sh a/./b.sh x/ ok.sh",
+        base,
+      ),
+    ).toEqual(["ok.sh", "sh"]);
+    expect(asked).toEqual(["sh", "ok.sh"]);
+  });
+
+  test("names nothing the base does not hold", () => {
+    expect(setupFiles("npm ci", holding())).toEqual([]);
+    expect(setupFiles("sh setup.sh", holding("other.sh"))).toEqual([]);
+    expect(setupFiles("", holding(""))).toEqual([]);
   });
 });
 

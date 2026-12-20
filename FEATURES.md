@@ -14,7 +14,7 @@
 | `pharn-loop run "<task>"`: one task to a green branch                           | built ([record](./measurements/real-run-2026-12-20.md)) |
 | A worktree and a branch per run, a commit per iteration, one squashed commit    | built ([test](./test/driver/worktree.test.ts)) |
 | `pharn-loop clean [<id>]`: stopped runs' worktrees, refs and state; `--dry-run` | built ([test](./test/driver/worktree.test.ts)) |
-| A setup command run once in the run's worktree before the entry gate            | built ([test](./test/driver/worktree.test.ts)) |
+| A setup command run in the run's worktree before the entry gate and before each later round | built ([test](./test/driver/worktree.test.ts)) |
 | Run state under the git directory, nothing in the work tree                     | built ([test](./test/driver/transitions.test.ts)) |
 | Gate timeouts measured on the base commit, not fixed                            | built ([test](./test/driver/gate.test.ts)) |
 | Gate commands found in a Node project's `package.json` at the base commit       | built ([test](./test/driver/gate.test.ts)) |
@@ -51,9 +51,10 @@
 | Test integrity in block mode with the strict policy: a deleted, skipped or loosened test is red | built ([test](./test/driver/test-integrity.test.ts)) |
 | Swap check: the run's new tests must fail on the base code                | planned |
 | Test-first: a test turn whose tests the driver sees fail before the build | built ([test](./test/driver/test-first.test.ts)) |
-| A changed gate command, a package script it calls, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts)) |
+| A changed gate command, a package script it or the setup command calls, a file the setup command names, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts)) |
 | A coverage report counts only when it was written for the files the run changed, not copied from the base | built ([test](./test/driver/coverage-copy.test.ts)) |
 | A gate command that changes or writes a file git does not ignore, a report the run names included, or leaves HEAD moved when it exits, stops the run | built ([test](./test/driver/gate-changes-files.test.ts)) |
+| Each round starts from the turn's commit alone: a file a turn left that its commit does not hold does not reach the gate (not yet: [CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357), [CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342), [CORE-735](https://linear.app/pharn-dev/issue/CORE-735), [CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360), [CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345), ignored gate files kept for the round) | built ([test](./test/driver/commit-alone.test.ts), [measurement](./measurements/clean-rounds.md)) |
 | A turn that leaves files in a submodule its commit does not record is red before the gate | built ([test](./test/driver/submodules.test.ts)) |
 | A turn that moves, adds or empties a submodule and leaves it not checked out is red before the gate | built ([test](./test/driver/submodules.test.ts)) |
 | A protected path stops the run for a person                               | planned |

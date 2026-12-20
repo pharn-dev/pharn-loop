@@ -116,15 +116,24 @@ agent started with `--agent-command` cannot ask: its output is not read, so its 
 how. `answer` runs the rest of the run, as `run` does: start it in the background.
 
 A step that changes how the gate runs stops the run before any later command reads the change: a
-package script a gate command runs, a script one of those calls by name, a `package.json` key of a
-test, coverage, lint or format tool, or a gate file, a default list of test runners', build tools',
-linters' and type checkers' settings and ignore files plus the patterns of `gateFiles`
-(`--gate-file`), in the repository or a checked-out submodule, and from the run's first agent turn
-on also one git ignores. An agent turn or a gate command that does stops the
-run `needs-person (gate-command-changed)`; the setup command or an entry command, which run on the
-base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. A file
+package script a gate command or the setup command runs, a script one of those calls by name, a
+`package.json` key of a test, coverage, lint or format tool, or a gate file, a default list of test
+runners', build tools', linters' and type checkers' settings and ignore files plus the patterns of
+`gateFiles` (`--gate-file`) and the files the setup command names, in the repository or a
+checked-out submodule, and from the run's first agent turn
+on also one git ignores. An agent turn, or the setup command or a gate command after one, that does
+stops the run `needs-person (gate-command-changed)`; the setup command or an entry command before any
+turn, which run on the base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. A file
 nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list
 and what is left out.
+
+Each gate round after an agent turn starts from that turn's commit alone: every other file is removed
+from the run's worktree, those git ignores included, and the setup command (`--setup`) runs again
+first. A package the agent installed and did not record, or a module it wrote where git ignores it,
+is gone, so the round is red, as a new clone would be; [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today)
+says what this does not cover. So `--setup` must be a command that can run
+again: `createdb app || true`, not `createdb app`. What it leaves running in the background is
+killed once it exits, so start a service the gate needs, such as a database, before the run.
 
 A gate command judges the files the agent's turn committed, which a green run delivers. One that
 changes or writes a file git does not ignore, even when it puts the bytes back before it exits, such

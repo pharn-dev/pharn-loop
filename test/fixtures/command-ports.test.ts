@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
+import { createCommandPorts, endGroup, isAlive, processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { fixturePorts, readRunLog } from "../support/driver-harness.js";
@@ -111,6 +111,55 @@ describe("the gate", () => {
     });
   });
 
+  test.each([
+    ["a setup command with a limit, as before a later round", 60_000, true],
+    ["a gate command", 60_000, false],
+  ])("%s: what it leaves running in the background is killed once it exits", async (_name, timeoutMs, setup) => {
+    const dir = scratch();
+    // The background process writes its process id once it runs, and the command ends only then.
+    const service = "sh -c 'echo $$ > pid.tmp && mv pid.tmp pid && exec sleep 60' > /dev/null 2>&1 &";
+    const command = `${service} while [ ! -f pid ]; do sleep 0.05; done`;
+    const outcome = await ports.gate.run({ ...request(command, dir, timeoutMs), setup });
+    const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
+    onTestFinished(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    });
+    expect(outcome).toEqual({ exitCode: 0, timedOut: false, tail: "" });
+    await waitFor(() => !isAlive(pid));
+  });
+
+  test("endGroup kills what is left in the process group of a leader that has ended, and nothing while a process has the leader's id", async () => {
+    const dir = scratch();
+    const childPid = join(dir, "child.pid");
+    const leader = spawn("sh", ["-c", `sleep 60 & echo $! > ${JSON.stringify(childPid)}; exec sleep 60`], {
+      detached: true,
+      stdio: "ignore",
+    });
+    const leaderPid = leader.pid ?? 0;
+    onTestFinished(() => {
+      try {
+        process.kill(-leaderPid, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    });
+    await waitFor(() => existsSync(childPid) && readFileSync(childPid, "utf8").endsWith("\n"));
+    const child = Number(readFileSync(childPid, "utf8"));
+    endGroup(leaderPid);
+    expect(isAlive(leaderPid)).toBe(true);
+    expect(isAlive(child)).toBe(true);
+    const exited = once(leader, "exit");
+    process.kill(leaderPid, "SIGKILL");
+    await exited;
+    expect(isAlive(child)).toBe(true);
+    endGroup(leaderPid);
+    await waitFor(() => !isAlive(child));
+  });
+
   test("a command past its time limit is killed with every process it started, and reported timed out", async () => {
     const dir = scratch();
     const pidFile = join(dir, "child.pid");
@@ -153,7 +202,7 @@ describe("the gate", () => {
     await waitFor(() => !isAlive(child), "the command's child to be killed after it exited");
   });
 
-  test("a command with no time limit, the setup command, stays in the driver's group and may leave a service running", async () => {
+  test("a command with no time limit, the setup command at entry, runs in a group of its own: what it left running is killed", async () => {
     const dir = scratch();
     const pidFile = join(dir, "child.pid");
     const result = await ports.gate.run(request(`sleep 30 & echo $! > ${JSON.stringify(pidFile)}; exit 0`, dir, null));
@@ -169,7 +218,9 @@ describe("the gate", () => {
     }
     expect(result).toEqual({ exitCode: 0, timedOut: false, tail: "" });
     expect(child).toBeGreaterThan(0);
-    expect(isAlive(child)).toBe(true);
+    // Since CORE-1266 the setup command runs again before each round, on the turn's commit: a process it left could
+    // write after the driver's checks. A service the gate needs is started before the run.
+    await waitFor(() => !isAlive(child), "the command's child to be killed after it exited");
   });
 
   test("a working directory that does not exist is a spawn error, with no exit code", async () => {

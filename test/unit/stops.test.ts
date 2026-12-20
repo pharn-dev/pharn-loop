@@ -148,55 +148,56 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 21/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 21/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 21/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 21/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 21/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 21/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 22/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 22/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 22/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 22/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 22/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 22/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 21/,
+      /version is 10, not 22/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 21/,
+      /version is 11, not 22/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 21/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 22/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 21/,
+      /version is 13, not 22/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 21/,
+      /version is 14, not 22/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 21/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 22/],
     [
       "version 16, from before a step recorded the files a gate command changed",
       { version: 16 },
-      /version is 16, not 21/,
+      /version is 16, not 22/,
     ],
     [
       "version 17, from before a run compared submodules with the commit that records them",
       { version: 17 },
-      /version is 17, not 21/,
+      /version is 17, not 22/,
     ],
     [
       "version 18, from before a step recorded the files a gate command wrote and put back",
       { version: 18 },
-      /version is 18, not 21/,
+      /version is 18, not 22/,
     ],
-    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 21/],
+    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 22/],
     [
       "version 20, from before a run recorded the submodules that are not checked out",
       { version: 20 },
-      /version is 20, not 21/,
+      /version is 20, not 22/,
     ],
+    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 22/],
     ["no checker policy", { checker: { version: "0.16.0", command: "c" } }, /checker\.policy is not a string/],
     [
       "a checker policy outside the worktree",
@@ -819,6 +820,35 @@ describe("validateState", () => {
       stop: { stop, cause, step: "x changed from the base" },
     });
     expect(validateState(state)).toEqual(state);
+  });
+
+  test("accepts a setup command after a turn: its changed files, its stops and its phase, once the gate is measured", () => {
+    const setup = sampleStep({
+      kind: "setup",
+      iteration: 1,
+      changedFiles: ["deps.lock"],
+      notCheckedOut: ["lib"],
+    });
+    const red = sampleState({ phase: "fix", iteration: 2, gateTimeoutsMs: [1, 1], setup: "npm ci", steps: [setup] });
+    expect(validateState(red)).toEqual(red);
+    const changedGate = { ...setup, gateChanges: ['file "tsconfig.json"'], changedFiles: [] };
+    const stopped = sampleState({
+      phase: "stopped",
+      setup: "npm ci",
+      steps: [changedGate],
+      stop: { stop: "needs-person", cause: "gate-command-changed", step: "x" },
+    });
+    expect(validateState(stopped)).toEqual(stopped);
+    const moved = sampleState({
+      phase: "stopped",
+      setup: "npm ci",
+      steps: [sampleStep({ kind: "setup", iteration: 1, commit: "2".repeat(40), changedFiles: [] })],
+      stop: { stop: "needs-person", cause: "gate-changed-files", step: "x" },
+    });
+    expect(validateState(moved)).toEqual(moved);
+    const before = sampleState({ phase: "setup", iteration: 1, setup: "npm ci", gateTimeoutsMs: null });
+    expect(() => validateState(before)).toThrow("phase is setup after a turn, and the run has no gate timeouts");
+    expect(validateState({ ...before, gateTimeoutsMs: [1, 1] })).toMatchObject({ phase: "setup", iteration: 1 });
   });
 
   test.each([
