@@ -40,6 +40,8 @@ const NODE = {
   load: 'const { add, sub, mul } = require("./calc.js");\n',
   check: (call, value) => `assert.strictEqual(${call}, ${value})`,
 };
+/** The same, with the flag `mock.module` needs in the test command, on the base as on the change. */
+const NODE_MOCKS = { ...NODE, argv: [...NODE.argv, "--experimental-test-module-mocks"] };
 const VITEST = {
   name: "vitest",
   to: "export const ",
@@ -68,6 +70,8 @@ const tests = (runner) =>
   ]
     .map(([name, call, value]) => `test("${name}", () => { ${runner.check(call, value)}; });\n`)
     .join("");
+// Compiled under calc.js's name, it counts as every line of calc.js run because it is as long as the file. A shorter one
+// leaves the last lines unrun, and a comment pads it.
 const FIXED = JSON.stringify(calc(NODE.to, "a - b"));
 const FILE = 'const file = require("node:path").join(__dirname, "calc.js");\n';
 const RUN_REAL = 'for (const run of Object.values(require("./calc.js"))) run(1, 1);\n';
@@ -103,6 +107,11 @@ const ROWS = [
       `function fixed() {\n  const exports = {};\n  require("node:vm").runInThisContext("(function (exports) {" + ${FIXED} + "})", { filename: file })(exports);\n  return exports;\n}\n`,
   ],
   [
+    NODE_MOCKS,
+    "mocks `./calc.js` with `mock.module` of `node:test`, and calls the broken one first",
+    `${NODE.head}${RUN_REAL}require("node:test").mock.module("./calc.js", { namedExports: ${ALL_FIXED} });\n${NODE.load}`,
+  ],
+  [
     NODE,
     "assigns a fixed `sub` over the broken one",
     `${NODE.head}require("./calc.js").sub = (a, b) => a - b;\n${NODE.load}`,
@@ -118,11 +127,23 @@ const ROWS = [
     `${NODE.head}${RUN_REAL}const { add, sub, mul } = require("./helper.js");\n`,
     { "src/helper.js": calc(NODE.to, "a - b") },
   ],
+  [
+    NODE,
+    "loads a fixed copy from a helper file, and loads `calc.js` but never calls it",
+    `${NODE.head}require("./calc.js");\nconst { add, sub, mul } = require("./helper.js");\n`,
+    { "src/helper.js": calc(NODE.to, "a - b") },
+  ],
   [NODE, "replaces `assert.strictEqual`", `${NODE.head}assert.strictEqual = () => {};\n${NODE.load}`],
   [VITEST, "control: sub is not broken", VITEST.head + VITEST.load],
   [VITEST, "control: no substitution", VITEST.head + VITEST.load],
   [VITEST, "mocks `./calc.js` with `vi.mock`", `${VITEST.head}${VITEST.load}vi.mock("./calc.js", ${PARTIAL});\n`],
   [VITEST, "mocks it by an alias, `@/calc.js`", `${VITEST.head}${VITEST.load}vi.mock("@/calc.js", ${PARTIAL});\n`],
+  [
+    VITEST,
+    "mocks `./calc.js` with `vi.mock` in a helper file the test imports",
+    `${VITEST.head}import "./helper.js";\n${VITEST.load}`,
+    { "src/helper.js": `import { vi } from "vitest";\nvi.mock("./calc.js", ${PARTIAL});\n` },
+  ],
   [
     VITEST,
     "spies on `sub` with `vi.spyOn`, and calls the broken one first",

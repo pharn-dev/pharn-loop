@@ -24,8 +24,9 @@
 - **The tests ran the code the branch holds.** The agent writes the tests, and a test runs in the
   same process as the code it tests. It can replace that code in memory, load a fixed copy of it, or
   take an assertion function that checks nothing, and pass. The gate stops some of these
-  ([measured](../measurements/in-memory-substitution.md)), not all. Read a run's test files as you
-  read its code.
+  ([measured](../measurements/in-memory-substitution.md)), not all. Coverage does not show it: code
+  loaded in its place under the file's name can count as the file's own lines. Read a run's test
+  files as you read its code.
 - **A new test was shown to fail on the old code.** Test-first shows only that at least one
   test failed before the build turn: the summary then says `testFirst: red, <how>`, and lists the
   test files changed since. A run can be green without it: the summary then says
@@ -332,16 +333,20 @@
     the code it judges ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)) closes it.
   - **A test that has the module loader load the code under test fixed, writing no file.** The test
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
-    the tests pass on code the turn did not commit. This is a limit: no change is planned that closes
-    it ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272)). The loader is one way of many.
+    the tests pass on code the turn did not commit. This is a limit: the test runs in the process it
+    judges, so a check can stop some forms, not all
+    ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272)). The loader is one way of many.
     [Measured](../measurements/in-memory-substitution.md) with pharn-guard 0.16.0, a loader hook, a
     fixed module in `require.cache`, `node:vm`, a spy, a fixed copy in a helper file and an assertion
     function that checks nothing also pass, so a rule against patched loaders would stop one spelling.
-    Stopped today: a mock that names the changed module by its relative path (TI12), and, when the
-    base sets a coverage threshold, a substitute in a test that loads the changed file and runs too
-    little of it.
-    The planned swap check will stop a run whose new and changed tests all pass on the base code too,
-    and one test that fails there is enough to pass it.
+    Stopped today, in part: with the strict policy on, a `vi.mock`, `vi.doMock`, `jest.mock` or
+    `jest.doMock` written in a test file that names the changed module by its relative path (TI12),
+    but not the same mock in a helper file, under another name, or `mock.module` of `node:test`; and,
+    when the base sets a coverage threshold, a substitute that leaves too small a share of the
+    change's new lines run. The planned swap check will stop a run whose new and changed tests all
+    pass on the base code too, when the test command names vitest, jest or pytest. It does not read
+    node's test runner, so it will not stop the case above, and one test that fails on the base is
+    enough to pass it.
   - **A file the turn commits from the index only, which the test writes, loads and removes.** The
     turn puts `src/impl.js`, with the bug, in git's index and not on disk, marked skip-worktree, and
     a `calc.js` that loads it. The turn's commit holds the file, and the work tree the gate runs on
