@@ -174,8 +174,8 @@ The script ran on a GitHub-hosted runner, `ubuntu-latest` (Ubuntu 26.04, x64, no
 
 - Each operation leaves what the first table says.
 - Each honest command gives the counts of the second table, but one: the first `vitest run
-  --coverage` left the root with the same entries, since the `coverage/` it replaced got the inode of
-  the old one. The check named no directory and no file.
+  --coverage` left the root with the same entries, as when the new `coverage/` gets the inode of the
+  one it replaces. The check named no directory and no file.
 
 | Files | Directories | git lists the files, ms | `fileStats`, ms | `writtenFiles`, ms | of each, the directories, ms |
 | ---: | ---: | ---: | ---: | ---: | ---: |
