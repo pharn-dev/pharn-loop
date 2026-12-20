@@ -2,12 +2,13 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import type { CheckPort, CheckResult } from "../driver/ports.js";
+import type { CheckPort, CheckRequest, CheckResult } from "../driver/ports.js";
 import { FILE_MODE } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runProcess } from "../process.js";
 import { shown } from "../text.js";
+import { type GitDir, makeGitDir } from "./git-dir.js";
 import { hiddenFiles } from "./hidden-text.js";
 import { shellWord } from "./shell.js";
 import { type StaleFile, staleCoverage } from "./stale-coverage.js";
@@ -46,6 +47,10 @@ import { type StaleFile, staleCoverage } from "./stale-coverage.js";
 // report was not written for a changed source file, it does not start pharn-guard and names the file and its added lines
 // as fixes, so the fix turn gets them. When git cannot say what the run changed, or cannot show a changed source file,
 // the port cannot tell: it says why on the output and does not start pharn-guard, and the check is not judged.
+// pharn-guard, and the port's own git calls about the change, read the run through a git directory made for the check
+// (git-dir.ts): 0.16.0 starts git with no flag against a textconv driver or `core.fsmonitor`, and an agent turn can set
+// either, and more, in the git directory its worktree shares with the repository. Its objects are the repository's own,
+// as the command line found them: the run's worktree can name another git directory, through files a turn can write.
 
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
@@ -154,14 +159,104 @@ export function installedVersion(argv: readonly [string, ...string[]], env: Node
 /**
  * The check port: pharn-guard started by `argv`, in a process group of its own under its time limit, with no standard
  * input. Its standard output, the JSON report, goes to the report file only, which the step's record names; its
- * standard error goes to the output.
+ * standard error goes to the output. `repository` is the absolute path of the repository's git directory, where the
+ * squash reads the run's commits: the check reads their objects there.
  */
-export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [string, ...string[]]): CheckPort {
-  // pharn-guard's own git calls, and the check's, read a pathspec as it is written: GIT_LITERAL_PATHSPECS would make
-  // pharn-guard list no tracked file, and GIT_GLOB_PATHSPECS with GIT_NOGLOB_PATHSPECS would make its git fail. They
-  // read what the commits record too, not what a replace ref, a grafts file or a commit-graph file an agent turn wrote
-  // puts in its place.
+export function createCheckPort(
+  inherited: NodeJS.ProcessEnv,
+  argv: readonly [string, ...string[]],
+  repository: string,
+): CheckPort {
   const env = judgeEnv(inherited);
+  /** The check of a round whose coverage report is at `coverage`, every git of it but placePolicy's through `git`. */
+  const check = async (request: CheckRequest, coverage: string, git: GitDir): Promise<CheckResult> => {
+    if (request.entry) {
+      keepBaseCoverage(coverage, request.baseCoverage);
+    } else {
+      let stale: StaleFile[];
+      try {
+        stale = staleCoverage({
+          env: git.env,
+          cwd: request.cwd,
+          base: request.base,
+          report: coverage,
+          baseReport: request.baseCoverage,
+        });
+      } catch (error) {
+        // A report no rule could hold against the base round's is not handed to pharn-guard: it would pass a copy.
+        const why = `cannot tell whether the coverage report ${JSON.stringify(request.coverage)} was written for the run's change: ${messageOf(error)}`;
+        request.output(`pharn-loop: ${why}\n`);
+        return notJudged(why);
+      }
+      if (stale.length > 0) {
+        return {
+          spawnError: `the coverage report ${JSON.stringify(request.coverage)} has no record for the lines this run added to ${stale.map(({ path }) => path).join(", ")}`,
+          timedOut: false,
+          report: null,
+          coverageMissing: false,
+          coverageStale: true,
+          noChange: false,
+          fixes: stale.map(({ path, lines }) =>
+            fixLine({ kind: "add-test", target: `${path}:${rangesOf(lines)}`, hint: STALE_HINT }),
+          ),
+          needsPerson: null,
+          warnings: [],
+        };
+      }
+    }
+    const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
+    if (notPlaced !== null) return notJudged(notPlaced);
+    let outcome: Awaited<ReturnType<typeof runProcess>>;
+    let notRemoved: string | null = null;
+    try {
+      outcome = await runProcess({
+        argv: [...argv, ...checkArgs(request.base, request.coverage, request.junit, request.policy)],
+        cwd: request.cwd,
+        env: git.env,
+        stdin: "ignore",
+        output: request.output,
+        echoStdout: false,
+        onStart: request.onStart,
+        transcript: request.reportPath,
+        ownGroup: true,
+        timeoutMs: request.timeoutMs,
+      });
+    } finally {
+      // The policy goes as the check ends, whatever its end: the work tree is again the one the step before left.
+      if (request.policy !== null) notRemoved = removePolicy(request.cwd, request.policy);
+    }
+    // Something at the policy's path that cannot be removed leaves a work tree no step left: the check is not judged.
+    if (notRemoved !== null) return notJudged(notRemoved);
+    if (!("exitCode" in outcome)) return notJudged(outcome.spawnError);
+    // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
+    let report = outcome.transcript;
+    if (report !== null && !hasReport(report)) {
+      rmSync(report, { force: true });
+      report = null;
+    }
+    // Only exit 1 says that the change is red: a report next to any other exit, or cut short by a kill, is not read.
+    const red = !outcome.timedOut && outcome.exitCode === 1 ? report : null;
+    // A pass counts only when git showed pharn-guard the text of what the run changed. At entry nothing is changed.
+    if (!request.entry && !outcome.timedOut && outcome.exitCode === 0) {
+      const unread = whyNotRead({ git, cwd: request.cwd, base: request.base });
+      if (unread !== null) {
+        request.output(`pharn-loop: ${unread}\n`);
+        return { ...notJudged(unread), report };
+      }
+    }
+    // Exit 0 or 1 is a verdict, and its report lists what only warned.
+    const judged = !outcome.timedOut && (outcome.exitCode === 0 || outcome.exitCode === 1) ? report : null;
+    return {
+      exitCode: outcome.exitCode,
+      timedOut: outcome.timedOut,
+      report,
+      coverageMissing: false,
+      coverageStale: false,
+      noChange: red !== null && failsForNoChangeOnly(red),
+      ...(red === null ? NO_FIXES : redFixes(red)),
+      warnings: judged === null ? [] : warnFindings(judged),
+    };
+  };
   return {
     clear: clearCoverage,
     run: async (request) => {
@@ -178,98 +273,26 @@ export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [st
           warnings: [],
         };
       }
-      if (request.entry) {
-        keepBaseCoverage(coverage, request.baseCoverage);
-      } else {
-        let stale: StaleFile[];
-        try {
-          stale = staleCoverage({
-            env,
-            cwd: request.cwd,
-            base: request.base,
-            report: coverage,
-            baseReport: request.baseCoverage,
-          });
-        } catch (error) {
-          // A report no rule could hold against the base round's is not handed to pharn-guard: it would pass a copy.
-          const why = `cannot tell whether the coverage report ${JSON.stringify(request.coverage)} was written for the run's change: ${messageOf(error)}`;
-          request.output(`pharn-loop: ${why}\n`);
-          return notJudged(why);
-        }
-        if (stale.length > 0) {
-          return {
-            spawnError: `the coverage report ${JSON.stringify(request.coverage)} has no record for the lines this run added to ${stale.map(({ path }) => path).join(", ")}`,
-            timedOut: false,
-            report: null,
-            coverageMissing: false,
-            coverageStale: true,
-            noChange: false,
-            fixes: stale.map(({ path, lines }) =>
-              fixLine({ kind: "add-test", target: `${path}:${rangesOf(lines)}`, hint: STALE_HINT }),
-            ),
-            needsPerson: null,
-            warnings: [],
-          };
-        }
-      }
-      const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
-      if (notPlaced !== null) return notJudged(notPlaced);
-      let outcome: Awaited<ReturnType<typeof runProcess>>;
-      let notRemoved: string | null = null;
+      // Made for this check alone: what an agent turn or a gate command wrote to the repository's is not read.
+      let git: GitDir;
       try {
-        outcome = await runProcess({
-          argv: [...argv, ...checkArgs(request.base, request.coverage, request.junit, request.policy)],
-          cwd: request.cwd,
-          env,
-          stdin: "ignore",
-          output: request.output,
-          echoStdout: false,
-          onStart: request.onStart,
-          transcript: request.reportPath,
-          ownGroup: true,
-          timeoutMs: request.timeoutMs,
-        });
+        git = makeGitDir(env, request.cwd, repository);
+      } catch (error) {
+        const why = `cannot make the git directory the check reads the run through: ${messageOf(error)}`;
+        request.output(`pharn-loop: ${why}\n`);
+        return notJudged(why);
+      }
+      try {
+        return await check(request, coverage, git);
       } finally {
-        // The policy goes as the check ends, whatever its end: the work tree is again the one the step before left.
-        if (request.policy !== null) notRemoved = removePolicy(request.cwd, request.policy);
+        git.remove();
       }
-      // Something at the policy's path that cannot be removed leaves a work tree no step left: the check is not judged.
-      if (notRemoved !== null) return notJudged(notRemoved);
-      if (!("exitCode" in outcome)) return notJudged(outcome.spawnError);
-      // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
-      let report = outcome.transcript;
-      if (report !== null && !hasReport(report)) {
-        rmSync(report, { force: true });
-        report = null;
-      }
-      // Only exit 1 says that the change is red: a report next to any other exit, or cut short by a kill, is not read.
-      const red = !outcome.timedOut && outcome.exitCode === 1 ? report : null;
-      // A pass counts only when git showed pharn-guard the text of what the run changed. At entry nothing is changed.
-      if (!request.entry && !outcome.timedOut && outcome.exitCode === 0) {
-        const unread = whyNotRead({ env, cwd: request.cwd, base: request.base });
-        if (unread !== null) {
-          request.output(`pharn-loop: ${unread}\n`);
-          return { ...notJudged(unread), report };
-        }
-      }
-      // Exit 0 or 1 is a verdict, and its report lists what only warned.
-      const judged = !outcome.timedOut && (outcome.exitCode === 0 || outcome.exitCode === 1) ? report : null;
-      return {
-        exitCode: outcome.exitCode,
-        timedOut: outcome.timedOut,
-        report,
-        coverageMissing: false,
-        coverageStale: false,
-        noChange: red !== null && failsForNoChangeOnly(red),
-        ...(red === null ? NO_FIXES : redFixes(red)),
-        warnings: judged === null ? [] : warnFindings(judged),
-      };
     },
   };
 }
 
 /** Why pharn-guard's pass does not count: git hid the text of files the run changed, or cannot say; null when it does. */
-function whyNotRead(request: { env: NodeJS.ProcessEnv; cwd: string; base: string }): string | null {
+function whyNotRead(request: { git: GitDir; cwd: string; base: string }): string | null {
   let hidden: string[];
   try {
     hidden = hiddenFiles(request);
@@ -281,8 +304,7 @@ function whyNotRead(request: { env: NodeJS.ProcessEnv; cwd: string; base: string
   if (hidden.length > MAX_HIDDEN) named.push(`and ${hidden.length - MAX_HIDDEN} more`);
   return (
     `git showed pharn-guard no text of ${named.join(", ")}, so its pass does not count: ` +
-    "an attribute the base commit does not hold (.gitattributes, .git/info/attributes, core.attributesFile), " +
-    "a git setting or a NUL byte makes git take the file for binary"
+    "a .gitattributes mark the base commit does not hold, or a NUL byte, makes git take the file for binary"
   );
 }
 

@@ -122,9 +122,9 @@ const AS_RECORDED_SETTINGS = [
 
 /**
  * `env` for every git that judges a run: the driver's own calls, the check's and pharn-guard's. Objects and parents are
- * read as recorded, a pathspec as it is written, and a diff with the context its options ask for. Attributes, a textconv
- * driver and the `diff.*` settings are still read from the repository (CORE-1276). The setup, agent and gate commands get
- * `env` as it is.
+ * read as recorded, a pathspec as it is written, and a diff with the context its options ask for. The driver's own calls
+ * still read the repository's attributes and configuration: pharn-guard and the check's own git calls read neither
+ * (src/gate/git-dir.ts). The setup, agent and gate commands get `env` as it is.
  */
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = withSettings({ ...env, ...AS_RECORDED }, AS_RECORDED_SETTINGS);

@@ -73,7 +73,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    written for the change. The round is then red without pharn-guard, and the fix turn gets each
    such file and its added lines. A pass from pharn-guard counts only when git showed it the text of
    each changed source and test file, but for those the base commit's own attributes mark: otherwise
-   the run stops.
+   the run stops. pharn-guard, and the driver where it asks git about the change for these two
+   checks, read the run through a git directory made for that one check: it shares the objects of
+   the repository's own git directory, the one the command line found before any agent turn, and
+   holds no configuration, attributes or index that an agent turn could have written.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.

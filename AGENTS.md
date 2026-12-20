@@ -66,7 +66,9 @@ and reads `status`.
   names those it wrote and the directories it moved away and back; `stale-coverage.ts` says whether a
   round's coverage report was written for the run's change, against the base round's report, before
   pharn-guard starts; `hidden-text.ts` names the changed files whose text git did not show pharn-guard,
-  when it passes; `git-read.ts` is how both read git.
+  when it passes; `git-dir.ts` makes the git directory pharn-guard and both of these read the run
+  through, so nothing an agent turn wrote to the repository's shapes what they read; `git-read.ts` is
+  how the two read git.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
   budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no

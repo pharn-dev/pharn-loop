@@ -37,6 +37,22 @@ All notable changes to pharn-loop are recorded here. The format follows
   honest update of a submodule has to check it out, and then the rules for its gate files apply. A
   test turn that empties a submodule stops the run `needs-person (non-test-change)`: its tests could
   be red for the missing files alone.
+- A git setting, an attributes file or an index that an agent turn writes to the git directory its
+  worktree shares with the repository no longer reaches pharn-guard
+  ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). A `textconv` driver, or
+  `diff.interHunkContext` with `diff.suppressBlankEmpty`, hid from pharn-guard 0.16.0 code no test
+  ran, a deleted failing test or an assertion that compares a value with itself, and the run ended
+  green; pharn-guard's git also ran the `textconv` and `core.fsmonitor` commands. pharn-guard and the
+  check's own git calls now read the run through a git directory made for that one check, which shares
+  the repository's objects and reads no configuration of the repository, the user or the system. Your
+  own diff settings and the files you marked in `.git/info/attributes` no longer change what the check
+  reads: commit a mark in `.gitattributes` on the base to keep it. There a pattern matches a path only
+  in its own letter case, on macOS too. The check reads the objects, and the list of commits a shallow
+  clone was cut at, of your repository's own git directory, the one `run` found from your checkout
+  before any agent turn, where the squash reads the run's commits. A run whose worktree names
+  another, in its `.git` file or in `commondir` of its git directory, both of which a turn can write,
+  stops `terminal (check-error)`: objects there could show pharn-guard other content than your
+  repository holds under the ids the run's commits name.
 
 ## [0.3.0] - 2026-12-20
 

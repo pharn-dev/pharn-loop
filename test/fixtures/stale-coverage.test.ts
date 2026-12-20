@@ -499,7 +499,9 @@ describe("the check port", () => {
     writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
     const kept = join(scratchDir(), "base-coverage");
 
-    const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, true, kept));
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+      request(repo, base, true, kept),
+    );
 
     expect(result).toMatchObject({ exitCode: 0, coverageStale: false });
     expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
@@ -518,7 +520,9 @@ describe("the check port", () => {
     const kept = join(scratchDir(), "base-coverage");
     writeFileSync(kept, BASE_LCOV);
 
-    const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, false, kept));
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+      request(repo, base, false, kept),
+    );
 
     expect(result).toEqual({
       spawnError:
@@ -550,7 +554,7 @@ describe("the check port", () => {
     let output = "";
     const asked = { ...request(repo, "0".repeat(40), false, kept), output: (chunk: string) => (output += chunk) };
 
-    const result = await createCheckPort(repo.env, fake.argv).run(asked);
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(asked);
 
     const why = /^cannot tell whether the coverage report "lcov\.info" was written for the run's change: git diff: \S/;
     expect(result).toMatchObject({ timedOut: false, report: null, coverageMissing: false, coverageStale: false });
@@ -574,7 +578,7 @@ describe("the check port", () => {
     writeFileSync(kept, BASE_LCOV);
 
     const env = { ...repo.env, GIT_DIFF_OPTS: "-u30" };
-    const result = await createCheckPort(env, fake.argv).run(request(repo, base, false, kept));
+    const result = await createCheckPort(env, fake.argv, join(repo.dir, ".git")).run(request(repo, base, false, kept));
 
     expect(result).toMatchObject({ coverageStale: true });
     expect(result.fixes).toEqual([JSON.stringify({ kind: "add-test", target: "src/area.js:3-4", hint: STALE_HINT })]);
@@ -588,7 +592,9 @@ describe("the check port", () => {
     const kept = join(scratchDir(), "base-coverage");
     writeFileSync(kept, BASE_LCOV);
 
-    const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, false, kept));
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+      request(repo, base, false, kept),
+    );
 
     expect(result).toMatchObject({ exitCode: 0, coverageStale: false, fixes: [] });
     expect(fake.calls()).toHaveLength(1);
@@ -620,7 +626,9 @@ describe("the check port", () => {
     const kept = join(scratchDir(), "base-coverage");
     writeFileSync(kept, lcov);
 
-    const result = await createCheckPort(repo.env, fake.argv).run(request(repo, base, false, kept));
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+      request(repo, base, false, kept),
+    );
 
     expect(result).toMatchObject({ exitCode: 0, coverageStale: false, fixes: [] });
     expect(fake.calls()).toHaveLength(1);

@@ -117,7 +117,11 @@ describe("the entry run on the base commit", () => {
     const counting = countingAgent(ports.agent);
     const run = fixtureRun(repo, { task: TASK, agent: agent.command, gates: ["true", "exit 4", "true"] });
 
-    const state = await startRun(run, { ...ports, agent: counting, check: createCheckPort(repo.env, fake.argv) });
+    const state = await startRun(run, {
+      ...ports,
+      agent: counting,
+      check: createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")),
+    });
 
     expect(state.stop).toEqual({ stop: "blocked-at-entry", cause: "base-red", step: 'entry gate: "exit 4" exited 4' });
     // No session was started: counted at the agent port, by the stub agent itself, and by the prompts written.
@@ -137,7 +141,10 @@ describe("the entry run on the base commit", () => {
     const ports = fixturePorts(repo);
     const run = fixtureRun(repo, { task: TASK, agent: agent.command, gates: ["true"] });
 
-    const state = await startRun(run, { ...ports, check: createCheckPort(repo.env, pharnGuardArgv()) });
+    const state = await startRun(run, {
+      ...ports,
+      check: createCheckPort(repo.env, pharnGuardArgv(), join(repo.dir, ".git")),
+    });
 
     expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
     const checks = state.steps.filter((step) => step.kind === "check");
@@ -162,7 +169,10 @@ describe("the entry run on the base commit", () => {
       const ports = fixturePorts(repo);
       const run = fixtureRun(repo, { task: TASK, agent: agent.command, gates: ["true"], cap: 1 });
 
-      const state = await startRun(run, { ...ports, check: createCheckPort(repo.env, pharnGuardArgv()) });
+      const state = await startRun(run, {
+        ...ports,
+        check: createCheckPort(repo.env, pharnGuardArgv(), join(repo.dir, ".git")),
+      });
 
       expect(state.stop).toEqual({
         stop: "cap",
@@ -272,7 +282,11 @@ describe("the check at entry, on the base commit", () => {
     const repo = newRepo();
     const agent = stub({ steps: [{ write: "a.txt", content: "a\n" }] });
     const fake = newFake();
-    const ports = fixturePorts(repo, { check: createCheckPort(repo.env, fake.argv) }, { writesCoverage: false });
+    const ports = fixturePorts(
+      repo,
+      { check: createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")) },
+      { writesCoverage: false },
+    );
     const counting = countingAgent(ports.agent);
     const run = fixtureRun(repo, { task: TASK, agent: agent.command });
 
@@ -321,7 +335,7 @@ describe("a gate command past its measured limit", () => {
     const gate = "if grep -q slow code.txt; then sleep 30; fi";
     const agent = stub({ steps: [{ write: "code.txt", content: "slow\n" }] });
     const fake = newFake();
-    const ports = fixturePorts(repo, { check: createCheckPort(repo.env, fake.argv) });
+    const ports = fixturePorts(repo, { check: createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")) });
     const limits: (number | null)[] = [];
     // The driver gives the gate port the limit measured at entry, 2 minutes here. The test records it and runs the
     // command under 1 second instead, so the kill comes within the test's time; the formula is tested on its own.

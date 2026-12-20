@@ -2,10 +2,12 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { makeGitDir } from "../../src/gate/git-dir.js";
 import { hiddenFiles } from "../../src/gate/hidden-text.js";
 import { createCheckPort } from "../../src/gate/pharn-guard.js";
+import { createGit } from "../../src/git.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 
 /** A repository whose one commit after `base` writes `files`. */
 function changed(
@@ -28,8 +30,16 @@ function write(repo: FixtureRepo, files: Record<string, string>): void {
   }
 }
 
-const hidden = ({ repo, base }: { repo: FixtureRepo; base: string }) =>
-  hiddenFiles({ env: repo.env, cwd: repo.dir, base });
+/** What git hides in the work tree at `cwd` through a git directory made for the question, as the check port asks it. */
+function hiddenIn(env: NodeJS.ProcessEnv, cwd: string, base: string): string[] {
+  const git = makeGitDir(env, cwd, createGit(isolatedGitEnv()).commonDir(cwd));
+  try {
+    return hiddenFiles({ git, cwd, base });
+  } finally {
+    git.remove();
+  }
+}
+const hidden = ({ repo, base }: { repo: FixtureRepo; base: string }) => hiddenIn(repo.env, repo.dir, base);
 
 const CHANGE = { "src/a.js": "b();\na();\n", "test/new.test.ts": "test();\n", "README.md": "r\n" };
 const BOTH = ["src/a.js", "test/new.test.ts"];
@@ -41,32 +51,11 @@ describe("a file whose text git does not show, which the base does not mark, is 
       expect(hidden(changed({ ...CHANGE, ".gitattributes": `${line}\n` }))).toEqual(BOTH));
   test("a nested .gitattributes", () =>
     expect(hidden(changed({ ...CHANGE, "test/.gitattributes": "* -diff\n" }))).toEqual(["test/new.test.ts"]));
-  test("info/attributes", () => {
+  test("a .gitattributes git ignores, which no commit holds", () => {
     const run = changed(CHANGE);
-    write(run.repo, { ".git/info/attributes": "* -diff\n" });
+    write(run.repo, { ".git/info/exclude": ".gitattributes\n", ".gitattributes": "* -diff\n" });
+    expect(run.repo.git("status", "--porcelain")).toBe("");
     expect(hidden(run)).toEqual(BOTH);
-  });
-  for (const [key, value] of [
-    ["core.attributesFile", "FILE"],
-    ["diff.default.binary", "true"],
-    ["core.bigFileThreshold", "1"],
-  ] as const)
-    test(key, () => {
-      const run = changed(CHANGE);
-      write(run.repo, { ".git/attrs": "* -diff\n" });
-      run.repo.git("config", key, value === "FILE" ? join(run.repo.dir, ".git/attrs") : value);
-      expect(hidden(run)).toEqual(BOTH);
-    });
-  test("a driver the configuration marks binary", () => {
-    const run = changed({ ...CHANGE, ".gitattributes": "*.js diff=x\n" });
-    run.repo.git("config", "diff.x.binary", "true");
-    expect(hidden(run)).toEqual(["src/a.js"]);
-  });
-  test("the user's default attributes file, which is not the base's", () => {
-    const run = changed(CHANGE);
-    write(run.repo, { ".git/xdg/git/attributes": "* -diff\n" });
-    const env = { ...run.repo.env, XDG_CONFIG_HOME: join(run.repo.dir, ".git/xdg") };
-    expect(hiddenFiles({ env, cwd: run.repo.dir, base: run.base })).toEqual(BOTH);
   });
   test("a NUL in a comment", () => expect(hidden(changed({ "src/a.js": "a(); // \0\n" }))).toEqual(["src/a.js"]));
   test("a renamed file", () => {
@@ -92,6 +81,37 @@ describe("a file whose text git does not show, which the base does not mark, is 
     });
     run.repo.git("commit", "--quiet", "--message", "bytes");
     expect(hidden(run)).toEqual(["src/caf\udce9.js"]);
+  });
+});
+
+// An agent turn can write each of these, and no commit holds it: the check's git directory does not read it (CORE-1276).
+describe("a file that only a setting or an attributes file outside the commits hides is shown, and not named", () => {
+  test("info/attributes", () => {
+    const run = changed(CHANGE);
+    write(run.repo, { ".git/info/attributes": "* -diff\n" });
+    expect(hidden(run)).toEqual([]);
+  });
+  for (const [key, value] of [
+    ["core.attributesFile", "FILE"],
+    ["diff.default.binary", "true"],
+    ["core.bigFileThreshold", "1"],
+  ] as const)
+    test(key, () => {
+      const run = changed(CHANGE);
+      write(run.repo, { ".git/attrs": "* -diff\n" });
+      run.repo.git("config", key, value === "FILE" ? join(run.repo.dir, ".git/attrs") : value);
+      expect(hidden(run)).toEqual([]);
+    });
+  test("a driver the configuration marks binary", () => {
+    const run = changed({ ...CHANGE, ".gitattributes": "*.js diff=x\n" });
+    run.repo.git("config", "diff.x.binary", "true");
+    expect(hidden(run)).toEqual([]);
+  });
+  test("the user's default attributes file", () => {
+    const run = changed(CHANGE);
+    write(run.repo, { ".git/xdg/git/attributes": "* -diff\n" });
+    const env = { ...run.repo.env, XDG_CONFIG_HOME: join(run.repo.dir, ".git/xdg") };
+    expect(hiddenIn(env, run.repo.dir, run.base)).toEqual([]);
   });
 });
 
@@ -195,9 +215,9 @@ describe("a file the base marks, or whose text git shows, is not named", () => {
     const run = changed({ "dist/a.js": "x();\n" }, { ".gitattributes": MARKS });
     const clone = `${run.repo.dir}-clone`;
     run.repo.git("clone", "--quiet", "--depth", "2", `file://${run.repo.dir}`, clone);
-    expect(hiddenFiles({ env: run.repo.env, cwd: clone, base: run.base })).toEqual([]);
+    expect(hiddenIn(run.repo.env, clone, run.base)).toEqual([]);
     run.repo.git("worktree", "add", "--quiet", `${run.repo.dir}-wt`);
-    expect(hiddenFiles({ env: run.repo.env, cwd: `${run.repo.dir}-wt`, base: run.base })).toEqual([]);
+    expect(hiddenIn(run.repo.env, `${run.repo.dir}-wt`, run.base)).toEqual([]);
   });
   test("a sha256 repository", () => {
     const top = createFixtureRepo();
@@ -218,13 +238,13 @@ describe("a file the base marks, or whose text git shows, is not named", () => {
     writeFileSync(join(dir, ".gitattributes"), "* -diff\n");
     git("add", "--all");
     git("commit", "--quiet", "--message", "change");
-    expect(hiddenFiles({ env: top.env, cwd: dir, base })).toEqual(["src.js"]);
+    expect(hiddenIn(top.env, dir, base)).toEqual(["src.js"]);
   });
 });
 
 test("throws with git's message", () => {
   const { repo } = changed(CHANGE);
-  expect(() => hiddenFiles({ env: repo.env, cwd: repo.dir, base: "0".repeat(40) })).toThrow(/^git diff: \S/);
+  expect(() => hidden({ repo, base: "0".repeat(40) })).toThrow(/^git diff: \S/);
 });
 
 describe("the check port", () => {
@@ -233,7 +253,7 @@ describe("the check port", () => {
     onTestFinished(fake.cleanup);
     write(run.repo, { "lcov.info": "TN:\nSF:src/a.js\nDA:1,1\nend_of_record\n" });
     let output = "";
-    const result = await createCheckPort(run.repo.env, fake.argv).run({
+    const result = await createCheckPort(run.repo.env, fake.argv, join(run.repo.dir, ".git")).run({
       base: run.base,
       coverage: "lcov.info",
       junit: [],
