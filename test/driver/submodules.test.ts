@@ -361,6 +361,48 @@ describe("a turn that leaves files in a submodule the run's commits do not recor
   );
 });
 
+describe("a report the run names inside a checked-out submodule (CORE-1279)", () => {
+  test(
+    "a turn that commits code at its path there stops the run when the gate writes the report",
+    async () => {
+      const lib = createFixtureRepo({ file: "library\n", ".gitignore": "junit.xml\n" });
+      onTestFinished(lib.cleanup);
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "lib");
+      repo.git("commit", "--quiet", "--message", "add the submodule lib");
+      // lib ignores the report, so the entry round may write it: the run starts. The turn commits code there all the same.
+      const gate = `echo '<testsuites/>' > lib/junit.xml && ${WRITES_COVERAGE}`;
+      const agent =
+        "echo code > lib/junit.xml && git -C lib add --force junit.xml && " +
+        "git -C lib -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message code";
+      const argv = [
+        "run",
+        TASK,
+        "--setup",
+        SETUP,
+        "--agent-command",
+        agent,
+        "--gate",
+        gate,
+        "--junit",
+        "lib/junit.xml",
+      ];
+      const ran = await runCli(argv, repo);
+
+      expect(ran.code).toBe(EXIT_STOPPED);
+      const state = readRunState(repo, printedRunId(ran.stdout));
+      expect(state.stop).toEqual({
+        stop: "needs-person",
+        cause: "gate-changed-files",
+        step: `gate ${JSON.stringify(gate)} (iteration 1): "lib/" changed by the command`,
+      });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
 describe("what the setup command writes or checks out before the first agent turn", () => {
   const setups = [
     ["writes a file git does not ignore", () => "echo generated > setup.txt"],

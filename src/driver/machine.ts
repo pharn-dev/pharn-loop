@@ -37,7 +37,6 @@ import { type Cause, stopReason } from "./stops.js";
 //   E17 entry, gate or test-run             any other, and the     blocked-at-entry (gate-changed-files-at-entry) at
 //                                           command changed a file entry, else needs-person (gate-changed-files)
 //                                           git does not ignore,
-//                                           but the run's reports,
 //                                           or wrote one (its stat
 //                                           changed, even when its
 //                                           bytes did not), or
@@ -138,16 +137,19 @@ import { type Cause, stopReason } from "./stops.js";
 // command did not run as it should. The driver decides each from the list the `gateChanges` port returns for the
 // work tree, read with git, and never from the entries' text: it only counts them.
 // E17 comes after E4 and the gate's definition (E15, E16): a gate command judges the files the last agent turn
-// committed, and a green run delivers that commit, so a command that changes a file git does not ignore, other than the
-// coverage and JUnit reports the run names, would let a later command or the check judge code the branch does not hold,
-// and the next agent turn would commit the change unseen. A command that moves HEAD, which a commit or a reset does
-// without touching the work tree, changes the commit a green run delivers in the same way. The run stops right after
-// that command, whatever its exit code, before any later command reads the change: a later command that puts the file
-// back cannot hide it. A command that writes such a file and puts its bytes back before it exits counts as well: the
-// tests may have loaded what it wrote in between, which the commit does not hold. On the base the project's own command
-// did it: the run is blocked at entry. The driver decides from the list the `changedFiles` port returns for the tree
-// the command started from and the one it left, read with git, from the list the `writtenFiles` port returns for the
-// stat of the files taken just before the command, and only counts them, and from HEAD before and after the command.
+// committed, and a green run delivers that commit, so a command that changes a file git does not ignore would let a
+// later command or the check judge code the branch does not hold, and the next agent turn would commit the change
+// unseen. A coverage or JUnit report the run names counts like any other file: the gate writes it, so where a commit
+// holds one, the tests may have loaded other bytes from that path than the commit holds (CORE-1279). git must ignore
+// the reports: one it does not ignore blocks the run at entry when a gate command writes it there, and a JUnit report
+// none writes there stops it after an agent turn. A command that moves HEAD, which a commit or a reset does without
+// touching the work tree, changes the commit a green run delivers in the same way. The run stops right after that
+// command, whatever its exit code, before any later command reads the change: a later command that puts the file back
+// cannot hide it. A command that writes such a file and puts its bytes back before it exits counts as well: the tests
+// may have loaded what it wrote in between, which the commit does not hold. On the base the project's own command did
+// it: the run is blocked at entry. The driver decides from the list the `changedFiles` port returns for the tree the
+// command started from and the one it left, read with git, from the list the `writtenFiles` port returns for the stat
+// of the files taken just before the command, and only counts them, and from HEAD before and after the command.
 // E18 comes after E14 and before E12 and the gate: a build or fix turn after which a submodule's directory holds other
 // files than the turn's commit records for it is red without the gate, as an empty change is. The driver commits a turn
 // with `git add --all`, which records a checked-out submodule only as the commit its HEAD points to, and sees no file in
@@ -230,14 +232,14 @@ export interface StepOutcome {
   gateChanges: readonly string[];
   /**
    * For an entry or gate command and the test command after the test turn, the files it changed in the work tree that
-   * git does not ignore, other than the reports the run names, as the `changedFiles` port named them; empty for any
-   * other step and when it changed none. Only counted, never read.
+   * git does not ignore, as the `changedFiles` port named them; empty for any other step and when it changed none. Only
+   * counted, never read.
    */
   changedFiles: readonly string[];
   /**
-   * For an entry or gate command and the test command after the test turn, the other files git does not ignore, but
-   * the reports, whose stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their
-   * bytes back. Empty for any other step and when it wrote none. Only counted, never read.
+   * For an entry or gate command and the test command after the test turn, the other files git does not ignore whose
+   * stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their bytes back. Empty for
+   * any other step and when it wrote none. Only counted, never read.
    */
   writtenFiles: readonly string[];
   /**
@@ -514,7 +516,7 @@ const WRITTEN_BY_COMMAND = "written by the command";
 /** How many characters of a commit id a stop shows. */
 const SHORT_COMMIT = 7;
 
-/** True when a gate command changed or wrote a file git does not ignore, but the reports, or moved HEAD (E17). */
+/** True when a gate command changed or wrote a file git does not ignore, or moved HEAD (E17). */
 function changedByCommand(outcome: StepOutcome): boolean {
   return outcome.changedFiles.length + outcome.writtenFiles.length > 0 || outcome.headMoved !== null;
 }

@@ -40,7 +40,7 @@ import {
 } from "./gate/pharn-guard.js";
 import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats } from "./gate/watch.js";
-import { fileStats, reportPaths, writtenFiles } from "./gate/writes.js";
+import { fileStats, writtenFiles } from "./gate/writes.js";
 import { createGit, type Git, gitVersionProblem, type OnlyCopy, pathBytes, worktreeEnv } from "./git.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
@@ -217,10 +217,10 @@ ${CONFIG_PATH}, is not stopped, and its summary says so. A script or key of thos
 package.json counts as changed, and a starting commit that has one is refused: node --run reads the
 first value, npm and pnpm the last.
 
-A gate command that changes or writes a file git does not ignore, other than the --coverage and
---junit reports, even when it puts the bytes back before it exits, or moves HEAD, stops the run
-needs-person (gate-changed-files), or blocked-at-entry (gate-changed-files-at-entry) on the
-starting commit: build outputs and caches must be ignored.
+A gate command that changes or writes a file git does not ignore, even when it puts the bytes back
+before it exits, or moves HEAD, stops the run needs-person (gate-changed-files), or
+blocked-at-entry (gate-changed-files-at-entry) on the starting commit: build outputs, caches and
+the --coverage and --junit reports must be ignored, and no commit may hold them.
 
 Each agent turn's prompt holds the task, its acceptance criteria, the gate commands, the iteration
 and the time limit. After a red gate it also holds what was red: the commands that failed with the
@@ -1529,8 +1529,9 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
 
 /**
  * Where the run's work is: its branch and worktree, for a green run its squashed commit, and for a run stopped on the
- * check the report that says why. Then how the check judged test integrity and what it only warned about
- * (`testIntegrityLines`), where the configuration came from, and whether its commits changed it (`configLines`).
+ * check the report that says why. For a run stopped on a report the gate commands write, how to go on (`reportLines`).
+ * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
+ * configuration came from, and whether its commits changed it (`configLines`).
  */
 function whereLines(state: RunState, git: Git, root: string): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}`;
@@ -1542,7 +1543,38 @@ function whereLines(state: RunState, git: Git, root: string): string {
       lines += `check report: ${last.report}\n`;
     }
   }
-  return lines + testIntegrityLines(state) + configLines(state, git, root) + testFirstLines(state, git, root);
+  return (
+    lines +
+    reportLines(state) +
+    testIntegrityLines(state) +
+    configLines(state, git, root) +
+    testFirstLines(state, git, root)
+  );
+}
+
+/**
+ * The line of a run's summary that says how to go on when a gate command stopped it on a coverage or JUnit report the
+ * run names: git does not ignore that report, or a commit holds it. The stop names the file, not that it is a report.
+ * None when the command changed no report, or when a symbolic link or another letter case hides it under another name.
+ */
+function reportLines(state: RunState): string {
+  const cause = state.stop?.cause;
+  if (cause !== "gate-changed-files" && cause !== "gate-changed-files-at-entry") return "";
+  const last = state.steps.at(-1);
+  const named = new Set([...(last?.changedFiles ?? []), ...(last?.writtenFiles ?? [])]);
+  const reports = new Set([state.coverage, ...state.junit].map((path) => posix.normalize(path)));
+  const held = [...reports].filter((path) => named.has(path)).map(shown);
+  if (held.length === 0) return "";
+  const which = held.length === 1 ? `${held[0]} is a report` : `${held.join(", ")} are reports`;
+  // After an agent turn, the starting commit may be as it should: then the turn's own commit holds the report.
+  const turn =
+    cause === "gate-changed-files"
+      ? "; if the starting commit ignores it and does not hold it, an agent turn committed it: see what the run's branch holds there"
+      : "";
+  return (
+    `report: ${which} the gate commands write, and git does not ignore it or a commit holds it: ` +
+    `add it to .gitignore in the starting commit, and untrack it with git rm --cached if git tracks it${turn}\n`
+  );
 }
 
 /**
@@ -1570,23 +1602,17 @@ export function nonTestFiles(
 
 /**
  * What a gate command changed in the work tree, as the `changedFiles` port says. `from` and `to` are ids the `tree` port
- * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. Only the file at exactly
- * a path of `except` is left out, by that path as git reads it from the root, so `./coverage/lcov.info` is
- * `coverage/lcov.info`, and by its real path when a symbolic link to a directory leads to it; a directory there is
- * named with every file in it. When the submodule part differs, every submodule either tree records is named by its path
- * with a `/`: the port cannot tell which one changed, or whether one was checked out or removed. So the result is empty
- * only when the ids are the same or what differs is the files at `except`.
+ * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. No file is left out, a
+ * report the run names neither: git must ignore it. When the submodule part differs, every submodule either tree records
+ * is named by its path with a `/`: the port cannot tell which one changed, or whether one was checked out or removed. So
+ * the result is empty only when the ids are the same.
  */
-export function changedFiles(
-  git: Git,
-  request: { root: string; from: string; to: string; except: readonly string[] },
-): string[] {
-  const { root, from, to, except } = request;
+export function changedFiles(git: Git, request: { root: string; from: string; to: string }): string[] {
+  const { root, from, to } = request;
   if (from === to) return [];
   const [fromTree = from, fromSubmodules = ""] = from.split("+");
   const [toTree = to, toSubmodules = ""] = to.split("+");
-  const reports = reportPaths(root, except);
-  const changed = new Set(git.changedPaths(root, fromTree, toTree, [ALL_PATHS]).filter((path) => !reports.has(path)));
+  const changed = new Set(git.changedPaths(root, fromTree, toTree, [ALL_PATHS]));
   if (fromSubmodules !== toSubmodules) {
     for (const tree of [fromTree, toTree]) {
       for (const { path } of git.gitlinks(root, tree)) changed.add(`${path}/`);

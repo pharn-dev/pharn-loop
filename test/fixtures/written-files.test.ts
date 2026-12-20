@@ -1,7 +1,7 @@
 // The `fileStats` and `writtenFiles` ports against real repositories and the real filesystem: the files a gate command
-// wrote, even when it put their bytes back before it exited, but the reports the run names and the files git ignores
-// (CORE-1265). Each test takes the stats, acts as a gate command would, and asks which files it wrote. The tree id,
-// which E17 compares, does not change for any write that puts the bytes back: only the stat shows it.
+// wrote, even when it put their bytes back before it exited, but the files git ignores (CORE-1265). Each test takes the
+// stats, acts as a gate command would, and asks which files it wrote. The tree id, which E17 compares, does not change
+// for any write that puts the bytes back: only the stat shows it.
 import { execFileSync } from "node:child_process";
 import {
   type BigIntStats,
@@ -74,17 +74,13 @@ interface Ran {
 }
 
 /**
- * Takes the stats of `repo` but `except`, runs `command` as a gate command does once one clock tick has passed, and
- * returns what the port names, but `named`.
+ * Takes the stats of `repo`, runs `command` as a gate command does once one clock tick has passed, and returns what the
+ * port names, but `named`.
  */
-function gateCommand(
-  repo: FixtureRepo,
-  command: () => void,
-  options: { except?: readonly string[]; named?: readonly string[] } = {},
-): Ran {
+function gateCommand(repo: FixtureRepo, command: () => void, options: { named?: readonly string[] } = {}): Ran {
   const git = createGit(repo.env);
   const tree = git.tree(repo.dir);
-  const before = fileStats(git, { root: repo.dir, except: options.except ?? [] });
+  const before = fileStats(git, { root: repo.dir });
   sleep(TICK_MS);
   command();
   const written = writtenFiles({ root: repo.dir, before, named: options.named ?? [] });
@@ -178,7 +174,7 @@ describe("writtenFiles names a tracked file the command wrote, whose bytes are a
       sleep(1000 - (Date.now() % 1000));
       const started = Math.floor(Date.now() / 1000);
       write(repo, "a.js", A);
-      const before = fileStats(git, { root: repo.dir, except: [] });
+      const before = fileStats(git, { root: repo.dir });
       sleep(TICK_MS);
       write(repo, "a.js", A);
       written = writtenFiles({ root: repo.dir, before, named: [] });
@@ -214,39 +210,30 @@ describe("which files writtenFiles compares", () => {
     expect(gateCommand(repo, () => write(repo, "dist/a.js", "built\n")).written).toEqual([]);
   });
 
-  test("leaves out the reports it is given at exactly their paths, also when git tracks them", () => {
+  test("names a coverage or JUnit report a commit holds, also one the driver removed before the command", () => {
     const repo = newRepo();
-    const reports = () => {
-      write(repo, "cov/lcov.info", "TN:\n");
-      write(repo, "junit.xml", "<testsuites/>\n");
-    };
-    expect(gateCommand(repo, reports, { except: ["cov/lcov.info", "junit.xml"] }).written).toEqual([]);
-    expect(gateCommand(repo, reports, { except: ["./cov/lcov.info", "cov//../junit.xml"] }).written).toEqual([]);
-    expect(gateCommand(repo, reports, { except: ["cov/lcov.info"] }).written).toEqual(["junit.xml"]);
+    expect(
+      gateCommand(repo, () => {
+        write(repo, "cov/lcov.info", "TN:\n");
+        write(repo, "junit.xml", "<testsuites/>\n");
+      }),
+    ).toEqual({ written: ["cov/lcov.info", "junit.xml"], sameTree: true });
+    // Removed before the round, as the driver removes the reports, and written again with the bytes the commit holds.
+    rmSync(join(repo.dir, "junit.xml"));
+    expect(gateCommand(repo, () => write(repo, "junit.xml", "<testsuites/>\n")).written).toEqual(["junit.xml"]);
   });
 
-  test("leaves out a report reached through a symbolic link to a directory, and names any other file there", () => {
+  test("names a report reached through a symbolic link to a directory by its real path", () => {
     const repo = newRepo();
     symlinkSync("cov", join(repo.dir, "out"));
-    write(repo, "cov/other.info", "TN:\n");
-    const ran = gateCommand(
-      repo,
-      () => {
-        write(repo, "out/lcov.info", "TN:\n");
-        write(repo, "out/other.info", "TN:\n");
-      },
-      { except: ["out/lcov.info"] },
-    );
-    expect(ran.written).toEqual(["cov/other.info"]);
+    expect(gateCommand(repo, () => write(repo, "out/lcov.info", "TN:\n")).written).toEqual(["cov/lcov.info"]);
   });
 
-  test("names a file under a directory at a report's path: only the file at exactly that path is left out", () => {
+  test("names a file under a directory at a report's path", () => {
     const repo = newRepo();
     rmSync(join(repo.dir, "junit.xml"));
     write(repo, "junit.xml/a.js", A);
-    expect(gateCommand(repo, () => write(repo, "junit.xml/a.js", A), { except: ["junit.xml"] }).written).toEqual([
-      "junit.xml/a.js",
-    ]);
+    expect(gateCommand(repo, () => write(repo, "junit.xml/a.js", A)).written).toEqual(["junit.xml/a.js"]);
   });
 
   test("leaves out what E17 already named: a file changed, and every file of a submodule named by its path", () => {
@@ -344,7 +331,7 @@ describe("which files writtenFiles compares", () => {
     const repo = newRepo();
     const outside = join(repo.dir, "..", "outside");
     mkdirSync(outside);
-    expect(() => fileStats(createGit(repo.env), { root: outside, except: [] })).toThrow();
+    expect(() => fileStats(createGit(repo.env), { root: outside })).toThrow();
   });
 });
 

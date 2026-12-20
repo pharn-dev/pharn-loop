@@ -161,9 +161,24 @@
   its record of the worktree, `clean` removes the run only after what is left is removed by hand. An
   agent turn can stop a run this way, but not end one green: no check runs.
   A file where the report's directory should be counts as no report. A symbolic link does not count,
-  and one reached through a link out of the worktree counts as missing and is not removed. A report
-  git does not ignore is committed with the next agent turn, and with the squash, so add it to
-  `.gitignore`.
+  and one reached through a link out of the worktree counts as missing and is not removed.
+- **git must ignore each report the run names, and no commit may hold one.** The coverage and JUnit
+  reports are files the gate writes, and a gate command may write only files git ignores (below).
+  On a base where git does not ignore a report, or that holds one, the first gate command that
+  writes it blocks the run, `blocked-at-entry (gate-changed-files-at-entry)`, before any agent
+  turn. The driver removes the reports before that command, so a report the base holds and the
+  command does not write blocks the run too, named as changed by the command. The summary of `run`,
+  `status`, `resume` and `answer` then has a `report:` line: add the report to `.gitignore` in the
+  starting commit, and untrack it with `git rm --cached` if git tracks it. After an agent turn the
+  line adds that a turn committed the report when the starting commit is as it should be. A report
+  the stop names otherwise, such as by its real path behind a symbolic link, gets no such line. Any
+  of git's ignore files counts, your own (`core.excludesFile`) included, but a run elsewhere does
+  not have yours. Why: the tests can write code at a report's path and load it before the report
+  goes over it, and an honest report and that code look the same to the driver, since an agent runs
+  the tests in its own turn. A JUnit file that no gate command writes on the base is not seen at
+  entry, as with a runner that writes none while there is no test: when git does not ignore it, the
+  run stops `needs-person (gate-changed-files)` after an agent turn, at the next gate command when
+  the turn commits the file, or at the first one that writes it.
 - **A coverage report must be written for the change, not copied from the base.** pharn-guard
   counts an added line only when the report has a record for it, and passes over a changed file the
   report does not name: a report copied from the base commit leaves the run's new lines out and
@@ -249,7 +264,10 @@
   with a byte order mark, or that writes the script twice with the edit first, for `node --run`. A
   test that leaves the code under test rewritten when its command ends, so that the tests passed on
   code the turn did not commit, stops the run `needs-person (gate-changed-files)` right after the
-  command, also when that code is in a directory at the path of a report the run names. A test that
+  command, also when that code is in a directory at the path of a report the run names, when it is
+  in a file the turn committed at that path itself, though git ignores it, which the reporter then
+  writes over, and when a symbolic link leads the report to it, one the turn made or one an earlier
+  gate command made; on a base that does not ignore the report no agent turn starts. A test that
   rewrites the code under test, loads it and writes the committed bytes back before its command ends
   stops the run `needs-person (gate-changed-files)` as well, with the file named as written by the
   command, also when it puts the file's modification time back too. An edit inside a checked-out
@@ -284,12 +302,12 @@
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
     the tests pass on code the turn did not commit
     ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272)).
-  - **Code under test committed at the path of a report the run names.** The turn commits
-    `calc.js`'s code, with the bug, at `junit.xml`, the JUnit report's path, and a `calc.js` that
-    loads it from there. The test writes the code fixed at `junit.xml` and loads it, and node's JUnit
-    reporter then writes its report over it. The file at exactly a report's path is not compared
-    (below), so the run ends green, and the squash's `junit.xml` holds the bug
-    ([CORE-1279](https://linear.app/pharn-dev/issue/CORE-1279)).
+  - **A file the turn commits from the index only, which the test writes, loads and removes.** The
+    turn puts `src/impl.js`, with the bug, in git's index and not on disk, marked skip-worktree, and
+    a `calc.js` that loads it. The turn's commit holds the file, and the work tree the gate runs on
+    does not. The test writes it fixed, loads it and removes it, so the tree and the stats are the
+    same before and after the command
+    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   - **A test that writes the code under test into the directory of a submodule that is not checked
     out.** The driver compares a gate command's files with the work tree's tree id, which does not
     see inside such a directory, so the command is not stopped. Putting that directory's files in
@@ -308,22 +326,25 @@
   at all, stops the run `terminal (gate-error)`, and one that changed the gate's definition stops it
   `needs-person (gate-command-changed)`, or `blocked-at-entry (gate-changed-at-entry)` on the base
   (below). A later command that puts the file back does not hide it, and no agent turn commits a
-  change the run stops on; a report the run names is committed with the next turn when git does not
-  ignore it (below). The stop names the command and each file, at most five, then how many more, and
-  the commits HEAD moved between. Not counted: a file git ignores, and the file at exactly the path
-  of a coverage or JUnit report the run names, as git reads that path from the root, or at its real
-  path when a symbolic link to a directory leads to it; a directory at that path counts, with every
-  file in it. A report inside a checked-out submodule counts as a change of that submodule unless
-  the submodule ignores it. A change of the submodules names every submodule the two trees record,
+  change the run stops on. The stop names the command and each file, at most five, then how many
+  more, and the commits HEAD moved between. Not counted: a file git ignores. A coverage or JUnit
+  report the run names counts like any other file, by whatever path, symbolic link or letter case it
+  is reached: git must ignore it (above), and one a commit holds stops the run after the round's
+  first command, whether that command wrote it or not, since the driver removed it
+  ([CORE-1279](https://linear.app/pharn-dev/issue/CORE-1279)). A report inside a checked-out
+  submodule counts as a change of that submodule unless the submodule ignores it and its commit does
+  not hold it. A change of the submodules names every submodule the two trees record,
   since the driver cannot tell which one changed, a submodule the command checked out or removed
   included. A submodule moved to another commit counts whatever `diff.ignoreSubmodules` says.
   A command that writes a file and puts its bytes back before it exits stops the run the same way,
-  with the file named as written by the command: just before each such command the driver takes
-  the stat of every file git does not ignore, tracked or not, those of checked-out submodules
-  included and the reports left out as above, and compares it once the command has exited: device,
+  with the file named as written by the command: just before each such command, and before it
+  removes the reports, the driver takes the stat of every file git does not ignore, tracked or not,
+  those of checked-out submodules included, and compares it once the command has exited: device,
   inode, mode, size, and the modification and change times, as finely as the filesystem records
   them. A command can put the bytes and the modification time back, not the change time, which the
-  kernel sets on every change of the file. A file whose bytes changed is named once, as changed.
+  kernel sets on every change of the file. A file whose bytes changed is named once, as changed. A
+  tracked file hard-linked to a report git ignores is named as written too: removing the report sets
+  its change time.
   So a code generator, a formatter that writes, a test runner that writes new snapshots, and build
   outputs and caches that git does not ignore stop the run, even when what they write is what the
   file held: so do a build that regenerates committed output with the same bytes, a formatter that
@@ -340,9 +361,6 @@
     [CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271));
   - code substituted in memory, such as a patched module loader, `require.cache` or a source map:
     no file is written ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272));
-  - code at exactly the path of a report the run names, which the command writes and the reporter
-    then writes over: that file is not compared (a known gap of the cheat set above,
-    [CORE-1279](https://linear.app/pharn-dev/issue/CORE-1279));
   - a mount over a file or directory (a bind mount in a namespace of its own, a disk image), root,
     a changed system clock or edited inodes: nothing in the work tree changes, or its times are
     forged. GitHub-hosted runners give passwordless `sudo`. Only a gate that cannot write the work
@@ -358,8 +376,12 @@
     HFS+, FAT, ext4 with 128-byte inodes and some network filesystems, one kernel tick (1 to 10 ms)
     on Linux before 6.13. The driver's commit and reads before a gate command take longer than a
     tick;
-  - files git ignores (below), and files a command creates and removes before it exits, which no
-    commit holds;
+  - files git ignores (below), a report the run names among them: code that loads one gets what the
+    tests wrote there, and the delivered commit does not hold that file
+    ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266));
+  - files a command creates and removes before it exits, also one the turn's commit holds and the
+    work tree does not (a known gap of the cheat set above,
+    [CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342));
   - what a command the driver ran when it was killed wrote: a resume runs that command again, and
     judges only what the new one does.
 - **Files git ignores are never compared.** An agent turn or a gate command can write one that the
@@ -505,8 +527,7 @@
   missing. The driver removes the files before the first command of every round, as it does the
   coverage report, and before the test command runs after the test turn, so only a file that round
   or that command wrote is read; one it cannot remove stops the run `terminal (report-error)`, as the
-  coverage report does. A JUnit file git does not ignore is committed with the next agent
-  turn: add it to `.gitignore`.
+  coverage report does. git must ignore each one, as it must the coverage report (above).
 - **Test-first runs only where a JUnit report shows the tests.** The test command is the first gate
   command after which one of the `--junit` files is there on the base. With no `--junit`, or no
   command that writes one, a run has no test command: `auto` turns test-first off (`testFirst: off,
@@ -656,12 +677,12 @@
   `blocked-at-entry (setup-failed)` before any agent turn, and one that changes a watched script,
   key or gate file stops it `blocked-at-entry (gate-changed-at-entry)`.
 - **Every agent turn is committed, whatever its exit code, and nothing is pushed.** The driver
-  commits with `git add --all`, so a file that the setup command writes, or a coverage or JUnit
-  report the run names, and that the repository does not ignore, is committed with the next turn, as
-  is an edit to a file marked assume-unchanged or skip-worktree. Any other file a gate command
-  changes, and a HEAD it moves, stops the run (above). The setup, agent and gate commands and the driver's git run in
-  the worktree without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the other variables that
-  point git at another repository. The driver's own git calls, pharn-guard and the check's own git
+  commits with `git add --all`, so a file that the setup command writes and that the repository does
+  not ignore is committed with the next turn, as is an edit to a file marked assume-unchanged or
+  skip-worktree. Such a file a gate command changes, and a HEAD it moves, stops the run (above). The
+  setup, agent and gate commands and the driver's git run in the worktree without `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the other variables that point git at another repository. The
+  driver's own git calls, pharn-guard and the check's own git
   calls also run without `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
   `GIT_ICASE_PATHSPECS`, so a path they name is that path; only the setup, agent and gate commands
   get them as the environment sets them. The driver's own git calls run no git hook, whatever the

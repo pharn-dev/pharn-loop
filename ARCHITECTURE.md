@@ -57,8 +57,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    turn's commit records for it, a change not committed inside a checked-out submodule or a file in
    one that is not checked out, is red without the gate too, unless it held them just before the
    first agent turn and the turn's commit records the same commit for it: the squash would not hold
-   what the gate judged. A gate command that changes or writes a file git does not ignore, other
-   than the coverage and JUnit reports the run names, even putting its bytes back before it exits,
+   what the gate judged. A gate command that changes or writes a file git does not ignore, a
+   coverage or JUnit report the run names included, even putting its bytes back before it exits,
    or leaves HEAD moved when it exits, stops the run right after it, whatever its exit code, unless
    it could not start or changed the gate's definition, which stop the run first: the gate judges
    the files the turn committed, which the squash delivers. Before
@@ -199,18 +199,19 @@ interface, and a test checks the import boundary.
   (`gateFiles`), with those git ignores held against a record taken before the first agent turn. An
   agent turn or a gate command stops it for a person; the setup command or an entry command blocks
   it at entry. A file nothing lists is not compared ([LIMITS](./docs/LIMITS.md#the-driver-today)).
-- A gate command may change only files git ignores and the reports the run names, and may not move
-  HEAD. After each entry or gate command, and the test command after the test turn, the driver
-  compares the work tree with the tree the command started from, and HEAD with the commit the step
-  before it left; any other change stops the run before a later command or the check reads it, so
-  no agent turn commits it. A coverage or JUnit report the run names is not compared: one that git
-  does not ignore is committed with the next agent turn. An entry command blocks the run at entry;
-  any other stops it for a person. Just before each such command the driver also takes the stat of
-  each file git does not ignore, and a file whose stat changed was written by the command, even with
-  its bytes put back: a command cannot set a file's change time back. Files git ignores are not
-  compared; a directory moved away and back, code substituted in memory, code written at a report's
-  path, a filesystem with whole-second times, a process left running, and HEAD moved and put back
-  before the command exits are not seen ([LIMITS](./docs/LIMITS.md#the-driver-today)).
+- A gate command may change only files git ignores, and may not move HEAD. After each entry or gate
+  command, and the test command after the test turn, the driver compares the work tree with the tree
+  the command started from, and HEAD with the commit the step before it left; any other change stops
+  the run before a later command or the check reads it, so no agent turn commits it. A coverage or
+  JUnit report the run names is compared like any other file: git must ignore it, and no commit may
+  hold it, since the tests could load code from its path that the delivered commit does not hold. An
+  entry command blocks the run at entry; any other stops it for a person. Just before each such
+  command, and before it removes the reports, the driver also takes the stat of each file git does
+  not ignore, and a file whose stat changed was written by the command, even with its bytes put
+  back: a command cannot set a file's change time back. Files git ignores are not compared; a
+  directory moved away and back, code substituted in memory, a filesystem with whole-second times, a
+  process left running, and HEAD moved and put back before the command exits are not seen
+  ([LIMITS](./docs/LIMITS.md#the-driver-today)).
 - Planned: after a green gate, the tests the run added or changed are run against the base code
   (the swap check, PL2.3). If all of them pass there, they do not detect the change, and the run is
   not green. After a red test turn the swap check may be skipped only when at least one test was red

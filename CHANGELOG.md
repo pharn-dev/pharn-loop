@@ -6,6 +6,19 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
+### Breaking changes
+
+- git must now ignore the coverage and JUnit reports the run names, and no commit may hold them
+  ([CORE-1279](https://linear.app/pharn-dev/issue/CORE-1279)). A report counts like any other file a
+  gate command writes: when a gate command writes one on a starting commit that does not ignore it,
+  or that commit holds it, the run stops `blocked-at-entry (gate-changed-files-at-entry)` before any
+  agent turn, and one an agent turn commits stops it `needs-person (gate-changed-files)`. The summary
+  has a `report:` line that says to add the report to `.gitignore`, and to untrack it with
+  `git rm --cached` if git tracks it. The file at a report's path was left out of what a gate command
+  may change, so a turn could commit broken code there, its test write it fixed and load it, and the
+  run end green on the broken code; a report git did not ignore was committed with the run's change.
+  Code that loads a report git ignores is not seen, as for any ignored file.
+
 ## [0.2.0] - 2026-12-20
 
 ### Breaking changes

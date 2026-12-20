@@ -1,6 +1,6 @@
 // The `changedFiles` port against real repositories: what a gate command changed in the work tree, between the tree it
-// started from and the one it left, but the reports the run names and a file git ignores: a directory at a report's
-// path, a report reached through a symbolic link, and the submodules.
+// started from and the one it left, but a file git ignores: a coverage or JUnit report git does not ignore like any other
+// file, also one reached through a symbolic link, and the submodules.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,12 +34,12 @@ const write = (repo: FixtureRepo, path: string, text: string): void => {
   writeFileSync(join(repo.dir, path), text);
 };
 
-/** Runs `command` in `repo` as a gate command does, and returns what the port names, with `except` left out. */
-function gateCommand(repo: FixtureRepo, command: () => void, except: readonly string[] = []): string[] {
+/** Runs `command` in `repo` as a gate command does, and returns what the port names. */
+function gateCommand(repo: FixtureRepo, command: () => void): string[] {
   const git = createGit(repo.env);
   const from = git.tree(repo.dir);
   command();
-  return changedFiles(git, { root: repo.dir, from, to: git.tree(repo.dir), except });
+  return changedFiles(git, { root: repo.dir, from, to: git.tree(repo.dir) });
 }
 
 describe("changedFiles", () => {
@@ -64,45 +64,41 @@ describe("changedFiles", () => {
     expect(gateCommand(repo, () => write(repo, "dist/a.js", "built\n"))).toEqual([]);
   });
 
-  test("leaves out the reports it is given, however their path is written, and names any other file", () => {
+  test("names the reports a command writes, however it writes their path, and names any other file", () => {
+    // git tracks both: reports a commit holds, which a gate command writes anew.
     const repo = newRepo();
     let round = 0;
-    // Each round writes both reports anew, with other contents.
-    const reports = () => {
+    // Each round writes both reports anew, with other contents, at the paths a command gives them.
+    const reports = (coverage: string, junit: string) => () => {
       round += 1;
-      write(repo, "cov/lcov.info", `TN:${round}\n`);
-      write(repo, "junit.xml", `<testsuites tests='${round}'/>\n`);
+      writeFileSync(`${repo.dir}/${coverage}`, `TN:${round}\n`);
+      writeFileSync(`${repo.dir}/${junit}`, `<testsuites tests='${round}'/>\n`);
     };
-    expect(gateCommand(repo, reports, ["cov/lcov.info", "junit.xml"])).toEqual([]);
-    expect(gateCommand(repo, reports, ["./cov/lcov.info", "cov//../junit.xml"])).toEqual([]);
-    expect(gateCommand(repo, reports, ["cov/lcov.info"])).toEqual(["junit.xml"]);
-    expect(gateCommand(repo, () => write(repo, "a.js", "x\n"), ["cov/lcov.info", "junit.xml"])).toEqual(["a.js"]);
+    expect(gateCommand(repo, reports("cov/lcov.info", "junit.xml"))).toEqual(["cov/lcov.info", "junit.xml"]);
+    expect(gateCommand(repo, reports("./cov/lcov.info", "cov//../junit.xml"))).toEqual(["cov/lcov.info", "junit.xml"]);
+    expect(gateCommand(repo, () => write(repo, "junit.xml", "x\n"))).toEqual(["junit.xml"]);
+    expect(gateCommand(repo, () => write(repo, "a.js", "x\n"))).toEqual(["a.js"]);
   });
 
-  test("takes a report's path as text, not as a pattern", () => {
+  test("takes a path as text, not as a pattern: a file named *.js is named, and stands for no other", () => {
     const repo = newRepo();
-    expect(gateCommand(repo, () => write(repo, "a.js", "x\n"), ["*.js"])).toEqual(["a.js"]);
+    write(repo, "*.js", "export {};\n");
+    expect(gateCommand(repo, () => write(repo, "a.js", "x\n"))).toEqual(["a.js"]);
+    expect(gateCommand(repo, () => write(repo, "*.js", "x\n"))).toEqual(["*.js"]);
   });
 
-  test("names a file under a directory at a report's path: only the file at exactly that path is left out", () => {
+  test("names a file under a directory at a report's path", () => {
     const repo = newRepo();
     // `junit.xml` as a directory, holding code the run loads.
     rmSync(join(repo.dir, "junit.xml"));
     write(repo, "junit.xml/a.js", "export const a = 2;\n");
-    expect(gateCommand(repo, () => write(repo, "junit.xml/a.js", "export const a = 1;\n"), ["junit.xml"])).toEqual([
-      "junit.xml/a.js",
-    ]);
-    expect(gateCommand(repo, () => write(repo, "junit.xml/a.js", "x\n"), ["./junit.xml"])).toEqual(["junit.xml/a.js"]);
+    expect(gateCommand(repo, () => write(repo, "junit.xml/a.js", "export const a = 1;\n"))).toEqual(["junit.xml/a.js"]);
   });
 
-  test("leaves out a report reached through a symbolic link to a directory, which git sees at its real path", () => {
+  test("names a report reached through a symbolic link to a directory by its real path, as git sees it", () => {
     const repo = newRepo();
     symlinkSync("cov", join(repo.dir, "out"));
-    expect(gateCommand(repo, () => write(repo, "out/lcov.info", "TN:2\n"), ["out/lcov.info"])).toEqual([]);
-    // Any other file there is named, by its real path.
-    expect(gateCommand(repo, () => write(repo, "out/other.info", "TN:\n"), ["out/lcov.info"])).toEqual([
-      "cov/other.info",
-    ]);
+    expect(gateCommand(repo, () => write(repo, "out/lcov.info", "TN:2\n"))).toEqual(["cov/lcov.info"]);
   });
 
   test("names every checked-out submodule when one's work tree changed", () => {

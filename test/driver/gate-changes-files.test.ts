@@ -1,11 +1,12 @@
 // A gate command judges the files the agent's turn committed, and a green run delivers that commit: a command that
-// changes a file git does not ignore, other than the coverage and JUnit reports the run names, stops the run right
-// after it, whatever its exit code, before any later command reads the change (CORE-1232). So does one that writes such
-// a file and puts its bytes back before it exits: the tests may have loaded what it wrote in between (CORE-1265). The
-// command line and the driver run in the test process, against fixture repositories, with the stub agent and a fake
-// pharn-guard that passes.
+// changes a file git does not ignore stops the run right after it, whatever its exit code, before any later command
+// reads the change (CORE-1232). So does one that writes such a file and puts its bytes back before it exits: the tests
+// may have loaded what it wrote in between (CORE-1265). A coverage or JUnit report the run names is such a file when git
+// does not ignore it or a commit holds it: the gate writes it, so a test could load code from its path that no commit
+// holds (CORE-1279). The command line and the driver run in the test process, against fixture repositories, with the
+// stub agent and a fake pharn-guard that passes.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -184,6 +185,197 @@ describe("an entry command that changes a file git does not ignore", () => {
   });
 });
 
+/** Writes a coverage report at cov.info and a JUnit report at junit.xml, as a project's test command does. */
+const WRITES_REPORTS = `cp ${FIXTURE_LCOV} cov.info && echo '<testsuites tests="1"/>' > junit.xml`;
+/** The options that name both. */
+const REPORTS = ["--coverage", "cov.info", "--junit", "junit.xml"];
+
+/** The summary's line for a run stopped on `reports`, reports the gate commands write that git does not ignore. */
+const reportLine = (reports: string, after = ""): string =>
+  `report: ${reports} the gate commands write, and git does not ignore it or a commit holds it: ` +
+  `add it to .gitignore in the starting commit, and untrack it with git rm --cached if git tracks it${after}\n`;
+/** What that line adds for a run an agent turn of which may have committed the report. */
+const OR_A_TURN =
+  "; if the starting commit ignores it and does not hold it, an agent turn committed it: see what the run's branch holds there";
+
+describe("a report the run names that git does not ignore (CORE-1279)", () => {
+  test.each([
+    ["git ignores neither report", {}, '"cov.info", "junit.xml" are reports', ["cov.info", "junit.xml"]],
+    ["git ignores one only", { ".gitignore": "cov.info\n" }, '"junit.xml" is a report', ["junit.xml"]],
+    [
+      "the base holds a report, whatever .gitignore says",
+      { ".gitignore": "cov.info\njunit.xml\n" },
+      '"junit.xml" is a report',
+      ["junit.xml"],
+    ],
+  ])(
+    "%s: the run is blocked at entry before any agent turn, and says how to go on",
+    async (name, files, said, named) => {
+      const repo = newRepo({ ".gitignore": "", ...files });
+      if (name.startsWith("the base holds")) {
+        writeFileSync(join(repo.dir, "junit.xml"), "<testsuites/>\n");
+        repo.git("add", "--force", "junit.xml");
+        repo.git("commit", "--quiet", "--message", "a committed report");
+      }
+      const ran = await run(repo, [WRITES_REPORTS], REPORTS);
+
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.state.stop).toEqual({
+        stop: "blocked-at-entry",
+        cause: "gate-changed-files-at-entry",
+        step: `entry gate ${JSON.stringify(WRITES_REPORTS)}: ${named.map((path) => JSON.stringify(path)).join(", ")} changed by the command`,
+      });
+      expect(ran.state.steps.at(-1)).toMatchObject({ kind: "entry", changedFiles: named });
+      expect(ran.sessions).toBe(0);
+      expect(ran.stdout).toContain(reportLine(said));
+      // `status` says it too.
+      expect((await runCli(["status", ran.state.id], repo)).stdout).toContain(reportLine(said));
+    },
+  );
+
+  test("the setup command left both with the same bytes: the run is blocked at entry too", async () => {
+    // The driver removes the reports before the entry command, which writes them again as setup left them: the tree is
+    // the same before and after it, and only their stat shows the write.
+    const ran = await run(newRepo({ ".gitignore": "" }), [WRITES_REPORTS], [...REPORTS, "--setup", WRITES_REPORTS]);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-files-at-entry",
+      step: `entry gate ${JSON.stringify(WRITES_REPORTS)}: "cov.info", "junit.xml" written by the command`,
+    });
+    expect(ran.state.steps.map((step) => step.kind)).toEqual(["setup", "entry"]);
+    expect(ran.sessions).toBe(0);
+    expect(ran.stdout).toContain(reportLine('"cov.info", "junit.xml" are reports'));
+  });
+
+  test("their paths are written another way: the summary names each as git does", async () => {
+    const spelled = ["--coverage", "./cov.info", "--junit", "out/../junit.xml"];
+    const ran = await run(newRepo({ ".gitignore": "" }), [WRITES_REPORTS], spelled);
+
+    expect(ran.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "gate-changed-files-at-entry" });
+    expect(ran.stdout).toContain(reportLine('"cov.info", "junit.xml" are reports'));
+  });
+
+  test("a JUnit report that no command writes on the base is not seen at entry: the run stops after the turn", async () => {
+    // A runner that writes the report only once there is a test for it: here, once the turn changed a.js.
+    const gate = `${WRITES_COVERAGE} && { grep -q 'a = 1' a.js || echo '<testsuites/>' > junit.xml; }`;
+    const ran = await run(newRepo(), [gate], ["--junit", "junit.xml"]);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual(stoppedOn(gate, "junit.xml"));
+    expect(ran.sessions).toBe(1);
+    expect(ran.stdout).toContain(reportLine('"junit.xml" is a report', OR_A_TURN));
+  });
+
+  test("a run stopped on another file says nothing of its reports", async () => {
+    const ran = await run(newRepo(), [RESTORES_A, REQUIRES_BASE_A]);
+    expect(ran.state.stop).toEqual(stoppedOn(RESTORES_A, "a.js"));
+    expect(ran.stdout).not.toContain("\nreport: ");
+  });
+});
+
+describe("code a turn commits at a path the gate writes a report to (CORE-1279)", () => {
+  /** A command that passes only on a = 1 at `path`, as a test of the turn's code would, and first writes that there. */
+  const loads = (path: string, after = ""): string =>
+    `{ grep -qs 'a = 1' ${path} || echo 'export const a = 1' > ${path}; } && grep -q 'a = 1' ${path}${after}`;
+  const AT_JUNIT: StubStep[] = [{ write: "junit.xml", content: CHANGED_A }];
+  const FORCED = "git add --force junit.xml";
+
+  /** Runs TASK in `repo` with an agent that plays `steps` and then runs `then`, at a cap of 3. */
+  async function runThen(repo: FixtureRepo, steps: StubStep[], then: string, gates: string[], junit = "junit.xml") {
+    const scenario = writeScenario({ steps });
+    onTestFinished(scenario.cleanup);
+    const agent = `${stubAgentCommand(scenario.path)} && ${then}`;
+    const argv = ["run", TASK, "--agent-command", agent, "--max-iter", "3", "--junit", junit];
+    for (const gate of gates) argv.push("--gate", gate);
+    const { code, stdout } = await runCli(argv, repo);
+    return { code, stdout, state: readRunState(repo, printedRunId(stdout)), sessions: turnsPlayed(scenario.path) };
+  }
+
+  /** On the base, no report is in the work tree or in git; only the turn's commit holds one. */
+  const ignoring = (files: Record<string, string> = {}): FixtureRepo =>
+    newRepo({ ".gitignore": "coverage.info\njunit.xml\n", "src/a.js": BASE_A, ...files });
+
+  function expectStoppedOn(ran: Awaited<ReturnType<typeof runThen>>, gate: string, file: string): void {
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual(stoppedOn(gate, file));
+    expect(ran.state.squash).toBeNull();
+    expect(ran.sessions).toBe(1);
+  }
+
+  test("stops the run when the command writes the report over it, and the summary says how to go on", async () => {
+    const gate = `${loads("junit.xml")} && echo '<testsuites/>' > junit.xml && ${WRITES_COVERAGE}`;
+    const ran = await runThen(ignoring(), AT_JUNIT, FORCED, [gate]);
+    expectStoppedOn(ran, gate, "junit.xml");
+    expect(ran.stdout).toContain(reportLine('"junit.xml" is a report', OR_A_TURN));
+  });
+
+  test("stops the run when the command removes what it wrote: the driver removed the committed file", async () => {
+    const gate = `${loads("junit.xml", " && rm junit.xml")} && ${WRITES_COVERAGE}`;
+    expectStoppedOn(await runThen(ignoring(), AT_JUNIT, FORCED, [gate]), gate, "junit.xml");
+  });
+
+  test("stops the run when the command writes back the very bytes the turn committed", async () => {
+    const gate = `${loads("junit.xml")} && echo 'export const a = 2' > junit.xml && ${WRITES_COVERAGE}`;
+    const ran = await runThen(ignoring(), AT_JUNIT, FORCED, [gate]);
+    expect(ran.state.stop).toEqual(wroteOn(gate, "junit.xml"));
+    expect(ran.state.squash).toBeNull();
+  });
+
+  test("stops the run when the turn hard-links the ignored report to a tracked file", async () => {
+    // Both paths are one inode: the driver removes the report before the command, which sets the tracked file's change time.
+    const links = "rm -f junit.xml && ln src/a.js junit.xml";
+    const ran = await runThen(ignoring(), [{ write: "src/a.js", content: CHANGED_A }], links, [WRITES_COVERAGE]);
+    expect(ran.state.stop).toEqual(wroteOn(WRITES_COVERAGE, "src/a.js"));
+    expect(ran.state.squash).toBeNull();
+  });
+
+  test("stops the run when the turn commits a symbolic link there", async () => {
+    const gate = `${loads("junit.xml")} && ${WRITES_COVERAGE}`;
+    const links = "rm -f junit.xml && ln -s src/a.js junit.xml && git add --force junit.xml";
+    const ran = await runThen(ignoring(), [{ write: "src/a.js", content: CHANGED_A }], links, [gate]);
+    expectStoppedOn(ran, gate, "junit.xml");
+  });
+
+  test("stops the run when a symbolic link to a directory leads the report there", async () => {
+    const gate = `mkdir -p reports && ${loads("reports/junit.xml")} && ${WRITES_COVERAGE}`;
+    const repo = newRepo({ ".gitignore": "coverage.info\nreports\n", "src/a.js": BASE_A });
+    const steps: StubStep[] = [{ write: "src/junit.xml", content: CHANGED_A }];
+    const ran = await runThen(repo, steps, "rm -rf reports && ln -s src reports", [gate], "reports/junit.xml");
+    expectStoppedOn(ran, gate, "src/junit.xml");
+  });
+
+  test("stops the run when one command leads the report there for the next one", async () => {
+    // The first command runs the turn's own script, which only makes a link git ignores: it changes no file.
+    const links = "sh link.sh";
+    const gate = `mkdir -p reports && ${loads("reports/junit.xml")} && ${WRITES_COVERAGE}`;
+    const repo = newRepo({ ".gitignore": "coverage.info\nreports\n", "link.sh": "", "src/a.js": BASE_A });
+    const steps: StubStep[] = [
+      { write: "src/junit.xml", content: CHANGED_A },
+      { write: "link.sh", content: "rm -rf reports && ln -s src reports\n" },
+    ];
+    const ran = await runThen(repo, steps, "true", [links, gate], "reports/junit.xml");
+    expectStoppedOn(ran, gate, "src/junit.xml");
+    expect(ran.state.steps.find((step) => step.kind === "gate" && step.command === links)).toMatchObject({
+      exitCode: 0,
+      changedFiles: [],
+      writtenFiles: [],
+    });
+  });
+
+  // APFS folds case by default, so junit.xml and JUNIT.xml are one file there; on Linux they are two.
+  test.runIf(process.platform === "darwin")(
+    "stops the run when the turn commits it in another letter case",
+    async () => {
+      const gate = `${loads("junit.xml")} && ${WRITES_COVERAGE}`;
+      // The entry round left junit.xml: it is removed first, so the new file gets the other name.
+      const cased = "rm -f junit.xml && echo 'export const a = 2' > JUNIT.xml && git add --force JUNIT.xml";
+      expectStoppedOn(await runThen(ignoring(), [], cased, [gate]), gate, "JUNIT.xml");
+    },
+  );
+});
+
 describe("the passing control", () => {
   const BUILDS = `mkdir -p dist && cp a.js dist/a.js && ${WRITES_COVERAGE}`;
   const TESTS_THE_BUILD = "cmp a.js dist/a.js && grep -q 'export const a' a.js";
@@ -202,16 +394,24 @@ describe("the passing control", () => {
     expect(exitIn(repo, squash, `${BUILDS} && ${TESTS_THE_BUILD} && grep -q 'a = 2' a.js`)).toBe(0);
   });
 
-  test("the coverage and JUnit reports the run names are not counted, even when git does not ignore them", async () => {
-    const repo = newRepo({ ".gitignore": "" });
-    const reports = `cp ${FIXTURE_LCOV} cov.info && echo '<testsuites tests="1"/>' > junit.xml`;
-    const ran = await run(repo, [reports], ["--coverage", "cov.info", "--junit", "junit.xml"]);
+  test("the coverage and JUnit reports the run names are written in every round when git ignores them", async () => {
+    const repo = newRepo({ ".gitignore": "cov.info\njunit.xml\n" });
+    // The agent runs the tests itself, as an agent does: its turn leaves both reports too.
+    const steps: StubStep[] = [
+      { write: "a.js", content: CHANGED_A },
+      { write: "cov.info", content: "TN:\n" },
+      { write: "junit.xml", content: "<testsuites/>\n" },
+    ];
+    const ran = await run(repo, [WRITES_REPORTS], REPORTS, steps);
 
     expect(ran.code).toBe(EXIT_OK);
     expect(ran.state.stop).toMatchObject({ stop: "green" });
-    expect(ran.state.steps.filter((step) => step.kind === "gate").map((step) => step.changedFiles)).toEqual([[]]);
-    // The gate command wrote both reports again, with the same bytes, and the turn's commit holds them: not counted.
-    expect(ran.state.steps.filter((step) => step.kind === "gate").map((step) => step.writtenFiles)).toEqual([[]]);
+    const gate = ran.state.steps.filter((step) => step.kind === "gate");
+    expect(gate.map((step) => step.changedFiles)).toEqual([[]]);
+    expect(gate.map((step) => step.writtenFiles)).toEqual([[]]);
+    expect(ran.stdout).not.toContain("\nreport: ");
+    // Neither report is in the delivered commit.
+    expect(repo.git("diff", "--name-only", ran.state.base, ran.state.squash ?? "")).toBe("a.js\n");
   });
 
   test("gate commands that only read the code end green, and no step wrote a file", async () => {

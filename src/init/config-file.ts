@@ -12,8 +12,8 @@ export const FILL_IN = "FILL IN: ";
 export const SCHEMA_URL = "https://raw.githubusercontent.com/pharn-dev/pharn-loop/main/schema/pharn-loop.v1.json";
 
 const COVERAGE =
-  `${FILL_IN}the lcov or Cobertura report your test command writes, relative to the repository root, ` +
-  "such as coverage/lcov.info";
+  `${FILL_IN}the lcov or Cobertura report your test command writes, relative to the repository root and ` +
+  "ignored by git, such as coverage/lcov.info";
 const GATE = `${FILL_IN}your test command, which writes the coverage report`;
 
 /**

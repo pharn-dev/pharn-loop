@@ -80,6 +80,8 @@ an allowlist, and the rest is one archive encrypted to `REAL_RUN_AGE_RECIPIENT`.
 runs the whole job with `--agent-command true`, with no agent and no model. Its first turn changes
 nothing. With test-first on, the run stops `needs-person (tests-do-not-detect-change)` at the test
 turn; with it off, `cap (iteration-cap)` at the build turn. The job passes on either stop.
+The target's base commit must ignore the `coverage` and `junit` reports, or the run is blocked at
+entry; for a `junit` report that no gate command writes there, it stops after an agent turn instead.
 Test-first needs the JUnit report the test command writes: the `junit` input names it, and
 `junit-variable` names a variable the target reads for that path, when it writes the report only
 then (pharn-app: `VITEST_JUNIT_OUTPUT`). `test-first` passes `--test-first`. The record says where

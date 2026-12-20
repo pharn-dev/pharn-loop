@@ -20,6 +20,7 @@ import {
   readRunLog,
   readRunState,
   runCli,
+  TEST_COVERAGE,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { type FakePharnGuard, fakePharnGuard } from "../support/fake-pharn-guard.js";
@@ -468,7 +469,7 @@ describe("a gate file git ignores", () => {
       },
     ],
   ])("added by the turn, ignored through %s, stops the run", async (how, prepare) => {
-    const ignore = how === "the base's .gitignore" ? { ".gitignore": "coverage/\nvitest.config.ts\n" } : {};
+    const ignore = how === "the base's .gitignore" ? { ".gitignore": `${TEST_COVERAGE}\nvitest.config.ts\n` } : {};
     const repo = prepare(newRepo(ignore));
     const ran = await run(
       repo,
@@ -479,7 +480,7 @@ describe("a gate file git ignores", () => {
   });
 
   test("already in the work tree before the first turn and left as it is, does not stop the run", async () => {
-    const repo = newRepo({ ".gitignore": "coverage/\njest.config.local.js\n" });
+    const repo = newRepo({ ".gitignore": `${TEST_COVERAGE}\njest.config.local.js\n` });
     const ran = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), [
       "--setup",
       "printf 'x' > jest.config.local.js",
