@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
@@ -842,6 +842,79 @@ describe("removeWorktree and deleteRefs", () => {
     const { repo, git } = withWorktree();
     expect(() => git.deleteRefs(repo.dir, "refs/pharn-loop/runs/2026")).toThrow("not a ref prefix");
     expect(git.deleteRefs(repo.dir, "refs/pharn-loop/runs/none/")).toEqual([]);
+  });
+});
+
+describe("what an agent turn can put in place of what the commits record", () => {
+  /**
+   * `repo`'s environment, with its configuration, asking git to read replace refs and the file `grafts`. It leaves
+   * GIT_NO_REPLACE_OBJECTS out: any value of it, an empty one included, turns the refs off.
+   */
+  function asking(repo: FixtureRepo, grafts: string): NodeJS.ProcessEnv {
+    repo.git("config", "core.useReplaceRefs", "true");
+    return { ...repo.env, GIT_GRAFT_FILE: grafts };
+  }
+
+  test("a replace ref changes no read and no checkout, whatever the environment and the configuration ask", () => {
+    const repo = createFixtureRepo({ "a.txt": "base\n" });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    repo.git("commit", "--quiet", "--all", "--message", "change");
+    const head = repo.git("rev-parse", "HEAD").trim();
+    repo.git("replace", head, base);
+    // git run by hand reads the base in the place of the commit.
+    expect(repo.git("show", `${head}:a.txt`)).toBe("base\n");
+
+    const git = createGit(asking(repo, join(repo.dir, ".git", "info", "grafts")));
+    expect(git.showFile(repo.dir, head, "a.txt")).toBe("changed\n");
+    expect(git.changedPaths(repo.dir, base, head, [":(top)"])).toEqual(["a.txt"]);
+    const path = join(repo.stateHome, "worktrees", RUN);
+    git.addWorktree(repo.dir, path, BRANCH, head);
+    expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("changed\n");
+  });
+
+  test("a git that puts core.useReplaceRefs before GIT_NO_REPLACE_OBJECTS, as 2.36 to 2.41 do, reads no replace ref", () => {
+    const repo = createFixtureRepo({ "a.txt": "base\n" });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    repo.git("commit", "--quiet", "--all", "--message", "change");
+    const head = repo.git("rev-parse", "HEAD").trim();
+    repo.git("replace", head, base);
+    repo.git("config", "core.useReplaceRefs", "true");
+    const bin = mkdtempSync(join(tmpdir(), "pharn-loop-older-git-"));
+    onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    const script =
+      `#!/bin/sh\n[ "$('${real}' config --type=bool --get core.useReplaceRefs)" = true ] && ` +
+      `unset GIT_NO_REPLACE_OBJECTS\nexec '${real}' "$@"\n`;
+    writeFileSync(join(bin, "git"), script, { mode: 0o755 });
+
+    const git = createGit({ ...repo.env, PATH: `${bin}${delimiter}${repo.env.PATH}` });
+    expect(git.showFile(repo.dir, head, "a.txt")).toBe("changed\n");
+    expect(git.changedPaths(repo.dir, base, head, [":(top)"])).toEqual(["a.txt"]);
+  });
+
+  test("the squash holds the tree the last iteration records, on the parent it records", () => {
+    const { repo, base, path, git: plain } = withWorktree();
+    writeFileSync(join(path, "a.txt"), "judged\n");
+    plain.commitAll(path, "pharn-loop: iteration 1 (build)");
+    const tip = plain.head(path);
+    repo.git("replace", tip, base);
+    const grafts = join(repo.dir, ".git", "info", "grafts");
+    const git = createGit(asking(repo, grafts));
+    const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" };
+
+    const squashed = git.squash(path, request);
+    repo.git("replace", "--delete", tip);
+    expect(repo.git("show", `${squashed}:a.txt`)).toBe("judged\n");
+
+    // Done again, it reads the squash's parent: a grafts file that gives it another changes nothing.
+    mkdirSync(dirname(grafts), { recursive: true });
+    writeFileSync(grafts, `${squashed} ${tip}\n`);
+    expect(repo.git("rev-list", "--parents", "-n", "1", squashed).trim()).toBe(`${squashed} ${tip}`);
+    expect(git.squash(path, request)).toBe(squashed);
   });
 });
 

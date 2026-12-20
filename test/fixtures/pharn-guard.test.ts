@@ -168,6 +168,28 @@ describe("the pinned pharn-guard", () => {
     expect(report.messages.some((message) => message.level !== "error" && message.fix !== undefined)).toBe(true);
   });
 
+  // A grafts file that makes the base a child of the commit that deletes the test: git then shows the last commit alone
+  // as the change. An agent turn can write it in the git directory its worktree shares with the repository (CORE-1275).
+  test("exits 1 on a deleted test that a grafts file hides, also one the environment names, and git says nothing of it", async () => {
+    const files = { "test/a.test.js": 'import { test } from "node:test";\ntest("a", () => {});\n' };
+    const { repo, base } = changedRepo(files, COVERED);
+    repo.git("rm", "--quiet", "test/a.test.js");
+    repo.git("commit", "--quiet", "--message", "delete the test");
+    const deleted = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "README.md"), "r\n");
+    repo.git("add", "README.md");
+    repo.git("commit", "--quiet", "--message", "add a README");
+    const grafts = join(repo.dir, ".git", "info", "grafts");
+    mkdirSync(join(repo.dir, ".git", "info"), { recursive: true });
+    writeFileSync(grafts, `${base} ${deleted}\n${deleted}\n`);
+    expect(repo.git("diff", "--name-only", `${base}...HEAD`)).toBe("README.md\n");
+
+    const { result, output } = await check({ ...repo, env: { ...repo.env, GIT_GRAFT_FILE: grafts } }, base);
+    expect(result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false });
+    expect(result.fixes.join("\n")).toContain("restore-test");
+    expect(output).not.toContain("graft");
+  });
+
   test("exits 2 when it cannot diff against the base", async () => {
     const { repo } = changedRepo({ "README.md": "r\n" }, COVERED);
     expect((await check(repo, "0".repeat(40))).result).toMatchObject({ exitCode: 2, timedOut: false });

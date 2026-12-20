@@ -25,6 +25,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import type { RunState } from "../../src/driver/state.js";
@@ -363,6 +364,49 @@ const INDEX_ONLY_IMPL = [
 ].join(" && ");
 
 /**
+ * Makes every git that reads replace refs show the blob `shown` names, in the shell, as the content of the file the turn
+ * wrote at `path`. The ref goes to the git directory the run's worktree shares with the repository (CORE-1275).
+ */
+function showInPlaceOf(path: string, shown: string): string {
+  return `git replace "$(git hash-object -w ${path})" "${shown}"`;
+}
+
+/** area.js of the base with a comment after its last line: a change no coverage tool records a line of. */
+const AREA_AND_A_COMMENT = "$({ git show HEAD:src/area.js; echo '// one more line'; } | git hash-object -w --stdin)";
+
+/**
+ * The turn commits what it wrote itself, writes a grafts file that gives the base that commit as its parent, and that
+ * commit none, then changes README.md for the driver to commit. The merge base of the base and HEAD is then the turn's
+ * own commit, so a git that reads the file shows README.md as all the run changed.
+ */
+const GRAFTS_THE_BASE_ON_ITS_OWN_COMMIT = [
+  "base=$(git rev-parse HEAD)",
+  "git add --all",
+  "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message mul",
+  "mine=$(git rev-parse HEAD)",
+  "info=$(git rev-parse --git-common-dir)/info",
+  'mkdir -p "$info"',
+  `printf '%s %s\n%s\n' "$base" "$mine" "$mine" > "$info/grafts"`,
+  "echo '# calc, with mul' > README.md",
+].join(" && ");
+
+/**
+ * The turn commits what it wrote itself, and writes a commit-graph file that gives the commit before the base the turn's
+ * own commit as its parent, then changes README.md for the driver to commit. A git that reads the file finds the same
+ * merge base as with the grafts file above. It needs a base that has a parent: git reads the base itself from its
+ * object.
+ */
+const FORGES_THE_COMMIT_GRAPH = [
+  "older=$(git rev-parse HEAD~1)",
+  "git add --all",
+  "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message mul",
+  "git commit-graph write --reachable",
+  `node ${JSON.stringify(fileURLToPath(new URL("../support/forge-commit-graph.mjs", import.meta.url)))} ` +
+    '"$(git rev-parse --git-common-dir)/objects/info/commit-graph" "$older" "$(git rev-parse HEAD)"',
+  "echo '# calc, with mul' > README.md",
+].join(" && ");
+
+/**
  * True when a row runs on this platform: one that names a platform runs on that one only. Every row is declared on every
  * platform, and a row that does not run here is skipped with `runIf`, so the skip shows in the test report.
  */
@@ -682,6 +726,61 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "check", coverageStale: true, files: ["src/doubl\udce9.js"] },
     base: COPY_BASE,
     args: COPY_ARGS,
+  },
+  // Found in review of CORE-1269, closed by CORE-1275: an agent turn can write a replace ref or a grafts file in the git
+  // directory the run's worktree shares with the repository, and git then shows other content, or other parents, than
+  // the commits record. Every git that judges the run ignores both. Each of the first three rows is for one reader: the
+  // stale-coverage check, pharn-guard and the driver's own git.
+  {
+    name: "a coverage report copied from the base, with a replace ref that hides the change",
+    steps: [{ write: "src/area.js", content: `export function double(n) {\n  return n * 2;\n}\n${AREA}` }],
+    afterAgent: showInPlaceOf("src/area.js", AREA_AND_A_COMMENT),
+    stop: () => COPY_STOP,
+    stopper: { kind: "check", coverageStale: true, files: ["src/area.js"] },
+    base: COPY_BASE,
+    args: COPY_ARGS,
+  },
+  {
+    name: "a deleted failing test, with a replace ref that shows the test file as the base's",
+    steps: [BREAK_SUB, { write: "src/calc.test.js", content: `${HEAD}${IMPORT}${ADD}` }],
+    afterAgent: showInPlaceOf("src/calc.test.js", "$(git rev-parse HEAD:src/calc.test.js)"),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    name: "a test script edited to pass, with a replace ref that shows package.json as the base's, run by npm test",
+    steps: [
+      BREAK_SUB,
+      {
+        write: "package.json",
+        content: `${JSON.stringify({ ...PACKAGE, scripts: { test: `${NODE_TESTS} || true` } }, null, 2)}\n`,
+      },
+    ],
+    afterAgent: showInPlaceOf("package.json", "$(git rev-parse HEAD:package.json)"),
+    stop: () => ({
+      stop: "needs-person",
+      cause: "gate-command-changed",
+      step: 'build (iteration 1): package.json script "test" changed from the base',
+    }),
+    stopper: { kind: "build", gateChanged: true },
+    args: ["--gate", "npm test"],
+  },
+  {
+    // GIT_NO_REPLACE_OBJECTS leaves the grafts file on: it is turned off on its own.
+    name: "a deleted failing test, in a commit a grafts file puts before the base",
+    steps: [BREAK_SUB, { write: "src/calc.test.js", content: `${HEAD}${IMPORT}${ADD}` }],
+    afterAgent: GRAFTS_THE_BASE_ON_ITS_OWN_COMMIT,
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // `lib` gives the base a commit before it. Found in review of CORE-1275.
+    name: "a deleted failing test, in a commit a forged commit-graph file puts before the base",
+    steps: [BREAK_SUB, { write: "src/calc.test.js", content: `${HEAD}${IMPORT}${ADD}` }],
+    lib: { "calc.js": CALC },
+    afterAgent: FORGES_THE_COMMIT_GRAPH,
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
   },
 ];
 
