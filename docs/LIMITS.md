@@ -337,6 +337,20 @@
     see inside such a directory, so the command is not stopped. Putting that directory's files in
     the tree id, or not delivering files git does not see
     ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), closes it.
+- **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
+  with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
+  that writes an object under an id that is not its content's. Two are in the next item: a setting
+  that changes the diff pharn-guard reads, and hidden characters in a Markdown file. The others:
+  - **A clean filter the turn sets.** With `src/calc.js filter=x` in `.git/info/attributes` and
+    `filter.x.clean` in the repository's configuration, git runs the filter when the driver commits
+    the turn: the commit holds what the filter printed, and the gate ran the file on disk
+    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
+  - **The recorded commit of a submodule that is not checked out.** A turn can move it in git's index
+    alone, with `git update-index --cacheinfo`. No gate command runs on the new commit, and the squash
+    records it ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)).
+  - **A `git` the turn writes.** The driver and pharn-guard start `git` by its name, in the run's
+    worktree, so a relative entry of your `PATH`, such as `bin`, leads to a file a turn can write.
+    Start `run` with absolute entries only ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about: with an attribute (`-diff` or `binary`) in a `.gitattributes`, in
@@ -897,7 +911,9 @@
   worktree. Where a server or a hook runs a script of the repository, a turn can edit the script,
   and the edit runs in the same turn or at the next one. In a repository you did not trust, none
   started. Seen on macOS with codex-cli 0.170.0;
-  [CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351) is to close this too.
+  [CORE-1351](https://linear.app/pharn-dev/issue/CORE-1351) is to close this too. The
+  `.codex/config.toml` of a repository you trust can also turn the network on for a turn's commands, with
+  `sandbox_workspace_write.network_access` ([CORE-1353](https://linear.app/pharn-dev/issue/CORE-1353)).
 - **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
   `{model}` are each one word where they stand bare, in double quotes, in single quotes, in
   `$(...)`, in a backquoted command or in `(...)`, and a `#` comment is left as it is. Two things
@@ -1125,8 +1141,9 @@ or changed. A run refused this way goes on once git is newer: `resume`, `answer`
 on it as before. `status` does not read the version: it shows a run on any git. The newest options
 the driver uses: `git worktree list --porcelain -z` (2.36), which `run` reads to place the run's
 worktree, and `clean` and a run that cannot start read to find it; `git add --sparse` (2.34), in a
-sparse checkout; `git diff --no-relative` (2.28); `git add --pathspec-from-file` (2.25);
-`git config --type` (2.18). The versions come from git's release notes: CI runs the tests on its
-runners' git, 2.56.1 on Linux and macOS in December 2026, and no test runs on 2.36 itself. Not
+sparse checkout; `git rev-parse --path-format` (2.31); `git diff --no-relative` (2.28);
+`git init --object-format` (2.27); `git add --pathspec-from-file` (2.25); `git config --type` (2.18).
+The versions come from git's release notes, and 2.27, which they do not give, from the `git init`
+manual. CI runs the tests on its runners' git, 2.56.1 on Linux and macOS in December 2026, and no test runs on 2.36 itself. Not
 checked: a git swapped for an older one while a command runs; it fails there with git's own error.
 Ubuntu 22.04 ships git 2.34: install a newer git there.

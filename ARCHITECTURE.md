@@ -163,8 +163,8 @@ interface, and a test checks the import boundary.
 - **The task text:** in the run's state. It is never committed. Nor are a person's answers to the
   run's questions, kept in the same state.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and
-  checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value also
-  has a command-line form, and the command line wins. Its keys for the allowed and protected paths
+  checked against the schema `schema/pharn-loop.v1.json`, which the package ships. Every value but
+  `strictTestIntegrity` also has a command-line form, and the command line wins. Its keys for the allowed and protected paths
   are accepted and not used yet.
 - **What `init` installs:** the configuration `.pharn/loop.json`, written once and never replaced,
   with the values only a person knows marked `FILL IN: `, which `run` refuses; in a Node project, an
@@ -173,7 +173,8 @@ interface, and a test checks the import boundary.
   and `.agents/skills/pharn-loop/SKILL.md` for Codex CLI, typed as `$pharn-loop <task>`, with an
   `agents/openai.yaml` that keeps Codex from starting it on its own. The skill starts
   `pharn-loop run -` in the background with the task as standard input, and reads
-  `pharn-loop status`. It holds no stage and no rule. A hash in its frontmatter tells a file `init`
+  `pharn-loop status`. On a host nobody accepted, it asks the user first and records their yes with
+  `pharn-loop host accept`. It holds no stage of the process. A hash in its frontmatter tells a file `init`
   wrote from one a person changed, which `init` keeps unless `--force`. It also keeps a skill or a
   pin that a newer version wrote, and a `.claude/commands/pharn-loop.md` that is `/pharn-loop`
   already. Planned: these files become
