@@ -1199,6 +1199,8 @@ worktree, and `clean` and a run that cannot start read to find it; `git add --sp
 sparse checkout; `git rev-parse --path-format` (2.31); `git diff --no-relative` (2.28);
 `git init --object-format` (2.27); `git add --pathspec-from-file` (2.25); `git config --type` (2.18).
 The versions come from git's release notes, and 2.27, which they do not give, from the `git init`
-manual. CI runs the tests on its runners' git, 2.56.1 on Linux and macOS in December 2026, and no test runs on 2.36 itself. Not
-checked: a git swapped for an older one while a command runs; it fails there with git's own error.
-Ubuntu 22.04 ships git 2.34: install a newer git there.
+manual. Built from source, git 2.35.8 refuses the first of them, and 2.36.0 runs them all and
+passes the worktree tests, [measured](../measurements/git-minimum.md) by hand on macOS. CI runs the
+tests on its runners' git only, 2.56.1 on Linux and macOS in December 2026. Not checked: a git
+swapped for an older one while a command runs; it fails there with git's own error. Ubuntu 22.04
+ships git 2.34: install a newer git there.
