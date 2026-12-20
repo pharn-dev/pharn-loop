@@ -143,7 +143,7 @@ describe("the same stub task through each adapter", () => {
 });
 
 describe("how each agent is started", () => {
-  test("claude-code: print mode, a stream of JSON events, no question, no MCP server, file writes and Bash kept in the worktree", async () => {
+  test("claude-code: print mode, a stream of JSON events, no question, no MCP server, no hook, file writes and Bash kept in the worktree", async () => {
     const repo = newRepo();
     const fake = agents(repo, scenario(BUILD));
     const ran = await runCli(
@@ -172,7 +172,10 @@ describe("how each agent is started", () => {
     // one the repository's `.mcp.json` declares. This checks the arguments; measurements/claude-code-mcp.md measured
     // that Claude Code starts no server with them.
     expect(call?.argv.some((arg) => arg.startsWith("--mcp-config"))).toBe(false);
+    // `disableAllHooks` keeps the hooks of the repository's `.claude/settings.json` from running on the host, outside the
+    // sandbox. measurements/claude-code-hooks.md measured that Claude Code runs none with these arguments.
     expect(JSON.parse(call?.argv.at(-1) as string)).toEqual({
+      disableAllHooks: true,
       permissions: { blockWritesOutsideWorkingDirectories: true },
       sandbox: {
         enabled: true,

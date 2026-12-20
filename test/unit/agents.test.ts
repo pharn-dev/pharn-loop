@@ -254,6 +254,17 @@ describe("Claude Code's MCP servers", () => {
   });
 });
 
+describe("Claude Code's hooks", () => {
+  test("every start turns them all off on the command line, where no settings file of the repository can undo it", () => {
+    for (const args of [claudeArgs(false), claudeArgs(true), claudeArgs(false, "opus"), claudeArgs(true, "opus")]) {
+      // One `--settings`, the last argument: a second one could take its place.
+      expect(args.filter((arg) => arg.startsWith("--settings"))).toEqual(["--settings"]);
+      expect(args.at(-2)).toBe("--settings");
+      expect(JSON.parse(args.at(-1) as string)).toMatchObject({ disableAllHooks: true });
+    }
+  });
+});
+
 describe("Codex's events", () => {
   const message = (text: string) => ({ type: "item.completed", item: { id: "i", type: "agent_message", text } });
   const turn = (usage: unknown) => ({ type: "turn.completed", usage });

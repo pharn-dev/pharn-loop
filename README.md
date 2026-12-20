@@ -172,7 +172,9 @@ command template is not an agent and is not listed.
 
 **Run a real agent in a CI job, or in a container you trust to hold none of your credentials.**
 Nothing below keeps an agent from reading your files or your credentials, and on your own machine a
-run starts only with `--accept-host-execution` ([Where a run executes](#where-a-run-executes)).
+run starts only with `--accept-host-execution` ([Where a run executes](#where-a-run-executes)). Nor
+does anything below limit the gate: the driver runs the gate commands, and with them the code the
+agent wrote, as your user and in no sandbox.
 
 - **Claude Code.** It may read, edit and write files and run Bash; anything else that would ask is
   denied. Its file tools refuse to write outside the run's worktree. Every Bash command runs in
@@ -181,29 +183,39 @@ run starts only with `--accept-host-execution` ([Where a run executes](#where-a-
   excepted. It reaches only the hosts that your user or managed settings list in
   `sandbox.network.allowedDomains`, none by default. A command may not retry outside the sandbox,
   but a command that matches an entry of `sandbox.excludedCommands` in your user or managed settings
-  runs outside it, with no limit and no question. A repository's own settings can add neither.
-  Where the sandbox cannot start, for example in a container without bubblewrap or user
-  namespaces, the session fails instead of running unsandboxed. It starts no MCP server: not those
-  of the repository's `.mcp.json`, which `claude -p` would otherwise start with no question and
-  outside the sandbox, nor those of your settings, your plugins or your claude.ai connectors. Where
-  your organization deploys a `managed-mcp.json`, that file decides which servers start: the adapter
-  then leaves out the flag that keeps them all out, on which Claude Code would exit. To give the
-  agent MCP servers, start Claude Code with `--agent-command`. These limits need Claude Code
-  2.1.314 or later, the first version with the setting that keeps the file tools in the worktree:
-  with them, 2.1.312 [let its Write tool create a file outside it](./measurements/claude-code-write-limit.md).
-  Before the run's first step the adapter reads `claude --version`: an older Claude Code, or one
-  whose version cannot be read, stops the run `blocked-at-entry (agent-unsupported)` before the
-  setup command, the gate and any agent turn. `resume` and `answer` read it again before they go
-  on, and refuse an older one, changing nothing: update Claude Code and run them again. What it
-  does not limit: reads, the commands and hosts your user and managed
-  settings let out of the sandbox, and the hooks of your user, project and organization settings,
-  which `claude -p` runs even in a folder you never trusted. Its Read tool reads any file your user
-  can, your credentials included. Only a sandboxed Bash command is kept from the common credential
-  locations, such as `~/.ssh`, and it reads the rest of the machine.
+  runs outside it, with no limit and no question. A repository's own settings can add neither. Where
+  the sandbox cannot start, for example in a container without bubblewrap or user namespaces, the
+  session fails instead of running unsandboxed. It starts no MCP server: not those of the
+  repository's `.mcp.json`, which `claude -p` would otherwise start with no question and outside the
+  sandbox, nor those of your settings, your plugins or your claude.ai connectors. Where your
+  organization deploys a `managed-mcp.json`, that file decides which servers start: the adapter then
+  leaves out the flag that keeps them all out, on which Claude Code would exit. To give the agent
+  MCP servers, start Claude Code with `--agent-command`. It runs no hook: not those of the
+  repository's `.claude/settings.json`, its skills and its subagents, which would run outside the
+  sandbox, where a turn that edits a script such a hook runs would get your full access
+  ([measured](./measurements/claude-code-hooks.md)), nor those of your own settings and your
+  plugins. Your organization's hooks still run, those of plugins it force-enables included, and
+  managed settings that hold `disableAllHooks: false` turn every hook back on. `CLAUDE.md` and
+  skills load as usual. These limits need Claude Code 2.1.314 or later, the first version with the
+  setting that keeps the file tools in the worktree: with them, 2.1.312 [let its Write tool create a
+  file outside it](./measurements/claude-code-write-limit.md). Before the run's first step the
+  adapter reads `claude --version`: an older Claude Code, or one whose version cannot be read, stops
+  the run `blocked-at-entry (agent-unsupported)` before the setup command, the gate and any agent
+  turn. `resume` and `answer` read it again before they go on, and refuse an older one, changing
+  nothing: update Claude Code and run them again. What it does not limit: reads, the commands and
+  hosts your user and managed settings let out of the sandbox, your organization's hooks, and two
+  things a repository's committed `.claude/settings.json` or `.claude/settings.local.json` can hold,
+  which `claude -p` uses even in a folder you never trusted: helper commands such as `apiKeyHelper`,
+  and an `env` block ([limits](./docs/LIMITS.md#the-driver-today)). Read both before you run it on a
+  repository whose settings have them. Its Read tool reads any file your user can, your credentials
+  included. Only a sandboxed Bash command is kept from the common credential locations, such as
+  `~/.ssh`, and it reads the rest of the machine.
 - **Codex CLI.** Its `workspace-write` sandbox lets commands write in the worktree and in the
   temporary directories, such as `/tmp`, and keeps the network off. On Linux it needs bubblewrap or
-  unprivileged user namespaces. What it does not limit: reads, and the configuration, MCP servers
-  and plugin hooks of your `~/.codex`, which `codex exec` loads.
+  unprivileged user namespaces. What it does not limit: reads, the configuration, MCP servers
+  and plugin hooks of your `~/.codex`, which `codex exec` loads, and, in a repository you marked
+  trusted in Codex, the MCP servers of its `.codex/config.toml` and the hooks you trusted, which
+  Codex runs outside its sandbox.
 - **A command template.** The driver limits nothing: the command runs with your environment and
   can reach whatever your user can.
 
