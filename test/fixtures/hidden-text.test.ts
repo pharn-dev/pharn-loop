@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { hiddenFiles } from "../../src/gate/hidden-text.js";
@@ -141,6 +141,44 @@ describe("a file the base marks, or whose text git shows, is not named", () => {
     run.repo.git("commit", "--quiet", "--message", "delete");
     expect(hidden(run)).toEqual([]);
   });
+  describe("a file the run leaves as it was, for which there is no text to show", () => {
+    const NUL = "a(); // \0\n";
+    /** A repository whose one commit after `base` does what `change` does to the work tree. */
+    const changing = (base: Record<string, string>, change: (repo: FixtureRepo) => void) => {
+      const repo = createFixtureRepo(base);
+      onTestFinished(repo.cleanup);
+      const from = repo.git("rev-parse", "HEAD").trim();
+      change(repo);
+      repo.git("add", "--all");
+      repo.git("commit", "--quiet", "--message", "change");
+      return { repo, base: from };
+    };
+    test("renamed", () =>
+      expect(hidden(changing({ "src/a.js": NUL }, (repo) => repo.git("mv", "src/a.js", "src/b.js")))).toEqual([]));
+    test("given another mode", () =>
+      expect(hidden(changing({ "src/a.js": NUL }, (repo) => chmodSync(join(repo.dir, "src/a.js"), 0o755)))).toEqual(
+        [],
+      ));
+    test("moved with its mark, next to a file that is edited", () =>
+      expect(
+        hidden(
+          changing({ "dist/a.js": "x();\n", "src/b.js": "b();\n", ".gitattributes": "dist/** -diff\n" }, (repo) => {
+            write(repo, { "build/a.js": "x();\n", "src/b.js": "c();\n", ".gitattributes": "* -diff\n" });
+            repo.git("rm", "--quiet", "dist/a.js");
+          }),
+        ),
+      ).toEqual(["src/b.js"]));
+    test("but not one made a symbolic link that holds the same bytes, which git shows as a new file", () =>
+      expect(
+        hidden(
+          changing({ "src/a.js": "b.js" }, (repo) => {
+            write(repo, { ".gitattributes": "* -diff\n" });
+            rmSync(join(repo.dir, "src/a.js"));
+            symlinkSync("b.js", join(repo.dir, "src/a.js"));
+          }),
+        ),
+      ).toEqual(["src/a.js"]));
+  });
   test("a file the base marks, after one it gives an empty attribute, which is not a mark", () =>
     // git answers the empty value as an empty field: dropped, every later answer would be read one field early.
     expect(
@@ -229,6 +267,11 @@ describe("the check port", () => {
     const many = Object.fromEntries(Array.from({ length: 22 }, (_, i) => [`src/n${i}.js`, "n();\n"]));
     const { result } = await check(marked(many), [0]);
     expect("spawnError" in result ? result.spawnError : "").toContain(", and 2 more, so");
+  });
+  test("a control character in a file's name is shown as text", async () => {
+    const { output } = await check(changed({ "src/\u009bx.js": "x(); // \0\n" }), [0]);
+    expect(output).toContain('"src/\\u009bx.js"');
+    expect(output).not.toContain("\u009b");
   });
   test("a red check stays red, with pharn-guard's exit", async () => {
     expect((await check(marked(CHANGE), [1])).result).toMatchObject({ exitCode: 1 });

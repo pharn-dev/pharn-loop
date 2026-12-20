@@ -7,6 +7,7 @@ import { FILE_MODE } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runProcess } from "../process.js";
+import { shown } from "../text.js";
 import { hiddenFiles } from "./hidden-text.js";
 import { shellWord } from "./shell.js";
 import { type StaleFile, staleCoverage } from "./stale-coverage.js";
@@ -276,7 +277,7 @@ function whyNotRead(request: { env: NodeJS.ProcessEnv; cwd: string; base: string
     return `cannot tell whether git showed pharn-guard the text of the files this run changed: ${messageOf(error)}`;
   }
   if (hidden.length === 0) return null;
-  const named = hidden.slice(0, MAX_HIDDEN).map((path) => JSON.stringify(path));
+  const named = hidden.slice(0, MAX_HIDDEN).map(shown);
   if (hidden.length > MAX_HIDDEN) named.push(`and ${hidden.length - MAX_HIDDEN} more`);
   return (
     `git showed pharn-guard no text of ${named.join(", ")}, so its pass does not count: ` +

@@ -18,7 +18,8 @@ import { sourceLanguage } from "./stale-coverage.js";
  * The JavaScript, TypeScript and Python files the run's commits change, from `base` to HEAD in the work tree at `cwd`,
  * whose text git does not show in `env`, pharn-guard's environment, though no `.gitattributes` of the base commit marks
  * them: those are the files whose text pharn-guard judges. A deleted file is left out: pharn-guard judges a deleted test
- * by its path. Sorted, each path as pathText gives it. Throws, with git's message, when git cannot say.
+ * by its path. So is one the run only renamed or gave another mode, for which git has no line to show, marked or not.
+ * Sorted, each path as pathText gives it. Throws, with git's message, when git cannot say.
  */
 export function hiddenFiles(request: { env: NodeJS.ProcessEnv; cwd: string; base: string }): string[] {
   const { cwd, base } = request;
@@ -39,11 +40,29 @@ export function hiddenFiles(request: { env: NodeJS.ProcessEnv; cwd: string; base
     if (field.indexOf("-\t-\t") === 0 && sourceLanguage(pathText(path)) !== null) hidden.push(path);
   }
   if (hidden.length === 0) return [];
+  const same = sameText(readGit(cwd, env, ["diff", "--raw", "-z", "--no-abbrev", ...shown, range]));
   const marked = markedAt(base, cwd, env, hidden);
   return hidden
     .map(pathText)
-    .filter((path) => !marked.has(path))
+    .filter((path) => !same.has(path) && !marked.has(path))
     .sort();
+}
+
+/**
+ * The paths of the raw diff `listing` whose old and new side are one blob: `--numstat` counts those as binary too. Not a
+ * file that became a symbolic link, or the other way round (`T`): git shows that as a file deleted and one added.
+ */
+function sameText(listing: Buffer): Set<string> {
+  // Each change is `:<old mode> <new mode> <old id> <new id> <status>`, then its path, and a rename's new path.
+  const fields = nulFields(listing);
+  const same = new Set<string>();
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, , from, to, status] = String(fields[i]).split(" ");
+    if (status?.startsWith("R")) i++;
+    const path = fields[i + 1];
+    if (path !== undefined && from === to && status !== "T") same.add(pathText(path));
+  }
+  return same;
 }
 
 /**

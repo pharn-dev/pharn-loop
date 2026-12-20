@@ -354,12 +354,16 @@
     commit's files count for this, not `.git/info/attributes` or your own configuration, which a
     clone does not hold: a run that changes a source file you marked there stops, and so does one
     that marks generated code it adds. A source file that holds a NUL byte on the base is no
-    exception. Commit the mark on the base, then run again.
+    exception. Commit the mark on the base, then run again. A file the run only renames or gives
+    another mode has no line to show, and does not stop it.
   - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
-    by its own rules or only warns about; a file the base marks; and a setting that changes the
-    diff pharn-guard reads without hiding a whole file: a `textconv` driver, or
-    `diff.interHunkContext` with `diff.suppressBlankEmpty`, after which pharn-guard 0.16.0 misses
-    added lines below a blank one ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)).
+    by its own rules or only warns about. One of those rules is lost with the text: pharn-guard 0.16.0
+    is red for hidden characters in a Markdown file the run adds (`INJECTION_PI01`), and passes the
+    same file marked `-diff` ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). Not covered
+    either: a file the base marks; and a setting that changes the diff pharn-guard reads without
+    hiding a whole file: a `textconv` driver, or `diff.interHunkContext` with
+    `diff.suppressBlankEmpty`, after which pharn-guard 0.16.0 misses added lines below a blank one
+    ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)).
 - **A gate command that changes or writes the work tree, or moves HEAD, stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree
