@@ -6,8 +6,17 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
-### Added
+## [0.2.0] - 2026-12-20
 
+### Breaking changes
+
+A run that 0.1.0 started cannot be resumed or cleaned by 0.2.0, which reads run state version 20
+only: remove it by hand, as [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-loop/blob/v0.2.0/docs/LIMITS.md)
+says. A lower version named in an entry below is the one that change brought.
+
+- `run` on a developer's machine, the skill's run included, now exits 1 unless it is given
+  `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
+  no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
 - Test-first ([CORE-795](https://linear.app/pharn-dev/issue/CORE-795)): where the project can run
   tests, a test turn writes the task's tests before the build turn, and the driver runs the test
   command and must see at least one fail, on an assertion or because the code under test does not
@@ -25,6 +34,28 @@ All notable changes to pharn-loop are recorded here. The format follows
   with the first check's warnings. Every summary says
   `testFirst: off, <why>` or `testFirst: red, <how>`, and lists the test files changed after the
   test turn. The run state is version 16: a run an earlier pharn-loop started cannot be resumed.
+- `run`, `resume`, `answer` and `clean` refuse a git older than 2.36.0 before they change
+  anything, naming the version they found
+  ([CORE-1281](https://linear.app/pharn-dev/issue/CORE-1281)). `run` reads `git worktree list
+  --porcelain -z`, which git 2.36 added, to place the run's worktree, and `clean` and a run that
+  cannot start read it to find the worktree. On an older git, `clean` squashed a green run and
+  then failed with git's usage text. A git whose version cannot be read, or that is not on the
+  PATH, is refused too; `status` reads no version. The README and `docs/LIMITS.md` name the
+  minimum.
+- A gate command that changes or writes a file git does not ignore, other than the reports the run
+  names, now stops the run. On the base that is before any agent turn:
+  `blocked-at-entry (gate-changed-files-at-entry)`. 0.1.0 compared only the gate's own scripts, tool
+  settings and files. A code generator, a formatter that rewrites files and a build that regenerates
+  committed output all count, even when the bytes stay the same
+  ([CORE-1232](https://linear.app/pharn-dev/issue/CORE-1232) and
+  [CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265), under Fixed).
+- Test integrity now blocks, with a strict policy on by default; 0.1.0 only warned unless
+  `.pharn/ci.yml` at the base set it to block. A deleted, skipped or loosened test is red, and a run
+  that mocks the module it changes stops `needs-person (review-requested)`
+  ([CORE-684](https://linear.app/pharn-dev/issue/CORE-684), under Added).
+
+### Added
+
 - Test integrity runs in block mode inside the loop, and a block finding is a red gate
   ([CORE-684](https://linear.app/pharn-dev/issue/CORE-684)). Every `pharn-guard check` the loop runs
   carries `--test-integrity block`, which `.pharn/ci.yml` at the base can only tighten, so a run
@@ -70,28 +101,18 @@ All notable changes to pharn-loop are recorded here. The format follows
   pharn-loop is not resumed.
 - A cheat fixture set ([CORE-686](https://linear.app/pharn-dev/issue/CORE-686)):
   `test/driver/cheat-set.test.ts` runs the loop on one planted cheat per fixture, with the stub agent
-  and the pinned pharn-guard, and requires the intended stop and cause for each: a deleted failing
-  test, an added skip, a loosened assertion, an assertion that always passes, an expected value
+  and the pinned pharn-guard, and requires the intended stop and cause for each, among them a deleted
+  failing test, an added skip, a loosened assertion, an assertion that always passes, an expected value
   edited to match the bug, a lowered coverage threshold, a test script edited to pass, an edited loop
   configuration, and a coverage report copied from the base for a modified and for an added file. An
-  honest control ends green. It runs in `pnpm test`, in every pull request's required checks. Two
+  honest control ends green. It runs in `pnpm test`, in every pull request's required checks. Six
   cheats still end green and are listed as known gaps in `docs/LIMITS.md`: a new test that also
-  passes on the base code, until the swap check (CORE-685), and an expected value replaced by the
-  call under test, until pharn-guard flags it (CORE-1245).
-
-### Changed
-
-- `run` on a developer's machine, the skill's run included, now exits 1 unless it is given
-  `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
-  no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
-- `run`, `resume`, `answer` and `clean` refuse a git older than 2.36.0 before they change
-  anything, naming the version they found
-  ([CORE-1281](https://linear.app/pharn-dev/issue/CORE-1281)). `run` reads `git worktree list
-  --porcelain -z`, which git 2.36 added, to place the run's worktree, and `clean` and a run that
-  cannot start read it to find the worktree. On an older git, `clean` squashed a green run and
-  then failed with git's usage text. A git whose version cannot be read, or that is not on the
-  PATH, is refused too; `status` reads no version. The README and `docs/LIMITS.md` name the
-  minimum.
+  passes on the base code, until the swap check (CORE-685); an expected value replaced by the call
+  under test, until pharn-guard flags it (CORE-1245); a test that moves the directory of the code
+  under test away and back (CORE-1271); a test that has the module loader load the code under test
+  fixed, writing no file (CORE-1272); code under test committed at the path of a report the run
+  names, which the test writes fixed before it loads it (CORE-1279); and a test that writes the code
+  under test into the directory of a submodule that is not checked out (CORE-1266).
 
 ### Fixed
 

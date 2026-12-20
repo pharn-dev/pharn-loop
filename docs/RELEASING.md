@@ -1,7 +1,7 @@
 # pharn-loop: Releasing
 
 > **Status:** the release workflow ([`release.yml`](../.github/workflows/release.yml)) is built, and
-> 0.1.0 is the first version it releases. The gate dependency is `pharn-guard` (PL1.20), so no released version
+> 0.1.0 is the first version it releases, and 0.2.0 is the latest. The gate dependency is `pharn-guard` (PL1.20), so no released version
 > depends on the deprecated `pharn-ci` or `pharn-gate` packages, the gate's old names.
 
 ## What a release is
@@ -37,6 +37,7 @@ stored. A maintainer runs `release.yml` by hand on `main`. It has four jobs, spl
    - `package.json`: `"version": "X.Y.Z"`. It is the one source: `pharn-loop --version` reads it.
    - `CHANGELOG.md`: the entries under **Unreleased** move under a new `## [X.Y.Z] - YYYY-MM-DD`
      heading with the real date, and `## [Unreleased]` stays, empty.
+   - `README.md`, `FEATURES.md` and this page: the status line that names the latest release.
    - Run `node scripts/release-notes.mjs X.Y.Z` (it prints the notes, or why it cannot) and
      `pnpm check` before you push. Merge it with every required check green.
    - No other PR merges between it and the release run: `Release build` refuses a `HEAD` that is not
