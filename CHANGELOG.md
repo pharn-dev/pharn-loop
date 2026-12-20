@@ -54,6 +54,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   names the file. A file the base commit's own `.gitattributes` marks is left to pharn-guard, as
   before. A run that marks such a file itself stops too: commit the mark on the base first. The
   check, pharn-guard and the driver's own git calls also run without `GIT_DIFF_OPTS`.
+- A list of files or worktrees git prints that passes the size pharn-loop reads is now always an error.
+  A git that had already exited 0 made the part that was read count as the whole list.
 
 ## [0.2.0] - 2026-12-20
 

@@ -7,11 +7,18 @@ const MAX_OUTPUT = 256 * 1024 * 1024;
 
 /**
  * git's standard output for `args`, as its bytes, run in `cwd` with `env` as it is. Throws with what git said, or why it
- * said nothing: it did not start, its output passed the buffer, or a signal ended it.
+ * said nothing: it did not start, its output passed `limit` bytes, or a signal ended it. A git that passes the limit can
+ * still exit 0, its output cut short, so the error counts before the status.
  */
-export function readGit(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[], input?: Buffer): Buffer {
-  const result = spawnSync("git", args, { cwd, env, input, encoding: "buffer", maxBuffer: MAX_OUTPUT });
-  if (result.status === 0) return result.stdout;
+export function readGit(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  args: readonly string[],
+  input?: Buffer,
+  limit: number = MAX_OUTPUT,
+): Buffer {
+  const result = spawnSync("git", args, { cwd, env, input, encoding: "buffer", maxBuffer: limit });
+  if (result.error === undefined && result.status === 0) return result.stdout;
   const said =
     result.error?.message || result.stderr?.toString().trim() || `exited with ${result.status ?? result.signal}`;
   throw new Error(`git ${args[0]}: ${said.split(/\s*\n\s*/).join(" ")}`);

@@ -335,12 +335,13 @@ interface GitCall {
  * agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one git starts in a
  * repository inside the work tree to ask whether it changed, from refreshing that repository's index and writing it:
  * the write would run a hook that repository's configuration names. The writes a call is asked for still happen. An
- * undefined `cwd` runs git in this process's directory.
+ * undefined `cwd` runs git in this process's directory. A result with an error has no status: a git whose output passes
+ * GIT_BUFFER can still exit 0, and the part of its output that was read would count as the whole.
  */
 function spawnGit(cwd: string, args: readonly string[], call: GitCall & { bytes: true }): SpawnSyncReturns<Buffer>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string | Buffer> {
-  return spawnSync("git", [...DRIVER_CONFIG, ...args], {
+  const result = spawnSync("git", [...DRIVER_CONFIG, ...args], {
     cwd,
     env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
     encoding: call.bytes === true ? "buffer" : "utf8",
@@ -351,6 +352,7 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
     // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
     killSignal: call.timeout === undefined ? "SIGTERM" : "SIGKILL",
   });
+  return result.error === undefined ? result : { ...result, status: null };
 }
 
 /** The standard output of `result`, git's run of `args`; throws with what git said when it failed. */
