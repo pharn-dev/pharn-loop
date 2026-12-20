@@ -217,7 +217,10 @@ request.
 **A cheat found later, in PL3 or anywhere else, is added to the set before it is fixed.** Add it to
 `KNOWN_GAPS`: one test shows that the run ends green today, and a `test.fails` asserts that it does
 not. The fix then makes the `test.fails` fail, and the same pull request moves the cheat to `CHEATS`
-with its stop and cause. List each known gap in `docs/LIMITS.md`.
+with its stop and cause. List each known gap in `docs/LIMITS.md`. A gap that no check of the loop or of
+pharn-guard can close, only narrow, is a limit, once a maintainer decides so in its issue: its row
+stays, with `closedBy: null`, and `docs/LIMITS.md` says why no check can close it, with a
+measurement. A gap whose fix is only not planned keeps its issue in `closedBy`.
 
 ### Reports
 
