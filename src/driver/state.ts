@@ -256,9 +256,9 @@ export interface StepRecord extends Step {
   gateChanges: string[] | null;
   /**
    * For an entry or gate command, and the test command after the test turn, the files it changed in the work tree that
-   * git does not ignore, other than the coverage and JUnit reports the run names, as the `changedFiles` port named them:
-   * empty when it changed none. Null for any other step, for a command that did not start, and when it could not be
-   * read. Data: shown in the stop, only counted to decide.
+   * git does not ignore, a report the run names included, as the `changedFiles` port named them: empty when it changed
+   * none. Null for any other step, for a command that did not start, and when it could not be read. Data: shown in the
+   * stop, only counted to decide.
    */
   changedFiles: string[] | null;
   /**
@@ -270,10 +270,10 @@ export interface StepRecord extends Step {
    */
   unrecordedSubmodules: string[] | null;
   /**
-   * For an entry or gate command, and the test command after the test turn, the other files git does not ignore, but
-   * the coverage and JUnit reports the run names, whose stat it changed, as the `writtenFiles` port named them: it wrote
-   * them, and may have put their bytes back. Empty when it wrote none. Null for any other step, for a command that did
-   * not start, and when it could not be read. Data: shown in the stop, only counted to decide.
+   * For an entry or gate command, and the test command after the test turn, the other files git does not ignore whose
+   * stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their bytes back. Empty when
+   * it wrote none. Null for any other step, for a command that did not start, and when it could not be read. Data:
+   * shown in the stop, only counted to decide.
    */
   writtenFiles: string[] | null;
 }

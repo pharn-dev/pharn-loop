@@ -656,7 +656,7 @@ describe("the reports before a round", () => {
 
   test("a file where the report's directory should be is no report, and not a git error", async () => {
     // lstat of cov/lcov.info fails with ENOTDIR once the agent puts a file at cov: the round has no report to set aside.
-    const repo = newRepo();
+    const repo = newRepo({ "code.txt": "ok\n", ".gitignore": "cov/\n" });
     const coverage = "cov/lcov.info";
     const gate = `if [ ! -e cov ] || [ -d cov ]; then mkdir -p cov && cp ${FIXTURE_LCOV} ${coverage}; fi`;
     const fake = newFake();

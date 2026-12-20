@@ -123,6 +123,16 @@ async function startAndKill(seq: number, point: KillPoint): Promise<Started> {
   return { repo, id: run.id, agent };
 }
 
+/**
+ * The stop of a resumed run whose base holds `reports`: the resume went on and ran the entry command, which leaves the
+ * reports the driver removed away. A commit that holds a report the run names blocks the run (CORE-1279).
+ */
+const TRACKED_REPORT_STOP = (reports: string) => ({
+  stop: "blocked-at-entry",
+  cause: "gate-changed-files-at-entry",
+  step: `entry gate "true": ${reports} changed by the command`,
+});
+
 test("resume goes on when the driver removed a tracked coverage report and died before the command", async () => {
   const repo = driverRepo({ "lcov.info": "old\n" });
   onTestFinished(repo.cleanup);
@@ -138,7 +148,7 @@ test("resume goes on when the driver removed a tracked coverage report and died 
   const resumed = await resumeRun(run.id, fixturePorts(repo));
   expect(resumed.kind).toBe("stopped");
   if (resumed.kind === "stopped") {
-    expect(resumed.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "coverage-missing" });
+    expect(resumed.state.stop).toEqual(TRACKED_REPORT_STOP('"lcov.info"'));
   }
 });
 
@@ -155,7 +165,7 @@ test("resume goes on when the driver died between removing the coverage report a
   const resumed = await resumeRun(run.id, fixturePorts(repo));
   expect(resumed.kind).toBe("stopped");
   if (resumed.kind === "stopped") {
-    expect(resumed.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "coverage-missing" });
+    expect(resumed.state.stop).toEqual(TRACKED_REPORT_STOP('"junit.xml", "lcov.info"'));
   }
 });
 
@@ -232,7 +242,7 @@ test("resume stays resumable if the resumed driver dies after claiming the run a
   const resumed = await resumeRun(run.id, fixturePorts(repo));
   expect(resumed.kind).toBe("stopped");
   if (resumed.kind === "stopped") {
-    expect(resumed.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "coverage-missing" });
+    expect(resumed.state.stop).toEqual(TRACKED_REPORT_STOP('"lcov.info"'));
   }
 });
 

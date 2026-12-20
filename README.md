@@ -124,16 +124,17 @@ nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-to
 and what is left out.
 
 A gate command judges the files the agent's turn committed, which a green run delivers. One that
-changes or writes a file git does not ignore, other than the coverage and JUnit reports the run
-names, even when it puts the bytes back before it exits, such as a code generator, a formatter that
-writes or a test that rewrites the code under test, or that leaves HEAD moved when it exits, stops
-the run `needs-person (gate-changed-files)` right after it, whatever its exit code, and on the base
-`blocked-at-entry (gate-changed-files-at-entry)`. The stop names the command and the files, or the
-commits HEAD moved between. Two stops come first: a command that could not start, with exit code
-126 or 127 or no process at all, stops the run `terminal (gate-error)`, and one that changed the
-gate's definition stops it as above. A command that moves HEAD and puts it back before it exits is
-not seen, nor are the other gaps [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) lists.
-Build outputs and caches the gate writes must be ignored by git.
+changes or writes a file git does not ignore, even when it puts the bytes back before it exits, such
+as a code generator, a formatter that writes or a test that rewrites the code under test, or that
+leaves HEAD moved when it exits, stops the run `needs-person (gate-changed-files)` right after it,
+whatever its exit code, and on the base `blocked-at-entry (gate-changed-files-at-entry)`. The stop
+names the command and the files, or the commits HEAD moved between. Two stops come first: a command
+that could not start, with exit code 126 or 127 or no process at all, stops the run
+`terminal (gate-error)`, and one that changed the gate's definition stops it as above. A command
+that moves HEAD and puts it back before it exits is not seen, nor are the other gaps
+[`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) lists. Build outputs, caches and the coverage
+and JUnit reports the gate writes must be ignored by git, and no commit may hold them: a run from a
+commit where they are not is blocked at entry.
 
 The check runs pharn-guard's test integrity in block mode: a run that deletes, skips or empties a
 test, edits an expected value to match its change, adds an assertion that always passes, or

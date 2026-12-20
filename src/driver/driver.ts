@@ -55,12 +55,13 @@ import { tailText } from "./tail.js";
 // later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
 // (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
 // After each entry or gate command, and the test command after the test turn, the `changedFiles` port names the files
-// the work tree then held changed from the tree the command started from, but the reports the run names: a gate command
-// judges the turn's commit, which a green run delivers, so one that changed any other file git does not ignore stops
-// the run before any later command reads it (E17), and no agent turn commits what it wrote. So does one that moved
-// HEAD from the commit the step before it recorded, and one whose files changed their stat: just before each such
-// command, the `fileStats` port took the stat of the files git does not ignore, and the `writtenFiles` port names
-// those whose stat it changed, though their bytes may be back as they were.
+// the work tree then held changed from the tree the step before it left: a gate command judges the turn's commit, which
+// a green run delivers, so one that changed a file git does not ignore stops the run before any later command reads it
+// (E17), and no agent turn commits what it wrote. So does one that moved HEAD from the commit the step before it
+// recorded, and one whose files changed their stat: just before each such command, the `fileStats` port took the stat
+// of the files git does not ignore, and the `writtenFiles` port names those whose stat it changed, though their bytes
+// may be back as they were. The coverage and JUnit reports the run names are files like any other there: git must
+// ignore them, and no commit may hold them.
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
 // files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
 // directory of one that is not checked out. The gate would run on files the squash does not hold, so a turn that left
@@ -95,9 +96,10 @@ import { tailText } from "./tail.js";
 // an agent turn like the others, before the build turn. One that replied that the task has no behaviour to test and
 // left HEAD and the work tree as they were is not committed; any other is, and the `nonTestFiles` port names the files
 // its commit changed that are not tests: from the tree the step before it left, not from the base, so a file the setup
-// command or the entry round left in the work tree, such as a report git does not ignore, is not the turn's. Before the test command runs after it, the reports are removed,
-// as before a round, and the tests port counts what it wrote: the machine decides from the counts. After a green check,
-// a run with a red test turn runs the check again with the test turn's commit as its base.
+// command left in the work tree, such as a build output git does not ignore, is not the turn's. Before the test command
+// runs after it, the reports are removed, as before a round, and the tests port counts what it wrote: the machine
+// decides from the counts. After a green check, a run with a red test turn runs the check again with the test turn's
+// commit as its base.
 
 export interface RunOptions {
   id: string;
@@ -518,9 +520,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const compared = !isCheck && workTree !== null && ran;
     const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
     const changedFiles =
-      gateCommand && compared && workTree !== null
-        ? readChangedFiles(ports, state, step, reportTree, workTree.tree)
-        : null;
+      gateCommand && compared && workTree !== null ? readChangedFiles(ports, state, step, workTree.tree) : null;
     // The files the command wrote, but those it changed: compared only for a command that ran. Nothing the driver did
     // since the command exited writes the work tree.
     const writtenFiles =
@@ -637,24 +637,19 @@ function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string
 }
 
 /**
- * The files a gate command changed in the work tree, whose tree id is now `tree`, other than the coverage and JUnit
- * reports the run names, or "unreadable" when the port could not say: why is written to the output. The command started
- * from the tree the previous step left, the base's before any step, or, when the driver removed the reports before it,
- * from the tree that removal left (`cleared`): the driver's own removal is not the command's change.
+ * The files git does not ignore that gate command `step` changed in the work tree, whose tree id is now `tree`, or
+ * "unreadable" when the port could not say: why is written to the output. They are compared with the tree the previous
+ * step left, the base's before any step, also when the driver removed the reports before the command: a tree that then
+ * holds a report is one whose commit holds it, and the tests may load code from there that the command wrote, so the
+ * report is named whether the command wrote it again or left it removed (CORE-1279). A report git ignores is in neither
+ * tree.
  */
-function readChangedFiles(
-  ports: Ports,
-  state: RunState,
-  step: Step,
-  cleared: string | null,
-  tree: string,
-): string[] | "unreadable" {
+function readChangedFiles(ports: Ports, state: RunState, step: Step, tree: string): string[] | "unreadable" {
   const last = state.steps.at(-1);
-  const from = cleared ?? (last === undefined ? state.baseTree : last.tree);
+  const from = last === undefined ? state.baseTree : last.tree;
   try {
     if (from === null) throw new Error("the step before it recorded no tree");
-    const request = { root: state.root, from, to: tree, except: [state.coverage, ...state.junit] };
-    return [...ports.changedFiles(request)];
+    return [...ports.changedFiles({ root: state.root, from, to: tree })];
   } catch (error) {
     ports.output(
       `pharn-loop: cannot compare the work tree with the one ${stepName(step)} started from: ${message(error)}\n`,
@@ -664,12 +659,12 @@ function readChangedFiles(
 }
 
 /**
- * The stat of the files of the work tree before gate command `step`, but the reports, or "unreadable" when the port
- * could not take it: why is written to the output.
+ * The stat of the files of the work tree before gate command `step`, or "unreadable" when the port could not take it:
+ * why is written to the output.
  */
 function readFileStats(ports: Ports, state: RunState, step: Step): FileStats | "unreadable" {
   try {
-    return ports.fileStats({ root: state.root, except: [state.coverage, ...state.junit] });
+    return ports.fileStats({ root: state.root });
   } catch (error) {
     ports.output(`pharn-loop: cannot read the files the work tree held before ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";

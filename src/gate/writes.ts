@@ -1,8 +1,7 @@
-import { type BigIntStats, lstatSync, realpathSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
+import { type BigIntStats, lstatSync } from "node:fs";
+import { join } from "node:path";
 import type { FileStats } from "../driver/ports.js";
 import { type Git, pathBytes } from "../git.js";
-import { reportInside } from "./pharn-guard.js";
 
 // Which files a gate command wrote, even when it put their bytes back before it exited (CORE-1265). The `changedFiles`
 // port compares what the files hold before and after the command, and a test that rewrites the code under test, loads
@@ -11,6 +10,9 @@ import { reportInside } from "./pharn-guard.js";
 // times as finely as the filesystem records them. A command can put the bytes and the modification time back
 // (`utimensat`, `touch -r`), not the change time: the kernel sets it to the current time on every change of the inode,
 // and only root or a changed system clock can set it back.
+//
+// The coverage and JUnit reports the run names are taken like any other file: git must ignore them, so one this names
+// is in a commit, and the tests may have loaded code from it that the gate command wrote (CORE-1279).
 //
 // Not git's index: `git diff-files` against a refreshed copy of it compares whole seconds where git is built without
 // nanosecond times, as Apple's git is, and an entry changed in the second the index was written is settled by its bytes,
@@ -21,20 +23,6 @@ import { reportInside } from "./pharn-guard.js";
 // write in the same tick of a coarse clock as the file's last change (whole seconds on HFS+, FAT, or ext4 with 128-byte
 // inodes), mounts, forged times, a process left running that writes and puts back between two commands, and files git
 // ignores. docs/LIMITS.md lists them.
-
-/**
- * The paths, relative to `root` and with `/`, that name the reports at `paths`: each as written, normalized, and, when
- * its directory is inside `root` through a symbolic link, its real path too.
- */
-export function reportPaths(root: string, paths: readonly string[]): Set<string> {
-  const reports = new Set(paths.map((path) => posix.normalize(path)));
-  const realRoot = realpathSync(root);
-  for (const path of paths) {
-    const real = reportInside(root, path);
-    if (real !== null) reports.add(relative(realRoot, real).split(sep).join(posix.sep));
-  }
-  return reports;
-}
 
 /** What `lstat` says of the file at `path`, or null when nothing is there. Throws when it cannot be read otherwise. */
 function lstatOf(path: Buffer): BigIntStats | null {
@@ -55,18 +43,15 @@ function keyOf(stat: BigIntStats | null): string {
 
 /**
  * The stat of each file git does not ignore in the work tree at `root`, as the `fileStats` port says: its files and
- * those of its checked-out submodules, by their path from the root as `Git.files` gives it, but the file at exactly a
- * path of `except`, the reports, as `changedFiles` leaves them out. A directory is not taken. Each file is read by the
- * bytes git names it by (pathBytes), so a name that is not UTF-8 is read too. Throws when git cannot list the files, or
- * a file cannot be read for another reason than that it is not there.
+ * those of its checked-out submodules, by their path from the root as `Git.files` gives it. A directory is not taken.
+ * Each file is read by the bytes git names it by (pathBytes), so a name that is not UTF-8 is read too. Throws when git
+ * cannot list the files, or a file cannot be read for another reason than that it is not there.
  */
-export function fileStats(git: Pick<Git, "files">, request: { root: string; except: readonly string[] }): FileStats {
-  const { root, except } = request;
-  const reports = reportPaths(root, except);
+export function fileStats(git: Pick<Git, "files">, request: { root: string }): FileStats {
+  const { root } = request;
   // A Map, not an object: a path may be `__proto__`.
   const stats = new Map<string, string>();
   for (const path of git.files(root)) {
-    if (reports.has(path)) continue;
     const stat = lstatOf(pathBytes(join(root, path)));
     if (stat?.isDirectory() !== true) stats.set(path, keyOf(stat));
   }
