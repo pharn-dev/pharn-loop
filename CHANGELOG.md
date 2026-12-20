@@ -11,15 +11,17 @@ All notable changes to pharn-loop are recorded here. The format follows
 ### Breaking changes
 
 To update a repository, run `npx pharn-loop@0.3.0 init` in it, with the version: where a Node project
-has 0.2.0 installed, a plain `npx pharn-loop init` runs 0.2.0. It moves the pin in `package.json` to
-0.3.0 and updates the skills installed there; a skill you changed by hand is kept and named, and
-`--force` replaces it. Then run your package manager's install and commit the files. Until then the
-skill goes on starting 0.2.0. Your `.pharn/loop.json` stays valid.
+has 0.2.0 installed, a plain `npx pharn-loop init` runs 0.2.0. It updates the skills installed there,
+and in a Node project it moves the pin in `package.json` to 0.3.0. A skill you changed by hand and a
+version range, such as `^0.2.0`, are kept and named, and `--force` replaces them. Where no skill is
+installed, add `--agent`. In a Node project, then run your package manager's install: until then the
+skill goes on starting 0.2.0. Commit the files. Your `.pharn/loop.json` stays valid.
 
 0.3.0 can resume, answer and clean the runs 0.2.0 started: the run state is still version 20. Such a
 run goes on under the rules below, so one whose reports git does not ignore stops when a gate command
-writes them. One whose setup command moved a submodule set to `ignore = all`, with git 2.54 or later,
-cannot go on: its work tree now reads as changed, and `pharn-loop clean <id>` removes it.
+writes them. One in which the setup command, an agent turn or a gate command moved a submodule set to
+`ignore = all`, with git 2.54 or later, cannot go on: its work tree now reads as changed, and
+`pharn-loop clean <id>` removes it.
 
 - git must now ignore the coverage and JUnit reports the run names, and no commit may hold them
   ([CORE-1279](https://linear.app/pharn-dev/issue/CORE-1279)). A report counts like any other file a
@@ -46,7 +48,8 @@ cannot go on: its work tree now reads as changed, and `pharn-loop clean <id>` re
   let a turn's commands write your acceptance of this machine, which Added below describes. If a task
   needs such a directory or rule, start Codex with `--agent-command`, in a container or a CI job.
   `--agent codex` now needs codex-cli 0.122.0 or later, the first with `--ignore-rules`; pharn-loop
-  does not check the version.
+  does not check the version. An older one refuses that option, and the run stops
+  `terminal (agent-failed)` at its first agent turn.
 - A run that changes a JavaScript, TypeScript or Python file whose text git does not show now stops
   `terminal (check-error)` when pharn-guard passes, where 0.2.0 could end green
   ([CORE-1273](https://linear.app/pharn-dev/issue/CORE-1273), under Fixed). That is a file with a NUL
@@ -56,9 +59,11 @@ cannot go on: its work tree now reads as changed, and `pharn-loop clean <id>` re
   run again.
 - In a project that sets a submodule to `ignore = all`, with git 2.54 or later, the commit of a green
   run now records the submodule's move when the setup command moves it, as
-  `git submodule update --remote` does. A gate command that moves it now stops the run also when the
-  submodule's files stay the same ([CORE-1278](https://linear.app/pharn-dev/issue/CORE-1278), under
-  Fixed).
+  `git submodule update --remote` does. To keep it out, have the setup command check out the recorded
+  commit, as `git submodule update --init` does. A gate command that moves it now stops the run also
+  when the submodule's files stay the same: `blocked-at-entry (gate-changed-files-at-entry)` on the
+  starting commit, `needs-person (gate-changed-files)` after an agent turn. Move it in the setup
+  command instead ([CORE-1278](https://linear.app/pharn-dev/issue/CORE-1278), under Fixed).
 - In a repository that itself uses replace refs (`git replace`) or a grafts file, a run now works on
   what its commits record, not on what stands in for it
   ([CORE-1275](https://linear.app/pharn-dev/issue/CORE-1275), under Fixed). Where a replace ref stands
@@ -157,8 +162,15 @@ A run can still end green on a change it should stop.
     the diff pharn-guard reads ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276));
   - mark a Markdown file it adds `-diff`, so that pharn-guard does not see hidden characters in it
     ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347));
-  - write a `git` in the worktree that the driver and pharn-guard then start, where your `PATH` has a
-    relative entry ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)).
+  - write a file git ignores that the gate loads or runs, such as a module in an ignored directory or a
+    tool in `node_modules/.bin`, which the delivered commit does not hold
+    ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266));
+  - move a failing test into a loop over a table that is empty, which pharn-guard 0.16.0 does not count
+    as a skip ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291));
+  - write a `git` in the worktree that the driver and pharn-guard then start, where the `PATH` has a
+    relative or an empty entry ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)). Until it is
+    closed, take such entries, `.` included, out of your `PATH`, and start pharn-loop with `npx`, not
+    with `pnpm exec`, which adds one.
 - A turn can still have code of its own run outside the agent's sandbox through a script of the
   repository: one that the helper commands or the `env` block of its committed Claude Code settings
   lead to, or, in a repository you trust in Codex, one that its MCP servers or the hooks you trusted

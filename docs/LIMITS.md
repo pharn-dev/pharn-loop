@@ -340,7 +340,11 @@
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
   with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
   that writes an object under an id that is not its content's. Two are in the next item: a setting
-  that changes the diff pharn-guard reads, and hidden characters in a Markdown file. The others:
+  that changes the diff pharn-guard reads, and hidden characters in a Markdown file. One has an item of
+  its own: files git ignores (below). The others:
+  - **A failing test moved into a loop over an empty table.** The test is then never registered, and
+    pharn-guard 0.16.0 does not count that as a skip
+    ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)).
   - **A clean filter the turn sets.** With `src/calc.js filter=x` in `.git/info/attributes` and
     `filter.x.clean` in the repository's configuration, git runs the filter when the driver commits
     the turn: the commit holds what the filter printed, and the gate ran the file on disk
@@ -349,8 +353,12 @@
     alone, with `git update-index --cacheinfo`. No gate command runs on the new commit, and the squash
     records it ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)).
   - **A `git` the turn writes.** The driver and pharn-guard start `git` by its name, in the run's
-    worktree, so a relative entry of your `PATH`, such as `bin`, leads to a file a turn can write.
-    Start `run` with absolute entries only ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)).
+    worktree, so a relative or an empty entry of the `PATH` leads to a file a turn can write. `pnpm exec`
+    adds such an entry, `./node_modules/.bin`, when your own `PATH` has none. Start every `pharn-loop`
+    command, `resume`, `answer` and `clean` too, with absolute entries only, and with `npx`, not
+    `pnpm exec`. That does not cover a `git` written into an absolute directory of the `PATH`, which the
+    gate commands can do: they run the agent's code as your user, in no sandbox
+    ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about: with an attribute (`-diff` or `binary`) in a `.gitattributes`, in
