@@ -58,10 +58,6 @@ jobs:
       - name: Test (builds first; lcov coverage and JUnit)
         run: pnpm test:coverage
 
-      # Temporary: measures Linux for measurements/gate-directory-times.md. Removed before this is ready for review.
-      - name: Measure the directory times
-        run: node measurements/gate-directory-times.mjs
-
       - name: Run the packed tarball from an empty directory
         run: pnpm check:pack
 
