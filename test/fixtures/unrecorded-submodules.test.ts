@@ -96,7 +96,7 @@ describe("a checked-out submodule", () => {
     const before = head(repo);
     writeFileSync(join(repo.dir, "lib", "file"), "library, mul\n");
     gitIn(repo, join(repo.dir, "lib"), "commit", "--quiet", "--all", "--message", "mul");
-    // As `ignore = all` in .gitmodules leaves it: the superproject's next commit still records the old commit.
+    // As a commit that does not stage lib leaves it: the superproject's next commit still records the old commit.
     repo.git("commit", "--quiet", "--allow-empty", "--message", "the old commit still recorded");
     expect(Object.keys(git.unrecordedSubmodules(repo.dir, head(repo)))).toEqual(["lib"]);
     expect(Object.keys(git.unrecordedSubmodules(repo.dir, before))).toEqual(["lib"]);
@@ -134,6 +134,27 @@ describe("a checked-out submodule", () => {
     writeFileSync(join(repo.dir, "lib", "vendor", "v.js"), "edited\n");
     expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({
       "lib/vendor": `${gitIn(repo, join(repo.dir, "lib"), "rev-parse", "HEAD:vendor").trim()} ${git.tree(join(repo.dir, "lib", "vendor"))}`,
+    });
+  });
+
+  test("whose own submodule moved to another commit with the same files is named, though its .gitmodules says ignore = all", () => {
+    const vendor = createFixtureRepo({ "v.js": "vendor\n" });
+    onTestFinished(vendor.cleanup);
+    const { repo, lib } = withLib();
+    lib.git(...FILE_PROTOCOL, "submodule", "add", "--quiet", vendor.dir, "vendor");
+    lib.git("config", "-f", ".gitmodules", "submodule.vendor.ignore", "all");
+    lib.git("commit", "--quiet", "--all", "--message", "add the submodule vendor");
+    const checkout = join(repo.dir, "lib");
+    gitIn(repo, checkout, "pull", "--quiet", "origin", "main");
+    gitIn(repo, checkout, ...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet");
+    repo.git("commit", "--quiet", "--all", "--message", "lib with vendor");
+    const git = createGit(repo.env);
+    const commit = head(repo);
+    expect(git.unrecordedSubmodules(repo.dir, commit)).toEqual({});
+    gitIn(repo, join(checkout, "vendor"), "commit", "--quiet", "--allow-empty", "--message", "the same files");
+    // lib's commit records vendor's old commit: the superproject's commit, which records lib's, does not hold the move.
+    expect(git.unrecordedSubmodules(repo.dir, commit)).toEqual({
+      lib: `${recorded(repo, commit, "lib")} ${git.tree(checkout)}`,
     });
   });
 

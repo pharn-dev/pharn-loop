@@ -71,10 +71,12 @@ describe("nonTestFiles", () => {
     ).toEqual(["test/support/"]);
   });
 
-  test("names a submodule the turn moved to another commit with the same files, whatever diff.ignoreSubmodules says", () => {
+  test("names a submodule the turn moved to another commit with the same files, whatever git is told to ignore", () => {
     const repo = withSubmodules("lib");
-    // The superproject's configuration would hide a changed gitlink from `git diff`.
+    // The superproject's configuration would hide a changed gitlink from `git diff`, and .gitmodules from `git add`.
     repo.git("config", "diff.ignoreSubmodules", "all");
+    repo.git("config", "-f", ".gitmodules", "submodule.lib.ignore", "all");
+    repo.git("commit", "--quiet", "--all", "--message", "ignore lib");
     const inLib = (...args: string[]): string =>
       execFileSync("git", ["-c", "user.name=pharn-loop fixture", "-c", "user.email=fixture@example.invalid", ...args], {
         cwd: join(repo.dir, "lib"),

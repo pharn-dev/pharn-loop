@@ -87,9 +87,14 @@
   at the same commit), files a submodule ignores
   ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), and the test turn, which
   `needs-person (non-test-change)` judges instead (below); the build turn after it is counted as
-  any other. With `ignore = all` for a submodule in `.gitmodules`, `git add --all` does not stage
-  a new commit inside it, so the turn stays red until the agent stages it with
-  `git add --force <path>`. A gate
+  any other. A submodule's `ignore` in `.gitmodules` or in the repository's configuration, and
+  `diff.ignoreSubmodules`, hide nothing here: from git 2.54 `git add --all` passes over a submodule
+  set to `ignore = all`, so the driver then stages by name what still differs from the index, and
+  its commit records each checked-out submodule at the commit its HEAD points to
+  ([CORE-1278](https://linear.app/pharn-dev/issue/CORE-1278)). In a project that sets
+  `ignore = all` so that git does not record such a move, the squash records it all the same, also
+  one the setup command makes (`git submodule update --remote`): the gate judged the submodule
+  there. A gate
   command that writes into the directory of a submodule that is not checked out is not stopped
   (known gap below); when it leaves other files there than before the first agent turn, the next
   turn is red for them. No ignore rule applies in such a directory: build outputs and caches written
@@ -270,7 +275,9 @@
   gate command made; on a base that does not ignore the report no agent turn starts. A test that
   rewrites the code under test, loads it and writes the committed bytes back before its command ends
   stops the run `needs-person (gate-changed-files)` as well, with the file named as written by the
-  command, also when it puts the file's modification time back too. An edit inside a checked-out
+  command, also when it puts the file's modification time back too. A test that moves a submodule
+  set to `ignore = all` to another commit with the same files stops the run
+  `needs-person (gate-changed-files)`, naming the submodule. An edit inside a checked-out
   submodule that is not committed there, code written into the directory of a submodule that is not
   checked out, also one inside a submodule the setup command left a file in, and a commit made
   inside a submodule the setup command left a file in, which leaves its files as they were, are red
@@ -338,7 +345,8 @@
   submodule counts as a change of that submodule unless the submodule ignores it and its commit does
   not hold it. A change of the submodules names every submodule the two trees record,
   since the driver cannot tell which one changed, a submodule the command checked out or removed
-  included. A submodule moved to another commit counts whatever `diff.ignoreSubmodules` says.
+  included. A submodule moved to another commit counts whatever its `ignore` or
+  `diff.ignoreSubmodules` says.
   A command that writes a file and puts its bytes back before it exits stops the run the same way,
   with the file named as written by the command: just before each such command, and before it
   removes the reports, the driver takes the stat of every file git does not ignore, tracked or not,
@@ -1010,8 +1018,8 @@ or changed. A run refused this way goes on once git is newer: `resume`, `answer`
 on it as before. `status` does not read the version: it shows a run on any git. The newest options
 the driver uses: `git worktree list --porcelain -z` (2.36), which `run` reads to place the run's
 worktree, and `clean` and a run that cannot start read to find it; `git add --sparse` (2.34), in a
-sparse checkout; `git diff --no-relative` (2.28); `git config --type` (2.18). The versions come
-from git's release notes: CI runs the tests on its runners' git, 2.56.1 on Linux and macOS in
-December 2026, and no test runs on 2.36 itself. Not checked: a git swapped for an older one while
-a command runs; it fails there with git's own error. Ubuntu 22.04 ships git 2.34: install a newer
-git there.
+sparse checkout; `git diff --no-relative` (2.28); `git add --pathspec-from-file` (2.25);
+`git config --type` (2.18). The versions come from git's release notes: CI runs the tests on its
+runners' git, 2.56.1 on Linux and macOS in December 2026, and no test runs on 2.36 itself. Not
+checked: a git swapped for an older one while a command runs; it fails there with git's own error.
+Ubuntu 22.04 ships git 2.34: install a newer git there.
