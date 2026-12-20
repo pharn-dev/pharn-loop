@@ -183,6 +183,22 @@ All notable changes to pharn-loop are recorded here. The format follows
   without git's message; the output now says
   `pharn-loop: cannot read the work tree after <step>: <git's message>`. A resume refused because
   the run's work tree cannot be read now says what git said, on the same line.
+- A file whose path is not UTF-8 no longer stops a run, or goes unseen
+  ([CORE-1270](https://linear.app/pharn-dev/issue/CORE-1270)). The driver read git's paths as UTF-8
+  text, which turns each byte that is not UTF-8, such as the é of a `café.txt` written in Latin-1,
+  into U+FFFD (`�`), so the name it gave back named another file. Such a file marked
+  assume-unchanged stopped the run `terminal (git-error)` (`Unable to mark file caf�.txt`). On
+  Linux, an edit to one marked skip-worktree was left out of the turn's commit, a checked-out
+  submodule at one was left out of the work tree's id, and a gate file git ignores at one was not
+  recorded. The driver now gives git and the file system the path's bytes, and shows such a path
+  with every byte above 0x7F as an escape, those of its valid characters included: `ż/caf\xE9` is
+  shown as `\udcc5\udcbc/caf\udce9`. A checked-out submodule at such a path now stops the run,
+  since git cannot be started in it. The check that a round's coverage report was written for the
+  change now reads each changed source file by the id of its blob, and holds a path that is not
+  UTF-8 against the reports' paths byte for byte: such a file is checked like any other, where the
+  check had stopped the run `terminal (check-error)` whenever it had to read it, an honest run
+  included. `clean` keeps a run whose commits record a submodule at such a path, and says why, where
+  on Linux it could remove the only copy of a commit made in that submodule.
 - `clean` no longer deletes what is at a run's worktree path when git refuses to remove it
   ([CORE-1235](https://linear.app/pharn-dev/issue/CORE-1235)). When `git worktree remove` failed,
   `clean` deleted the directory itself, pruned git's record and reported the run removed, so a
