@@ -46,8 +46,9 @@ stored. A maintainer runs `release.yml` by hand on `main`. It has four jobs, spl
    `Release build` runs, and its summary shows the notes and the tarball's sha512.
 3. **Release.** `gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=false`. Approve
    the `npm-publish` deployment, then the `release` deployment.
-4. **Smoke.** `Release smoke` must be green. If it is red, the version is on npm and tagged anyway:
-   fix it with a new patch release. Never unpublish and never retag.
+4. **Smoke.** `Release smoke` must be green. If it is red, the version is on npm and tagged anyway.
+   Re-run the job first: the registry may only have been slow. If it is red again, fix it with a new
+   patch release. Never unpublish and never retag.
 
 A run that fails after the build is re-run with **Re-run failed jobs**. `Release npm publish` skips a
 version npm already has, `Release tag` goes on when the tag is already at the same commit and leaves

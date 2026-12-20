@@ -26,6 +26,17 @@ export function provenanceUrl(dist: unknown, spec: string): string;
 /** The SLSA provenance statement in the registry's answer for the attestations URL, decoded; throws when it has none. */
 export function slsaStatement(answer: unknown, url: string): unknown;
 
+/** What `readAttestations` uses in place of the network, the clock, the sleep and the log. */
+export interface AttestationPorts {
+  fetch?: (url: string, init: { redirect: "error"; signal: AbortSignal }) => Promise<Response>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<unknown>;
+  log?: (line: string) => void;
+}
+
+/** The registry's answer for the attestations URL, asked again for at most 10 minutes while it is a 404. */
+export function readAttestations(url: string, ports?: AttestationPorts): Promise<unknown>;
+
 export interface Expected {
   pkg: string;
   version: string;
