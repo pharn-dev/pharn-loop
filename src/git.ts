@@ -76,9 +76,8 @@ export const LOCATION_VARIABLES = [
 ] as const;
 
 /**
- * The variables that change how git reads a pathspec. No git call `createGit` makes inherits them, and neither does
- * pharn-guard nor the check's own git calls: a path or pathspec they pass means what it says, whatever the environment
- * sets. Only the setup, agent and gate commands get them as the environment sets them.
+ * The variables that change how git reads a pathspec. No git that judges a run inherits them (judgeEnv): a path or
+ * pathspec it is given means what it says, whatever the environment sets.
  */
 const PATHSPEC_VARIABLES = [
   "GIT_LITERAL_PATHSPECS",
@@ -100,9 +99,23 @@ export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
-/** `env` without the PATHSPEC_VARIABLES. */
-export function withoutPathspecVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out = { ...env };
+/**
+ * What makes git read each object and each commit's parents as they are recorded. An agent turn can write to the git
+ * directory its worktree shares with the repository: a ref under `refs/replace/` makes git show another object in an
+ * object's place, and `info/grafts` gives a commit other parents, so the gate would judge a change no commit holds
+ * (CORE-1275). Any value of GIT_NO_REPLACE_OBJECTS turns the refs off, whatever `core.useReplaceRefs` says. It leaves
+ * the grafts file on, which GIT_GRAFT_FILE names: no file can be under devNull, and git says nothing of one that is not
+ * there. `shallow`, which only takes parents away, is read as it is: a shallow clone does not hold those parents.
+ */
+const AS_RECORDED = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(devNull, "no-grafts") } as const;
+
+/**
+ * `env` for every git that judges a run: the driver's own calls, the check's and pharn-guard's. What changes how such a
+ * git reads the repository, from the environment or from a file an agent turn can write, is turned off here. The setup,
+ * agent and gate commands get `env` as it is.
+ */
+export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env, ...AS_RECORDED };
   for (const name of PATHSPEC_VARIABLES) delete out[name];
   return out;
 }
@@ -594,7 +607,7 @@ function filesId(path: string): string | null {
 export function createGit(inherited: NodeJS.ProcessEnv): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
-  const env = withoutPathspecVariables(inherited);
+  const env = judgeEnv(inherited);
   // GIT_CONFIG makes `git config`, and no other command, read only the file it names: hooksOff would miss the hooks.
   delete env.GIT_CONFIG;
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
@@ -1437,8 +1450,5 @@ function firstLine(text: string): string {
 
 /** Why the driver refuses the git on the PATH of `env`, or null when it does not. It is killed after `limit` ms. */
 export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VERSION_TIMEOUT_MS): string | null {
-  return gitVersionRefusal(
-    spawnGit(undefined, ["--version"], { env: withoutPathspecVariables(env), timeout: limit }),
-    limit,
-  );
+  return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judgeEnv(env), timeout: limit }), limit);
 }

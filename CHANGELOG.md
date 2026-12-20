@@ -19,6 +19,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   run end green on the broken code; a report git did not ignore was committed with the run's change.
   Code that loads a report git ignores is not seen, as for any ignored file.
 
+### Fixed
+
+- A replace ref or a grafts file that an agent turn writes no longer hides its change from the gate
+  ([CORE-1275](https://linear.app/pharn-dev/issue/CORE-1275)). The run's worktree shares its git
+  directory with the repository, so a turn could write `refs/replace/*` or `info/grafts` there, and
+  git then showed the gate another file, or another history, than the commits record: a copied
+  coverage report, a deleted failing test or an edited test script ended green. The driver's own git
+  calls, pharn-guard and the check's own git calls now ignore both, whatever the environment and the
+  configuration say. In a repository that uses them itself, a run works on what its commits record.
+
 ## [0.2.0] - 2026-12-20
 
 ### Breaking changes

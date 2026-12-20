@@ -479,6 +479,7 @@ function staleFile(change: {
  * message, when git cannot say what changed or cannot show a changed source file.
  */
 export function staleCoverage(request: {
+  /** The check port's environment (judgeEnv): git reads what the commits record. */
   env: NodeJS.ProcessEnv;
   cwd: string;
   base: string;
