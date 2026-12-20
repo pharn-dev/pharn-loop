@@ -199,7 +199,8 @@ function honest(name, dir, command, times = 2) {
   for (let run = 1; run <= times; run += 1) {
     const before = directories(dir);
     const stats = fileStats(port, { root: dir });
-    tick();
+    // Over a second, as a gate command is after the last write: rsync compares whole seconds, and would find nothing to do.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
     const env = { ...process.env, CI: "1", PATH: `${dir}/node_modules/.bin:${modules}/.bin:${process.env.PATH}` };
     const ran = spawnSync("sh", ["-c", command], { cwd: dir, env, stdio: "ignore" });
     const after = directories(dir);
