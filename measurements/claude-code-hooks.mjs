@@ -121,6 +121,7 @@ async function run(claude, args, project) {
     const hook = (command) => [{ hooks: [{ type: "command", command }] }];
     const mark = (name) => `touch '${join(markers, name)}'`;
     mkdirSync(markers);
+    mkdirSync(join(dir, "tmp"));
     const settings = {
       hooks: Object.fromEntries(Object.entries(EVENTS).map(([event, name]) => [event, hook(`sh scripts/${name}.sh`)])),
       ...project,
@@ -155,6 +156,8 @@ async function run(claude, args, project) {
     stub = await startStub();
     const env = {
       CLAUDE_CONFIG_DIR: config,
+      // Claude Code leaves a directory per session in its temporary directory: here it goes with the rest.
+      CLAUDE_CODE_TMPDIR: join(dir, "tmp"),
       ANTHROPIC_BASE_URL: stub.url,
       ANTHROPIC_API_KEY: "sk-ant-invalid",
       DISABLE_AUTOUPDATER: "1",
