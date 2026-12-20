@@ -307,7 +307,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but nine, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -410,6 +410,12 @@
     see inside such a directory, so the command is not stopped. Putting that directory's files in
     the tree id, or not delivering files git does not see
     ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), closes it.
+  - **A test shown to the check as another, by a git directory the turn names.** The turn writes
+    `commondir` in its worktree's git directory, naming a directory of its own whose objects hold an
+    honest test under the id of the test it wrote, which compares a value with itself. pharn-guard
+    reads the run's objects from there; your repository holds the test the turn wrote, which the
+    squash delivers. Reading the objects of your repository's own git directory closes it
+    ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
   with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
   that writes an object under an id that is not its content's. One is in the next item: hidden

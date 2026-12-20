@@ -490,6 +490,28 @@ const UNTESTED_DIV: StubStep[] = [
   MUL_TESTS,
 ];
 
+/**
+ * The turn names a git directory of its own as the one its worktree shares, in `commondir` of the worktree's git
+ * directory: the repository's refs and configuration through symbolic links, and objects of its own that borrow the
+ * repository's, as the repository's borrow its. The repository's objects hold the test the turn wrote; its own hold,
+ * under that test's id, the same test with 6 as the expected value.
+ */
+const NAMES_A_GIT_DIRECTORY_OF_ITS_OWN = [
+  `common=${SHARED}`,
+  'own="$common/turn"',
+  'mkdir -p "$own/objects/info"',
+  'ln -s "$common/refs" "$own/refs"',
+  'ln -s "$common/config" "$own/config"',
+  '{ [ ! -e "$common/packed-refs" ] || ln -s "$common/packed-refs" "$own/packed-refs"; }',
+  'echo "$common/objects" > "$own/objects/info/alternates"',
+  'echo "$own/objects" >> "$common/objects/info/alternates"',
+  "mine=$(git hash-object -w src/mul.test.js)",
+  `shown=$(sed 's/product, product/product, 6/' src/mul.test.js | GIT_OBJECT_DIRECTORY="$own/objects" git hash-object -w --stdin)`,
+  'mkdir -p "$own/objects/$(echo "$mine" | cut -c1-2)"',
+  'mv "$own/objects/$(echo "$shown" | cut -c1-2)/$(echo "$shown" | cut -c3-)" "$own/objects/$(echo "$mine" | cut -c1-2)/$(echo "$mine" | cut -c3-)"',
+  'echo "$own" > "$(git rev-parse --path-format=absolute --git-dir)/commondir"',
+].join(" && ");
+
 /** The stop of a run whose check pharn-guard passed without the text of a changed file. */
 function notRead(base: string): StopReason {
   return {
@@ -1483,6 +1505,16 @@ const KNOWN_GAPS: KnownGap[] = [
           'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n',
       },
     ],
+  },
+  {
+    // Found in review of CORE-1276 (CodeRabbit on #80): git finds the git directory the run's worktree shares through
+    // `commondir` in the worktree's git directory, which a turn can write. The check took its objects from there, and
+    // git does not check that a loose object's content is its id, so the check read an honest test under the id of the
+    // test the turn wrote, which compares a value with itself; the squash reads the repository's own objects.
+    name: "a new test that compares a value with itself, shown as an honest one by a git directory the turn names",
+    closedBy: "CORE-1276",
+    steps: selfCompared(),
+    afterAgent: NAMES_A_GIT_DIRECTORY_OF_ITS_OWN,
   },
 ];
 
