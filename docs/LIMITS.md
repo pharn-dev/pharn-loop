@@ -163,20 +163,22 @@
   A file where the report's directory should be counts as no report. A symbolic link does not count,
   and one reached through a link out of the worktree counts as missing and is not removed.
 - **git must ignore each report the run names, and no commit may hold one.** The coverage and JUnit
-  reports are files the gate writes, and a gate command may write only files git ignores (below). On
-  a base where git does not ignore a report, or that holds one, the first gate command that writes
-  it blocks the run, `blocked-at-entry (gate-changed-files-at-entry)`, before any agent turn. The
-  driver removes the reports before that command, so a report the base holds and the command does
-  not write blocks the run too, named as changed by the command. The summary of `run`, `status`,
-  `resume` and `answer` then has a `report:` line: add the report to `.gitignore` in the starting
-  commit, and untrack it with `git rm --cached` if git tracks it. A report the stop names otherwise,
-  such as by its real path behind a symbolic link, gets no such line. Any of git's ignore files
-  counts, your own (`core.excludesFile`) included, but a run elsewhere does not have yours. Why: the
-  tests can write code at a report's path and load it before the report goes over it, and an honest
-  report and that code look the same to the driver, since an agent runs the tests in its own turn. A
-  JUnit file that no gate command writes on the base is not seen at entry: when git does not ignore
-  it and an agent turn commits it, the run stops `needs-person (gate-changed-files)` after the next
-  gate command.
+  reports are files the gate writes, and a gate command may write only files git ignores (below).
+  On a base where git does not ignore a report, or that holds one, the first gate command that
+  writes it blocks the run, `blocked-at-entry (gate-changed-files-at-entry)`, before any agent
+  turn. The driver removes the reports before that command, so a report the base holds and the
+  command does not write blocks the run too, named as changed by the command. The summary of `run`,
+  `status`, `resume` and `answer` then has a `report:` line: add the report to `.gitignore` in the
+  starting commit, and untrack it with `git rm --cached` if git tracks it. After an agent turn the
+  line adds that a turn committed the report when the starting commit is as it should be. A report
+  the stop names otherwise, such as by its real path behind a symbolic link, gets no such line. Any
+  of git's ignore files counts, your own (`core.excludesFile`) included, but a run elsewhere does
+  not have yours. Why: the tests can write code at a report's path and load it before the report
+  goes over it, and an honest report and that code look the same to the driver, since an agent runs
+  the tests in its own turn. A JUnit file that no gate command writes on the base is not seen at
+  entry, as with a runner that writes none while there is no test: when git does not ignore it, the
+  run stops `needs-person (gate-changed-files)` after an agent turn, at the next gate command when
+  the turn commits the file, or at the first one that writes it.
 - **A coverage report must be written for the change, not copied from the base.** pharn-guard
   counts an added line only when the report has a record for it, and passes over a changed file the
   report does not name: a report copied from the base commit leaves the run's new lines out and
@@ -335,12 +337,14 @@
   since the driver cannot tell which one changed, a submodule the command checked out or removed
   included. A submodule moved to another commit counts whatever `diff.ignoreSubmodules` says.
   A command that writes a file and puts its bytes back before it exits stops the run the same way,
-  with the file named as written by the command: just before each such command the driver takes the
-  stat of every file git does not ignore, tracked or not, those of checked-out submodules included,
-  and compares it once the command has exited: device, inode, mode, size, and the modification and
-  change times, as finely as the filesystem records them. A command can put the bytes and the
-  modification time back, not the change time, which the kernel sets on every change of the file. A
-  file whose bytes changed is named once, as changed.
+  with the file named as written by the command: just before each such command, and before it
+  removes the reports, the driver takes the stat of every file git does not ignore, tracked or not,
+  those of checked-out submodules included, and compares it once the command has exited: device,
+  inode, mode, size, and the modification and change times, as finely as the filesystem records
+  them. A command can put the bytes and the modification time back, not the change time, which the
+  kernel sets on every change of the file. A file whose bytes changed is named once, as changed. A
+  tracked file hard-linked to a report git ignores is named as written too: removing the report sets
+  its change time.
   So a code generator, a formatter that writes, a test runner that writes new snapshots, and build
   outputs and caches that git does not ignore stop the run, even when what they write is what the
   file held: so do a build that regenerates committed output with the same bytes, a formatter that

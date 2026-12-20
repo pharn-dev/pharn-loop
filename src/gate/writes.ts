@@ -11,8 +11,9 @@ import { type Git, pathBytes } from "../git.js";
 // (`utimensat`, `touch -r`), not the change time: the kernel sets it to the current time on every change of the inode,
 // and only root or a changed system clock can set it back.
 //
-// The coverage and JUnit reports the run names are taken like any other file: git must ignore them, so one this names
-// is in a commit, and the tests may have loaded code from it that the gate command wrote (CORE-1279).
+// The coverage and JUnit reports the run names are taken like any other file: git must ignore them, and the tests may
+// have loaded code from one it does not ignore that the gate command wrote (CORE-1279). The driver takes the stats before
+// it removes the reports: once removed, git lists only a report it tracks.
 //
 // Not git's index: `git diff-files` against a refreshed copy of it compares whole seconds where git is built without
 // nanosecond times, as Apple's git is, and an entry changed in the second the index was written is settled by its bytes,

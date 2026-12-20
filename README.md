@@ -134,7 +134,8 @@ that could not start, with exit code 126 or 127 or no process at all, stops the 
 that moves HEAD and puts it back before it exits is not seen, nor are the other gaps
 [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) lists. Build outputs, caches and the coverage
 and JUnit reports the gate writes must be ignored by git, and no commit may hold them: a run from a
-commit where they are not is blocked at entry.
+commit where they are not is blocked at entry, or, for a JUnit report no gate command writes there,
+stops for a person after an agent turn.
 
 The check runs pharn-guard's test integrity in block mode: a run that deletes, skips or empties a
 test, edits an expected value to match its change, adds an assertion that always passes, or

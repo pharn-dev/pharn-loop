@@ -64,14 +64,27 @@ describe("changedFiles", () => {
     expect(gateCommand(repo, () => write(repo, "dist/a.js", "built\n"))).toEqual([]);
   });
 
-  test("names a coverage or JUnit report git does not ignore, like any other file", () => {
-    // git tracks both: a report a commit holds, which a gate command writes anew.
+  test("names the reports a command writes, however it writes their path, and names any other file", () => {
+    // git tracks both: reports a commit holds, which a gate command writes anew.
     const repo = newRepo();
-    const reports = () => {
-      write(repo, "cov/lcov.info", "TN:1\n");
-      write(repo, "junit.xml", "<testsuites tests='1'/>\n");
+    let round = 0;
+    // Each round writes both reports anew, with other contents, at the paths a command gives them.
+    const reports = (coverage: string, junit: string) => () => {
+      round += 1;
+      writeFileSync(`${repo.dir}/${coverage}`, `TN:${round}\n`);
+      writeFileSync(`${repo.dir}/${junit}`, `<testsuites tests='${round}'/>\n`);
     };
-    expect(gateCommand(repo, reports)).toEqual(["cov/lcov.info", "junit.xml"]);
+    expect(gateCommand(repo, reports("cov/lcov.info", "junit.xml"))).toEqual(["cov/lcov.info", "junit.xml"]);
+    expect(gateCommand(repo, reports("./cov/lcov.info", "cov//../junit.xml"))).toEqual(["cov/lcov.info", "junit.xml"]);
+    expect(gateCommand(repo, () => write(repo, "junit.xml", "x\n"))).toEqual(["junit.xml"]);
+    expect(gateCommand(repo, () => write(repo, "a.js", "x\n"))).toEqual(["a.js"]);
+  });
+
+  test("takes a path as text, not as a pattern: a file named *.js is named, and stands for no other", () => {
+    const repo = newRepo();
+    write(repo, "*.js", "export {};\n");
+    expect(gateCommand(repo, () => write(repo, "a.js", "x\n"))).toEqual(["a.js"]);
+    expect(gateCommand(repo, () => write(repo, "*.js", "x\n"))).toEqual(["*.js"]);
   });
 
   test("names a file under a directory at a report's path", () => {

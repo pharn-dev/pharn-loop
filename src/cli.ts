@@ -1566,9 +1566,14 @@ function reportLines(state: RunState): string {
   const held = [...reports].filter((path) => named.has(path)).map(shown);
   if (held.length === 0) return "";
   const which = held.length === 1 ? `${held[0]} is a report` : `${held.join(", ")} are reports`;
+  // After an agent turn, the starting commit may be as it should: then the turn's own commit holds the report.
+  const turn =
+    cause === "gate-changed-files"
+      ? "; if the starting commit ignores it and does not hold it, an agent turn committed it: see what the run's branch holds there"
+      : "";
   return (
     `report: ${which} the gate commands write, and git does not ignore it or a commit holds it: ` +
-    "add it to .gitignore in the starting commit, and untrack it with git rm --cached if git tracks it\n"
+    `add it to .gitignore in the starting commit, and untrack it with git rm --cached if git tracks it${turn}\n`
   );
 }
 

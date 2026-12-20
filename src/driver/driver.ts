@@ -434,6 +434,13 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       inFlight: { ...step, seq, pid: null, pidStart: null, startedAt, workTree: reportTree },
     };
     ports.store.write(inFlightState);
+    const gateCommand = step.kind === "entry" || step.kind === "gate" || step.kind === "test-run";
+    // The stat of the files a gate command could write, taken before it starts and before the driver removes the
+    // reports: git lists no untracked file that is gone, so a report git does not ignore, which the setup command left
+    // and the command writes again with the same bytes, would be in neither the stats nor the two trees' difference. A
+    // file hard-linked to a report is named as written: the removal sets its change time. Held in memory only: a resume
+    // runs the command again, with stats of its own.
+    const stats = gateCommand ? readFileStats(ports, state, step) : null;
     if (reportTree !== null) {
       const kept = clearReports(ports, state);
       if (kept !== null) {
@@ -455,10 +462,6 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       ports.store.write(inFlightState);
     };
     const request = { command: step.command, cwd: state.root, output: ports.output, onStart };
-    const gateCommand = step.kind === "entry" || step.kind === "gate" || step.kind === "test-run";
-    // The stat of the files a gate command could write, taken last before it starts: after the reports are removed and
-    // the step is in flight. Held in memory only: a resume runs the command again, with stats of its own.
-    const stats = gateCommand ? readFileStats(ports, state, step) : null;
     const started = ports.monotonicMs();
     let result: CommandResult & Partial<AgentResult> & Partial<GateResult> & Partial<CheckResult>;
     if (promptPath !== null) {
@@ -640,9 +643,9 @@ function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string
  * The files git does not ignore that gate command `step` changed in the work tree, whose tree id is now `tree`, or
  * "unreadable" when the port could not say: why is written to the output. They are compared with the tree the previous
  * step left, the base's before any step, also when the driver removed the reports before the command: a tree that then
- * holds a report is one whose commit holds it, and the tests may load code from there that the command wrote, so the
- * report is named whether the command wrote it again or left it removed (CORE-1279). A report git ignores is in neither
- * tree.
+ * holds a report is one whose commit holds it, or that the setup command left it in, and the tests may load code from
+ * there that the command wrote, so the report is named whether the command wrote it again with other bytes or left it
+ * removed (CORE-1279); with the same bytes, `writtenFiles` names it. A report git ignores is in neither tree.
  */
 function readChangedFiles(ports: Ports, state: RunState, step: Step, tree: string): string[] | "unreadable" {
   const last = state.steps.at(-1);
@@ -692,9 +695,9 @@ function readWrittenFiles(
 
 /**
  * The files the test turn's commit changed from the tree the step before it left that are not tests, or
- * "unreadable" when the port could not say: why is written to the output. The setup command and the entry round may
- * leave files in the work tree that git does not ignore, such as the coverage or a JUnit report: the turn's commit holds
- * them, and they are not the turn's change.
+ * "unreadable" when the port could not say: why is written to the output. The setup command may leave files in the work
+ * tree that git does not ignore, such as a build output: the turn's commit holds them, and they are not the turn's
+ * change. An entry command that leaves one blocks the run before the turn (E17).
  */
 function readNonTests(
   ports: Ports,

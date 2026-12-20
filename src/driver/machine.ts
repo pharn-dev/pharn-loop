@@ -141,14 +141,15 @@ import { type Cause, stopReason } from "./stops.js";
 // later command or the check judge code the branch does not hold, and the next agent turn would commit the change
 // unseen. A coverage or JUnit report the run names counts like any other file: the gate writes it, so where a commit
 // holds one, the tests may have loaded other bytes from that path than the commit holds (CORE-1279). git must ignore
-// the reports: one it does not ignore blocks the run at entry. A command that moves HEAD, which a commit or a reset does
-// without touching the work tree, changes the commit a green run delivers in the same way. The run stops right after
-// that command, whatever its exit code, before any later command reads the change: a later command that puts the file
-// back cannot hide it. A command that writes such a file and puts its bytes back before it exits counts as well: the
-// tests may have loaded what it wrote in between, which the commit does not hold. On the base the project's own command
-// did it: the run is blocked at entry. The driver decides from the list the `changedFiles` port returns for the tree
-// the command started from and the one it left, read with git, from the list the `writtenFiles` port returns for the
-// stat of the files taken just before the command, and only counts them, and from HEAD before and after the command.
+// the reports: one it does not ignore blocks the run at entry when a gate command writes it there, and a JUnit report
+// none writes there stops it after an agent turn. A command that moves HEAD, which a commit or a reset does without
+// touching the work tree, changes the commit a green run delivers in the same way. The run stops right after that
+// command, whatever its exit code, before any later command reads the change: a later command that puts the file back
+// cannot hide it. A command that writes such a file and puts its bytes back before it exits counts as well: the tests
+// may have loaded what it wrote in between, which the commit does not hold. On the base the project's own command did
+// it: the run is blocked at entry. The driver decides from the list the `changedFiles` port returns for the tree the
+// command started from and the one it left, read with git, from the list the `writtenFiles` port returns for the stat
+// of the files taken just before the command, and only counts them, and from HEAD before and after the command.
 // E18 comes after E14 and before E12 and the gate: a build or fix turn after which a submodule's directory holds other
 // files than the turn's commit records for it is red without the gate, as an empty change is. The driver commits a turn
 // with `git add --all`, which records a checked-out submodule only as the commit its HEAD points to, and sees no file in

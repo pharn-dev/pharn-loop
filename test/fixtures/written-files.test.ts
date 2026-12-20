@@ -1,6 +1,7 @@
 // The `fileStats` and `writtenFiles` ports against real repositories and the real filesystem: the files a gate command
-// wrote, even when it put their bytes back before it exited, but the files git ignores (CORE-1265). Each test takes the stats, acts as a gate command would, and asks which files it wrote. The tree id,
-// which E17 compares, does not change for any write that puts the bytes back: only the stat shows it.
+// wrote, even when it put their bytes back before it exited, but the files git ignores (CORE-1265). Each test takes the
+// stats, acts as a gate command would, and asks which files it wrote. The tree id, which E17 compares, does not change
+// for any write that puts the bytes back: only the stat shows it.
 import { execFileSync } from "node:child_process";
 import {
   type BigIntStats,

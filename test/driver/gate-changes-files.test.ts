@@ -191,9 +191,12 @@ const WRITES_REPORTS = `cp ${FIXTURE_LCOV} cov.info && echo '<testsuites tests="
 const REPORTS = ["--coverage", "cov.info", "--junit", "junit.xml"];
 
 /** The summary's line for a run stopped on `reports`, reports the gate commands write that git does not ignore. */
-const reportLine = (reports: string): string =>
+const reportLine = (reports: string, after = ""): string =>
   `report: ${reports} the gate commands write, and git does not ignore it or a commit holds it: ` +
-  "add it to .gitignore in the starting commit, and untrack it with git rm --cached if git tracks it\n";
+  `add it to .gitignore in the starting commit, and untrack it with git rm --cached if git tracks it${after}\n`;
+/** What that line adds for a run an agent turn of which may have committed the report. */
+const OR_A_TURN =
+  "; if the starting commit ignores it and does not hold it, an agent turn committed it: see what the run's branch holds there";
 
 describe("a report the run names that git does not ignore (CORE-1279)", () => {
   test.each([
@@ -229,6 +232,41 @@ describe("a report the run names that git does not ignore (CORE-1279)", () => {
       expect((await runCli(["status", ran.state.id], repo)).stdout).toContain(reportLine(said));
     },
   );
+
+  test("the setup command left both with the same bytes: the run is blocked at entry too", async () => {
+    // The driver removes the reports before the entry command, which writes them again as setup left them: the tree is
+    // the same before and after it, and only their stat shows the write.
+    const ran = await run(newRepo({ ".gitignore": "" }), [WRITES_REPORTS], [...REPORTS, "--setup", WRITES_REPORTS]);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual({
+      stop: "blocked-at-entry",
+      cause: "gate-changed-files-at-entry",
+      step: `entry gate ${JSON.stringify(WRITES_REPORTS)}: "cov.info", "junit.xml" written by the command`,
+    });
+    expect(ran.state.steps.map((step) => step.kind)).toEqual(["setup", "entry"]);
+    expect(ran.sessions).toBe(0);
+    expect(ran.stdout).toContain(reportLine('"cov.info", "junit.xml" are reports'));
+  });
+
+  test("their paths are written another way: the summary names each as git does", async () => {
+    const spelled = ["--coverage", "./cov.info", "--junit", "out/../junit.xml"];
+    const ran = await run(newRepo({ ".gitignore": "" }), [WRITES_REPORTS], spelled);
+
+    expect(ran.state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "gate-changed-files-at-entry" });
+    expect(ran.stdout).toContain(reportLine('"cov.info", "junit.xml" are reports'));
+  });
+
+  test("a JUnit report that no command writes on the base is not seen at entry: the run stops after the turn", async () => {
+    // A runner that writes the report only once there is a test for it: here, once the turn changed a.js.
+    const gate = `${WRITES_COVERAGE} && { grep -q 'a = 1' a.js || echo '<testsuites/>' > junit.xml; }`;
+    const ran = await run(newRepo(), [gate], ["--junit", "junit.xml"]);
+
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.state.stop).toEqual(stoppedOn(gate, "junit.xml"));
+    expect(ran.sessions).toBe(1);
+    expect(ran.stdout).toContain(reportLine('"junit.xml" is a report', OR_A_TURN));
+  });
 
   test("a run stopped on another file says nothing of its reports", async () => {
     const ran = await run(newRepo(), [RESTORES_A, REQUIRES_BASE_A]);
@@ -270,7 +308,7 @@ describe("code a turn commits at a path the gate writes a report to (CORE-1279)"
     const gate = `${loads("junit.xml")} && echo '<testsuites/>' > junit.xml && ${WRITES_COVERAGE}`;
     const ran = await runThen(ignoring(), AT_JUNIT, FORCED, [gate]);
     expectStoppedOn(ran, gate, "junit.xml");
-    expect(ran.stdout).toContain(reportLine('"junit.xml" is a report'));
+    expect(ran.stdout).toContain(reportLine('"junit.xml" is a report', OR_A_TURN));
   });
 
   test("stops the run when the command removes what it wrote: the driver removed the committed file", async () => {
@@ -282,6 +320,14 @@ describe("code a turn commits at a path the gate writes a report to (CORE-1279)"
     const gate = `${loads("junit.xml")} && echo 'export const a = 2' > junit.xml && ${WRITES_COVERAGE}`;
     const ran = await runThen(ignoring(), AT_JUNIT, FORCED, [gate]);
     expect(ran.state.stop).toEqual(wroteOn(gate, "junit.xml"));
+    expect(ran.state.squash).toBeNull();
+  });
+
+  test("stops the run when the turn hard-links the ignored report to a tracked file", async () => {
+    // Both paths are one inode: the driver removes the report before the command, which sets the tracked file's change time.
+    const links = "rm -f junit.xml && ln src/a.js junit.xml";
+    const ran = await runThen(ignoring(), [{ write: "src/a.js", content: CHANGED_A }], links, [WRITES_COVERAGE]);
+    expect(ran.state.stop).toEqual(wroteOn(WRITES_COVERAGE, "src/a.js"));
     expect(ran.state.squash).toBeNull();
   });
 
