@@ -1,6 +1,6 @@
 {
   "name": "pharn-loop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Agent-agnostic delivery loop: a task in, a green branch out, checked by a gate the agent cannot game.",
   "keywords": [
     "ai-agent",

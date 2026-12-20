@@ -22,7 +22,7 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > base commit's `package.json` scripts of a Node project. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
 > one real task through the loop to a green branch, with test-first, from a commit on `main` with pharn-guard
 > 0.16.0, so they are listed as supported ([record](./measurements/real-run-2026-12-20.md)). The first
-> release is 0.1.0. This page describes the design. Two runs show what happened. They give no rate, so this page claims none.
+> release is 0.1.0, and the latest is 0.2.0. This page describes the design. Two runs show what happened. They give no rate, so this page claims none.
 
 ## What it will do
 
@@ -315,7 +315,7 @@ base's copy.
 - git 2.36.0 or later. `run`, `resume`, `answer` and `clean` refuse an older git before they
   change anything ([why](./docs/LIMITS.md#platforms)).
 - A coding agent with a headless mode. For `--agent claude-code`, Claude Code 2.1.314 or later.
-- A test command that writes a coverage report, and a JUnit report for the swap check.
+- A test command that writes a coverage report, and a JUnit report for test-first.
 
 ## Read more
 

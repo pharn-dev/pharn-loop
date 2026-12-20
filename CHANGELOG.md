@@ -6,8 +6,31 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
-### Added
+## [0.2.0] - 2026-12-20
 
+### Breaking changes
+
+A run that 0.1.0 started cannot be resumed or cleaned by 0.2.0, which reads run state version 20
+only: remove it by hand, as [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-loop/blob/v0.2.0/docs/LIMITS.md)
+says. A lower version named in an entry below is the one that change brought.
+
+- `run` on a developer's machine, the skill's run included, now exits 1 unless it is given
+  `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
+  no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
+- `run` states where it executes, and refuses a developer's host without an explicit flag
+  ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)). Before anything is made for a run, it
+  fixes one value, `local`, `ci` or `hosted`, and whether the run is unattended, from the
+  environment it was started with: `ci` only on a GitHub-hosted runner (`GITHUB_ACTIONS=true` and
+  `RUNNER_ENVIRONMENT=github-hosted`), `local` everywhere else, a self-hosted runner and a container
+  included; `CI` is not read, and `hosted` comes only from the hosted entry, which does not exist
+  yet. A `local` run starts only with the new `--accept-host-execution`, which has no key in the
+  configuration file: without it, `run` exits 1 before it makes a worktree, a branch or a state, and
+  before any setup command, gate command or agent session. A run in a CI job is unattended. `run`,
+  `status` and every summary print `where:` and `unattended:`; the run's state keeps both
+  (`where`, `unattended`, `hostAccepted`), and `resume` and `answer` never read them again. The
+  skill `init` installs passes no flag, so on a developer's host its run is refused and its log
+  says why, and that the flag is the person's to give, not the agent's. The run state's version is
+  now 13: a run an earlier version started is not resumed.
 - Test-first ([CORE-795](https://linear.app/pharn-dev/issue/CORE-795)): where the project can run
   tests, a test turn writes the task's tests before the build turn, and the driver runs the test
   command and must see at least one fail, on an assertion or because the code under test does not
@@ -25,6 +48,17 @@ All notable changes to pharn-loop are recorded here. The format follows
   with the first check's warnings. Every summary says
   `testFirst: off, <why>` or `testFirst: red, <how>`, and lists the test files changed after the
   test turn. The run state is version 16: a run an earlier pharn-loop started cannot be resumed.
+- `run`, `resume`, `answer` and `clean` refuse a git older than 2.36.0 before they change
+  anything, naming the version they found
+  ([CORE-1281](https://linear.app/pharn-dev/issue/CORE-1281)). `run` reads `git worktree list
+  --porcelain -z`, which git 2.36 added, to place the run's worktree, and `clean` and a run that
+  cannot start read it to find the worktree. On an older git, `clean` squashed a green run and
+  then failed with git's usage text. A git whose version cannot be read, or that is not on the
+  PATH, is refused too; `status` reads no version. The README and `docs/LIMITS.md` name the
+  minimum.
+
+### Added
+
 - Test integrity runs in block mode inside the loop, and a block finding is a red gate
   ([CORE-684](https://linear.app/pharn-dev/issue/CORE-684)). Every `pharn-guard check` the loop runs
   carries `--test-integrity block`, which `.pharn/ci.yml` at the base can only tighten, so a run
@@ -41,20 +75,6 @@ All notable changes to pharn-loop are recorded here. The format follows
   check only warned about, with its code (`check warning: TI12 src/a.test.ts:3`), unless an agent
   turn ran after that check. The run state's version is 14: `clean` and `resume` do not read a run
   an earlier version started.
-- `run` states where it executes, and refuses a developer's host without an explicit flag
-  ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)). Before anything is made for a run, it
-  fixes one value, `local`, `ci` or `hosted`, and whether the run is unattended, from the
-  environment it was started with: `ci` only on a GitHub-hosted runner (`GITHUB_ACTIONS=true` and
-  `RUNNER_ENVIRONMENT=github-hosted`), `local` everywhere else, a self-hosted runner and a container
-  included; `CI` is not read, and `hosted` comes only from the hosted entry, which does not exist
-  yet. A `local` run starts only with the new `--accept-host-execution`, which has no key in the
-  configuration file: without it, `run` exits 1 before it makes a worktree, a branch or a state, and
-  before any setup command, gate command or agent session. A run in a CI job is unattended. `run`,
-  `status` and every summary print `where:` and `unattended:`; the run's state keeps both
-  (`where`, `unattended`, `hostAccepted`), and `resume` and `answer` never read them again. The
-  skill `init` installs passes no flag, so on a developer's host its run is refused and its log
-  says why, and that the flag is the person's to give, not the agent's. The run state's version is
-  now 13: a run an earlier version started is not resumed.
 - A coverage report counts only when it was written for the run's change
   ([CORE-1191](https://linear.app/pharn-dev/issue/CORE-1191)). The check at entry keeps the base
   round's coverage report in the run's directory. After a round, before pharn-guard starts, a report
@@ -78,20 +98,6 @@ All notable changes to pharn-loop are recorded here. The format follows
   cheats still end green and are listed as known gaps in `docs/LIMITS.md`: a new test that also
   passes on the base code, until the swap check (CORE-685), and an expected value replaced by the
   call under test, until pharn-guard flags it (CORE-1245).
-
-### Changed
-
-- `run` on a developer's machine, the skill's run included, now exits 1 unless it is given
-  `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
-  no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
-- `run`, `resume`, `answer` and `clean` refuse a git older than 2.36.0 before they change
-  anything, naming the version they found
-  ([CORE-1281](https://linear.app/pharn-dev/issue/CORE-1281)). `run` reads `git worktree list
-  --porcelain -z`, which git 2.36 added, to place the run's worktree, and `clean` and a run that
-  cannot start read it to find the worktree. On an older git, `clean` squashed a green run and
-  then failed with git's usage text. A git whose version cannot be read, or that is not on the
-  PATH, is refused too; `status` reads no version. The README and `docs/LIMITS.md` name the
-  minimum.
 
 ### Fixed
 
