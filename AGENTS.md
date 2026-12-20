@@ -63,10 +63,10 @@ and reads `status`.
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
   keys and gate files a run compares with its base after each step, and builds the port that compares
   them; `writes.ts` takes the stat of the files git does not ignore before each gate command and
-  names those it wrote; `stale-coverage.ts` says whether a round's coverage report was written for
-  the run's change, against the base round's report, before pharn-guard starts; `hidden-text.ts`
-  names the changed files whose text git did not show pharn-guard, when it passes; `git-read.ts` is
-  how both read git.
+  names those it wrote and the directories it moved away and back; `stale-coverage.ts` says whether a
+  round's coverage report was written for the run's change, against the base round's report, before
+  pharn-guard starts; `hidden-text.ts` names the changed files whose text git did not show pharn-guard,
+  when it passes; `git-read.ts` is how both read git.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
   budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no

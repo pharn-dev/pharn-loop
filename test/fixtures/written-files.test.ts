@@ -1,5 +1,6 @@
 // The `fileStats` and `writtenFiles` ports against real repositories and the real filesystem: the files a gate command
-// wrote, even when it put their bytes back before it exited, but the files git ignores (CORE-1265). Each test takes the
+// wrote, even when it put their bytes back before it exited, but the files git ignores (CORE-1265), and the directories
+// it moved away and back, whose files keep their stat (CORE-1271). Each test takes the
 // stats, acts as a gate command would, and asks which files it wrote. The tree id, which E17 compares, does not change
 // for any write that puts the bytes back: only the stat shows it.
 import { execFileSync } from "node:child_process";
@@ -17,7 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, pathBytes } from "../../src/git.js";
@@ -194,6 +195,109 @@ describe("writtenFiles names a tracked file the command wrote, whose bytes are a
       }
     });
     expect(ran.written).toEqual(["a-new.js", "a.js", "b.js", "src/z.js"]);
+  });
+});
+
+describe("writtenFiles names a directory the command moved away and back", () => {
+  /** FILES, with code two directories down and a checked-out submodule, in a directory of their own above the root. */
+  const deepRepo = (): FixtureRepo => {
+    const repo = newRepo("vendor/lib");
+    write(repo, "src/deep/c.js", "export const c = 1;\n");
+    write(repo, "src/d.js", "export const d = 1;\n");
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "add src");
+    return repo;
+  };
+  /** Moves `path` away, puts a directory with other code in its place, removes it and moves `path` back. */
+  const swap = (path: string, aside = `${path}.bak`): void => {
+    renameSync(path, aside);
+    mkdirSync(path);
+    writeFileSync(join(path, "c.js"), "export const c = 2;\n");
+    rmSync(path, { recursive: true });
+    renameSync(aside, path);
+  };
+  const makesAndRemoves = (dir: string): void => {
+    writeFileSync(join(dir, "tmp"), "");
+    rmSync(join(dir, "tmp"));
+  };
+
+  test.each([
+    ["a directory in the root", "src/"],
+    ["a directory further down, and not the one above it, whose entries changed", "src/deep/"],
+    ["a checked-out submodule's directory", "vendor/lib/"],
+    ["a directory that holds only other directories", "vendor/"],
+    ["the root of the work tree", "./"],
+  ])("%s", (_name, path) => {
+    const repo = deepRepo();
+    expect(gateCommand(repo, () => swap(resolve(repo.dir, path)))).toEqual({ written: [path], sameTree: true });
+  });
+
+  test("moved out of the work tree, and with a symbolic link in its place", () => {
+    const repo = deepRepo();
+    const src = join(repo.dir, "src");
+    const aside = join(repo.dir, "..", "aside");
+    const ran = gateCommand(repo, () => {
+      renameSync(src, aside);
+      symlinkSync("vendor", src);
+      rmSync(src);
+      renameSync(aside, src);
+    });
+    expect(ran).toEqual({ written: ["src/"], sameTree: true });
+  });
+
+  test("leaves out one under a submodule E17 already named, and names a file written in one after it", () => {
+    const repo = deepRepo();
+    const moves = () => {
+      swap(join(repo.dir, "vendor/lib"));
+      swap(join(repo.dir, "src"));
+      write(repo, "src/d.js", "export const d = 1;\n");
+    };
+    expect(gateCommand(repo, moves, { named: ["vendor/lib/"] }).written).toEqual(["src/", "src/d.js"]);
+  });
+
+  // What honest commands do to a directory that holds tracked files (measurements/gate-directory-times.md).
+  test.each([
+    ["makes a file in it and removes it", (src: string) => makesAndRemoves(src)],
+    [
+      "makes a directory beside the code and removes it",
+      (src: string) => {
+        mkdirSync(join(src, "tmp"));
+        makesAndRemoves(join(src, "tmp"));
+        rmSync(join(src, "tmp"), { recursive: true });
+      },
+    ],
+    ["leaves a cache git ignores in it", (src: string) => mkdirSync(join(src, "dist"))],
+    [
+      "takes its mode away and gives it back",
+      (src: string) => {
+        chmodSync(src, 0o000);
+        chmodSync(src, 0o755);
+      },
+    ],
+    ["reads every file in it", (src: string) => execFileSync("ls", ["-laR", src], { stdio: "ignore" })],
+  ])("names none when the command %s", (_name, command) => {
+    const repo = deepRepo();
+    expect(gateCommand(repo, () => command(join(repo.dir, "src")))).toEqual({ written: [], sameTree: true });
+  });
+
+  test("names one whose mode the command sets when it also makes an entry in the directory above it", () => {
+    const repo = deepRepo();
+    const ran = gateCommand(repo, () => {
+      chmodSync(join(repo.dir, "src/deep"), 0o700);
+      chmodSync(join(repo.dir, "src/deep"), 0o755);
+      makesAndRemoves(join(repo.dir, "src"));
+    });
+    expect(ran).toEqual({ written: ["src/deep/"], sameTree: true });
+  });
+
+  test("does not see one in which the command also makes and removes a file (the cheat set's known gap)", () => {
+    const repo = deepRepo();
+    const ran = gateCommand(repo, () => {
+      swap(join(repo.dir, "src"));
+      sleep(TICK_MS);
+      makesAndRemoves(join(repo.dir, "src"));
+    });
+    expect(ran).toEqual({ written: [], sameTree: true });
   });
 });
 

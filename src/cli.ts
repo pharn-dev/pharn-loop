@@ -1642,7 +1642,8 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
 
 /**
  * Where the run's work is: its branch and worktree, for a green run its squashed commit, and for a run stopped on the
- * check the report that says why. For a run stopped on a report the gate commands write, how to go on (`reportLines`).
+ * check the report that says why. For a run stopped on a report the gate commands write, how to go on (`reportLines`),
+ * and for one stopped on a directory a gate command moved, what its name in the stop means (`directoryLine`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
  * configuration came from, and whether its commits changed it (`configLines`).
  */
@@ -1659,6 +1660,7 @@ function whereLines(state: RunState, git: Git, root: string): string {
   return (
     lines +
     reportLines(state) +
+    directoryLine(state) +
     testIntegrityLines(state) +
     configLines(state, git, root) +
     testFirstLines(state, git, root)
@@ -1687,6 +1689,20 @@ function reportLines(state: RunState): string {
   return (
     `report: ${which} the gate commands write, and git does not ignore it or a commit holds it: ` +
     `add it to .gitignore in the starting commit, and untrack it with git rm --cached if git tracks it${turn}\n`
+  );
+}
+
+/**
+ * The line of a run's summary that says what a directory the stop names means: a gate command moved it away and back
+ * (CORE-1271). The stop names it, with a `/` at its end, as written by the command. None when the command moved none.
+ */
+function directoryLine(state: RunState): string {
+  const cause = state.stop?.cause;
+  if (cause !== "gate-changed-files" && cause !== "gate-changed-files-at-entry") return "";
+  if (!(state.steps.at(-1)?.writtenFiles ?? []).some((path) => path.endsWith("/"))) return "";
+  return (
+    'directory: a name that ends with "/" is a directory the command moved away and back, or whose mode, owner or ' +
+    "attributes it set: the tests may have loaded other code from its path than the run's branch holds\n"
   );
 }
 

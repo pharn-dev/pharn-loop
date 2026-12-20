@@ -60,8 +60,8 @@ import { tailText } from "./tail.js";
 // (E17), and no agent turn commits what it wrote. So does one that moved HEAD from the commit the step before it
 // recorded, and one whose files changed their stat: just before each such command, the `fileStats` port took the stat
 // of the files git does not ignore, and the `writtenFiles` port names those whose stat it changed, though their bytes
-// may be back as they were. The coverage and JUnit reports the run names are files like any other there: git must
-// ignore them, and no commit may hold them.
+// may be back as they were, and the directories it moved away and back. The coverage and JUnit reports the run names
+// are files like any other there: git must ignore them, and no commit may hold them.
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
 // files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
 // directory of one that is not checked out. The gate would run on files the squash does not hold, so a turn that left
@@ -677,8 +677,8 @@ function readFileStats(ports: Ports, state: RunState, step: Step): FileStats | "
 }
 
 /**
- * The files gate command `step` wrote since `before` was taken, other than those `changedFiles` already names, or
- * "unreadable" when the port could not say: why is written to the output.
+ * The files gate command `step` wrote since `before` was taken, other than those `changedFiles` already names, and the
+ * directories it moved away and back, or "unreadable" when the port could not say: why is written to the output.
  */
 function readWrittenFiles(
   ports: Ports,

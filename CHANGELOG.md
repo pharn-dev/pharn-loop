@@ -130,6 +130,16 @@ writes them. One in which the setup command, an agent turn or a gate command mov
   check, pharn-guard and the driver's own git calls also run without `GIT_DIFF_OPTS`.
 - A list of files or worktrees git prints that passes the size pharn-loop reads is now always an error.
   A git that had already exited 0 made the part that was read count as the whole list.
+- A gate command that moves a directory of files git does not ignore away and back, such as a test
+  that renames `src` away, loads a fixed copy from its path and renames the original back, now stops
+  the run: `needs-person (gate-changed-files)`, or `blocked-at-entry (gate-changed-files-at-entry)`
+  on the base, with the directory named, a `/` at its end, and a `directory:` line in the summary
+  that says what that means ([CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271)). The files
+  in such a directory keep their stat, so the run could end green on code the tests never loaded.
+  The driver compares the times of each directory that holds such files. Caches, reports, build
+  outputs and temporary files made or removed next to the code do not count
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-times.md)).
+  A command that also makes or removes an entry in the directory it moved is not seen.
 
 ### Known gaps
 

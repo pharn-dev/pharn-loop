@@ -1,5 +1,5 @@
 import { type BigIntStats, lstatSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { FileStats } from "../driver/ports.js";
 import { type Git, pathBytes } from "../git.js";
 
@@ -20,10 +20,18 @@ import { type Git, pathBytes } from "../git.js";
 // which are the same. In the loop that is the usual timing: the agent's turn writes a file, and the gate command starts
 // within the second. `lstat` gives what the filesystem records, everywhere.
 //
-// Not seen: a directory moved away and back (its files keep their inodes and times), code substituted in memory, a
-// write in the same tick of a coarse clock as the file's last change (whole seconds on HFS+, FAT, or ext4 with 128-byte
-// inodes), mounts, forged times, a process left running that writes and puts back between two commands, and files git
-// ignores. docs/LIMITS.md lists them.
+// A directory moved away and back leaves its files' inodes and times as they were, so the times of each directory above
+// those files, the root of the work tree included, are taken as well (CORE-1271). The kernel sets a directory's
+// modification time and its change time when an entry is made or removed in it, and its change time alone when the
+// directory itself is renamed, which makes and removes an entry in the directory above it, or when its mode, owner or
+// extended attributes are set, which does not. So a directory is named only when its change time moved, its
+// modification time did not, and the directory above it changed: a cache, a report or a temporary file made or removed
+// next to the code, or a `chmod`, names nothing (measurements/gate-directory-times.md).
+//
+// Not seen: a directory moved away and back in which the command also made or removed an entry, or one above the work
+// tree; code substituted in memory, a write in the same tick of a coarse clock as the file's last change (whole seconds
+// on HFS+, FAT, or ext4 with 128-byte inodes), mounts, forged times, a process left running that writes and puts back
+// between two commands, and files git ignores. docs/LIMITS.md lists them.
 
 /** What `lstat` says of the file at `path`, or null when nothing is there. Throws when it cannot be read otherwise. */
 function lstatOf(path: Buffer): BigIntStats | null {
@@ -42,28 +50,57 @@ function keyOf(stat: BigIntStats | null): string {
   return `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
+/** The directory above the work tree, as a key of the stats: held against the root's times, never named. */
+const ABOVE_ROOT = "../";
+
+/** The modification and change times of the directory `path` of `root`, as `<one>:<other>`: "absent" when none is there. */
+function timesOf(root: string, path: string): string {
+  const stat = lstatOf(pathBytes(join(root, path)));
+  return stat?.isDirectory() === true ? `${stat.mtimeNs}:${stat.ctimeNs}` : "absent";
+}
+
+/**
+ * True when `directory`, a path from `root` that ends with `/`, was renamed away and back since `before` was taken, and
+ * no entry was made or removed in it: its change time moved alone, and the directory above it changed. One that is gone
+ * is not: its files are named.
+ */
+function moved(root: string, directory: string, before: FileStats): boolean {
+  const was = before.get(directory) ?? "absent";
+  const now = timesOf(root, directory);
+  if (now === was || now.split(":")[0] !== was.split(":")[0]) return false;
+  const above = directory === "./" ? ABOVE_ROOT : `${posix.dirname(directory)}/`;
+  return timesOf(root, above) !== before.get(above);
+}
+
 /**
  * The stat of each file git does not ignore in the work tree at `root`, as the `fileStats` port says: its files and
- * those of its checked-out submodules, by their path from the root as `Git.files` gives it. A directory is not taken.
- * Each file is read by the bytes git names it by (pathBytes), so a name that is not UTF-8 is read too. Throws when git
- * cannot list the files, or a file cannot be read for another reason than that it is not there.
+ * those of its checked-out submodules, by their path from the root as `Git.files` gives it, and the times of each
+ * directory above one, by its path and a `/`: `./` is the root, and `../` the one above it. Each is read by the bytes
+ * git names it by (pathBytes), so a name that is not UTF-8 is read too. Throws when git cannot list the files, or one
+ * cannot be read for another reason than that it is not there.
  */
 export function fileStats(git: Pick<Git, "files">, request: { root: string }): FileStats {
   const { root } = request;
   // A Map, not an object: a path may be `__proto__`.
-  const stats = new Map<string, string>();
+  const stats = new Map<string, string>([[ABOVE_ROOT, timesOf(root, ABOVE_ROOT)]]);
   for (const path of git.files(root)) {
     const stat = lstatOf(pathBytes(join(root, path)));
     if (stat?.isDirectory() !== true) stats.set(path, keyOf(stat));
+    // Up to the first directory already taken: those above it are taken too.
+    for (let up = posix.dirname(path); !stats.has(`${up}/`); up = posix.dirname(up)) {
+      stats.set(`${up}/`, timesOf(root, up));
+      if (up === ".") break;
+    }
   }
   return stats;
 }
 
 /**
  * The paths of `before`, which `fileStats` took for the work tree at `root`, whose stat is not the same now: the files
- * the command wrote, removed or replaced, whatever they hold now. A path `named` already names is left out, and so is
- * every path under an entry of it that ends with `/`, a submodule: `named` is what `changedFiles` returned, and both
- * give a path as pathText does. Sorted by their bytes, as git sorts the paths it names. No git process runs.
+ * the command wrote, removed or replaced, whatever they hold now, and the directories it moved away and back, each with
+ * a `/` at its end. A path `named` already names is left out, and so is every path under an entry of it that ends with
+ * `/`, a submodule: `named` is what `changedFiles` returned, and both give a path as pathText does. Sorted by their
+ * bytes, as git sorts the paths it names. No git process runs.
  */
 export function writtenFiles(request: { root: string; before: FileStats; named: readonly string[] }): string[] {
   const { root, before, named } = request;
@@ -71,8 +108,9 @@ export function writtenFiles(request: { root: string; before: FileStats; named: 
   const directories = named.filter((entry) => entry.endsWith("/"));
   const written: { path: string; bytes: Buffer }[] = [];
   for (const [path, stat] of before) {
-    if (files.has(path) || directories.some((directory) => path.startsWith(directory))) continue;
-    if (keyOf(lstatOf(pathBytes(join(root, path)))) !== stat) written.push({ path, bytes: pathBytes(path) });
+    if (path === ABOVE_ROOT || files.has(path) || directories.some((directory) => path.startsWith(directory))) continue;
+    const wrote = path.endsWith("/") ? moved(root, path, before) : keyOf(lstatOf(pathBytes(join(root, path)))) !== stat;
+    if (wrote) written.push({ path, bytes: pathBytes(path) });
   }
   return written.sort((a, b) => Buffer.compare(a.bytes, b.bytes)).map(({ path }) => path);
 }

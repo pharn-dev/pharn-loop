@@ -128,11 +128,11 @@ and what is left out.
 
 A gate command judges the files the agent's turn committed, which a green run delivers. One that
 changes or writes a file git does not ignore, even when it puts the bytes back before it exits, such
-as a code generator, a formatter that writes or a test that rewrites the code under test, or that
-leaves HEAD moved when it exits, stops the run `needs-person (gate-changed-files)` right after it,
-whatever its exit code, and on the base `blocked-at-entry (gate-changed-files-at-entry)`. The stop
-names the command and the files, or the commits HEAD moved between. Two stops come first: a command
-that could not start, with exit code 126 or 127 or no process at all, stops the run
+as a code generator, a formatter that writes or a test that rewrites the code under test, that moves
+a directory of such files away and back, or that leaves HEAD moved when it exits, stops the run
+`needs-person (gate-changed-files)` right after it, whatever its exit code, and on the base
+`blocked-at-entry (gate-changed-files-at-entry)`. The stop names the command and the files, or the
+commits HEAD moved between. Two stops come first: a command that could not start, with exit code 126 or 127 or no process at all, stops the run
 `terminal (gate-error)`, and one that changed the gate's definition stops it as above. A command
 that moves HEAD and puts it back before it exits is not seen, nor are the other gaps
 [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) lists. Build outputs, caches and the coverage

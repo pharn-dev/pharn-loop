@@ -214,9 +214,12 @@ interface, and a test checks the import boundary.
   entry command blocks the run at entry; any other stops it for a person. Just before each such
   command, and before it removes the reports, the driver also takes the stat of each file git does
   not ignore, and a file whose stat changed was written by the command, even with its bytes put
-  back: a command cannot set a file's change time back. Files git ignores are not compared; a
-  directory moved away and back, code substituted in memory, a filesystem with whole-second times, a
-  process left running, and HEAD moved and put back before the command exits are not seen
+  back: a command cannot set a file's change time back. It takes the times of the directories that
+  hold those files too, and one whose change time alone moved, with a change in the directory above
+  it, was moved away and back. Files git ignores are not compared; a directory moved away and back
+  in which the command also made or removed an entry, code substituted in memory, a filesystem with
+  whole-second times, a process left running, and HEAD moved and put back before the command exits
+  are not seen
   ([LIMITS](./docs/LIMITS.md#the-driver-today)).
 - Planned: after a green gate, the tests the run added or changed are run against the base code
   (the swap check, PL2.3). If all of them pass there, they do not detect the change, and the run is

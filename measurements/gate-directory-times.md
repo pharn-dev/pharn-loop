@@ -1,0 +1,175 @@
+# What a gate command leaves in the times of the code's directories
+
+Measured on 2026-12-20 on macOS (arm64, APFS) with
+[`gate-directory-times.mjs`](./gate-directory-times.mjs), and on Linux (ext4) as
+[below](#linux). It is why the driver, which takes the stat of each file before a gate command, also
+takes the times of each directory that holds one
+([`src/gate/writes.ts`](../src/gate/writes.ts),
+[CORE-1271](https://linear.app/pharn-dev/issue/CORE-1271)), and why it names so few of them.
+
+A test can rename `src` away, put a fixed copy in its place, load it and rename the original back.
+Every file keeps its inode and its times, so the stat of the files shows nothing and the run ended
+green on code the tests never loaded.
+
+## What each operation leaves
+
+"Both" is the modification and the change time, set to one value. "Change time alone" leaves the
+modification time as it was.
+
+| Operation | Root | `src` | `src/deep` | `src/calc.js` |
+| --- | --- | --- | --- | --- |
+| `src` renamed away and back, a new `src` in between | both | change time alone | no | no |
+| the same, after a file was made and removed in `src` | both | both, to two values | no | no |
+| the same, before a file is made and removed in `src` | both | both | no | no |
+| `src` renamed out of the work tree and back | both | change time alone | no | no |
+| `src` exchanged with another directory, twice | both | change time alone | no | no |
+| a symbolic link in the place of `src` | both | change time alone | no | no |
+| `src/deep` renamed away and back | no | both | change time alone | no |
+| `src/calc.js` renamed away and back | no | both | no | change time alone |
+| the root renamed away and back | change time alone | no | no | no |
+| the directory above the root renamed away and back | no | no | no | no |
+| a file made and removed in `src` | no | both | no | no |
+| a new entry in `src` | no | both | no | no |
+| `src/calc.js` written in place | no | no | no | both |
+| `chmod` of `src` and back | no | change time alone | no | no |
+| everything read | no | no | no | no |
+
+- An entry made or removed in a directory sets both its times. A rename of the directory itself sets
+  its change time alone, and both times of the directory above it, where an entry went and came.
+- An exchange, a move out of the work tree and a symbolic link in the directory's place leave the
+  same. So does the root of the work tree; nothing in the work tree shows a move of a directory above
+  it.
+- A single file moved away and back has another change time: the stat of the files already shows it.
+- A file made or removed in the moved directory, before or after the move, sets both its times, as the
+  temporary file of an honest test does.
+
+## What honest commands leave
+
+Each row is one run in a git work tree, each command run twice. The counts are directories that hold
+a file git does not ignore, at any depth: those whose change time moved (the root, then the others),
+those of them whose entries are the same ones after the command, and those whose change time moved
+alone. "Named" is what the driver's check names.
+
+| Command | Run | Exit | Directories | Change time: root | Change time: others | Same entries | Change time alone | Named: directories | Named: files |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `node --test` | 1 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `node --test` | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `node --test` with lcov coverage | 1 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `node --test` with lcov coverage | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `vitest run`, a `vitest.config.ts` and a snapshot | 1 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `vitest run`, a `vitest.config.ts` and a snapshot | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `vitest run --coverage` | 1 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `vitest run --coverage` | 2 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `tsc`, incremental, its `.tsbuildinfo` in `src` | 1 | 0 | 7 | 1 | 1 | 0 | 0 | 0 | 0 |
+| `tsc`, incremental, its `.tsbuildinfo` in `src` | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `biome lint` | 1 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `biome lint` | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `python3 -m unittest`, `__pycache__` in the package | 1 | 0 | 7 | 0 | 1 | 0 | 0 | 0 | 0 |
+| `python3 -m unittest`, `__pycache__` in the package | 2 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
+| a swap file beside the code, made and removed | 1 | 0 | 7 | 0 | 1 | 1 | 0 | 0 | 0 |
+| a swap file beside the code, made and removed | 2 | 0 | 7 | 0 | 1 | 1 | 0 | 0 | 0 |
+| a test that makes a directory beside it and removes it | 1 | 0 | 7 | 0 | 1 | 1 | 0 | 0 | 0 |
+| a test that makes a directory beside it and removes it | 2 | 0 | 7 | 0 | 1 | 1 | 0 | 0 | 0 |
+| a build that replaces `dist` | 1 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
+| a build that replaces `dist` | 2 | 0 | 7 | 1 | 0 | 0 | 0 | 0 | 0 |
+| a test that takes a tracked directory's mode away and gives it back | 1 | 0 | 7 | 0 | 1 | 1 | 1 | 0 | 0 |
+| a test that takes a tracked directory's mode away and gives it back | 2 | 0 | 7 | 0 | 1 | 1 | 1 | 0 | 0 |
+
+The same counts for four projects of this organization, each copied to a directory of its own with a
+new git history, with the suites, linters, type checks and builds they use. Three suites exit 1 in
+such a copy: one test of 962 fails in phargus and one of 363 in skills, and pharn-guard's copy lacks
+a package its tests load, so how many of them ran is not known. Left out are a build and an
+incremental `tsc` that failed in their copies:
+
+| Project: command | Run | Exit | Directories | Change time: root | Change time: others | Same entries | Change time alone | Files written |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pharn-loop: biome check | 1 | 0 | 21 | 0 | 0 | 0 | 0 | 0 |
+| pharn-loop: biome check | 2 | 0 | 21 | 0 | 0 | 0 | 0 | 0 |
+| pharn-loop: biome format | 1 | 0 | 21 | 0 | 0 | 0 | 0 | 0 |
+| pharn-loop: check:pack | 1 | 0 | 21 | 1 | 0 | 0 | 0 | 0 |
+| pharn-loop: rm -rf dist coverage, build | 1 | 0 | 21 | 1 | 0 | 0 | 0 | 0 |
+| pharn-loop: tsc build | 1 | 0 | 21 | 1 | 0 | 0 | 0 | 0 |
+| pharn-loop: tsc build | 2 | 0 | 21 | 0 | 0 | 0 | 0 | 0 |
+| pharn-loop: tsc typecheck | 1 | 0 | 21 | 0 | 0 | 0 | 0 | 0 |
+| pharn-loop: tsc typecheck | 2 | 0 | 21 | 0 | 0 | 0 | 0 | 0 |
+| pharn-guard: biome check | 1 | 0 | 4327 | 0 | 0 | 0 | 0 | 0 |
+| pharn-guard: biome check | 2 | 0 | 4327 | 0 | 0 | 0 | 0 | 0 |
+| pharn-guard: vitest --coverage | 1 | 1 | 4327 | 1 | 0 | 1 | 0 | 0 |
+| pharn-guard: vitest --coverage | 2 | 1 | 4327 | 1 | 0 | 1 | 0 | 0 |
+| phargus: build, then vitest | 1 | 1 | 87 | 1 | 0 | 0 | 0 | 0 |
+| phargus: eslint --cache | 1 | 0 | 87 | 1 | 0 | 0 | 0 | 1 |
+| phargus: eslint --cache | 2 | 0 | 87 | 0 | 0 | 0 | 0 | 1 |
+| phargus: prettier --cache | 1 | 0 | 87 | 0 | 0 | 0 | 0 | 0 |
+| phargus: prettier --cache | 2 | 0 | 87 | 0 | 0 | 0 | 0 | 0 |
+| phargus: prettier --check | 1 | 0 | 87 | 0 | 0 | 0 | 0 | 0 |
+| phargus: vitest --coverage | 1 | 1 | 87 | 1 | 0 | 1 | 0 | 0 |
+| phargus: vitest --coverage | 2 | 1 | 87 | 1 | 0 | 1 | 0 | 0 |
+| skills: eslint | 1 | 0 | 141 | 0 | 0 | 0 | 0 | 0 |
+| skills: markdownlint | 1 | 0 | 141 | 0 | 0 | 0 | 0 | 0 |
+| skills: npm test (node --test) | 1 | 1 | 141 | 0 | 0 | 0 | 0 | 0 |
+| skills: npm test (node --test) | 2 | 1 | 141 | 0 | 0 | 0 | 0 | 0 |
+| skills: prettier --check | 1 | 0 | 141 | 0 | 0 | 0 | 0 | 0 |
+| skills: test:coverage (node --test, lcov) | 1 | 1 | 141 | 1 | 0 | 0 | 0 | 0 |
+| skills: test:coverage (node --test, lcov) | 2 | 1 | 141 | 0 | 0 | 0 | 0 | 0 |
+
+This repository's own test suite was not measured to its end: a `pnpm check` was cut off after nearly
+10 minutes, in its tests. Up to there it had changed no directory but the root.
+
+## The decision
+
+The driver names a directory when its change time moved, its modification time did not, and the
+directory above it changed.
+
+| Candidate | What it catches | What gets round it | Honest commands it stops |
+| --- | --- | --- | --- |
+| any change of a directory's change time | every move | nothing but a move of a directory above the work tree | every one that makes or removes an entry next to a tracked file: the first `coverage/`, `dist/` or `__pycache__`, a temporary file |
+| the same, without the root | every move but the root's | a move of the root | `__pycache__`, `.tsbuildinfo`, a temporary file next to the code |
+| the change time moved and the entries are the same | a move, also one with a temporary file | an ignored file left in the directory | a temporary file or directory next to the code |
+| the change time alone moved | a move on its own | an entry made or removed in the directory | a `chmod` of a tracked directory and back |
+| **the same, and the directory above changed** | a move on its own | an entry made or removed in the directory | a `chmod` of a tracked directory, when the command also makes or removes an entry in the one above it |
+| the directory's inode | nothing: the directory moved back is the same inode | | |
+| a file watcher held during the command (`fs.watch`) | a move, when its event arrives | a flood of events; a watcher cannot be set up everywhere | see below |
+
+A file watcher names a moved directory by its event, but not on time and not only then. On macOS,
+`fs.watch` with `recursive` had delivered the event in 6 of 15 runs when the command exited, and in
+all 15 a second later; for a command that only read, it named a directory made just before the watch
+as renamed in 11 of 25 runs. The gate is deterministic, so it is not used.
+
+A copy of the work tree to run the gate on does not help: the test moves the copy's directories. A
+work tree the gate cannot write would close this and the file writes, but test runners, builds and
+coverage write in it.
+
+## Cost
+
+20,000 tracked files in a tree of its own, 10 files to a directory and then 3, the median of 15 calls.
+`fileStats` runs before each gate command and `writtenFiles` after it, so the directories add about 5
+ms to each command in the first tree and 24 ms in the second.
+
+| Files | Directories | git lists the files, ms | `fileStats`, ms | `writtenFiles`, ms | of each, the directories, ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20000 | 2102 | 178.9 | 272.9 | 65.5 | 2.6 |
+| 20000 | 6769 | 332.3 | 429.2 | 88.2 | 11.8 |
+
+## Linux
+
+ext4, XFS, Btrfs and tmpfs set the times the same way, by their source in Linux 6.12: an entry made
+or removed sets the directory's modification time to the change time it just took
+(`inode_set_mtime_to_ts(dir, inode_set_ctime_current(dir))` in `fs/ext4/namei.c`, the same in
+`simple_rename_timestamp` in `fs/libfs.c` for tmpfs and Btrfs, `XFS_ICHGTIME_MOD | XFS_ICHGTIME_CHG`
+in `fs/xfs/xfs_inode.c`), and a rename, or an exchange, sets the moved inode's change time alone.
+POSIX lets a file system leave the change time of a renamed file as it was: on one that does, a move
+is not seen. `test/fixtures/written-files.test.ts` holds each case on ext4 on every pull request.
+
+@LINUX@
+
+## How to run it again
+
+```bash
+pnpm build
+node measurements/gate-directory-times.mjs
+node measurements/gate-directory-times.mjs <git work tree> "<command>"
+```
+
+The first prints the tables of the operations, the honest commands and the cost, from a temporary
+directory. The second prints a row for each of two runs of one command in a project of yours: run it
+on a copy. An exchange and the `__pycache__` row need `python3`.

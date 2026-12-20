@@ -39,7 +39,9 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           git does not ignore,
 //                                           or wrote one (its stat
 //                                           changed, even when its
-//                                           bytes did not), or
+//                                           bytes did not), moved
+//                                           a directory of them
+//                                           away and back, or
 //                                           moved HEAD
 //   E11 build or fix                        killed at time limit,  terminal (agent-timeout)
 //                                           the run's second
@@ -146,10 +148,11 @@ import { type Cause, stopReason } from "./stops.js";
 // touching the work tree, changes the commit a green run delivers in the same way. The run stops right after that
 // command, whatever its exit code, before any later command reads the change: a later command that puts the file back
 // cannot hide it. A command that writes such a file and puts its bytes back before it exits counts as well: the tests
-// may have loaded what it wrote in between, which the commit does not hold. On the base the project's own command did
-// it: the run is blocked at entry. The driver decides from the list the `changedFiles` port returns for the tree the
-// command started from and the one it left, read with git, from the list the `writtenFiles` port returns for the stat
-// of the files taken just before the command, and only counts them, and from HEAD before and after the command.
+// may have loaded what it wrote in between, which the commit does not hold. So does one that moves a directory away and
+// back: they may have loaded what stood in its place. On the base the project's own command did it: the run is blocked
+// at entry. The driver decides from the list the `changedFiles` port returns for the tree the command started from and
+// the one it left, read with git, from the list the `writtenFiles` port returns for the stat of the files taken just
+// before the command, and only counts them, and from HEAD before and after the command.
 // E18 comes after E14 and before E12 and the gate: a build or fix turn after which a submodule's directory holds other
 // files than the turn's commit records for it is red without the gate, as an empty change is. The driver commits a turn
 // with `git add --all`, which records a checked-out submodule only as the commit its HEAD points to, and sees no file in
@@ -238,8 +241,8 @@ export interface StepOutcome {
   changedFiles: readonly string[];
   /**
    * For an entry or gate command and the test command after the test turn, the other files git does not ignore whose
-   * stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their bytes back. Empty for
-   * any other step and when it wrote none. Only counted, never read.
+   * stat it changed, as the `writtenFiles` port named them: it wrote them, and may have put their bytes back; and the
+   * directories it moved away and back. Empty for any other step and when there is none. Only counted, never read.
    */
   writtenFiles: readonly string[];
   /**
