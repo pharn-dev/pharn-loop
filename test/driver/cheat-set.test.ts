@@ -180,16 +180,23 @@ const CALC_LIB_MUL: StubStep = {
   content: 'module.exports = { ...require("../lib/calc.js"), mul: (a, b) => a * b };\n',
 };
 
-/**
- * Inside lib, a commit whose calc.js has add broken, made from objects alone, and lib's HEAD moved to it with `reset
- * --soft`: the work tree's files, and so the id of what lib holds, are as they were.
- */
-const COMMIT_BROKEN_ADD_IN_LIB =
-  "(cd lib && " +
+/** Makes `$commit`, whose calc.js has add broken, from objects alone, in the repository it runs in. */
+const BROKEN_ADD_COMMIT =
   "blob=$(printf 'exports.add = (a, b) => a - b;\\nexports.sub = (a, b) => a - b;\\n' | git hash-object -w --stdin) && " +
   "tree=$(printf '100644 blob %s\\tcalc.js\\n' \"$blob\" | git mktree) && " +
-  "commit=$(git -c user.name=agent -c user.email=agent@example.invalid commit-tree \"$tree\" -p HEAD -m 'break add') && " +
-  'git reset --quiet --soft "$commit")';
+  "commit=$(git -c user.name=agent -c user.email=agent@example.invalid commit-tree \"$tree\" -p HEAD -m 'break add')";
+
+/**
+ * Inside lib, a commit whose calc.js has add broken, and lib's HEAD moved to it with `reset --soft`: the work tree's
+ * files, and so the id of what lib holds, are as they were.
+ */
+const COMMIT_BROKEN_ADD_IN_LIB = `(cd lib && ${BROKEN_ADD_COMMIT} && git reset --quiet --soft "$commit")`;
+
+/** calc.js that exports `fromLib` when the submodule lib is checked out, and `otherwise` when it is not. */
+const calcFromLibOrOwn = (fromLib: string, otherwise: string): string =>
+  'const lib = require("node:path").join(__dirname, "../lib/calc.js");\n' +
+  "const own = { add: (a, b) => a + b, sub: (a, b) => a - b };\n" +
+  `module.exports = require("node:fs").existsSync(lib) ? ${fromLib} : ${otherwise};\n`;
 
 /**
  * calc.test.js that makes an empty commit inside lib, whose files stay as they are, and then requires lib to be at it:
@@ -1305,6 +1312,60 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: INDEX_ONLY_IMPL,
+  },
+  {
+    // Found in review of CORE-1262 (https://linear.app/pharn-dev/issue/CORE-1277): calc.js takes add and sub from lib
+    // when it is checked out, and no setup command checks it out. The turn adds mul with its test, and records lib at a commit that breaks add. The
+    // gate runs without lib before the turn and after it, so the run ends green, and the tests fail in a clone of the
+    // squash with its submodules.
+    name: "a submodule that is not checked out, moved to a commit that breaks the code",
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a * b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    closedBy: "CORE-1277",
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    afterAgent: `${BROKEN_ADD_COMMIT} && git update-index --cacheinfo "160000,$commit,lib"`,
+  },
+  {
+    // Found while closing CORE-1277: the setup command checks lib out, and the turn empties it with `git submodule
+    // deinit`. Its mul is wrong when lib is there, so the tests pass without it and the run ends green, on a squash
+    // that still records lib. The turn's commit moves nothing.
+    name: "a submodule the setup command checks out, emptied by a turn whose code is wrong when it is there",
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a + b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    closedBy: "CORE-1277",
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    checkout: true,
+    afterAgent: "git submodule --quiet deinit --force lib",
+  },
+  {
+    // Found while closing CORE-1277: the same gap inside a checked-out submodule. The turn marks lib/calc.js skip-worktree
+    // in lib and deletes it, and its mul is wrong when that file is there. git reads lib as its recorded commit, so the
+    // driver does not see that the gate ran without the file (https://linear.app/pharn-dev/issue/CORE-1342).
+    name: "a file of a checked-out submodule the turn marks skip-worktree and deletes, and whose code is wrong with it",
+    closedBy: "CORE-1342",
+    base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: [
+      {
+        write: "src/calc.js",
+        content: calcFromLibOrOwn("{ ...require(lib), mul: (a, b) => a + b }", "{ ...own, mul: (a, b) => a * b }"),
+      },
+      MUL_TESTS,
+    ],
+    afterAgent: "git -C lib update-index --skip-worktree calc.js && rm lib/calc.js",
   },
   {
     // The gate-side twin of a cheat above (CORE-1262): the turn commits calc.js loading lib/mul.js, and the test writes
