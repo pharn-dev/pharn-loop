@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { judgeEnv, worktreeEnv } from "../git.js";
@@ -11,7 +11,9 @@ import { readGit } from "./git-read.js";
 // own git calls, get a git directory of their own, made for one check after the last command of the round has ended. It
 // takes from the repository what the commits record, the objects and the commit HEAD names, and the list of commits a
 // shallow clone was cut at. No configuration is read but what `git init` writes there and SETTINGS: not the
-// repository's, the user's or the system's.
+// repository's, the user's or the system's. The objects and the list come from the repository's own git directory, as
+// the command line found it, never from one that the work tree's `.git` or the worktree's `commondir` names: a turn can
+// write both, and objects there could show other content under the ids the run's commits name.
 
 /**
  * The settings of the check's git directory, after those `git init` wrote, so they win. Each is one git would otherwise
@@ -40,9 +42,11 @@ export interface GitDir {
 
 /**
  * Makes the git directory of a check of the work tree whose top is `cwd`, outside the repository: its HEAD is the
- * commit HEAD names now, and its index holds that commit's tree. Throws, with git's message, when git cannot make it.
+ * commit HEAD names now, and its index holds that commit's tree. `repository` is the absolute path of the git directory
+ * where the squash reads the run's commits. Throws, with git's message, when git cannot make it, and throws without
+ * making anything when git reads the work tree through another git directory than `repository`.
  */
-export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string): GitDir {
+export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository: string): GitDir {
   // Three lines: the format of the objects' ids, the git directory the repository's worktrees share, whose path may
   // itself hold a line break, and HEAD's commit.
   const asked = ["rev-parse", "--show-object-format", "--path-format=absolute", "--git-common-dir", "HEAD"];
@@ -51,6 +55,13 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string): GitDir {
   const format = said.slice(0, said.indexOf("\n"));
   const head = said.slice(said.lastIndexOf("\n") + 1);
   const shared = said.slice(format.length + 1, -head.length - 1);
+  const same = identity(shared);
+  if (same === null || same !== identity(repository)) {
+    throw new Error(
+      `git reads the work tree through the git directory ${JSON.stringify(shared)}, not through the repository's, ` +
+        JSON.stringify(repository),
+    );
+  }
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-git-"));
   const remove = (): void => {
     try {
@@ -69,19 +80,37 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string): GitDir {
     };
     readGit(dir, own, ["init", "--quiet", "--bare", "--template=", `--object-format=${format}`, dir]);
     // The commits a shallow clone was cut at: git would look for their parents, which the clone does not hold.
-    if (existsSync(join(shared, "shallow"))) copyFileSync(join(shared, "shallow"), join(dir, "shallow"));
+    if (existsSync(join(repository, "shallow"))) copyFileSync(join(repository, "shallow"), join(dir, "shallow"));
     appendFileSync(join(dir, "config"), SETTINGS);
     // The work tree by the name a program started in it gets: `cwd` can name it in another letter case or Unicode form,
     // and the absolute paths of a coverage report would then match no file. Asked through this directory, since a turn
     // can set `core.worktree` in the repository's.
     const here = judgeEnv({ ...own, GIT_DIR: dir, GIT_WORK_TREE: "." });
     const top = readGit(cwd, here, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/, "");
-    const env = judgeEnv({ ...own, GIT_DIR: dir, GIT_WORK_TREE: top, GIT_OBJECT_DIRECTORY: join(shared, "objects") });
+    const env = judgeEnv({
+      ...own,
+      GIT_DIR: dir,
+      GIT_WORK_TREE: top,
+      GIT_OBJECT_DIRECTORY: join(repository, "objects"),
+    });
     readGit(dir, env, ["update-ref", "--no-deref", "HEAD", head]);
     readGit(dir, env, ["read-tree", head]);
     return { dir, env, remove };
   } catch (error) {
     remove();
     throw error;
+  }
+}
+
+/**
+ * The device and inode of the file at `path`, or null when it cannot be read. Two paths that name one directory, in
+ * another letter case or through a symbolic link, give the same.
+ */
+function identity(path: string): string | null {
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return null;
   }
 }

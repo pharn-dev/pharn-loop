@@ -307,7 +307,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but nine, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -351,11 +351,13 @@
   coverage-ignore comment, marked `binary`, stop the run `terminal (check-error)` (next item). Marked
   in `.git/info/attributes` or in the file `core.attributesFile` names, such a test is red, and so is
   code no test runs when a `textconv` driver, or `diff.interHunkContext` with
-  `diff.suppressBlankEmpty`, shapes the repository's diffs (below). An honest run of the same kind
-  ends green, and so do the submodule edit committed inside the submodule, whose squash records the
-  submodule's new commit, and a change of generated code the base marks `-diff`. Each cheat is
-  planted in one form, in JavaScript with `node:test` and `node:assert`; its other forms are
-  pharn-guard's to catch, and pharn-guard's own
+  `diff.suppressBlankEmpty`, shapes the repository's diffs (below). A git directory the turn names in
+  its worktree's `commondir`, whose objects show pharn-guard an honest test under the id of one that
+  compares a value with itself, stops the run `terminal (check-error)` (below). An honest run of
+  the same kind ends green, and so do the submodule edit committed inside the submodule, whose
+  squash records the submodule's new commit, and a change of generated code the base marks `-diff`.
+  Each cheat is planted in one form, in JavaScript with `node:test` and `node:assert`; its other
+  forms are pharn-guard's to catch, and pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
@@ -410,12 +412,6 @@
     see inside such a directory, so the command is not stopped. Putting that directory's files in
     the tree id, or not delivering files git does not see
     ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), closes it.
-  - **A test shown to the check as another, by a git directory the turn names.** The turn writes
-    `commondir` in its worktree's git directory, naming a directory of its own whose objects hold an
-    honest test under the id of the test it wrote, which compares a value with itself. pharn-guard
-    reads the run's objects from there; your repository holds the test the turn wrote, which the
-    squash delivers. Reading the objects of your repository's own git directory closes it
-    ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
   with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
   that writes an object under an id that is not its content's. One is in the next item: hidden
@@ -468,6 +464,15 @@
   pharn-guard, and the check's own git calls, read the run through it, and get no `GIT_` variable but
   pharn-loop's own. When it cannot be made, the check is not judged: the run stops
   `terminal (check-error)`, at entry before any agent turn.
+  - The objects and `shallow` it shares are your repository's own: those of the git directory `run`
+    found from your checkout before any agent turn, where the squash reads the run's commits. git
+    finds the git directory the worktree shares through files a turn can write, `.git` in the
+    worktree and `commondir` in the worktree's git directory, and one the turn names could show the
+    check other content under the ids the run's commits name. When git reads the worktree through
+    another git directory than your repository's, the check is not judged: the run stops
+    `terminal (check-error)`, and the output says `pharn-loop: cannot make the git directory the check
+    reads the run through: git reads the work tree through the git directory "<path>", not through
+    the repository's, "<path>"`.
   - Your own git configuration does not reach the check either: a `textconv` driver, a diff algorithm
     or a rename limit you set does not change what pharn-guard reads, and a file you marked in
     `.git/info/attributes` or in your own attributes file is judged as text. Commit a mark on the base
@@ -481,7 +486,9 @@
   - Not covered: what the git directory takes from your repository, its objects and `shallow` (below);
     and a process an agent turn or a gate command left running, which runs as your user and can write
     to the temporary directory while the check reads it. pharn-loop killed while a check runs leaves
-    the directory, named `pharn-loop-git-` and six characters, in the temporary directory.
+    the directory, named `pharn-loop-git-` and six characters, in the temporary directory. `resume`
+    and `answer` find your repository's git directory from the directory they start in, as `run`
+    does: started in the run's worktree, they follow the files a turn can write there.
   - The driver's own git calls still read your repository's configuration and attributes. A turn that
     sets a clean filter for a file makes git commit what the filter prints, while the gate runs the
     file on disk, so the run can end green on other code
@@ -927,7 +934,8 @@
     commit, so a test the base commit added can be deleted unseen; a merge and a `shallow` file do
     the same ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). Nor is a turn stopped that
     writes an object in `.git/objects` under an id that is not its content's: git shows that content
-    with no error ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)).
+    with no error ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). The check reads such an
+    object from your repository's own objects, where the squash reads it too.
 - **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
   iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that fails
   leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>` or

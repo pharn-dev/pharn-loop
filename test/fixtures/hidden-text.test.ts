@@ -5,8 +5,9 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { makeGitDir } from "../../src/gate/git-dir.js";
 import { hiddenFiles } from "../../src/gate/hidden-text.js";
 import { createCheckPort } from "../../src/gate/pharn-guard.js";
+import { createGit } from "../../src/git.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 
 /** A repository whose one commit after `base` writes `files`. */
 function changed(
@@ -31,7 +32,7 @@ function write(repo: FixtureRepo, files: Record<string, string>): void {
 
 /** What git hides in the work tree at `cwd` through a git directory made for the question, as the check port asks it. */
 function hiddenIn(env: NodeJS.ProcessEnv, cwd: string, base: string): string[] {
-  const git = makeGitDir(env, cwd);
+  const git = makeGitDir(env, cwd, createGit(isolatedGitEnv()).commonDir(cwd));
   try {
     return hiddenFiles({ git, cwd, base });
   } finally {
@@ -252,7 +253,7 @@ describe("the check port", () => {
     onTestFinished(fake.cleanup);
     write(run.repo, { "lcov.info": "TN:\nSF:src/a.js\nDA:1,1\nend_of_record\n" });
     let output = "";
-    const result = await createCheckPort(run.repo.env, fake.argv).run({
+    const result = await createCheckPort(run.repo.env, fake.argv, join(run.repo.dir, ".git")).run({
       base: run.base,
       coverage: "lcov.info",
       junit: [],

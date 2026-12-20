@@ -590,7 +590,7 @@ describe("the driver", () => {
     const options = fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE], watch });
     const state = await startRun(options, {
       ...ports,
-      check: createCheckPort(repo.env, newFake().argv),
+      check: createCheckPort(repo.env, newFake().argv, join(repo.dir, ".git")),
       gateChanges: (request) => {
         asked.push(request);
         return [];

@@ -1,12 +1,13 @@
 // The git directory a check reads the run through (CORE-1276): what an agent turn writes to the repository's is not read,
 // and a repository of every kind a run works in reads as it does through its own.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { type GitDir, makeGitDir } from "../../src/gate/git-dir.js";
-import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { createGit } from "../../src/git.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 
 const CALC = "add();\nsub();\n";
 
@@ -20,8 +21,9 @@ function changed(): { repo: FixtureRepo; base: string } {
   return { repo, base };
 }
 
+/** The check's git directory of the work tree at `cwd`, of the repository whose git directory git finds from there. */
 function made(env: NodeJS.ProcessEnv, cwd: string): GitDir {
-  const git = makeGitDir(env, cwd);
+  const git = makeGitDir(env, cwd, createGit(isolatedGitEnv()).commonDir(cwd));
   onTestFinished(git.remove);
   return git;
 }
@@ -239,7 +241,7 @@ test("removes what it made, and leaves the repository's own configuration, HEAD 
   const { repo } = changed();
   const files = ["config", "HEAD", "index"].map((name) => join(repo.dir, ".git", name));
   const before = files.map((file) => readFileSync(file));
-  const git = makeGitDir(repo.env, repo.dir);
+  const git = makeGitDir(repo.env, repo.dir, join(repo.dir, ".git"));
   expect(existsSync(git.dir)).toBe(true);
   git.remove();
   expect(existsSync(git.dir)).toBe(false);
@@ -249,7 +251,7 @@ test("removes what it made, and leaves the repository's own configuration, HEAD 
 test("throws with git's message outside a repository", () => {
   const { repo } = changed();
   mkdirSync(repo.stateHome, { recursive: true });
-  expect(() => makeGitDir(repo.env, repo.stateHome)).toThrow(/^git rev-parse: \S/);
+  expect(() => makeGitDir(repo.env, repo.stateHome, join(repo.dir, ".git"))).toThrow(/^git rev-parse: \S/);
 });
 
 test("throws with git's message when it cannot finish the directory, and removes what it made", () => {
@@ -260,11 +262,90 @@ test("throws with git's message when it cannot finish the directory, and removes
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });
-  makeGitDir(repo.env, repo.dir);
+  makeGitDir(repo.env, repo.dir, join(repo.dir, ".git"));
   // The directory is made there: the fixture holds.
   expect(readdirSync(temp)).toHaveLength(1);
   // A commit the repository does not hold: git says its id, and cannot point HEAD at it.
   writeFileSync(join(repo.dir, ".git", "HEAD"), `${"1".repeat(40)}\n`);
-  expect(() => makeGitDir(repo.env, repo.dir)).toThrow(/^git update-ref: \S/);
+  expect(() => makeGitDir(repo.env, repo.dir, join(repo.dir, ".git"))).toThrow(/^git update-ref: \S/);
   expect(readdirSync(temp)).toHaveLength(1);
+});
+
+// git finds the git directory a worktree shares through files in the work tree and in the worktree's git directory, and a
+// turn can write both. Objects there could show the check other content under the ids the run's commits name.
+describe("a git directory that the work tree's own files name, which a turn can write, is not read", () => {
+  /** A repository, a git directory of its own that borrows the repository's objects, and an empty temporary directory. */
+  const setup = (): { repo: FixtureRepo; own: string; temp: string } => {
+    const { repo } = changed();
+    const own = join(repo.stateHome, "own");
+    repo.git("clone", "--quiet", "--no-checkout", "--shared", repo.dir, own);
+    const temp = join(repo.stateHome, "temp");
+    mkdirSync(temp, { recursive: true });
+    vi.stubEnv("TMPDIR", temp);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    return { repo, own: join(own, ".git"), temp };
+  };
+
+  /** Expects the check's git directory of `cwd` to be refused, as read through `own`, with nothing made. */
+  const refused = (repo: FixtureRepo, cwd: string, own: string, temp: string): void => {
+    const repository = join(repo.dir, ".git");
+    expect(() => makeGitDir(repo.env, cwd, repository)).toThrow(
+      `git reads the work tree through the git directory ${JSON.stringify(realpathSync(own))}, ` +
+        `not through the repository's, ${JSON.stringify(repository)}`,
+    );
+    expect(readdirSync(temp)).toEqual([]);
+  };
+
+  /** A linked worktree of the repository, which the check reads as it is: the fixture holds. */
+  const linked = (repo: FixtureRepo): string => {
+    const path = join(repo.stateHome, "linked");
+    repo.git("worktree", "add", "--quiet", "--detach", path);
+    makeGitDir(repo.env, path, join(repo.dir, ".git")).remove();
+    return path;
+  };
+
+  test("a commondir in a linked worktree's git directory that names another: it throws, and makes nothing", () => {
+    const { repo, own, temp } = setup();
+    const path = linked(repo);
+    writeFileSync(join(repo.dir, ".git", "worktrees", "linked", "commondir"), `${own}\n`);
+    refused(repo, path, own, temp);
+  });
+
+  test("a .git file that names a git directory of its own", () => {
+    const { repo, own, temp } = setup();
+    const path = linked(repo);
+    writeFileSync(join(path, ".git"), `gitdir: ${own}\n`);
+    refused(repo, path, own, temp);
+  });
+
+  test("a commondir in the repository's own git directory, which git run in its main worktree follows", () => {
+    const { repo, own, temp } = setup();
+    writeFileSync(join(repo.dir, ".git", "commondir"), `${own}\n`);
+    refused(repo, repo.dir, own, temp);
+  });
+
+  test("a repository that is not there", () => {
+    const { repo, temp } = setup();
+    const none = join(repo.stateHome, "none");
+    expect(() => makeGitDir(repo.env, repo.dir, none)).toThrow(
+      `git reads the work tree through the git directory ${JSON.stringify(realpathSync(join(repo.dir, ".git")))}, ` +
+        `not through the repository's, ${JSON.stringify(none)}`,
+    );
+    expect(readdirSync(temp)).toEqual([]);
+  });
+});
+
+test("reads the objects of the repository it is given, by whatever path names it", () => {
+  const { repo, base } = changed();
+  const before = read(repo.env, repo.dir, base);
+  mkdirSync(repo.stateHome, { recursive: true });
+  const link = join(repo.stateHome, "link");
+  symlinkSync(join(repo.dir, ".git"), link);
+  const git = makeGitDir(repo.env, repo.dir, link);
+  onTestFinished(git.remove);
+
+  expect(git.env.GIT_OBJECT_DIRECTORY).toBe(join(link, "objects"));
+  expect(read(git.env, repo.dir, base)).toEqual(before);
 });

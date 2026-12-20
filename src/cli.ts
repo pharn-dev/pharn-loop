@@ -1590,8 +1590,9 @@ function realPathOf(path: string): string {
 }
 
 /**
- * The driver's ports. `commonDir` is the repository's git common directory, where the squash runs. Everything they run
- * runs in the run's worktree, with no variable that points git elsewhere.
+ * The driver's ports. `commonDir` is the repository's git common directory, where the squash runs and whose objects the
+ * check reads; `run` reads it before any agent turn. Everything they run runs in the run's worktree, with no variable
+ * that points git elsewhere.
  */
 function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
   const env = worktreeEnv(context.env);
@@ -1606,7 +1607,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     gate: createCommandPorts(env).gate,
     // The pinned pharn-guard is looked up when the check runs, so `clean` works without it.
     check: {
-      run: (request) => createCheckPort(env, context.pharnGuard ?? pharnGuardArgv()).run(request),
+      run: (request) => createCheckPort(env, context.pharnGuard ?? pharnGuardArgv(), commonDir).run(request),
       clear: clearCoverage,
     },
     store,

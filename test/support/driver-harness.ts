@@ -169,7 +169,7 @@ export function fixturePorts(
           },
         }
       : gate,
-    check: createCheckPort(env, GREEN_PHARN_GUARD),
+    check: createCheckPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
     store: createStore(join(repo.dir, ".git")),
     commit: (root, message) => git.commitAll(root, message),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),

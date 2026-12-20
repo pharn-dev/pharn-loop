@@ -49,7 +49,8 @@ import { type StaleFile, staleCoverage } from "./stale-coverage.js";
 // the port cannot tell: it says why on the output and does not start pharn-guard, and the check is not judged.
 // pharn-guard, and the port's own git calls about the change, read the run through a git directory made for the check
 // (git-dir.ts): 0.16.0 starts git with no flag against a textconv driver or `core.fsmonitor`, and an agent turn can set
-// either, and more, in the git directory its worktree shares with the repository.
+// either, and more, in the git directory its worktree shares with the repository. Its objects are the repository's own,
+// as the command line found them: the run's worktree can name another git directory, through files a turn can write.
 
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
@@ -158,9 +159,14 @@ export function installedVersion(argv: readonly [string, ...string[]], env: Node
 /**
  * The check port: pharn-guard started by `argv`, in a process group of its own under its time limit, with no standard
  * input. Its standard output, the JSON report, goes to the report file only, which the step's record names; its
- * standard error goes to the output.
+ * standard error goes to the output. `repository` is the absolute path of the repository's git directory, where the
+ * squash reads the run's commits: the check reads their objects there.
  */
-export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [string, ...string[]]): CheckPort {
+export function createCheckPort(
+  inherited: NodeJS.ProcessEnv,
+  argv: readonly [string, ...string[]],
+  repository: string,
+): CheckPort {
   const env = judgeEnv(inherited);
   /** The check of a round whose coverage report is at `coverage`, every git of it but placePolicy's through `git`. */
   const check = async (request: CheckRequest, coverage: string, git: GitDir): Promise<CheckResult> => {
@@ -270,7 +276,7 @@ export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [st
       // Made for this check alone: what an agent turn or a gate command wrote to the repository's is not read.
       let git: GitDir;
       try {
-        git = makeGitDir(env, request.cwd);
+        git = makeGitDir(env, request.cwd, repository);
       } catch (error) {
         const why = `cannot make the git directory the check reads the run through: ${messageOf(error)}`;
         request.output(`pharn-loop: ${why}\n`);

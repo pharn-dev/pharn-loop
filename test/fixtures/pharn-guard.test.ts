@@ -66,7 +66,7 @@ async function check(
 ) {
   const reportPath = join(scratchDir(), "report.json");
   let output = "";
-  const result = await createCheckPort(repo.env, argv).run({
+  const result = await createCheckPort(repo.env, argv, join(repo.dir, ".git")).run({
     base,
     coverage: "lcov.info",
     junit,
@@ -222,6 +222,25 @@ describe("the pinned pharn-guard", () => {
     const { result, output } = await check(repo, base, fake.argv);
     const why = "spawnError" in result ? result.spawnError : "";
     expect(why).toMatch(/^cannot make the git directory the check reads the run through: git rev-parse: \S/);
+    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(result).toMatchObject({ report: null, coverageMissing: false, coverageStale: false });
+    expect(fake.calls()).toEqual([]);
+  });
+
+  // A turn can write the commondir of the worktree's git directory, and objects there could show pharn-guard other content
+  // under the ids the run's commits name (CORE-1276).
+  test("a check whose work tree reads another git directory than the repository's is not judged, and pharn-guard does not start", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const own = join(repo.stateHome, "own");
+    repo.git("clone", "--quiet", "--no-checkout", "--shared", repo.dir, own);
+    writeFileSync(join(repo.dir, ".git", "commondir"), `${join(own, ".git")}\n`);
+    const { result, output } = await check(repo, base, fake.argv);
+    const why = "spawnError" in result ? result.spawnError : "";
+    expect(why).toMatch(
+      /^cannot make the git directory the check reads the run through: git reads the work tree through the git directory "/,
+    );
     expect(output).toBe(`pharn-loop: ${why}\n`);
     expect(result).toMatchObject({ report: null, coverageMissing: false, coverageStale: false });
     expect(fake.calls()).toEqual([]);
@@ -391,7 +410,7 @@ describe("the strict policy file", () => {
     onTestFinished(fake.cleanup);
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     let seen: unknown = null;
-    const result = await createCheckPort(repo.env, fake.argv).run({
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run({
       base,
       coverage: "lcov.info",
       junit: [],
@@ -626,7 +645,7 @@ describe("the check port", () => {
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     const reportPath = join(scratchDir(), "report.json");
     const started = Date.now();
-    const result = await createCheckPort(repo.env, fake.argv).run({
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run({
       base,
       coverage: "lcov.info",
       junit: [],
@@ -652,7 +671,7 @@ describe("the check port", () => {
     // git alone on the PATH, and no sh: the shell that holds the program cannot be spawned.
     const bin = scratchDir();
     symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
-    const result = await createCheckPort({ ...repo.env, PATH: bin }, ["/no/such/program"]).run({
+    const result = await createCheckPort({ ...repo.env, PATH: bin }, ["/no/such/program"], join(repo.dir, ".git")).run({
       base,
       coverage: "lcov.info",
       junit: [],
@@ -703,7 +722,7 @@ describe("the check port", () => {
     const request = { cwd: repo.dir, coverage: "coverage/lcov.info" };
     clearCoverage(request);
     expect(readFileSync(join(outside, "lcov.info"), "utf8")).toBe(COVERED);
-    const result = await createCheckPort(repo.env, fake.argv).run({
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run({
       ...request,
       base,
       junit: [],
@@ -765,7 +784,7 @@ describe("the check port", () => {
       onTestFinished(() => chmodSync(above, 0o755));
       // Neither throws: a report that cannot be read counts as one that is not there.
       expect(readJunit({ cwd: repo.dir, junit: ["artifacts/cov/junit.xml"] })).toBeNull();
-      const result = await createCheckPort(repo.env, fake.argv).run({
+      const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run({
         cwd: repo.dir,
         coverage: "artifacts/cov/lcov.info",
         base,
@@ -800,7 +819,7 @@ describe("the check port", () => {
     clearCoverage(request);
     expect(readFileSync(outside, "utf8")).toBe(COVERED);
     expect(readFileSync(mirrored, "utf8")).toBe(COVERED);
-    const result = await createCheckPort(repo.env, fake.argv).run({
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run({
       ...request,
       base,
       junit: [],
