@@ -311,6 +311,8 @@ base's copy.
   timeout and runs your gate commands, and those differ on native Windows. CI runs the tests on
   macOS and on Linux.
 - Node 24.
+- git 2.36.0 or later. `run`, `resume`, `answer` and `clean` refuse an older git before they
+  change anything ([why](./docs/LIMITS.md#platforms)).
 - A coding agent with a headless mode. For `--agent claude-code`, Claude Code 2.1.314 or later.
 - A test command that writes a coverage report, and a JUnit report for the swap check.
 

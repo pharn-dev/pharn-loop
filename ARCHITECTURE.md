@@ -30,8 +30,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
                                              fix ─┘   other stops: cap, terminal, needs-person, blocked-at-entry
 ```
 
-1. **Entry.** Before anything is made for the run, the command line fixes where it executes, from
-   the environment it was started with: `ci` on a GitHub-hosted runner, `local` everywhere else,
+1. **Entry.** Before anything is made for the run, `run` refuses a git older than 2.36.0
+   (`resume`, `answer` and `clean` read git's version again, and refuse such a git too), and the
+   command line fixes where it executes, from the environment it was started with: `ci` on a
+   GitHub-hosted runner, `local` everywhere else,
    `hosted` only from the hosted entry (PL16.1, not built). A run in a CI job or hosted is
    unattended: nobody is there to answer it. A `local` run starts only with
    `--accept-host-execution`; without it nothing is made and no agent starts, and the driver too

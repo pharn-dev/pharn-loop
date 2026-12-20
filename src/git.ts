@@ -24,6 +24,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
+import { isNewer } from "./init/semver.js";
+import { shown } from "./text.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
@@ -246,6 +248,8 @@ interface GitCall {
   input?: string | undefined;
   /** Where standard output goes: a pipe by default, read whole up to GIT_BUFFER. */
   stdout?: "pipe" | "ignore" | number;
+  /** The milliseconds after which git is killed, with SIGKILL, which it cannot ignore; no limit by default. */
+  timeout?: number;
 }
 
 /**
@@ -253,9 +257,10 @@ interface GitCall {
  * runs with an environment from hooksOff, read by the operation it is part of, so a hook that the setup command or an
  * agent turn configured before it is off too. GIT_OPTIONAL_LOCKS=0 keeps a status, this one or the one git starts in a
  * repository inside the work tree to ask whether it changed, from refreshing that repository's index and writing it:
- * the write would run a hook that repository's configuration names. The writes a call is asked for still happen.
+ * the write would run a hook that repository's configuration names. The writes a call is asked for still happen. An
+ * undefined `cwd` runs git in this process's directory.
  */
-function spawnGit(cwd: string, args: readonly string[], call: GitCall): SpawnSyncReturns<string> {
+function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string> {
   return spawnSync("git", [...DRIVER_CONFIG, ...args], {
     cwd,
     env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
@@ -263,6 +268,9 @@ function spawnGit(cwd: string, args: readonly string[], call: GitCall): SpawnSyn
     input: call.input,
     stdio: [call.input === undefined ? "ignore" : "pipe", call.stdout ?? "pipe", "pipe"],
     maxBuffer: GIT_BUFFER,
+    timeout: call.timeout,
+    // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
+    killSignal: call.timeout === undefined ? "SIGTERM" : "SIGKILL",
   });
 }
 
@@ -1182,4 +1190,77 @@ function onlyCopiesOf(
   ];
   visit(inRoot, root, tipCommits, commitIn(inRoot, base), "", 0);
   return found;
+}
+
+// The oldest git the driver runs. `run`, `resume`, `answer` and `clean` read `git --version` before they ask git
+// anything else, and refuse an older git: a run started on one could fail partway, or never be cleaned.
+
+/**
+ * The oldest git the driver runs, set by `git worktree list --porcelain -z` (2.36), which is read by `run` to place the
+ * run's worktree, and by `clean` and a run that cannot start to find it. The next newest the driver uses: `git add
+ * --sparse` (2.34), `git diff --no-relative` (2.28) and `git config --type` (2.18). The versions come from git's
+ * Documentation/RelNotes.
+ */
+export const GIT_MIN_VERSION = "2.36.0";
+
+/**
+ * The version in what `git --version` printed, as `major.minor.patch`: the first line that starts `git version X.Y`, a
+ * missing patch read as 0 and what follows dropped (`(Apple Git-154)`, `.windows.1`, `.rc2`, `.GIT`). Null when no line
+ * does.
+ */
+export function gitVersionOf(printed: string): string | null {
+  for (const line of printed.split("\n")) {
+    const match = line.match(/^git version (\d+)\.(\d+)(?:\.(\d+))?/);
+    if (match !== null) return `${Number(match[1])}.${Number(match[2])}.${Number(match[3] ?? 0)}`;
+  }
+  return null;
+}
+
+/** How long `git --version` may take before it is killed. */
+export const GIT_VERSION_TIMEOUT_MS = 30_000;
+
+/**
+ * Why the driver refuses the git whose `git --version` gave `read`, as `spawnSync` returns it, or null when it does
+ * not. What git printed is shown escaped, and at most 100 characters of it. `limit` is the milliseconds it had.
+ */
+export function gitVersionRefusal(
+  read: {
+    error?: Error;
+    status: number | null;
+    signal?: string | null;
+    stdout: string;
+    stderr?: string;
+  },
+  limit: number = GIT_VERSION_TIMEOUT_MS,
+): string | null {
+  const unreadable = `cannot read git's version: "git --version"`;
+  if (read.error !== undefined) {
+    if ((read.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+      return `${unreadable} was killed at its limit of ${limit / 1000}s`;
+    }
+    return `cannot run "git --version": ${read.error.message}`;
+  }
+  if (read.status !== 0) {
+    const said = firstLine(read.stderr ?? "");
+    return `${unreadable} exited ${read.status ?? read.signal}${said === "" ? "" : `: ${shown(said.slice(0, 100))}`}`;
+  }
+  const version = gitVersionOf(read.stdout);
+  if (version === null) return `${unreadable} printed ${shown(firstLine(read.stdout).slice(0, 100))}`;
+  if (isNewer(GIT_MIN_VERSION, version)) {
+    return `git ${version} is older than ${GIT_MIN_VERSION}, the oldest git this pharn-loop runs: install a newer git`;
+  }
+  return null;
+}
+
+/** The first line of `text`, without a carriage return at its end. */
+function firstLine(text: string): string {
+  return text.split("\n")[0]?.replace(/\r$/, "") ?? "";
+}
+
+/** Why the driver refuses the git on the PATH of `env`, or null when it does not. It is killed after `limit` ms. */
+export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VERSION_TIMEOUT_MS): string | null {
+  return gitVersionRefusal(
+    spawnGit(undefined, ["--version"], { env: withoutPathspecVariables(env), timeout: limit }),
+    limit,
+  );
 }
