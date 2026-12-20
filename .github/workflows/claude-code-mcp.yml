@@ -6,6 +6,10 @@ name: Claude Code MCP
 # on a workstation, it must start and start only the file's servers. The runs use an invalid API key: the servers start
 # before the first model call, so no account and no secret is needed.
 #
+# It also runs measurements/claude-code-hooks.mjs, against that version and the oldest one the adapter starts: with the
+# adapter's arguments, Claude Code must run no hook of the repository, the user or a plugin. The model is a stub on the
+# machine itself, so that needs no account and no secret either.
+#
 # It runs on a pull request that changes the Claude Code adapter, the measurement or this file, and by hand. It is not
 # a required check: its job is not in the ruleset. Third-party actions are pinned to a commit SHA (the `Action pins`
 # job), with the version in a comment.
@@ -15,6 +19,7 @@ on:
     paths:
       - src/agents/claude-code.ts
       - measurements/claude-code-mcp.mjs
+      - measurements/claude-code-hooks.mjs
       - .github/workflows/claude-code-mcp.yml
   workflow_dispatch:
 
@@ -69,6 +74,16 @@ jobs:
         run: |
           set -o pipefail
           node measurements/claude-code-mcp.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # 2.1.314 is CLAUDE_CODE_MIN_VERSION in src/agents/claude-code.ts. Before the managed file below is written, which
+      # changes the adapter's arguments.
+      - name: No hook runs
+        run: |
+          set -o pipefail
+          npm install --prefix "$RUNNER_TEMP/claude-min" --no-fund --no-audit @anthropic-ai/claude-code@2.1.314
+          echo >> "$GITHUB_STEP_SUMMARY"
+          node measurements/claude-code-hooks.mjs "$RUNNER_TEMP/claude-min/node_modules/.bin/claude" claude \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Where Claude Code reads an organization's file on Linux (MANAGED_MCP_PATHS in src/agents/claude-code.ts). It
       # names one server, which creates MANAGED_MARKER when Claude Code starts it.

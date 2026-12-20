@@ -46,6 +46,19 @@ import {
 //   the flag out. It counts the file as deployed only when it reads as a JSON object whose `mcpServers` is an object,
 //   so that Claude Code deploys it too: a file Claude Code would not take keeps the flag, and the session fails at
 //   startup instead of starting a repository's servers.
+// - `disableAllHooks` runs no hook of the repository, of the user or of a plugin. Without it, `claude -p` runs the hooks
+//   of a repository's `.claude/settings.json`, even in a folder never trusted, and a command hook runs outside the Bash
+//   sandbox with the user's full access. A turn cannot write that file, but it can edit a script of the repository that
+//   a hook runs: the edited script then ran in the same turn or at the start of the next one, before the gate. Given on
+//   the command line it wins over the repository's settings, which cannot set it back to `false`; only managed settings
+//   rank higher, and the hooks an organization sets there still run. CLAUDE.md and skills still load, which
+//   `--setting-sources user` and `--bare` would leave out. It also stops a custom status line and file suggestion. Read
+//   on 2026-12-20 from https://code.claude.com/docs/en/hooks, https://code.claude.com/docs/en/permissions and
+//   https://code.claude.com/docs/en/settings-reference, and measured on macOS on 2.1.314, 2.1.341 and 2.1.346
+//   (measurements/claude-code-hooks.md).
+// - It does not stop the other commands a repository's settings can name: credential helpers such as `apiKeyHelper`, and
+//   what the variables of its `env` block make a program run. No narrow setting does: the command line wins over the
+//   user's settings too, so an empty `apiKeyHelper` there would turn off the user's own (docs/LIMITS.md).
 // - `--model` names the model of the session when the run asks for one: an alias or a full model name. It overrides the
 //   `model` setting and ANTHROPIC_MODEL; a model that an `availableModels` list in managed settings leaves out is
 //   replaced at startup, with a warning, and the session runs on the default model. Read on
@@ -63,6 +76,7 @@ import {
 //   2026-12-15); the page does not say in what form, and 2.1.346 prints `2.1.346 (Claude Code)`, so the adapter takes
 //   the first of its lines that starts with a version. `claude update` "Update to latest version", on the same page.
 export const CLAUDE_CODE_SETTINGS = {
+  disableAllHooks: true,
   permissions: { blockWritesOutsideWorkingDirectories: true },
   sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true },
 } as const;

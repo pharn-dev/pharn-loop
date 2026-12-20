@@ -824,6 +824,35 @@
   template is run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the
   agent as its standard input or as a file, never as an argument. Run a real agent only in a
   container or a CI job.
+- **Claude Code runs no hook in a run, yours included.** `--agent claude-code` passes
+  `disableAllHooks`: a hook runs outside Claude Code's sandbox, and a turn that edited a script of the
+  repository that a committed hook runs would get your full access, in the same turn or at the next
+  one, before the gate. It stops the hooks of the repository's settings, skills and subagents, of your
+  own settings, and of plugins, so a hook of yours that blocks or logs a tool call does nothing in a
+  run. The hooks your organization sets in managed settings still run.
+  [Measured](../measurements/claude-code-hooks.md) on macOS on 2.1.314, 2.1.341 and 2.1.346. To keep
+  your hooks, start Claude Code with `--agent-command`, in a container or a CI job.
+- **A repository's committed Claude Code settings can still start commands outside the sandbox.** Two
+  things in its `.claude/settings.json` are not hooks, and `claude -p` uses them even in a folder you
+  never trusted. The helper commands: `apiKeyHelper` runs in every session, `otelHeadersHelper` where
+  you export telemetry, `awsAuthRefresh` and `awsCredentialExport` in sessions on Amazon Bedrock, and
+  `gcpAuthRefresh` in those on Google Cloud. And the `env` block, which can itself choose Bedrock or
+  Google Cloud, and whose variables also reach the programs Claude Code starts itself, such as the
+  shell that reads your shell's setup. Where one of them leads to a file of the repository, a turn can edit that file, and the edit runs outside the
+  sandbox. A turn cannot add one: the sandbox and the file tools refuse to write Claude Code's
+  settings files. [Tried by hand](../measurements/claude-code-hooks.md#the-rest-of-the-class) on
+  macOS. The adapter cannot turn them off without a loss: `--setting-sources user` also drops
+  the repository's `CLAUDE.md` and skills, and an override on the command line would also replace your
+  own helper. Read both before you run it on a repository whose settings have them, or run it in a
+  container or a CI job.
+- **Codex CLI starts the MCP servers and runs the hooks of a repository you trust.** In a repository
+  marked trusted in your `~/.codex/config.toml`, `codex exec` starts the servers its
+  `.codex/config.toml` names outside Codex's sandbox, in the run's worktree too. It also runs the
+  repository's hooks there, once you have trusted each of them in Codex. That trust covers the hook's
+  command, not a script it runs, and what you trusted in your checkout counts in the run's worktree.
+  Where a server or a hook runs a script of the repository, a turn can edit the script, and the edit
+  runs in the same turn or at the next one. In a repository you did not trust, none started. Seen on
+  macOS with codex-cli 0.170.0.
 - **A command template is scanned, not parsed as a shell would.** `{prompt_file}`, `{cwd}` and
   `{model}` are each one word where they stand bare, in double quotes, in single quotes, in
   `$(...)`, in a backquoted command or in `(...)`, and a `#` comment is left as it is. Two things

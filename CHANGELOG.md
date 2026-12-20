@@ -18,9 +18,22 @@ All notable changes to pharn-loop are recorded here. The format follows
   may change, so a turn could commit broken code there, its test write it fixed and load it, and the
   run end green on the broken code; a report git did not ignore was committed with the run's change.
   Code that loads a report git ignores is not seen, as for any ignored file.
+- `--agent claude-code` runs no hook, your own included
+  ([CORE-1348](https://linear.app/pharn-dev/issue/CORE-1348)), as Fixed below says. A hook of your
+  user settings or of a plugin does nothing in a run; those in managed settings still run. To keep
+  yours, start Claude Code with `--agent-command`.
 
 ### Fixed
 
+- An agent turn can no longer run code outside Claude Code's sandbox through a hook of the repository
+  ([CORE-1348](https://linear.app/pharn-dev/issue/CORE-1348)). `claude -p` runs the hooks of a
+  committed `.claude/settings.json` on the host, outside the sandbox. A turn cannot write that file,
+  but where a hook ran a script of the repository, a turn could edit the script, and the edit ran with
+  the user's full access in the same turn or at the start of the next one, before the gate. The
+  adapter now passes `disableAllHooks`, which the repository's settings cannot undo; `CLAUDE.md` and
+  skills still load ([measured](./measurements/claude-code-hooks.md) on macOS). Not closed: the
+  helper commands, such as `apiKeyHelper`, and the `env` block of a repository's committed settings
+  ([`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today)). 0.1.0 and 0.2.0 have the hole.
 - A replace ref, a grafts file or a forged commit-graph file that an agent turn writes no longer hides
   its change from the driver, pharn-guard and the stale-coverage check
   ([CORE-1275](https://linear.app/pharn-dev/issue/CORE-1275)). The run's worktree shares its git

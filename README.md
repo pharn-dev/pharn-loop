@@ -188,7 +188,12 @@ run starts only with `--accept-host-execution` ([Where a run executes](#where-a-
   outside the sandbox, nor those of your settings, your plugins or your claude.ai connectors. Where
   your organization deploys a `managed-mcp.json`, that file decides which servers start: the adapter
   then leaves out the flag that keeps them all out, on which Claude Code would exit. To give the
-  agent MCP servers, start Claude Code with `--agent-command`. These limits need Claude Code
+  agent MCP servers, start Claude Code with `--agent-command`. It runs no hook: not those of the
+  repository's `.claude/settings.json`, its skills and its subagents, which would run outside the
+  sandbox, where a turn that edits a script such a hook runs would get your full access
+  ([measured on macOS](./measurements/claude-code-hooks.md)), nor those of your own settings and your
+  plugins. The hooks your organization sets in managed settings still run. `CLAUDE.md` and skills
+  load as usual. These limits need Claude Code
   2.1.314 or later, the first version with the setting that keeps the file tools in the worktree:
   with them, 2.1.312 [let its Write tool create a file outside it](./measurements/claude-code-write-limit.md).
   Before the run's first step the adapter reads `claude --version`: an older Claude Code, or one
@@ -196,14 +201,19 @@ run starts only with `--accept-host-execution` ([Where a run executes](#where-a-
   setup command, the gate and any agent turn. `resume` and `answer` read it again before they go
   on, and refuse an older one, changing nothing: update Claude Code and run them again. What it
   does not limit: reads, the commands and hosts your user and managed
-  settings let out of the sandbox, and the hooks of your user, project and organization settings,
-  which `claude -p` runs even in a folder you never trusted. Its Read tool reads any file your user
+  settings let out of the sandbox, your organization's hooks, and two things a repository's committed
+  `.claude/settings.json` can hold, which `claude -p` uses even in a folder you never trusted: helper
+  commands such as `apiKeyHelper`, and an `env` block
+  ([limits](./docs/LIMITS.md#the-driver-today)). Read both before you run it on a repository whose
+  settings have them. Its Read tool reads any file your user
   can, your credentials included. Only a sandboxed Bash command is kept from the common credential
   locations, such as `~/.ssh`, and it reads the rest of the machine.
 - **Codex CLI.** Its `workspace-write` sandbox lets commands write in the worktree and in the
   temporary directories, such as `/tmp`, and keeps the network off. On Linux it needs bubblewrap or
-  unprivileged user namespaces. What it does not limit: reads, and the configuration, MCP servers
-  and plugin hooks of your `~/.codex`, which `codex exec` loads.
+  unprivileged user namespaces. What it does not limit: reads, the configuration, MCP servers
+  and plugin hooks of your `~/.codex`, which `codex exec` loads, and, in a repository you marked
+  trusted in Codex, the MCP servers of its `.codex/config.toml` and the hooks you trusted, which
+  Codex runs outside its sandbox.
 - **A command template.** The driver limits nothing: the command runs with your environment and
   can reach whatever your user can.
 
