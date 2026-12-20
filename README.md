@@ -65,22 +65,23 @@ The installed command only starts the driver. The process is code, not a prompt.
 
 ## What it is designed to do differently
 
-These are design goals. None is built or measured yet.
+These are design goals. Most are built: [`FEATURES.md`](./FEATURES.md) links each built part to its
+test. Their effect is not measured yet.
 
-- **No process files.** No spec, plan or record will be committed. The run's state will live under
-  the git directory. What `init` installs is configuration and a command that starts the tool.
+- **No process files.** No spec, plan or record is committed. The run's state lives under the git
+  directory. What `init` installs is configuration and a command that starts the tool.
 - **Any agent.** The process lives in the driver, not in one agent's prompt files. Adapters exist
   for Claude Code and Codex CLI, with a command template for any other headless agent (see
   [Agents](#agents)). An agent is listed as supported only after a real run.
-- **A gate the run cannot edit.** The checks and their configuration will come from the base
-  commit. A deleted, skipped or loosened test will be a red gate. New tests will have to fail on the
-  old code.
-- **No model in the driver.** Every step will be decided by an exit code, a field validated against
-  a schema or a git fact.
-- **Heavy steps only when needed.** A review session will start on a signal from the diff, not on
-  every change. One exception: where the project can run tests, the tests will be written first and
-  seen to fail before the build. That costs one more agent session, and it will stay the default
-  only if the benchmark shows a difference.
+- **A gate the run cannot edit.** The gate's configuration comes from the base commit, and a run that
+  changes a gate command stops. A deleted, skipped or loosened test is a red gate, in the forms
+  pharn-guard detects. Planned: new tests must fail on the old code.
+- **No model in the driver.** Every step is decided by an exit code, a field validated against a
+  schema or a git fact.
+- **Heavy steps only when needed.** Planned: a review session that starts on a signal from the diff,
+  not on every change. One exception is built: where the project can run tests, the tests are written
+  first and seen to fail before the build. That costs one more agent session, and it stays the
+  default only if the benchmark shows a difference.
 
 ## Agents
 

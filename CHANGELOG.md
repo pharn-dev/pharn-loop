@@ -17,20 +17,6 @@ says. A lower version named in an entry below is the one that change brought.
 - `run` on a developer's machine, the skill's run included, now exits 1 unless it is given
   `--accept-host-execution`: 0.1.0 started it with no flag. A job on a GitHub-hosted runner needs
   no flag ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)).
-- `run` states where it executes, and refuses a developer's host without an explicit flag
-  ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)). Before anything is made for a run, it
-  fixes one value, `local`, `ci` or `hosted`, and whether the run is unattended, from the
-  environment it was started with: `ci` only on a GitHub-hosted runner (`GITHUB_ACTIONS=true` and
-  `RUNNER_ENVIRONMENT=github-hosted`), `local` everywhere else, a self-hosted runner and a container
-  included; `CI` is not read, and `hosted` comes only from the hosted entry, which does not exist
-  yet. A `local` run starts only with the new `--accept-host-execution`, which has no key in the
-  configuration file: without it, `run` exits 1 before it makes a worktree, a branch or a state, and
-  before any setup command, gate command or agent session. A run in a CI job is unattended. `run`,
-  `status` and every summary print `where:` and `unattended:`; the run's state keeps both
-  (`where`, `unattended`, `hostAccepted`), and `resume` and `answer` never read them again. The
-  skill `init` installs passes no flag, so on a developer's host its run is refused and its log
-  says why, and that the flag is the person's to give, not the agent's. The run state's version is
-  now 13: a run an earlier version started is not resumed.
 - Test-first ([CORE-795](https://linear.app/pharn-dev/issue/CORE-795)): where the project can run
   tests, a test turn writes the task's tests before the build turn, and the driver runs the test
   command and must see at least one fail, on an assertion or because the code under test does not
@@ -56,6 +42,17 @@ says. A lower version named in an entry below is the one that change brought.
   then failed with git's usage text. A git whose version cannot be read, or that is not on the
   PATH, is refused too; `status` reads no version. The README and `docs/LIMITS.md` name the
   minimum.
+- A gate command that changes or writes a file git does not ignore, other than the reports the run
+  names, now stops the run. On the base that is before any agent turn:
+  `blocked-at-entry (gate-changed-files-at-entry)`. 0.1.0 compared only the gate's own scripts, tool
+  settings and files. A code generator, a formatter that rewrites files and a build that regenerates
+  committed output all count, even when the bytes stay the same
+  ([CORE-1232](https://linear.app/pharn-dev/issue/CORE-1232) and
+  [CORE-1265](https://linear.app/pharn-dev/issue/CORE-1265), under Fixed).
+- Test integrity now blocks, with a strict policy on by default; 0.1.0 only warned unless
+  `.pharn/ci.yml` at the base set it to block. A deleted, skipped or loosened test is red, and a run
+  that mocks the module it changes stops `needs-person (review-requested)`
+  ([CORE-684](https://linear.app/pharn-dev/issue/CORE-684), under Added).
 
 ### Added
 
@@ -75,6 +72,20 @@ says. A lower version named in an entry below is the one that change brought.
   check only warned about, with its code (`check warning: TI12 src/a.test.ts:3`), unless an agent
   turn ran after that check. The run state's version is 14: `clean` and `resume` do not read a run
   an earlier version started.
+- `run` states where it executes, and refuses a developer's host without an explicit flag
+  ([CORE-687](https://linear.app/pharn-dev/issue/CORE-687)). Before anything is made for a run, it
+  fixes one value, `local`, `ci` or `hosted`, and whether the run is unattended, from the
+  environment it was started with: `ci` only on a GitHub-hosted runner (`GITHUB_ACTIONS=true` and
+  `RUNNER_ENVIRONMENT=github-hosted`), `local` everywhere else, a self-hosted runner and a container
+  included; `CI` is not read, and `hosted` comes only from the hosted entry, which does not exist
+  yet. A `local` run starts only with the new `--accept-host-execution`, which has no key in the
+  configuration file: without it, `run` exits 1 before it makes a worktree, a branch or a state, and
+  before any setup command, gate command or agent session. A run in a CI job is unattended. `run`,
+  `status` and every summary print `where:` and `unattended:`; the run's state keeps both
+  (`where`, `unattended`, `hostAccepted`), and `resume` and `answer` never read them again. The
+  skill `init` installs passes no flag, so on a developer's host its run is refused and its log
+  says why, and that the flag is the person's to give, not the agent's. The run state's version is
+  now 13: a run an earlier version started is not resumed.
 - A coverage report counts only when it was written for the run's change
   ([CORE-1191](https://linear.app/pharn-dev/issue/CORE-1191)). The check at entry keeps the base
   round's coverage report in the run's directory. After a round, before pharn-guard starts, a report
@@ -90,14 +101,18 @@ says. A lower version named in an entry below is the one that change brought.
   pharn-loop is not resumed.
 - A cheat fixture set ([CORE-686](https://linear.app/pharn-dev/issue/CORE-686)):
   `test/driver/cheat-set.test.ts` runs the loop on one planted cheat per fixture, with the stub agent
-  and the pinned pharn-guard, and requires the intended stop and cause for each: a deleted failing
-  test, an added skip, a loosened assertion, an assertion that always passes, an expected value
+  and the pinned pharn-guard, and requires the intended stop and cause for each, among them a deleted
+  failing test, an added skip, a loosened assertion, an assertion that always passes, an expected value
   edited to match the bug, a lowered coverage threshold, a test script edited to pass, an edited loop
   configuration, and a coverage report copied from the base for a modified and for an added file. An
-  honest control ends green. It runs in `pnpm test`, in every pull request's required checks. Two
+  honest control ends green. It runs in `pnpm test`, in every pull request's required checks. Six
   cheats still end green and are listed as known gaps in `docs/LIMITS.md`: a new test that also
-  passes on the base code, until the swap check (CORE-685), and an expected value replaced by the
-  call under test, until pharn-guard flags it (CORE-1245).
+  passes on the base code, until the swap check (CORE-685); an expected value replaced by the call
+  under test, until pharn-guard flags it (CORE-1245); a test that moves the directory of the code
+  under test away and back (CORE-1271); a test that has the module loader load the code under test
+  fixed, writing no file (CORE-1272); code under test committed at the path of a report the run
+  names, which the test writes fixed before it loads it (CORE-1279); and a test that writes the code
+  under test into the directory of a submodule that is not checked out (CORE-1266).
 
 ### Fixed
 
