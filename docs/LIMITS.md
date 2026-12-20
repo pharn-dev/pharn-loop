@@ -485,10 +485,12 @@
     checkout, then run again. A run that stays inside the sparse checkout is not affected.
   - Not covered: what the git directory takes from your repository, its objects and `shallow` (below);
     and a process an agent turn or a gate command left running, which runs as your user and can write
-    to the temporary directory while the check reads it. pharn-loop killed while a check runs leaves
-    the directory, named `pharn-loop-git-` and six characters, in the temporary directory. `resume`
-    and `answer` find your repository's git directory from the directory they start in, as `run`
-    does: started in the run's worktree, they follow the files a turn can write there.
+    to the temporary directory while the check reads it. The directory is removed as far as it can
+    be: one that cannot be, such as one a process left running still writes to, stays in the
+    temporary directory, named `pharn-loop-git-` and six characters, and the check keeps its result.
+    pharn-loop killed while a check runs leaves it there too. `resume` and `answer` find your
+    repository's git directory from the directory they start in, as `run` does: started in the run's
+    worktree, they follow the files a turn can write there.
   - The driver's own git calls still read your repository's configuration and attributes. A turn that
     sets a clean filter for a file makes git commit what the filter prints, while the gate runs the
     file on disk, so the run can end green on other code
