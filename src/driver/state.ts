@@ -354,10 +354,16 @@ export interface RunState {
    */
   unattended: boolean;
   /**
-   * True when the run executes on a host because the person who started it said so (`--accept-host-execution`): the
-   * only way a `local` run starts. Never true for a run in a CI job or hosted.
+   * True when the run executes on a host because a person accepted that, for this run (`--accept-host-execution`) or
+   * once for the repository (`hostAcceptedAt`): the only ways a `local` run starts. Never true for a run in a CI job or
+   * hosted.
    */
   hostAccepted: boolean;
+  /**
+   * When the person accepted host execution for the repository, when that recorded acceptance started the run. Left out
+   * when --accept-host-execution did, as in every state written before acceptances were recorded.
+   */
+  hostAcceptedAt?: string;
   gates: string[];
   /**
    * Directories, relative to the worktree, that go first on the PATH of each gate command, in order: none for `--gate`,
@@ -461,13 +467,27 @@ const TEST_FIRST_STOPS: readonly (readonly [string, ReadonlySet<string>])[] = [
 
 /**
  * Why a run cannot have this place, or null when it can: a run in a CI job or hosted is unattended, a run on a host
- * starts only when the person who started it accepted that, and no other run records an acceptance.
+ * starts only when a person accepted that, and no other run records an acceptance, or the time of one.
  */
-export function placeProblem(where: Place, unattended: boolean, hostAccepted: boolean): string | null {
+export function placeProblem(
+  where: Place,
+  unattended: boolean,
+  hostAccepted: boolean,
+  hostAcceptedAt?: string,
+): string | null {
   if (where !== "local" && !unattended) return `where is ${where}, and the run is not unattended`;
   if (where === "local" && !hostAccepted) return "where is local, and host execution was not accepted";
   if (where !== "local" && hostAccepted) return `where is ${where}, and host execution is recorded as accepted`;
+  if (!hostAccepted && hostAcceptedAt !== undefined)
+    return "hostAcceptedAt is set, and host execution was not accepted";
   return null;
+}
+
+/** True for a time as `Date.prototype.toISOString` writes it. */
+export function isTime(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const time = Date.parse(value);
+  return !Number.isNaN(time) && new Date(time).toISOString() === value;
 }
 
 /** Thrown when a state file cannot be used. The message says which field is wrong. */
@@ -508,7 +528,10 @@ export function validateState(value: unknown): RunState {
   if (!oneOf(PLACES, state.where)) throw new StateError("where is not a known place");
   if (typeof state.unattended !== "boolean") throw new StateError("unattended is not a boolean");
   if (typeof state.hostAccepted !== "boolean") throw new StateError("hostAccepted is not a boolean");
-  const misplaced = placeProblem(state.where as Place, state.unattended, state.hostAccepted);
+  if (state.hostAcceptedAt !== undefined && !isTime(state.hostAcceptedAt)) {
+    throw new StateError("hostAcceptedAt is not a time");
+  }
+  const misplaced = placeProblem(state.where as Place, state.unattended, state.hostAccepted, state.hostAcceptedAt);
   if (misplaced !== null) throw new StateError(misplaced);
   if (isAbsolute(state.coverage as string)) throw new StateError("coverage is not a relative path");
   if (!Array.isArray(state.junit)) throw new StateError("junit is not a list");

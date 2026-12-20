@@ -25,7 +25,7 @@ import { type FixtureRepo, hostEnv } from "../support/fixture-repo.js";
 import { shellQuote, stubAgentCommand, turnsPlayed, writeScenario } from "../support/stub-agent-scenario.js";
 
 const TASK = "Add feature.txt";
-const HOST_LINES = "where: local (host execution accepted)\nunattended: no\n";
+const HOST_LINES = "where: local (host execution accepted with --accept-host-execution)\nunattended: no\n";
 const REFUSED = "pharn-loop: the run would execute on this host";
 
 function newRepo(files: Record<string, string> = {}): FixtureRepo {
@@ -70,11 +70,14 @@ describe("AC1: on a host, without the flag, the run stops before the first agent
     expect(ran.code).toBe(EXIT_STOPPED);
     expect(ran.stdout).toBe("");
     expect(ran.stderr).toBe(
-      `${REFUSED}: its environment shows no GitHub-hosted runner (GITHUB_ACTIONS=true and ` +
-        "RUNNER_ENVIRONMENT=github-hosted). The agent's code and the gate commands would run as your user, with your " +
-        "files, your network and your credentials, and the gate sees none of that. Start the run in a CI job, or give " +
-        "--accept-host-execution to run it here. Only the person who starts the run gives it: an agent that reads this " +
-        "tells its user, and does not give the flag on its own\n",
+      `${REFUSED}, and nobody has accepted that for this repository.\n` +
+        "The agent's code and the gate commands would run as your user, with your files, your network and your " +
+        "credentials. The gate sees none of that.\n" +
+        "To accept it for this repository, once: pharn-loop host accept (pharn-loop host revoke takes it back)\n" +
+        "To accept it for this run only: add --accept-host-execution\n" +
+        "A job on a GitHub-hosted runner needs neither (GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted).\n" +
+        "Only the person whose account this is accepts: an agent that reads this asks its user first, and accepts only " +
+        "after their yes.\n",
     );
     expect(turnsPlayed(agent)).toBe(0);
     expect(existsSync(setupMarker)).toBe(false);
@@ -166,6 +169,9 @@ describe("AC2: with the flag it runs, and the summary says it ran on the host", 
     const id = printedRunId(ran.stdout);
     const state = readRunState(repo, id);
     expect(state).toMatchObject({ where: "local", unattended: false, hostAccepted: true });
+    // The flag is for this run: it records nothing, in the state or in the account's home.
+    expect(state).not.toHaveProperty("hostAcceptedAt");
+    expect(readdirSync(repo.home)).toEqual([]);
     expect(state.stop?.stop).toBe("green");
     expect(turnsPlayed(agent)).toBe(1);
     // At the start, next to the gate it runs.

@@ -449,7 +449,12 @@ function collect(argv) {
         testFirst: state.testFirst.mode,
         gates: source,
       },
-      place: { where: state.where, unattended: state.unattended, hostAccepted: state.hostAccepted },
+      place: {
+        where: state.where,
+        unattended: state.unattended,
+        hostAccepted: state.hostAccepted,
+        ...(state.hostAcceptedAt !== undefined && { hostAcceptedAt: state.hostAcceptedAt }),
+      },
     },
     target: {
       repository: options.repository,
@@ -526,7 +531,12 @@ function junitCell(junit) {
 
 function placeCell(place) {
   if (place === undefined) return "not recorded";
-  const where = place.where === "local" && place.hostAccepted ? "local (host execution accepted)" : place.where;
+  const accepted =
+    place.hostAcceptedAt === undefined
+      ? "with --accept-host-execution"
+      : `for this repository on ${place.hostAcceptedAt}`;
+  const where =
+    place.where === "local" && place.hostAccepted ? `local (host execution accepted ${accepted})` : place.where;
   return `${where}, ${place.unattended ? "unattended" : "attended"}`;
 }
 

@@ -84,6 +84,22 @@ describe.each(AGENTS)("the skill of %s", (agent) => {
     expect(body).not.toContain("--accept-host-execution");
   });
 
+  // The yes is the person's (CORE-1349): the skill asks before it names the command that records it. Its frontmatter
+  // lets no command run without the agent's own permission prompt: a file of the repository would give that consent.
+  test("has the agent ask the user before it accepts the host, and only then accept", () => {
+    const { frontmatter, body } = split(skillOf(agent, "npx --no pharn-loop"));
+    const asks = body.indexOf("If it says the run would execute on this host, ask the user");
+    const yes = body.indexOf("Only after their yes, run `npx --no pharn-loop host accept` and start again.");
+    expect(asks).toBeGreaterThan(-1);
+    expect(yes).toBeGreaterThan(asks);
+    expect(body.split("host accept")).toHaveLength(2);
+    expect(body).toContain("may use their account: files, network and credentials");
+    // The yes is for more than the task at hand.
+    expect(body).toContain("this and every later run of this repository");
+    expect(body).toContain("Never accept for them.");
+    expect(frontmatter.join("\n")).not.toContain("allowed-tools");
+  });
+
   test("is pristine as written, and changed once a byte of it is", () => {
     const text = skillOf(agent, launcherFor(true, "0.1.0"), "0.1.0");
     expect(fileState(text)).toBe("pristine");

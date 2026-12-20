@@ -8,7 +8,7 @@ pharn-loop is an agent-agnostic delivery loop: a task in, a green branch out, ch
 agent cannot game. The code so far is the CLI and the driver: `pharn-loop run`, `status` and
 `resume` run a task as a state machine and keep its state under the git directory. A run fixes where
 it executes at entry, `local`, `ci` or `hosted`, and starts on a developer's host only with
-`--accept-host-execution`. Each run works in
+`--accept-host-execution` or an acceptance a person recorded for the repository. Each run works in
 its own worktree and branch, commits every agent turn and squashes a green run; `pharn-loop clean`
 removes stopped runs. The agent is started by an adapter (`src/agents/`: Claude Code, Codex CLI, a
 command template), with a time limit per turn. The gate runs the project's commands (`--gate`, or a
@@ -42,7 +42,9 @@ and reads `status`.
   `process-table.ts` finds what a killed process started outside its group,
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
   `place.ts` fixes where a run executes (`local`, `ci` or `hosted`) and whether it is unattended,
-  from the environment `run` was started with, and refuses a host without `--accept-host-execution`;
+  from the environment `run` was started with, and refuses a host nobody accepted;
+  `host-acceptance.ts` keeps a person's acceptance of this host for one repository, in their
+  account's home directory, for `host accept`, `host revoke`, `host status` and `run`;
   `lock.ts` lets one process at
   a time act on a run.
 - `src/init/`: `pharn-loop init`. `skill.ts` holds the one skill body and the table of each agent's

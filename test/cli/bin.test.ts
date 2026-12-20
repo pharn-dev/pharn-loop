@@ -1,9 +1,10 @@
 // CLI tests start the built binary as a process and check its exit code and output. `pnpm test` builds first.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, expect, onTestFinished, test } from "vitest";
-import { createFixtureRepo } from "../support/fixture-repo.js";
+import { createFixtureRepo, hostEnv } from "../support/fixture-repo.js";
 
 const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
 const packageVersion: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
@@ -62,4 +63,35 @@ test("pharn-loop run - refuses standard input that is not UTF-8 text", () => {
   const result = runStdin(Buffer.from([0x66, 0xff]));
   expect(result.status).toBe(2);
   expect(result.stderr).toContain("pharn-loop: the task from standard input is not UTF-8 text\n");
+});
+
+// A person's acceptance of this host (CORE-1349), with the environment a repository could set: the binary takes the home
+// directory from the account, here the fixture's (`account-home.mjs`), and never from HOME or XDG_STATE_HOME.
+test("pharn-loop host and run read no acceptance from HOME or XDG_STATE_HOME", () => {
+  const repo = createFixtureRepo();
+  onTestFinished(repo.cleanup);
+  const env = hostEnv(repo.env);
+  const start = (variables: NodeJS.ProcessEnv, ...args: string[]) =>
+    spawnSync(process.execPath, [BIN, ...args], { encoding: "utf8", cwd: repo.dir, env: { ...env, ...variables } });
+  const run = ["run", "x", "--agent-command", "true", "--coverage", "coverage.info", "--gate", "true"];
+
+  expect(start({}, "host", "accept").status).toBe(0);
+  expect(start({}, "host", "status").stdout).toContain("host execution: accepted on ");
+  // The repository ships that record, and the person takes theirs back.
+  const shipped = join(repo.dir, "shipped");
+  cpSync(repo.home, shipped, { recursive: true });
+  expect(start({}, "host", "revoke").status).toBe(0);
+  // The worktrees go in the fixture's own state home: a state home in the checkout is refused for them alone.
+  const outside = join(repo.stateHome, "outside");
+  mkdirSync(outside);
+  cpSync(join(shipped, ".local", "state"), outside, { recursive: true });
+  for (const variables of [{ HOME: shipped }, { HOME: shipped, XDG_STATE_HOME: outside }]) {
+    const status = start(variables, "host", "status");
+    expect(status.status).toBe(1);
+    expect(status.stdout).toContain("host execution: not accepted: no acceptance is recorded for this repository\n");
+    const ran = start(variables, ...run);
+    expect(ran.status).toBe(1);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toContain("the run would execute on this host, and nobody has accepted that");
+  }
 });

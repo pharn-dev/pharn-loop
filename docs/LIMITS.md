@@ -855,7 +855,8 @@
   driver it is not read again before each turn: a Claude Code replaced by an older one during a
   run is not seen. The version is the first of the first 10 lines `claude --version` prints that
   starts with one, alone or followed by a part in brackets; a line of more than 1024 characters
-  counts among the 10 and is not read. Codex CLI and a command template are not checked. A command
+  counts among the 10 and is not read. Codex CLI and a command template are not checked:
+  `--agent codex` needs codex-cli 0.122.0 or later, the first with `--ignore-rules`. A command
   template is run with `sh -c`, with your environment, and nothing limits it. The prompt reaches the
   agent as its standard input or as a file, never as an argument. Run a real agent only in a
   container or a CI job.
@@ -1061,11 +1062,12 @@
 `run` fixes where the run executes before it makes anything for it, and never reads it again:
 `ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the hosted entry (PL16.1),
 which does not exist yet. A run in a CI job, or hosted, is unattended: nobody is there to answer it.
-A `local` run starts only with `--accept-host-execution`, and every line about it says
-`where: local (host execution accepted)`. `run`, `status` and the summary print both values, and
+A `local` run starts only once a person accepted that: once for the repository with
+`pharn-loop host accept`, or for one run with `--accept-host-execution`. Every line about it says
+which, and when the recorded one was given. `run`, `status` and the summary print both values, and
 the run's state keeps them. What this does not do:
 
-- **It is not a sandbox.** A run with the flag, or in a CI job, still runs the agent's code with
+- **It is not a sandbox.** A run on a host a person accepted, or in a CI job, still runs the agent's code with
   everything that user can reach. In a CI job that is the job's own secrets and network: give the
   job only the secrets the run needs.
 - **It trusts the environment `run` was started with.** `ci` is read from `GITHUB_ACTIONS=true` and
@@ -1078,15 +1080,40 @@ the run's state keeps them. What this does not do:
 - **It never reads `CI`.** People and tools set it on their own machines (`CI=true npm test`), so a
   run with only `CI=true` is `local`.
 - **A self-hosted runner is `local`.** It is a machine someone keeps, maybe a developer's, and it
-  needs the flag. So does a container you start: the driver cannot tell one that mounts your home
+  needs an acceptance. So does a container you start: the driver cannot tell one that mounts your home
   directory or your credentials from one that does not. Other CI services are `local` too until
   they are supported.
-- **The flag has no key in the configuration file**, and the skill `init` installs does not pass it.
-  Both are files of the repository: either would accept the host of everyone who runs the loop
-  there. On a developer's host the skill's run is refused before any agent call, and its log says
-  why.
-- **`resume` and `answer` do not ask again.** They go on with the place the run's state recorded,
-  wherever they are run.
+- **An acceptance covers the repository, not a version of it.** It covers every later run, with
+  whatever commits, gate commands and agent the repository then has, until `host revoke`. Runs
+  already started go on, and `resume` and `answer` do not ask again: they go on with the place the
+  run's state recorded, wherever they are run.
+- **No file of the repository gives it by itself.** There is no key for it in the configuration file, the
+  skill `init` installs passes no flag, and the record is kept in the home directory the operating
+  system names for your account, never where `HOME` or `XDG_STATE_HOME` point. A record whose
+  directory is inside one of the repository's work trees or its git directory does not count, nor
+  does a link, a file or directory others can write, or a file in a form this version does not know.
+- **It is tied to the path, inode and creation time of the git directory.** A clone, a copy and the
+  repository at a new path ask again. A file system that changes inode numbers makes it ask again;
+  on one that keeps no creation time no acceptance counts, so use the flag there. Machines that
+  share one home directory and one repository over a network share the acceptance. `host revoke`
+  takes back the acceptance for the path the repository is at now. One given at another path stays
+  in `~/.local/state/pharn-loop/host-execution/` and counts again if the same git directory returns
+  there: delete the file to remove it.
+- **The driver cannot tell your yes from an agent's.** The refusal and the skill say it is yours to
+  give. Nothing enforces that: an agent that may run commands outside its sandbox can run
+  `host accept`.
+- **An agent turn's own commands cannot write it through its adapter's limits. Other code can.**
+  Claude Code's and Codex's sandboxes refuse the place, unless your own or managed settings allow
+  writes there, or the place is inside a temporary directory they may write. What an agent starts
+  outside its sandbox can write it, a script a turn edited included: "A repository's committed
+  Claude Code settings" and "Codex CLI starts the MCP servers", under
+  [The driver today](#the-driver-today), say what that is. That Codex's sandbox refuses the place was
+  checked with `codex exec` 0.170.0 on macOS, in a project it trusts too. `--agent-command`, the setup
+  command and the gate commands run in no sandbox: they can record an acceptance for any repository
+  of yours, as they can change any file of yours.
+- **It is not read while `GIT_DIR` or another variable that points git elsewhere is set.** Use the
+  flag there. What controls your `PATH` or `NODE_OPTIONS` runs code before this check.
+- **A run in a CI job does not read it.**
 
 ## Platforms
 

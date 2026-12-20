@@ -4,7 +4,8 @@ import type { Place } from "./driver/state.js";
 // src/driver/state.ts), and whether it is unattended. The gate reads the diff. It does not see what the agent's code
 // and the gate commands do outside git: files written elsewhere, the network, the credentials they can read. A run
 // whose place is not `ci` or `hosted` executes on a host, a machine a person uses, with that person's files, network and
-// credentials, so `run` refuses it unless that person gives --accept-host-execution.
+// credentials, so `run` refuses it unless that person accepted it: for one run with --accept-host-execution, or once for
+// the repository with `pharn-loop host accept` (src/host-acceptance.ts, which reads what it recorded).
 //
 // What the check trusts: two variables of the environment the driver was started with, as GitHub documents them for a
 // job (https://docs.github.com/en/actions/reference/workflows-and-actions/variables, read on 2026-12-16):
@@ -47,22 +48,59 @@ export function placementOf(env: NodeJS.ProcessEnv): Placement {
 }
 
 /**
- * Why `run` refuses to start a run on this host, or null when it starts: it is in a CI job, or the person accepted. An
- * agent may be the one that reads it, in the log of the run the skill started, so it says the flag is the person's.
+ * Who accepted that a run executes on this host: the flag, for this run; a recorded acceptance, for the repository,
+ * given at `at`; or nobody, with why a recorded one does not count, null when there is none, or why none can be recorded.
  */
-export function hostRefusal(placement: Placement, accepted: boolean): string | null {
-  if (placement.where !== "local" || accepted) return null;
-  return (
-    `the run would execute on this host: its environment shows no GitHub-hosted runner ` +
-    `(${ACTIONS_VARIABLE}=true and ${RUNNER_VARIABLE}=github-hosted). The agent's code and the gate commands would ` +
-    "run as your user, with your files, your network and your credentials, and the gate sees none of that. Start the " +
-    "run in a CI job, or give --accept-host-execution to run it here. Only the person who starts the run gives it: " +
-    "an agent that reads this tells its user, and does not give the flag on its own"
-  );
+export type HostAcceptance =
+  | { kind: "flag" }
+  | { kind: "recorded"; at: string }
+  | { kind: "none"; why: string | null }
+  | { kind: "impossible"; why: string };
+
+/**
+ * Why `run` refuses to start a run on this host, or null when it starts: it is in a CI job, or a person accepted. An
+ * agent may be the one that reads it, in the log of the run the skill started, so it says whose yes it takes. It names
+ * `host accept` unless what was read says that it cannot record one.
+ */
+export function hostRefusal(placement: Placement, acceptance: HostAcceptance): string | null {
+  if (placement.where !== "local" || acceptance.kind === "flag" || acceptance.kind === "recorded") return null;
+  const possible = acceptance.kind === "none";
+  const why = !possible
+    ? `no acceptance can be recorded for this repository here: ${acceptance.why}`
+    : acceptance.why === null
+      ? "nobody has accepted that for this repository"
+      : `a recorded acceptance does not count: ${acceptance.why}`;
+  return [
+    `the run would execute on this host, and ${why}.`,
+    "The agent's code and the gate commands would run as your user, with your files, your network and your " +
+      "credentials. The gate sees none of that.",
+    ...(possible
+      ? [
+          "To accept it for this repository, once: pharn-loop host accept (pharn-loop host revoke takes it back)",
+          "To accept it for this run only: add --accept-host-execution",
+        ]
+      : ["To accept it for this run: add --accept-host-execution"]),
+    `A job on a GitHub-hosted runner needs neither (${ACTIONS_VARIABLE}=true and ${RUNNER_VARIABLE}=github-hosted).`,
+    "Only the person whose account this is accepts: an agent that reads this asks its user first, and accepts only " +
+      "after their yes.",
+  ].join("\n");
 }
 
-/** The lines of `run`, `status` and a run's summary that say where the run executes and whether it is unattended. */
-export function placeLines(state: { where: Place; unattended: boolean; hostAccepted: boolean }): string {
-  const where = state.where === "local" && state.hostAccepted ? "local (host execution accepted)" : state.where;
+/**
+ * The lines of `run`, `status` and a run's summary that say where the run executes, for a host which of the two ways to
+ * accept it started the run, and whether it is unattended.
+ */
+export function placeLines(state: {
+  where: Place;
+  unattended: boolean;
+  hostAccepted: boolean;
+  hostAcceptedAt?: string;
+}): string {
+  const accepted =
+    state.hostAcceptedAt === undefined
+      ? "with --accept-host-execution"
+      : `for this repository on ${state.hostAcceptedAt}`;
+  const where =
+    state.where === "local" && state.hostAccepted ? `local (host execution accepted ${accepted})` : state.where;
   return `where: ${where}\nunattended: ${state.unattended ? "yes" : "no"}\n`;
 }

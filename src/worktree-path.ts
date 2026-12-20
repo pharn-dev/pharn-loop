@@ -24,10 +24,25 @@ export function stateHome(env: NodeJS.ProcessEnv): string {
 
 /** The directory that holds the worktrees of the runs of the repository whose git common directory is `commonDir`. */
 export function worktreesDir(env: NodeJS.ProcessEnv, commonDir: string): string {
+  return join(stateHome(env), "pharn-loop", "worktrees", repositoryKey(commonDir));
+}
+
+/** `<repository>-<key>`: the name this host's files about the repository with the git common directory `commonDir` have. */
+export function repositoryKey(commonDir: string): string {
   const real = realPath(commonDir);
   const name = basename(real) === ".git" ? basename(dirname(real)) : basename(real);
   const key = createHash("sha1").update(real).digest("hex").slice(0, 8);
-  return join(stateHome(env), "pharn-loop", "worktrees", `${safeName(name)}-${key}`);
+  return `${safeName(name)}-${key}`;
+}
+
+/** The directories of a repository that nothing of the loop's own may be in. */
+export interface RepositoryPlaces {
+  /** The work tree the command runs in. */
+  checkout: string;
+  /** The git common directory. */
+  gitDir: string;
+  /** What `git worktree list` names, the main worktree first. */
+  worktrees: readonly { path: string; bare: boolean }[];
 }
 
 /** The worktree of run `id`. */
@@ -47,23 +62,8 @@ export function worktreePath(env: NodeJS.ProcessEnv, commonDir: string, id: stri
  * the worktrees when they are one directory. When the state home itself is outside them all, a symbolic link under it
  * leads there, and the refusal says so. Nothing is created.
  */
-export function placeRefusal(
-  env: NodeJS.ProcessEnv,
-  path: string,
-  repo: { checkout: string; gitDir: string; worktrees: readonly { path: string; bare: boolean }[] },
-): string | null {
-  const guarded = [
-    { dir: repo.checkout, label: "this checkout" },
-    { dir: repo.gitDir, label: "the git directory" },
-    ...repo.worktrees.flatMap((worktree, index) =>
-      worktree.bare ? [] : [{ dir: worktree.path, label: index === 0 ? "the main worktree" : "the worktree" }],
-    ),
-  ];
-  const ids = guarded.flatMap((entry) => {
-    const id = identity(entry.dir);
-    return id === null ? [] : [{ ...entry, id }];
-  });
-  const inside = guardOf(path, ids);
+export function placeRefusal(env: NodeJS.ProcessEnv, path: string, repo: RepositoryPlaces): string | null {
+  const inside = guardOf(path, repo);
   if (inside === null) return null;
   const xdg = env.XDG_STATE_HOME;
   const home = stateHome(env);
@@ -72,7 +72,7 @@ export function placeRefusal(
       ? `XDG_STATE_HOME is ${xdg}`
       : `XDG_STATE_HOME is not set to an absolute path, so the state home is ${home}`;
   const advice =
-    guardOf(home, ids) === null
+    guardOf(home, repo) === null
       ? `${from}, which is outside both, but the path under it resolves to ${existingRealPath(path)}: remove the ` +
         "symbolic link that leads there, or set XDG_STATE_HOME to another absolute directory outside both"
       : `${from}: set XDG_STATE_HOME to an absolute directory outside both`;
@@ -83,10 +83,21 @@ export function placeRefusal(
 }
 
 /**
- * The innermost of `guarded` that `path` is in, or would be in once created: the part of `path` that exists is
- * resolved, and it and each directory above it is compared with them by device and inode. Null when it is in none.
+ * The innermost directory of `repo` that `path` is in, or would be in once created, or null when it is in none, as
+ * `placeRefusal` says: the part of `path` that exists is resolved, and it and each directory above it is compared with
+ * them by device and inode.
  */
-function guardOf<T extends { id: string }>(path: string, guarded: readonly T[]): T | null {
+export function guardOf(path: string, repo: RepositoryPlaces): { dir: string; label: string } | null {
+  const guarded = [
+    { dir: repo.checkout, label: "this checkout" },
+    { dir: repo.gitDir, label: "the git directory" },
+    ...repo.worktrees.flatMap((worktree, index) =>
+      worktree.bare ? [] : [{ dir: worktree.path, label: index === 0 ? "the main worktree" : "the worktree" }],
+    ),
+  ].flatMap((entry) => {
+    const id = identity(entry.dir);
+    return id === null ? [] : [{ ...entry, id }];
+  });
   for (let at = existingRealPath(path); ; at = dirname(at)) {
     const id = identity(at);
     const inside = guarded.find((entry) => entry.id === id);

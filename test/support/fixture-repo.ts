@@ -20,13 +20,27 @@ export interface FixtureRepo {
   dir: string;
   /** The state home of the repository's runs (`XDG_STATE_HOME`), next to the work tree: their worktrees go there. */
   stateHome: string;
-  /** `isolatedGitEnv()` with `XDG_STATE_HOME` set to `stateHome`: the environment to run the command line with. */
+  /**
+   * The home directory that stands in for the account's, next to the work tree: the acceptances of this host go there.
+   * `runCli` passes it, and `env` names it to the built binary (`account-home.mjs`).
+   */
+  home: string;
+  /**
+   * `isolatedGitEnv()` with `XDG_STATE_HOME` set to `stateHome` and `TEST_ACCOUNT_HOME` to `home`: the environment to run
+   * the command line with.
+   */
   env: NodeJS.ProcessEnv;
   /** Runs git in the work tree with the isolated environment and returns its standard output. */
   git: (...args: string[]) => string;
-  /** Removes the temporary directory: the repository, and the state home with the worktrees of its runs. */
+  /** Removes the temporary directory: the repository, the home, and the state home with the worktrees of its runs. */
   cleanup: () => void;
 }
+
+/** The variable that `account-home.mjs`, and nothing of the product, reads the account's home directory from. */
+export const TEST_ACCOUNT_HOME = "PHARN_LOOP_TEST_ACCOUNT_HOME";
+
+/** A home directory that cannot be created: what a test that names none gets in place of the account's. */
+export const NO_HOME = join(devNull, "no-account-home");
 
 /**
  * The environment every fixture git call runs with. The developer's global and system git configuration is not read,
@@ -60,7 +74,7 @@ export function hostEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 /**
  * Creates a repository on branch `main` with one commit holding `files` (relative path to content), in `repo/` of a new
- * temporary directory, with the state home in `state/` next to it.
+ * temporary directory, with the state home in `state/` and the account's home in `home/` next to it.
  */
 export function createFixtureRepo(
   files: Readonly<Record<string, string>> = { "README.md": "# fixture\n" },
@@ -68,9 +82,11 @@ export function createFixtureRepo(
   const top = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-fixture-")));
   const dir = join(top, "repo");
   const stateHome = join(top, "state");
+  const home = join(top, "home");
   mkdirSync(dir);
   mkdirSync(stateHome);
-  const env = { ...isolatedGitEnv(), XDG_STATE_HOME: stateHome };
+  mkdirSync(home);
+  const env = { ...isolatedGitEnv(), XDG_STATE_HOME: stateHome, [TEST_ACCOUNT_HOME]: home };
   const git = (...args: string[]): string => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" });
   const cleanup = (): void => rmSync(top, { recursive: true, force: true });
   try {
@@ -94,7 +110,7 @@ export function createFixtureRepo(
     cleanup();
     throw error;
   }
-  return { dir, stateHome, env, git, cleanup };
+  return { dir, stateHome, home, env, git, cleanup };
 }
 
 /** A second worktree of a fixture repository, whose directory was moved away, as to a disk that is not mounted. */

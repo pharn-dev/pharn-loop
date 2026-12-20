@@ -42,6 +42,14 @@ import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats } from "./gate/watch.js";
 import { fileStats, writtenFiles } from "./gate/writes.js";
 import { createGit, type Git, gitVersionProblem, type OnlyCopy, pathBytes, worktreeEnv } from "./git.js";
+import {
+  type AcceptanceRequest,
+  acceptancePlace,
+  accountHome,
+  readAcceptance,
+  recordAcceptance,
+  revokeAcceptance,
+} from "./host-acceptance.js";
 import { FILL_IN } from "./init/config-file.js";
 import {
   type Action,
@@ -57,12 +65,19 @@ import {
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
 import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
-import { ACTIONS_VARIABLE, hostRefusal, placeLines, placementOf, RUNNER_VARIABLE } from "./place.js";
+import {
+  ACTIONS_VARIABLE,
+  type HostAcceptance,
+  hostRefusal,
+  placeLines,
+  placementOf,
+  RUNNER_VARIABLE,
+} from "./place.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
-import { placeRefusal, worktreePath } from "./worktree-path.js";
+import { placeRefusal, type RepositoryPlaces, worktreePath } from "./worktree-path.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
 export interface Io {
@@ -79,6 +94,11 @@ export interface Context {
    * does: a run calls the pharn-guard this package pins.
    */
   pharnGuard?: readonly [string, ...string[]];
+  /**
+   * For tests only: the home directory that stands in for the account's, which holds the acceptances of this host. The
+   * binary never sets it, and no environment variable does: the operating system names the account's.
+   */
+  home?: string;
   /** What `run -` reads the task from, and `answer -` the answers: by default the process's standard input. */
   stdin?: AsyncIterable<Uint8Array>;
 }
@@ -139,6 +159,8 @@ Usage:
   pharn-loop init [--agent <agent> ...] [--force | --check]
       Set the loop up in this repository: the configuration file, the pinned version and a skill
       for each agent that starts a run.
+  pharn-loop host (accept | revoke | status)
+      Accept that runs of this repository execute on this host, take that back, or show it.
   pharn-loop status [<id>]
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
@@ -185,9 +207,11 @@ git: files written elsewhere, the network, the credentials they can read. So run
 run executes, before anything is made for it, and prints it: ci on a GitHub-hosted runner
 (${ACTIONS_VARIABLE}=true and ${RUNNER_VARIABLE}=github-hosted, as GitHub sets them), local everywhere
 else, a self-hosted runner and a container you start included; CI alone is not read. A local run
-executes on this host, as your user, and starts only with --accept-host-execution, which has no key
-in the configuration file: without it, run makes nothing and starts no agent. A run in a CI job is
-unattended: nobody answers it. status and the run's summary print both.
+executes on this host, as your user, and starts only once you accepted that: for this repository
+with host accept, kept in your home directory and never in the repository, or for one run with
+--accept-host-execution. Neither has a key in the configuration file. Without one, run makes
+nothing and starts no agent. A run in a CI job is unattended: nobody answers it. status and the
+run's summary print both.
 
 The gate is the --gate commands, each run with sh -c, then pharn-guard check (pharn-guard
 ${PHARN_GUARD_VERSION}, pinned) on the run's commits against the commit it started from, once every
@@ -281,7 +305,8 @@ The run's state is kept under the git directory, never in the work tree.
 Exit codes: 0 green, 1 any other stop or a run that could not start, 2 a usage error or a
 configuration file that is not valid. init exits 1 when it kept a file that is not as this version
 writes it, could not write one, or --check found a difference. clean exits 1 when it keeps the run
-it was given; without an id, only when it cannot read or remove a run.
+it was given; without an id, only when it cannot read or remove a run. host status exits 1 when no
+acceptance counts.
 
 https://github.com/pharn-dev/pharn-loop
 `;
@@ -293,6 +318,7 @@ https://github.com/pharn-dev/pharn-loop
 const COMMAND_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   run: new Set(["task-file", "accept-host-execution", ...CONFIG_KEYS.map(({ flag }) => flag)]),
   init: new Set(["agent", "force", "check"]),
+  host: new Set(),
   status: new Set(),
   resume: new Set(),
   answer: new Set(["answer-file"]),
@@ -342,6 +368,7 @@ export async function main(
     if (command === "init") {
       return init(rest, agents, { force: given.force === true, check: given.check === true }, io, context);
     }
+    if (command === "host") return host(rest, io, context);
     if (command === "status") return status(rest, io, context);
     if (command === "clean") return clean(rest, given["dry-run"] === true, io, context);
     if (command === "answer") return await answer(rest, listOf(given["answer-file"]), io, context);
@@ -520,11 +547,8 @@ async function run(
   const store = createStore(commonDir);
   const id = newRunId();
   const path = worktreePath(context.env, commonDir, id);
-  const misplaced = placeRefusal(context.env, path, {
-    checkout: root,
-    gitDir: commonDir,
-    worktrees: git.worktrees(root),
-  });
+  const places = { checkout: root, gitDir: commonDir, worktrees: git.worktrees(root) };
+  const misplaced = placeRefusal(context.env, path, places);
   if (misplaced !== null) return refuse(io, misplaced);
   const gateFiles = values["gate-file"] ?? [];
   const watch = gateWatch(manifest, discovered, gates, gateFiles);
@@ -558,9 +582,13 @@ async function run(
   // run on a host that nobody accepted is refused before anything is made for it: no worktree, no state, no setup
   // command, no gate command and no agent session.
   const placement = placementOf(context.env);
-  const refusal = hostRefusal(placement, acceptHost);
+  const acceptance = hostAcceptance(acceptHost, placement.where === "local", acceptanceRequest(context, places));
+  const refusal = hostRefusal(placement, acceptance);
   if (refusal !== null) return refuse(io, refusal);
-  const hostAccepted = placement.where === "local" && acceptHost;
+  const accepted = {
+    hostAccepted: placement.where === "local" && (acceptance.kind === "flag" || acceptance.kind === "recorded"),
+    ...(acceptance.kind === "recorded" && { hostAcceptedAt: acceptance.at }),
+  };
   const mismatch = pharnGuardMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
   // Read before the lock and the worktree, the first things made for the run: a status git cannot give stops it here,
@@ -585,8 +613,8 @@ async function run(
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GUARD_PACKAGE} ${PHARN_GUARD_VERSION}\n`);
     io.stdout(modelLine(model));
-    io.stdout(placeLines({ ...placement, hostAccepted }));
-    if (acceptHost && !hostAccepted) {
+    io.stdout(placeLines({ ...placement, ...accepted }));
+    if (acceptHost && placement.where !== "local") {
       io.stderr(`pharn-loop: --accept-host-execution is not used: the run executes in ${placement.where}\n`);
     }
     io.stdout(configLine(text !== null, base));
@@ -625,7 +653,7 @@ async function run(
           model,
           agentTimeoutMs: Number(minutes) * 60_000,
           ...placement,
-          hostAccepted,
+          ...accepted,
           gates,
           gatePath: discovered.length > 0 ? [...DISCOVERED_PATH] : [],
           coverage,
@@ -653,6 +681,91 @@ async function run(
     lock.release();
     if (stateless) removeLockDir(lockPath(commonDir, id));
   }
+}
+
+/**
+ * Who accepted that the run executes here. The flag wins, and the record is then not read; nor is it for a run that
+ * does not execute on a host.
+ */
+function hostAcceptance(flag: boolean, local: boolean, request: AcceptanceRequest): HostAcceptance {
+  if (flag) return { kind: "flag" };
+  if (!local) return { kind: "none", why: null };
+  const found = readAcceptance(request);
+  return found.kind === "recorded" || found.why === null
+    ? found
+    : { kind: found.kind, why: escapeControlCharacters(found.why) };
+}
+
+/** What the acceptance of this host is looked up by, for the repository at `places`. */
+function acceptanceRequest(context: Context, places: RepositoryPlaces): AcceptanceRequest {
+  return { env: context.env, home: context.home ?? accountHome(), repository: places };
+}
+
+/**
+ * `host`: records the person's acceptance that runs of this repository execute on this host, takes it back, or shows
+ * it. It writes in the account's home directory only, and asks nothing: typing the command is the yes.
+ */
+function host(rest: readonly string[], io: Io, context: Context): number {
+  const [action, ...extra] = rest;
+  if (extra.length > 0 || (action !== "accept" && action !== "revoke" && action !== "status")) {
+    return usageError(io, "host takes one of accept, revoke, status");
+  }
+  const git = createGit(context.env);
+  let root: string;
+  try {
+    root = git.toplevel(context.cwd);
+  } catch {
+    return refuse(io, "not inside a git work tree");
+  }
+  const places = { checkout: root, gitDir: git.commonDir(root), worktrees: git.worktrees(root) };
+  const request = acceptanceRequest(context, places);
+  const print = (...lines: string[]): void => io.stdout(`${lines.map(escapeControlCharacters).join("\n")}\n`);
+  if (action === "accept") {
+    const made = recordAcceptance(request, new Date().toISOString());
+    if ("why" in made) {
+      return refuse(
+        io,
+        `cannot record the acceptance: ${escapeControlCharacters(made.why)}\n` +
+          "To accept one run only: pharn-loop run with --accept-host-execution",
+      );
+    }
+    print(
+      made.kind === "already"
+        ? `already accepted on ${made.at}`
+        : "accepted: runs of this repository may execute on this host, as your user, with your files, your network " +
+            "and your credentials",
+      `repository: ${made.place.identity.repository}`,
+      `record: ${made.place.path}`,
+      "take it back: pharn-loop host revoke",
+    );
+    return EXIT_OK;
+  }
+  if (action === "revoke") {
+    const taken = revokeAcceptance(request);
+    if ("why" in taken) return refuse(io, `cannot take the acceptance back: ${escapeControlCharacters(taken.why)}`);
+    if (!taken.removed) {
+      print(
+        `no acceptance is recorded for this repository at ${taken.place.identity.repository}: nothing to take back`,
+      );
+      return EXIT_OK;
+    }
+    print(
+      "taken back: the next run on this host is refused until you accept again",
+      `removed: ${taken.place.path}`,
+      "runs already started go on",
+    );
+    return EXIT_OK;
+  }
+  const place = acceptancePlace(request);
+  const found = readAcceptance(request);
+  print(
+    `repository: ${"why" in place ? places.gitDir : place.identity.repository}`,
+    found.kind === "recorded"
+      ? `host execution: accepted on ${found.at}`
+      : `host execution: not accepted: ${found.why ?? "no acceptance is recorded for this repository"}`,
+    ...("why" in place ? [] : [`record: ${place.path}`]),
+  );
+  return found.kind === "recorded" ? EXIT_OK : EXIT_STOPPED;
 }
 
 /**

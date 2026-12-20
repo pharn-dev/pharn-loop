@@ -23,6 +23,27 @@ All notable changes to pharn-loop are recorded here. The format follows
   user settings or of a plugin does nothing in a run; those in managed settings still run. To keep
   yours, start Claude Code with `--agent-command`, in a container or a CI job: a command template
   gets none of the adapter's limits, so the repository's hooks run again too.
+- `--agent codex` no longer lets a turn's commands write in the directories that
+  `sandbox_workspace_write.writable_roots` names in your `~/.codex/config.toml`, or in the one of a
+  project you trust ([CORE-1349](https://linear.app/pharn-dev/issue/CORE-1349)): the adapter passes
+  `-c sandbox_workspace_write.writable_roots=[]`. It also loads no Codex rules, yours in
+  `~/.codex/rules` included (`--ignore-rules`): a rule that allows a command ran it outside the
+  sandbox, and one that forbids a command no longer does. With either, a repository you trust could
+  let a turn's commands write your acceptance of this machine, which Added below describes. If a task
+  needs such a directory or rule, start Codex with `--agent-command`, in a container or a CI job.
+  `--agent codex` now needs codex-cli 0.122.0 or later, the first with `--ignore-rules`; pharn-loop
+  does not check the version.
+
+### Added
+
+- `pharn-loop host accept` records once that runs of this repository may execute on your machine, so
+  `/pharn-loop` starts without `--accept-host-execution` each time
+  ([CORE-1349](https://linear.app/pharn-dev/issue/CORE-1349)). It covers every later run of the
+  repository until `host revoke` takes it back; `host status` shows it. The record is in your home
+  directory, never in the repository, and a clone, a copy or a moved repository asks again. The flag
+  still works, for one run, and records nothing. `where:` now says which of the two accepted the
+  host, and when the recorded one was given. Run `pharn-loop init` again to update the skill, which
+  now asks you first. Runs that 0.2.0 started can still be resumed and cleaned.
 
 ### Fixed
 
