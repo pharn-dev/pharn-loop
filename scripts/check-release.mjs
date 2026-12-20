@@ -9,10 +9,11 @@
 //   6. with --commit: the attestation was made by this repository's release.yml on main, from that commit;
 //   7. `npm audit signatures`, in a project that installs the version, verifies the registry signatures and the
 //      attestation's signature.
-// It first waits, at most 10 minutes for each, until the registry answers the version and `latest` is that version, so
-// npx does not race the registry's cache. --package checks another package than the one in package.json, so the script
+// It waits, at most 10 minutes for each, until the registry answers the version, `latest` is that version, and the
+// attestations it lists are served: the registry shows each at its own time after a publish (the first smoke of 0.2.0
+// failed on an attestations URL that still answered 404). --package checks another package than the one in package.json, so the script
 // itself can be checked before pharn-loop has a release. Checks 3 to 6 read no network themselves: they are exported,
-// and test/unit/check-release.test.ts imports them. Node built-ins and the npm CLI only.
+// like the wait for the attestations, and test/unit/check-release.test.ts imports them. Node built-ins and the npm CLI only.
 // Run from the repo root: node scripts/check-release.mjs <X.Y.Z> [--tarball <file>] [--commit <sha>] [--package <name>]
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -82,6 +83,24 @@ export function slsaStatement(answer, url) {
   const payload = bundle?.bundle?.dsseEnvelope?.payload;
   if (typeof payload !== "string") throw new Error(`${url} holds no ${SLSA} attestation`);
   return JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
+}
+
+/**
+ * The registry's answer for the attestations `url`. A 404 is an attestation it does not serve yet: it is asked again
+ * every 15 seconds, for at most 10 minutes. Any other status, or no answer, throws at once. `ports` replaces the
+ * network, the clock, the sleep and the log in the tests.
+ */
+export async function readAttestations(url, ports = {}) {
+  const { fetch: get = fetch, now = Date.now, sleep: wait = sleep, log = console.log } = ports;
+  const deadline = now() + WAIT_MS;
+  for (;;) {
+    const response = await get(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+    if (response.status === 200) return await response.json();
+    if (response.status !== 404) throw new Error(`${url}: HTTP ${response.status}`);
+    if (now() >= deadline) throw new Error(`${url}: still HTTP 404 after ${WAIT_MS / 60_000} minutes`);
+    log(`waiting: ${url} is HTTP 404`);
+    await wait(POLL_MS);
+  }
 }
 
 /**
@@ -213,9 +232,7 @@ async function main(args) {
     const url = provenanceUrl(dist, `${pkg}@${version}`);
     ok(`${pkg}@${version} lists a provenance attestation`);
 
-    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
-    if (response.status !== 200) throw new Error(`${url}: HTTP ${response.status}`);
-    const statement = slsaStatement(await response.json(), url);
+    const statement = slsaStatement(await readAttestations(url), url);
     const tarball = tarballPath === null ? null : { name: tarballPath, bytes: readFileSync(tarballPath) };
     for (const line of checkStatement(statement, { pkg, version, dist, tarball, repository, commit })) ok(line);
 

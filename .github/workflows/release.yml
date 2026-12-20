@@ -280,7 +280,8 @@ jobs:
     name: Release smoke
     needs: npm-publish
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # check-release.mjs waits up to three times, at most 10 minutes each, before it fails with the reason.
+    timeout-minutes: 35
     permissions:
       contents: read # read-only: nothing here may write to the repository
     env:

@@ -8,6 +8,7 @@ import {
   parseCommandLine,
   provenanceUrl,
   purlOf,
+  readAttestations,
   repositoryOf,
   SLSA,
   slsaStatement,
@@ -139,6 +140,66 @@ describe("slsaStatement", () => {
   test("refuses an answer with no SLSA statement", () => {
     expect(() => slsaStatement({ attestations: [publish] }, URL)).toThrow(`${URL} holds no ${SLSA} attestation`);
     expect(() => slsaStatement({}, URL)).toThrow("holds no");
+  });
+});
+
+describe("readAttestations", () => {
+  /** A registry that answers `statuses` in turn, then the last one again, on a clock that only the sleep moves. */
+  function registry(...statuses: number[]) {
+    const seen = { asked: [] as string[], slept: [] as number[], logged: [] as string[] };
+    let time = 0;
+    const ports = {
+      fetch: async (url: string) => {
+        const status = statuses[seen.asked.length] ?? statuses.at(-1) ?? 500;
+        seen.asked.push(url);
+        return new Response(JSON.stringify({ attestations: [] }), { status });
+      },
+      now: () => time,
+      sleep: async (ms: number) => {
+        seen.slept.push(ms);
+        time += ms;
+      },
+      log: (line: string) => {
+        seen.logged.push(line);
+      },
+    };
+    return { seen, ports };
+  }
+
+  test("returns the first answer without a wait", async () => {
+    const { seen, ports } = registry(200);
+    expect(await readAttestations(URL, ports)).toEqual({ attestations: [] });
+    expect(seen).toEqual({ asked: [URL], slept: [], logged: [] });
+  });
+
+  test("asks again while the registry does not serve them yet", async () => {
+    const { seen, ports } = registry(404, 404, 200);
+    expect(await readAttestations(URL, ports)).toEqual({ attestations: [] });
+    expect(seen.asked).toEqual([URL, URL, URL]);
+    expect(seen.slept).toEqual([15_000, 15_000]);
+    expect(seen.logged).toEqual([`waiting: ${URL} is HTTP 404`, `waiting: ${URL} is HTTP 404`]);
+  });
+
+  test("gives up after 10 minutes of 404", async () => {
+    const { seen, ports } = registry(404);
+    await expect(readAttestations(URL, ports)).rejects.toThrow(`${URL}: still HTTP 404 after 10 minutes`);
+    expect(seen.slept.reduce((sum, ms) => sum + ms, 0)).toBe(600_000);
+  });
+
+  test("fails at once on any other status, also after a 404", async () => {
+    const first = registry(500);
+    await expect(readAttestations(URL, first.ports)).rejects.toThrow(`${URL}: HTTP 500`);
+    expect(first.seen.slept).toEqual([]);
+    const later = registry(404, 403);
+    await expect(readAttestations(URL, later.ports)).rejects.toThrow(`${URL}: HTTP 403`);
+    expect(later.seen.slept).toEqual([15_000]);
+  });
+
+  test("fails at once when there is no answer", async () => {
+    const { seen, ports } = registry(404);
+    const fetch = () => Promise.reject(new Error("no network"));
+    await expect(readAttestations(URL, { ...ports, fetch })).rejects.toThrow("no network");
+    expect(seen.slept).toEqual([]);
   });
 });
 
