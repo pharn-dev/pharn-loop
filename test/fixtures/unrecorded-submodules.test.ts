@@ -96,7 +96,7 @@ describe("a checked-out submodule", () => {
     const before = head(repo);
     writeFileSync(join(repo.dir, "lib", "file"), "library, mul\n");
     gitIn(repo, join(repo.dir, "lib"), "commit", "--quiet", "--all", "--message", "mul");
-    // As `ignore = all` in .gitmodules leaves it: the superproject's next commit still records the old commit.
+    // As a commit that does not stage lib leaves it: the superproject's next commit still records the old commit.
     repo.git("commit", "--quiet", "--allow-empty", "--message", "the old commit still recorded");
     expect(Object.keys(git.unrecordedSubmodules(repo.dir, head(repo)))).toEqual(["lib"]);
     expect(Object.keys(git.unrecordedSubmodules(repo.dir, before))).toEqual(["lib"]);
@@ -134,6 +134,82 @@ describe("a checked-out submodule", () => {
     writeFileSync(join(repo.dir, "lib", "vendor", "v.js"), "edited\n");
     expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({
       "lib/vendor": `${gitIn(repo, join(repo.dir, "lib"), "rev-parse", "HEAD:vendor").trim()} ${git.tree(join(repo.dir, "lib", "vendor"))}`,
+    });
+  });
+
+  test("whose own submodule moved to another commit with the same files is named with it, though its .gitmodules says ignore = all", () => {
+    const vendor = createFixtureRepo({ "v.js": "vendor\n" });
+    onTestFinished(vendor.cleanup);
+    const { repo, lib } = withLib();
+    lib.git(...FILE_PROTOCOL, "submodule", "add", "--quiet", vendor.dir, "vendor");
+    lib.git("config", "-f", ".gitmodules", "submodule.vendor.ignore", "all");
+    lib.git("commit", "--quiet", "--all", "--message", "add the submodule vendor");
+    const checkout = join(repo.dir, "lib");
+    gitIn(repo, checkout, "pull", "--quiet", "origin", "main");
+    gitIn(repo, checkout, ...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet");
+    repo.git("commit", "--quiet", "--all", "--message", "lib with vendor");
+    const git = createGit(repo.env);
+    const commit = head(repo);
+    expect(git.unrecordedSubmodules(repo.dir, commit)).toEqual({});
+    gitIn(repo, join(checkout, "vendor"), "commit", "--quiet", "--allow-empty", "--message", "the same files");
+    // lib's commit records vendor's old commit: the superproject's commit, which records lib's, does not hold the move.
+    // git shows nothing of it in lib, so vendor is named too, with lib's id: it counts for a turn when lib does.
+    const id = `${recorded(repo, commit, "lib")} ${git.tree(checkout)}`;
+    expect(gitIn(repo, checkout, "status", "--porcelain")).toBe("");
+    expect(git.unrecordedSubmodules(repo.dir, commit)).toEqual({ lib: id, "lib/vendor": id });
+    // Committed in lib, which takes --force from git 2.54, and lib's commit in the superproject: nothing is named.
+    gitIn(repo, checkout, "add", "--force", "vendor");
+    gitIn(repo, checkout, "commit", "--quiet", "--message", "record the move");
+    repo.git("commit", "--quiet", "--all", "--message", "record lib");
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({});
+  });
+
+  test("whose own submodule moved and holds an untracked file keeps that one's own id, also once lib records the move", () => {
+    const vendor = createFixtureRepo({ "v.js": "vendor\n" });
+    onTestFinished(vendor.cleanup);
+    const { repo, lib } = withLib();
+    lib.git(...FILE_PROTOCOL, "submodule", "add", "--quiet", vendor.dir, "vendor");
+    lib.git("commit", "--quiet", "--message", "add the submodule vendor");
+    const checkout = join(repo.dir, "lib");
+    gitIn(repo, checkout, "pull", "--quiet", "origin", "main");
+    gitIn(repo, checkout, ...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet");
+    repo.git("commit", "--quiet", "--all", "--message", "lib with vendor");
+    const git = createGit(repo.env);
+    gitIn(repo, join(checkout, "vendor"), "commit", "--quiet", "--allow-empty", "--message", "the same files");
+    writeFileSync(join(checkout, "vendor", "untracked.txt"), "left by setup\n");
+    const before = git.unrecordedSubmodules(repo.dir, head(repo));
+    const own = `${gitIn(repo, join(checkout, "vendor"), "rev-parse", "HEAD").trim()} ${git.tree(join(checkout, "vendor"))}`;
+    expect(before).toEqual({
+      lib: `${recorded(repo, head(repo), "lib")} ${git.tree(checkout)}`,
+      "lib/vendor": own,
+    });
+    // The move committed in lib, and lib's commit in the superproject: only the file setup left is named, unchanged, so
+    // a turn that did this is not red for it.
+    gitIn(repo, checkout, "commit", "--quiet", "--all", "--message", "record the move");
+    repo.git("commit", "--quiet", "--all", "--message", "record lib");
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({ "lib/vendor": own });
+  });
+
+  test("whose own submodule, not checked out, is staged at another commit names that one only for a file it holds", () => {
+    const vendor = createFixtureRepo({ "v.js": "vendor\n" });
+    onTestFinished(vendor.cleanup);
+    const { repo, lib } = withLib();
+    lib.git(...FILE_PROTOCOL, "submodule", "add", "--quiet", vendor.dir, "vendor");
+    lib.git("commit", "--quiet", "--message", "add the submodule vendor");
+    const checkout = join(repo.dir, "lib");
+    gitIn(repo, checkout, "pull", "--quiet", "origin", "main");
+    repo.git("commit", "--quiet", "--all", "--message", "lib with vendor, not checked out");
+    const git = createGit(repo.env);
+    const other = "1234567890123456789012345678901234567890";
+    gitIn(repo, checkout, "update-index", "--cacheinfo", `160000,${other},vendor`);
+    const id = `${recorded(repo, head(repo), "lib")} ${git.tree(checkout)}`;
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({ lib: id });
+    // lib's id does not follow the files in vendor's directory: vendor's own does, so a turn that adds one is red.
+    writeFileSync(join(checkout, "vendor", "mul.js"), "mul\n");
+    const after = git.unrecordedSubmodules(repo.dir, head(repo));
+    expect(after).toEqual({
+      lib: id,
+      "lib/vendor": expect.stringMatching(new RegExp(`^${other} files:[0-9a-f]{40}$`)),
     });
   });
 

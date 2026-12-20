@@ -257,6 +257,30 @@ describe("commitAll", () => {
     expect(git.tree(path)).toBe(repo.git("rev-parse", `${BRANCH}^{tree}`).trim());
   });
 
+  test("commits where a submodule set to ignore = all is, as the tree id reads it, and no file git ignores", () => {
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    const repo = createFixtureRepo({ ".gitignore": "*.log\nlab\n" });
+    onTestFinished(repo.cleanup);
+    // A name with a pathspec's wildcard, beside a submodule and an ignored file it matches: only its own path is staged.
+    for (const path of ["l*b", "lib"]) {
+      repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, path);
+      repo.git("config", "-f", ".gitmodules", `submodule.${path}.ignore`, "all");
+    }
+    repo.git("commit", "--quiet", "--all", "--message", "add the submodules");
+    const identity = ["-c", "user.name=agent", "-c", "user.email=agent@example.invalid"];
+    repo.git("-C", "l*b", ...identity, "commit", "--quiet", "--allow-empty", "--message", "the same files");
+    for (const file of ["debug.log", "lab"]) writeFileSync(join(repo.dir, file), "ignored\n");
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+
+    git.commitAll(repo.dir, "pharn-loop: iteration 1 (build)");
+
+    expect(git.changedPaths(repo.dir, base, "HEAD", [":(top)"])).toEqual(["l*b"]);
+    expect(repo.git("rev-parse", "HEAD:l*b")).toBe(repo.git("-C", "l*b", "rev-parse", "HEAD"));
+    expect(git.tree(repo.dir).split("+")[0]).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
+  });
+
   test("commits a turn that changed nothing too, so every turn has its commit", () => {
     const { git, base, path, repo } = withWorktree();
     git.commitAll(path, "pharn-loop: iteration 1 (build)");

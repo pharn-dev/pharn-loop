@@ -174,6 +174,27 @@ describe("a submodule the setup command checks out", () => {
     RUN_TIMEOUT_MS,
   );
 
+  test.each([
+    ["with other files", `printf 'library, mul\\n' > lib/file && ${COMMIT_IN_LIB}`],
+    ["with the same files", `${COMMIT_IN_LIB} --allow-empty`],
+  ])(
+    "a commit %s made inside it counts though .gitmodules says ignore = all: the gate judges it, and the squash holds it",
+    async (_files, agent) => {
+      const { repo, first } = withLib();
+      repo.git("config", "-f", ".gitmodules", "submodule.lib.ignore", "all");
+      repo.git("commit", "--quiet", "--all", "--message", "ignore lib");
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent: `${agent} && echo x > code.txt`, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      const libHead = repo.git("-C", join(state.root, "lib"), "rev-parse", "HEAD").trim();
+      expect(libHead).not.toBe(first);
+      expect(repo.git("rev-parse", `${state.squash}:lib`).trim()).toBe(libHead);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   test(
     "a resume still sees an edit inside it, which no commit holds, and goes on once the edit is undone",
     async () => {

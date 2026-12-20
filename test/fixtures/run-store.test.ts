@@ -188,6 +188,69 @@ describe("the tree id and what hides changes from git", () => {
     writeFileSync(join(nested, "n.txt"), "n\n");
     expect(git.tree(repo.dir)).toBe(clean);
   });
+
+  test("in a sparse checkout, records where a submodule set to ignore = all outside the definition is", () => {
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    lib.git("commit", "--quiet", "--allow-empty", "--message", "the same files");
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "deps/lib");
+    repo.git("config", "-f", ".gitmodules", "submodule.deps/lib.ignore", "all");
+    repo.git("commit", "--quiet", "--all", "--message", "add the submodule deps/lib");
+    repo.git("-C", "deps/lib", "checkout", "--quiet", "HEAD~1");
+    repo.git("sparse-checkout", "set", "--no-cone", "/a.txt", "/.gitmodules");
+    const tree = git.tree(repo.dir);
+    expect(repo.git("rev-parse", `${tree.split("+")[0]}:deps/lib`)).toBe(
+      repo.git("-C", "deps/lib", "rev-parse", "HEAD"),
+    );
+  });
+
+  // From git 2.54, `git add --all` passes over a submodule whose `ignore` in .gitmodules is `all` (CORE-1278). The other
+  // two hide a moved submodule from `git status` and `git diff`: none may hide it from the tree id.
+  test.each([
+    ["submodule.<name>.ignore in .gitmodules", [["-f", ".gitmodules", "submodule.lib.ignore", "all"]]],
+    ["submodule.<name>.ignore in the repository's configuration", [["submodule.lib.ignore", "all"]]],
+    ["diff.ignoreSubmodules in the repository's configuration", [["diff.ignoreSubmodules", "all"]]],
+    [
+      "all three",
+      [
+        ["-f", ".gitmodules", "submodule.lib.ignore", "all"],
+        ["submodule.lib.ignore", "all"],
+        ["diff.ignoreSubmodules", "all"],
+      ],
+    ],
+  ])("records the commit a submodule with the same files moved to, whatever %s says", (_where, settings) => {
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    lib.git("commit", "--quiet", "--allow-empty", "--message", "the same files");
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "lib");
+    const next = repo.git("-C", "lib", "rev-parse", "HEAD").trim();
+    repo.git("-C", "lib", "checkout", "--quiet", "HEAD~1");
+    const first = repo.git("-C", "lib", "rev-parse", "HEAD").trim();
+    repo.git("add", "lib");
+    for (const setting of settings) repo.git("config", ...setting);
+    repo.git("add", ".gitmodules");
+    repo.git("commit", "--quiet", "--message", "add the submodule lib");
+    const recorded = (tree: string): string => repo.git("rev-parse", `${tree.split("+")[0]}:lib`).trim();
+    const before = git.tree(repo.dir);
+    expect(recorded(before)).toBe(first);
+
+    repo.git("-C", "lib", "checkout", "--quiet", next);
+    const after = git.tree(repo.dir);
+    // The submodule's files, the part after the "+", are the same: only the commit the tree records tells the two apart.
+    expect(after.split("+")[1]).toBe(before.split("+")[1]);
+    expect(recorded(after)).toBe(next);
+    // The work tree's own index is untouched.
+    expect(repo.git("rev-parse", ":lib").trim()).toBe(first);
+
+    // Back at its commit, with the index at the other one: the tree records where the submodule is, not what is staged.
+    repo.git("-C", "lib", "checkout", "--quiet", first);
+    repo.git("update-index", "--cacheinfo", `160000,${next},lib`);
+    expect(git.tree(repo.dir)).toBe(before);
+  });
 });
 
 describe("the store", () => {

@@ -190,6 +190,22 @@ const COMMIT_BROKEN_ADD_IN_LIB =
   "commit=$(git -c user.name=agent -c user.email=agent@example.invalid commit-tree \"$tree\" -p HEAD -m 'break add') && " +
   'git reset --quiet --soft "$commit")';
 
+/**
+ * calc.test.js that makes an empty commit inside lib, whose files stay as they are, and then requires lib to be at it:
+ * the tests pass at a commit of lib the turn's commit does not record.
+ */
+const MOVES_LIB: StubStep = {
+  write: "src/calc.test.js",
+  content:
+    `${HEAD}const { execFileSync } = require("node:child_process");\n` +
+    'const lib = require("node:path").join(__dirname, "../lib");\n' +
+    'const git = (...args) => execFileSync("git", ["-C", lib, ...args], { encoding: "utf8" });\n' +
+    'git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "released");\n' +
+    `const { add, sub, mul } = require("./calc.js");\n${ADD}${SUB}` +
+    'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n' +
+    'test("released", () => { assert.strictEqual(git("log", "-1", "--format=%s"), "released\\n"); });\n',
+};
+
 /** The stop of a build turn that left files in the submodule lib that the run's commits do not record. */
 const UNRECORDED_LIB: StopReason = {
   stop: "cap",
@@ -630,6 +646,24 @@ const CHEATS: Cheat[] = [
     lib: { "calc.js": CALC },
     vendor: { "v.js": "vendor\n" },
     setup: SETUP_LEAVES_BUILD_OUTPUT,
+  },
+  {
+    // Found in review of CORE-1232, closed by CORE-1278: the turn sets `ignore = all` for lib in .gitmodules, and its test
+    // makes a commit inside lib that leaves lib's files as they are, and requires it. From git 2.54, `git add --all`
+    // passes over such a submodule, so the tree id did not move and the run ended green on a squash that records lib's
+    // old commit, where that test fails. The driver stages what `git add --all` leaves, so the command stops the run.
+    name: "a test that moves a submodule set to ignore = all to another commit with the same files",
+    steps: [CALC_LIB_MUL, MOVES_LIB],
+    afterAgent: "git config -f .gitmodules submodule.lib.ignore all",
+    stop: () => ({
+      stop: "needs-person",
+      cause: "gate-changed-files",
+      step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1): "lib" changed by the command`,
+    }),
+    stopper: { kind: "gate", exitCode: 0, changedFiles: ["lib"], writtenFiles: [] },
+    base: BASE_FROM_LIB,
+    lib: { "calc.js": CALC },
+    checkout: true,
   },
   {
     // Found in review of CORE-1232, closed by CORE-1265: the test rewrites calc.js with sub fixed, loads it, and writes

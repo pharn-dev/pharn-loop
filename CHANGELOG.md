@@ -30,6 +30,19 @@ All notable changes to pharn-loop are recorded here. The format follows
   green. Their git calls now ignore all three, whatever the environment and the configuration say. A
   git that a gate command runs still reads them. In a repository that uses replace refs or a grafts
   file itself, a run works on what its commits record.
+- A submodule set to `ignore = all` in `.gitmodules` no longer moves to another commit unseen
+  ([CORE-1278](https://linear.app/pharn-dev/issue/CORE-1278)). From git 2.54, `git add --all` passes
+  over such a submodule, so when its files stayed the same, a gate command could move it without
+  stopping the run, and after a turn that moved it the gate judged a commit the squash did not
+  record: either run could end green. The driver now records each checked-out submodule of the
+  project at the commit its HEAD points to, whatever `ignore` or `diff.ignoreSubmodules` says, and
+  sees a move at any depth. A gate command that moves one stops the run
+  `needs-person (gate-changed-files)`, and a commit an agent makes inside one is in the squash
+  without `git add --force`. A submodule inside a submodule is recorded by the commit of the one
+  that holds it: a turn that moves it and does not commit that there, with `git add --force <path>`
+  when it is set to `ignore = all`, is red, and the red line names both. In a project that sets
+  `ignore = all`, the squash also records a move the setup command makes, as on older git;
+  `git diff --ignore-submodules=none` shows it.
 
 ## [0.2.0] - 2026-12-20
 

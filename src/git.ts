@@ -150,8 +150,9 @@ export interface Git {
   isClean: (cwd: string) => boolean;
   /**
    * The id of the tree the work tree holds now: tracked changes, files marked assume-unchanged or skip-worktree, and
-   * untracked files that are not ignored included. With checked-out submodules, a hash of their own work trees follows
-   * it after a "+". Two work trees with the same files have the same id. The index of the work tree is not changed;
+   * untracked files that are not ignored included, and each checked-out submodule at the commit its HEAD points to,
+   * whatever its `ignore` says. With checked-out submodules, a hash of their own work trees follows it after a "+". Two
+   * work trees with the same files have the same id. The index of the work tree is not changed;
    * ignored files are not read. A checked-out submodule whose path is not UTF-8 throws: git cannot be started in it.
    */
   tree: (cwd: string) => string;
@@ -196,10 +197,12 @@ export interface Git {
    * the recorded commit's, or its repository lacks that commit: an edit or an untracked file not committed inside it,
    * or a commit inside it that `treeish` does not record. The id of what it holds is the one `tree` gives for it. Its
    * own submodules are read the same way, against the commits its work tree records, whether or not it holds the
-   * recorded commit's files. A submodule that is not checked out is named when its path holds any file or symbolic link,
-   * at any depth: git sees none of them, so no commit holds them. The id of what it holds is `files:` and a hash of their
-   * paths, permission bits and contents. An absent or empty directory is not named. Each path as pathText gives it. Throws
-   * when git cannot read `treeish` or a checked-out submodule, also one whose path is not UTF-8.
+   * recorded commit's files. A checked-out one that its work tree records at another commit than its recorded commit
+   * does is named too: with its own id when its files name it, otherwise with the id of the submodule that holds it. A
+   * submodule that is not checked out is named when its path holds any file or symbolic link, at any depth: git sees none
+   * of them, so no commit holds them. The id of what it holds is `files:` and a hash of their paths, permission bits and
+   * contents. An absent or empty directory is not named. Each path as pathText gives it. Throws when git cannot read
+   * `treeish` or a checked-out submodule, also one whose path is not UTF-8.
    */
   unrecordedSubmodules: (cwd: string, treeish: string) => Record<string, string>;
   /**
@@ -220,7 +223,10 @@ export interface Git {
    * there is never deleted.
    */
   addWorktree: (root: string, path: string, branch: string, base: string) => void;
-  /** Commits every change in the work tree at `cwd`, untracked files included, even when there is none. */
+  /**
+   * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
+   * the tree whose id `tree` gives, before its "+". Nothing is committed inside a submodule.
+   */
   commitAll: (cwd: string, message: string) => void;
   /**
    * Replaces the branch's iterations, `base..tip`, with one commit that holds the tree of `tip`, and points `ref` at
@@ -664,7 +670,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
     // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
     const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], { env });
-    run(sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"]);
+    const add = sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"];
+    run(add);
+    // From git 2.54, `git add --all` passes over a submodule that .gitmodules sets to `ignore = all`, whatever commit it
+    // is at (CORE-1278): only `--force` with its path stages it. So what still differs from the index is staged by name,
+    // whatever setting hid it. `dirty`, given here, goes before every such setting: a submodule differs when its HEAD is
+    // at another commit than the index records, and never for its files, which no commit here holds.
+    const passedOver: Buffer[] = [];
+    eachRecord(cwd, ["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"], { env: indexEnv }, (path) => {
+      passedOver.push(path);
+    });
+    if (passedOver.length > 0) {
+      const byName = ["--force", "--pathspec-from-file=-", "--pathspec-file-nul"];
+      run(["--literal-pathspecs", ...add, ...byName], records(passedOver));
+    }
   };
   const tree = (cwd: string, without: readonly string[] = []): string => {
     // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
@@ -744,10 +763,25 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const held = tree(dir);
       const plus = held.indexOf("+");
       const heldTree = plus === -1 ? held : held.slice(0, plus);
-      if (recordedTree === null || heldTree !== recordedTree) found.push([`${prefix}${path}`, `${commit} ${held}`]);
+      const id = `${commit} ${held}`;
+      if (recordedTree === null || heldTree !== recordedTree) found.push([`${prefix}${path}`, id]);
       // Its own submodules are read against the commits its work tree records, whether or not it is named: a submodule
       // named for one file must not hide another below it.
-      found.push(...unrecorded(dir, heldTree, `${prefix}${path}/`));
+      const below = unrecorded(dir, heldTree, `${prefix}${path}/`);
+      found.push(...below);
+      if (recordedTree === null || heldTree === recordedTree) continue;
+      // One of them at another commit than its recorded commit holds is named with it: git shows no such move in it when
+      // its .gitmodules says `ignore = all`, so its own name alone would point at nothing. It takes the id of the one
+      // that holds it, so it counts for a turn exactly when that one does. One already named keeps its own id, and one
+      // that is not checked out is left out: the id of the one that holds it does not follow the files in its directory.
+      const named = new Set(below.map(([name]) => name));
+      const before = new Map(gitlinks(dir, recordedTree).map((link) => [link.path, link.commit]));
+      for (const own of gitlinks(dir, heldTree)) {
+        const was = before.get(own.path);
+        if (was === undefined || was === own.commit) continue;
+        const name = `${prefix}${path}/${own.path}`;
+        if (!named.has(name) && existsSync(pathBytes(join(dir, own.path, ".git")))) found.push([name, id]);
+      }
     }
     return found;
   };
@@ -1414,8 +1448,8 @@ function onlyCopiesOf(
 /**
  * The oldest git the driver runs, set by `git worktree list --porcelain -z` (2.36), which is read by `run` to place the
  * run's worktree, and by `clean` and a run that cannot start to find it. The next newest the driver uses: `git add
- * --sparse` (2.34), `git diff --no-relative` (2.28) and `git config --type` (2.18). The versions come from git's
- * Documentation/RelNotes.
+ * --sparse` (2.34), `git diff --no-relative` (2.28), `git add --pathspec-from-file` (2.25) and `git config --type`
+ * (2.18). The versions come from git's Documentation/RelNotes.
  */
 export const GIT_MIN_VERSION = "2.36.0";
 
