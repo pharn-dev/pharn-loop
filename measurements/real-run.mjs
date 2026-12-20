@@ -21,10 +21,12 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseState, STEP_KINDS } from "../dist/driver/state.js";
+import { AGENT_TURNS, parseState, STEP_KINDS } from "../dist/driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "../dist/gate/discover.js";
 
-export const RECORD_VERSION = 1;
+// Version 2 adds the run's place, its JUnit reports and its test-first: what test-first (PL2.6) and the host rule (PL2.5)
+// changed in a run. `render` still reads a version 1 record, and says those are not recorded.
+export const RECORD_VERSION = 2;
 
 /** Paths under these directories, and these files, configure an agent. A change to one is listed, never hidden. */
 const AGENT_CONFIG_DIRS = [".claude/", ".codex/", ".cursor/", ".agents/"];
@@ -36,7 +38,8 @@ const LEAK_MIN = 20;
 /** A model name as an agent reports it. Anything else in that field is not copied. */
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/;
 
-const AGENT_KINDS = new Set(["build", "fix"]);
+/** The agent turns: the test turn, the build turn and the fix turns, as the driver lists them. */
+const AGENT_KINDS = AGENT_TURNS;
 
 function git(cwd, args) {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -136,7 +139,14 @@ function stepNames(log, state, names) {
   const places = new Map();
   return log.map((step) => {
     if (step.kind === "setup") return "setup";
-    if (AGENT_KINDS.has(step.kind)) return "agent turn";
+    if (AGENT_KINDS.has(step.kind)) return step.kind === "test" ? "test turn" : "agent turn";
+    // The test command once more, after the test turn: named apart, so it never takes a place in a gate round.
+    if (step.kind === "test-run") {
+      const index = state.testFirst.command;
+      return `${index === null ? "test command" : names[index]} after the test turn`;
+    }
+    if (step.kind === "check-tests")
+      return `check against the test turn (${checkerName(state)} ${state.checker.version})`;
     if (step.kind === "check") {
       places.delete(`${step.iteration}`);
       return `check (${checkerName(state)} ${state.checker.version})`;
@@ -312,8 +322,12 @@ function noDriverModelRequest(state, log, connects) {
   const stray = log.filter((step) => !AGENT_KINDS.has(step.kind) && (step.usage !== null || step.transcript !== null));
   if (stray.length > 0) problems.push(`${stray.length} steps that are not agent turns carry a usage or a transcript`);
   const turns = log.filter((step) => AGENT_KINDS.has(step.kind)).length;
-  if (turns !== state.iteration)
-    problems.push(`${turns} agent turns logged, and the state's iteration is ${state.iteration}`);
+  // The test turn is iteration 0, before the build turn's iteration 1: a run has at most one, and the build and fix
+  // turns are one per iteration.
+  const testTurns = log.filter((step) => step.kind === "test").length;
+  if (testTurns > 1) problems.push(`${testTurns} test turns logged, and a run has at most one`);
+  if (turns - testTurns !== state.iteration)
+    problems.push(`${turns - testTurns} build and fix turns logged, and the state's iteration is ${state.iteration}`);
   let measured;
   if (connects === null) {
     problems.push("the driver's connect() calls were not measured");
@@ -331,6 +345,22 @@ function noDriverModelRequest(state, log, connects) {
         : problems.join("; "),
     connects: measured,
   };
+}
+
+/**
+ * How the run's test-first went: the test command by name, and off with why, red with how many tests failed, or not
+ * settled when the run stopped before it was. The test turn's commit is left out: it is the run's, not the base's.
+ */
+function testFirstOf(state, names) {
+  const { mode, command, entryTests, result } = state.testFirst;
+  const testCommand = command === null ? null : (names[command] ?? `gate ${command + 1}`);
+  const outcome =
+    result === null
+      ? { kind: "not settled" }
+      : result.kind === "off"
+        ? { kind: "off", why: result.why }
+        : { kind: "red", assertion: result.assertion, missing: result.missing };
+  return { mode, testCommand, entryTests, result: outcome };
 }
 
 function collect(argv) {
@@ -415,8 +445,11 @@ function collect(argv) {
         agentTimeoutMinutes: state.agentTimeoutMs / 60_000,
         setup: state.setup,
         coverage: state.coverage,
+        junit: state.junit,
+        testFirst: state.testFirst.mode,
         gates: source,
       },
+      place: { where: state.where, unattended: state.unattended, hostAccepted: state.hostAccepted },
     },
     target: {
       repository: options.repository,
@@ -429,13 +462,14 @@ function collect(argv) {
       stop: state.stop === null ? "not stopped" : state.stop.stop,
       cause: state.stop === null ? "not stopped" : state.stop.cause,
       lastStep: last === null ? null : { kind: last.kind, iteration: last.iteration, name: stepNamesInLog.at(-1) },
+      testFirst: testFirstOf(state, names),
       iterations: state.iteration,
       cap: state.cap,
       squashed: state.squash !== null,
       squash: state.squash,
       wallMs: ended === null ? null : ended - Date.parse(state.startedAt),
-      agentMs: sumOf(["build", "fix"]),
-      gateMs: sumOf(["entry", "gate", "check"]),
+      agentMs: sumOf(["test", "build", "fix"]),
+      gateMs: sumOf(["entry", "gate", "check", "test-run", "check-tests"]),
       setupMs: sumOf(["setup"]),
       usage: usageTotal(agentTurns),
     },
@@ -485,6 +519,26 @@ function same(records, pick) {
   return values.size === 1 ? `equal across the runs: ${[...values][0]}` : `NOT equal: ${[...values].join(", ")}`;
 }
 
+function junitCell(junit) {
+  if (junit === undefined) return "not recorded";
+  return junit.length === 0 ? "none" : junit.map((path) => `\`${path}\``).join(", ");
+}
+
+function placeCell(place) {
+  if (place === undefined) return "not recorded";
+  const where = place.where === "local" && place.hostAccepted ? "local (host execution accepted)" : place.where;
+  return `${where}, ${place.unattended ? "unattended" : "attended"}`;
+}
+
+function testFirstCell(testFirst) {
+  if (testFirst === undefined) return "not recorded";
+  const { result, testCommand, entryTests } = testFirst;
+  const command = testCommand === null ? "no test command" : `${testCommand}, ${entryTests} tests on the base`;
+  if (result.kind === "off") return `off (${result.why}); ${command}`;
+  if (result.kind === "red") return `red: ${result.assertion} on an assertion, ${result.missing} missing; ${command}`;
+  return `${result.kind}; ${command}`;
+}
+
 export function render(records) {
   const out = [];
   const label = (record) => record.what.adapter;
@@ -511,6 +565,9 @@ export function render(records) {
         ["--agent-timeout", ...records.map((r) => `${r.what.flags.agentTimeoutMinutes} min`)],
         ["--setup", ...records.map((r) => (r.what.flags.setup === null ? "none" : `\`${r.what.flags.setup}\``))],
         ["--coverage", ...records.map((r) => `\`${r.what.flags.coverage}\``)],
+        ["--junit", ...records.map((r) => junitCell(r.what.flags.junit))],
+        ["--test-first", ...records.map((r) => r.what.flags.testFirst ?? "not recorded")],
+        ["Place", ...records.map((r) => placeCell(r.what.place))],
         ["Gates", ...records.map((r) => `${r.gates.join(", ")} (${r.what.flags.gates})`)],
         ["Branch", ...records.map((r) => `\`${r.target.branch}\``)],
       ],
@@ -530,6 +587,7 @@ export function render(records) {
               : `${r.result.lastStep.name}, ${r.result.lastStep.kind} of iteration ${r.result.lastStep.iteration}`,
           ),
         ],
+        ["Test-first", ...records.map((r) => testFirstCell(r.result.testFirst))],
         ["Iterations", ...records.map((r) => `${r.result.iterations} of ${r.result.cap}`)],
         ["Wall time", ...records.map((r) => minutes(r.result.wallMs))],
         ["Setup time", ...records.map((r) => minutes(r.result.setupMs))],
