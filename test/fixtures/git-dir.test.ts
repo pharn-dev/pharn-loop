@@ -1,10 +1,10 @@
 // The git directory a check reads the run through (CORE-1276): what an agent turn writes to the repository's is not read,
 // and a repository of every kind a run works in reads as it does through its own.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { type GitDir, makeGitDir } from "../../src/gate/git-dir.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
@@ -196,8 +196,25 @@ test("removes what it made, and leaves the repository's own configuration, HEAD 
   expect(files.map((file) => readFileSync(file))).toEqual(before);
 });
 
-test("throws with git's message outside a repository, and leaves no directory", () => {
+test("throws with git's message outside a repository", () => {
   const { repo } = changed();
   mkdirSync(repo.stateHome, { recursive: true });
   expect(() => makeGitDir(repo.env, repo.stateHome)).toThrow(/^git rev-parse: \S/);
+});
+
+test("throws with git's message when it cannot finish the directory, and removes what it made", () => {
+  const { repo } = changed();
+  const temp = join(repo.stateHome, "temp");
+  mkdirSync(temp, { recursive: true });
+  vi.stubEnv("TMPDIR", temp);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  makeGitDir(repo.env, repo.dir);
+  // The directory is made there: the fixture holds.
+  expect(readdirSync(temp)).toHaveLength(1);
+  // A commit the repository does not hold: git says its id, and cannot point HEAD at it.
+  writeFileSync(join(repo.dir, ".git", "HEAD"), `${"1".repeat(40)}\n`);
+  expect(() => makeGitDir(repo.env, repo.dir)).toThrow(/^git update-ref: \S/);
+  expect(readdirSync(temp)).toHaveLength(1);
 });
