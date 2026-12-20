@@ -118,9 +118,11 @@ jobs:
             [[ -n "$JUNIT" ]] || { echo "junit-variable needs junit"; exit 1; }
             [[ "$JUNIT_VARIABLE" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo "junit-variable is not an upper-case variable name"; exit 1; }
             # Never a variable the job, the runner, the agents, Node, the loader or the shell reads: the place check
-            # reads GITHUB_ACTIONS and RUNNER_ENVIRONMENT, and the agents read their logins.
-            if [[ "$JUNIT_VARIABLE" =~ ^(GITHUB_|RUNNER_|ACTIONS_|CLAUDE_|CODEX_|ANTHROPIC_|OPENAI_|NODE_|NPM_|LD_|XDG_|BASH|GIT_|PHARN) ||
-                  "$JUNIT_VARIABLE" =~ ^(PATH|HOME|SHELL|ENV|TMPDIR|CI|DISABLE_AUTOUPDATER)$ ]]; then
+            # reads GITHUB_ACTIONS and RUNNER_ENVIRONMENT, and the agents read their logins. Nor one of this job's own
+            # variables (`env:` above), which the run step reads after the export: SETUP would replace --setup. Nor
+            # one the shell keeps readonly, whose export fails.
+            if [[ "$JUNIT_VARIABLE" =~ ^(GITHUB_|RUNNER_|ACTIONS_|CLAUDE_|CODEX_|ANTHROPIC_|OPENAI_|NODE_|NPM_|LD_|XDG_|BASH|GIT_|PHARN|JUNIT|SHELL) ||
+                  "$JUNIT_VARIABLE" =~ ^(PATH|HOME|ENV|TMPDIR|CI|DISABLE_AUTOUPDATER|AGENT|BASE|TARGET_REPOSITORY|SETUP|COVERAGE|TEST_FIRST|PPID|UID|EUID)$ ]]; then
               echo "junit-variable names a variable the job reads"; exit 1
             fi
           fi
