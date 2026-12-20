@@ -721,8 +721,9 @@
     parents away, is read as it is, since a shallow clone does not hold those parents. A turn that
     moves HEAD to a commit before the base is not stopped: the check then compares with that older
     commit, so a test the base commit added can be deleted unseen; a merge and a `shallow` file do
-    the same. Nor is a turn stopped that writes an object in `.git/objects` under an id that is not
-    its content's: git shows that content with no error.
+    the same ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). Nor is a turn stopped that
+    writes an object in `.git/objects` under an id that is not its content's: git shows that content
+    with no error ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)).
 - **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
   iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that fails
   leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>` or
