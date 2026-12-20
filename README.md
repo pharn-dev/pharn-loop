@@ -20,8 +20,8 @@ An agent-agnostic delivery loop: a task in, a green branch out, checked by a gat
 > on the base commit, then `pharn-guard check` at a pinned version, with test integrity in block
 > mode and a strict policy, on the base too before any agent turn. The commands come from `--gate`, from the [configuration file](#configuration), or from the
 > base commit's `package.json` scripts of a Node project. Claude Code 2.1.341 and Codex CLI 0.170.0 each ran
-> one real task through the loop to a green branch, from a commit on `main` with pharn-gate 0.14.0, so
-> they are listed as supported ([record](./measurements/real-run-2026-12-15.md)). The first
+> one real task through the loop to a green branch, with test-first, from a commit on `main` with pharn-guard
+> 0.16.0, so they are listed as supported ([record](./measurements/real-run-2026-12-20.md)). The first
 > release is 0.1.0. This page describes the design. Two runs show what happened. They give no rate, so this page claims none.
 
 ## What it will do
@@ -162,7 +162,7 @@ not read when the command line names the agent, and not used when the file's `ag
 no `{model}`; `run` says so.
 
 Supported, each after one real run that ended green
-([record](./measurements/real-run-2026-12-15.md)): Claude Code 2.1.341 and Codex CLI 0.170.0. The
+([record](./measurements/real-run-2026-12-20.md)): Claude Code 2.1.341 and Codex CLI 0.170.0. The
 command template is not an agent and is not listed.
 
 ### What each agent can reach
