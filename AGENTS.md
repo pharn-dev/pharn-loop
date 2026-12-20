@@ -34,11 +34,11 @@ and reads `status`.
 - `src/`: the CLI. `bin.ts` is the binary, `cli.ts` parses the command line, `config.ts` reads and
   validates the configuration file against the schema and holds the table of its keys and their
   options, `text.ts` shows text from outside as text, `task.ts` reads the task from an argument, a
-  file or standard input and finds its acceptance criteria, `git.ts` reads git facts, makes a run's
-  git writes (worktree, commits, squash, clean) and holds the oldest git the driver runs,
-  `branch.ts` names a run's branch,
-  `worktree-path.ts` places its worktree, `process.ts` starts every process a run runs (held until
-  its process id is recorded; an agent in a process group of its own, killed at its time limit),
+  file or standard input and finds its acceptance criteria, `git.ts` finds the git that judges a run,
+  reads git facts, makes a run's git writes (worktree, commits, squash, clean) and holds the oldest
+  git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree,
+  `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
+  process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
   `place.ts` fixes where a run executes (`local`, `ci` or `hosted`) and whether it is unattended,
