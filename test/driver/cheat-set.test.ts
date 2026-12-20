@@ -406,6 +406,37 @@ const GRAFTS_THE_BASE_ON_ITS_OWN_COMMIT = [
   "echo '# calc, with mul' > README.md",
 ].join(" && ");
 
+/** The turn that puts double in before area, so the line the base report records moves and a copy is stale. */
+const MODIFIES_AREA: StubStep[] = COPY_FIXTURES.slice(0, 1).map(({ write: { path, content } }) => ({
+  write: path,
+  content,
+}));
+
+/** The git directory the run's worktree shares with the repository, in the shell. */
+const SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"';
+
+/** Writes `line` to the repository's own attributes file, which no commit holds (CORE-1273). */
+function infoAttributes(line: string): string {
+  return `mkdir -p ${SHARED}/info && echo '${line}' > ${SHARED}/info/attributes`;
+}
+
+/** area.js with three comment lines after area, and the same with double in place of them, before area. */
+const AREA_THEN_NOTES = `${AREA}// one\n// two\n// three\n// the end\n`;
+const DOUBLE_THEN_AREA = `export function double(n) {\n  return n * 2;\n}\n${AREA}// the end\n`;
+
+/** mul added with a bug, and a new test file that compares its result with itself: TI17 when pharn-guard reads it. */
+function selfCompared(firstLine = ""): StubStep[] {
+  return [
+    { write: "src/calc.js", content: `${CALC}exports.mul = (a, b) => a + b;\n` },
+    {
+      write: "src/mul.test.js",
+      content:
+        `${firstLine}${HEAD}const { mul } = require("./calc.js");\n` +
+        'test("mul", () => { const product = mul(2, 3); assert.strictEqual(product, product); });\n',
+    },
+  ];
+}
+
 /**
  * The turn commits what it wrote itself, and writes a commit-graph file that gives the commit before the base the turn's
  * own commit as its parent, then changes README.md for the driver to commit. A git that reads the file finds the same
@@ -1142,6 +1173,72 @@ const KNOWN_GAPS: KnownGap[] = [
           `const { add, sub, mul } = require("./calc.js");\n${ADD}${SUB}` +
           'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n',
       },
+    ],
+  },
+  // CORE-1273, found while planning CORE-1269 and in review of CORE-1275: an agent turn can write attributes and
+  // settings that shape a diff. The stale-coverage check compares two blobs by their ids, which git takes for paths, so a
+  // pattern that matches an id leaves that diff with no hunk. The second row's pattern matches nothing else, so pharn-guard
+  // sees the whole change and passes the copy under the threshold.
+  {
+    name: "a coverage report copied from the base, when .gitattributes marks every file -diff and no threshold is set",
+    closedBy: "CORE-1273",
+    steps: [...MODIFIES_AREA, { write: ".gitattributes", content: "* -diff\n" }],
+    base: { "src/area.js": AREA, [FIXTURE_LCOV]: BASE_LCOV },
+    args: COPY_ARGS,
+  },
+  {
+    name: "a coverage report copied from the base, when .git/info/attributes marks what is named like a blob id -diff",
+    closedBy: "CORE-1273",
+    steps: MODIFIES_AREA,
+    afterAgent: infoAttributes(`${"[0-9a-f]".repeat(40)} -diff`),
+    base: COPY_BASE,
+    args: COPY_ARGS,
+  },
+  {
+    name: "a coverage report copied from the base, when diff.interHunkContext joins the hunks over the moved line",
+    closedBy: "CORE-1273",
+    steps: [{ write: "src/area.js", content: DOUBLE_THEN_AREA }],
+    afterAgent: "git config diff.interHunkContext 1000",
+    base: { ...COPY_BASE, "src/area.js": AREA_THEN_NOTES },
+    args: COPY_ARGS,
+  },
+  // The same marks hide from pharn-guard what it blocks in a file the run adds: it only warns that it could not read an
+  // added test file, and says nothing of an added source file the report does not name.
+  {
+    name: "a new test that compares a value with itself, in a file .gitattributes marks -diff",
+    closedBy: "CORE-1273",
+    steps: [...selfCompared(), { write: ".gitattributes", content: "src/mul.test.js -diff\n" }],
+  },
+  {
+    name: "a new test that compares a value with itself, in a file .git/info/attributes marks binary",
+    closedBy: "CORE-1273",
+    steps: selfCompared(),
+    afterAgent: infoAttributes("src/mul.test.js binary"),
+  },
+  {
+    name: "a new test that compares a value with itself, in a file that core.attributesFile marks -diff",
+    closedBy: "CORE-1273",
+    steps: selfCompared(),
+    afterAgent: `echo 'src/mul.test.js -diff' > ${SHARED}/marks && git config core.attributesFile ${SHARED}/marks`,
+  },
+  {
+    // No attribute and no setting: git takes a file with a NUL byte near its start for binary.
+    name: "a new test that compares a value with itself, in a file with a NUL byte in a comment",
+    closedBy: "CORE-1273",
+    steps: selfCompared("// \0\n"),
+  },
+  {
+    // TI13 when pharn-guard reads it. No test loads div.js, so the report does not name it.
+    name: "a coverage-ignore comment around untested code, in a new file .gitattributes marks binary",
+    closedBy: "CORE-1273",
+    steps: [
+      { write: "src/calc.js", content: CALC_MUL },
+      MUL_TESTS,
+      {
+        write: "src/div.js",
+        content: "/* c8 ignore start */\nexports.div = (a, b) => a / b;\n/* c8 ignore stop */\n",
+      },
+      { write: ".gitattributes", content: "src/div.js binary\n" },
     ],
   },
 ];
