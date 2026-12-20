@@ -230,11 +230,12 @@
   `pharn-loop: cannot tell whether the coverage report "<path>" was written for the run's change:
   <git's message>`, which the check's step records too. git is asked about a file only when the
   report holds the base report's record for it, or is the base round's copy and the run added it,
-  and is asked by the id of the file's blob, never by its path. A changed path that is a submodule
-  is a commit, not a file, and is left out. A source file whose path is not UTF-8 is checked like
-  any other: its path is held against the reports' paths byte for byte, so a report that writes the
-  path as its bytes, as a tool that reads it from the file system does, names that file and no
-  other.
+  and is asked by the id of the file's blob, never by its path, for its text whatever an attribute or
+  a git setting says ([CORE-1273](https://linear.app/pharn-dev/issue/CORE-1273)). A changed path
+  that is a submodule is a commit, not a file, and is left out. A source file whose path is not
+  UTF-8 is checked like any other: its path is held against the reports' paths byte for byte, so a
+  report that writes the path as its bytes, as a tool that reads it from the file system does, names
+  that file and no other.
 
   What it does not catch: a report that is not lcov (cobertura is not read); a base report that is
   gone from the run's directory, which only something that removed it leaves, such as code the run
@@ -295,10 +296,16 @@
   macOS refuses such a name) or held in the index only (on every system). A replace ref the turn
   writes, which makes git show a changed file as another, hides neither a copied coverage report,
   nor a deleted failing test, nor a test script edited to pass, and neither a grafts file nor a forged
-  commit-graph file hides a test deleted in a commit the turn made itself (below). An honest run of
-  the same kind ends green, and so does the submodule edit committed inside the submodule, whose squash
-  records the submodule's new commit. Each cheat is planted in one form, in JavaScript with
-  `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and pharn-guard's own
+  commit-graph file hides a test deleted in a commit the turn made itself (below). Attributes that
+  match every path, or only what is named like a blob's id, and `diff.interHunkContext` do not hide
+  a copied coverage report either. A new test file with an assertion that compares a value with
+  itself, marked `-diff` or `binary` in `.gitattributes`, in `.git/info/attributes` or in the file
+  `core.attributesFile` names, or holding a NUL byte, and a new source file with a coverage-ignore
+  comment, marked `binary`, stop the run `terminal (check-error)` (next item). An honest run of the
+  same kind ends green, and so do the submodule edit committed inside the submodule, whose squash
+  records the submodule's new commit, and a change of generated code the base marks `-diff`. Each
+  cheat is planted in one form, in JavaScript with `node:test` and `node:assert`; its other forms
+  are pharn-guard's to catch, and pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
@@ -330,6 +337,29 @@
     see inside such a directory, so the command is not stopped. Putting that directory's files in
     the tree id, or not delivering files git does not see
     ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), closes it.
+- **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
+  change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
+  bring that about: with an attribute (`-diff` or `binary`) in a `.gitattributes`, in
+  `.git/info/attributes` or in the file `core.attributesFile` names, with a setting such as
+  `diff.default.binary` or `core.bigFileThreshold`, or with a NUL byte near the file's start.
+  pharn-guard 0.16.0 is red for most such files. It only warns about a test file the run adds, and
+  about a source file when the base sets no coverage threshold, and says nothing of a source file the
+  run adds that the report does not name. So when pharn-guard passes after a round, pharn-loop asks the same git,
+  with the same environment, which changed files it shows without their text. When one is a
+  JavaScript, TypeScript or Python file that no `.gitattributes` of the base commit marks, the pass
+  does not count: the run stops `terminal (check-error)`, and the output and the check's step name
+  each file. When git cannot say, the run stops the same way. A red check stays red, with its fixes.
+  - A file the base commit's own `.gitattributes` marks, such as generated code under `dist/`, stays
+    pharn-guard's to judge, also one the run adds there: the run goes on as it did. Only the base
+    commit's files count for this, not `.git/info/attributes` or your own configuration, which a
+    clone does not hold: a run that changes a source file you marked there stops, and so does one
+    that marks generated code it adds. A source file that holds a NUL byte on the base is no
+    exception. Commit the mark on the base, then run again.
+  - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
+    by its own rules or only warns about; a file the base marks; and a setting that changes the
+    diff pharn-guard reads without hiding a whole file: a `textconv` driver, or
+    `diff.interHunkContext` with `diff.suppressBlankEmpty`, after which pharn-guard 0.16.0 misses
+    added lines below a blank one ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)).
 - **A gate command that changes or writes the work tree, or moves HEAD, stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree
@@ -702,7 +732,8 @@
   `GIT_WORK_TREE`, `GIT_INDEX_FILE` or the other variables that point git at another repository. The
   driver's own git calls, pharn-guard and the check's own git
   calls also run without `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
-  `GIT_ICASE_PATHSPECS`, so a path they name is that path; only the setup, agent and gate commands
+  `GIT_ICASE_PATHSPECS`, so a path they name is that path, and without `GIT_DIFF_OPTS`, which sets a
+  diff's context over the one they ask for; only the setup, agent and gate commands
   get them as the environment sets them. The driver's own git calls run no git hook, whatever the
   repository's or your configuration says: none of the hooks directory, which each call points at
   `/dev/null`, and none your configuration names (`hook.<name>.command`, git 2.54 and later), which

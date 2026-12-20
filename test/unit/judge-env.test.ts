@@ -29,6 +29,10 @@ test("drops every variable that changes how git reads a pathspec", () => {
   expect(judgeEnv(pathspecs)).toEqual(AS_RECORDED);
 });
 
+test("drops GIT_DIFF_OPTS, which sets a diff's context over any option", () => {
+  expect(judgeEnv({ GIT_DIFF_OPTS: "-u3" })).toEqual(AS_RECORDED);
+});
+
 test("given its own result, changes nothing", () => {
   const env = judgeEnv({ PATH: "/bin", GIT_GLOB_PATHSPECS: "1" });
   expect(judgeEnv(env)).toEqual(env);

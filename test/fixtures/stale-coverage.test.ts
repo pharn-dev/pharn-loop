@@ -218,11 +218,48 @@ describe("a modified file", () => {
     expect(stale(absolute, absolute)).toEqual([{ path: "src/area.js", lines: [3, 4] }]);
   });
 
-  test("a .gitattributes that marks the file -diff does not hide its added lines: git is asked by blob id", () => {
-    // With the path named, git diff reads the attribute and says only "Binary files differ": no hunk, no added line.
-    // pharn-guard flags such a file itself (DIFF_BINARY_COVERED_FILE); the check no longer depends on it.
-    const { stale } = changed({ "src/area.js": `${AREA}${DOUBLE.join("\n")}`, ".gitattributes": "*.js -diff\n" });
+  // CORE-1273: git takes a blob's id for its path, so a pattern that matches an id reaches the diff of two blobs.
+  const BLOB_ID = "[0-9a-f]".repeat(40);
+  test.each(["*.js -diff", "*.js binary", "* -diff", "* binary", `${BLOB_ID} -diff`])(
+    "attributes that make git show no line hide no copy, in .gitattributes, info/attributes or core.attributesFile: %s",
+    (line) => {
+      const added = { "src/area.js": `${AREA}${DOUBLE.join("\n")}` };
+      const copied = [{ path: "src/area.js", lines: [10, 11] }];
+      expect(changed({ ...added, ".gitattributes": `${line}\n` }).stale(BASE_LCOV)).toEqual(copied);
+
+      const own = changed(added);
+      mkdirSync(join(own.repo.dir, ".git", "info"), { recursive: true });
+      writeFileSync(join(own.repo.dir, ".git", "info", "attributes"), `${line}\n`);
+      expect(own.stale(BASE_LCOV)).toEqual(copied);
+
+      const named = changed(added);
+      writeFileSync(join(named.repo.dir, ".git", "marks"), `${line}\n`);
+      named.repo.git("config", "core.attributesFile", join(named.repo.dir, ".git", "marks"));
+      expect(named.stale(BASE_LCOV)).toEqual(copied);
+    },
+  );
+
+  test.each([
+    ["diff.default.binary", "true"],
+    ["core.bigFileThreshold", "1"],
+  ])("a setting that makes git show no line hides no copy: %s=%s", (key, value) => {
+    const { repo, stale } = changed({ "src/area.js": `${AREA}${DOUBLE.join("\n")}` });
+    repo.git("config", key, value);
     expect(stale(BASE_LCOV)).toEqual([{ path: "src/area.js", lines: [10, 11] }]);
+  });
+
+  /** `double` put in before area, in place of as many comment lines below it: the last line stays where it was. */
+  const NOTES = ["// one", "// two", "// three", "// four", "// the end", ""];
+  const TWO_HUNKS = {
+    before: { "src/area.js": `${AREA}${NOTES.join("\n")}` },
+    after: { "src/area.js": `${withLines(3, DOUBLE)}${NOTES.slice(4).join("\n")}` },
+  };
+
+  test("diff.interHunkContext joins no hunks over a recorded line the change moved", () => {
+    const { repo, stale } = changed(TWO_HUNKS.after, TWO_HUNKS.before);
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/area.js", lines: [3, 4] }]);
+    repo.git("config", "diff.interHunkContext", "1000");
+    expect(stale(BASE_LCOV)).toEqual([{ path: "src/area.js", lines: [3, 4] }]);
   });
 
   test("a source file git stores under a decomposed (NFD) name is read by that name", () => {
@@ -522,6 +559,25 @@ describe("the check port", () => {
     expect("spawnError" in result ? result.spawnError : "").toMatch(why);
     expect(output).toBe(`pharn-loop: ${"spawnError" in result ? result.spawnError : ""}\n`);
     expect(fake.calls()).toEqual([]);
+  });
+
+  test("after a round names a copy whatever context GIT_DIFF_OPTS asks git for: it wins over --unified", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const notes = "// one\n// two\n// three\n// four\n// the end\n";
+    const { repo, base } = changed(
+      { "src/area.js": `${withLines(3, DOUBLE)}// the end\n` },
+      { "src/area.js": `${AREA}${notes}` },
+    );
+    writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+
+    const env = { ...repo.env, GIT_DIFF_OPTS: "-u30" };
+    const result = await createCheckPort(env, fake.argv).run(request(repo, base, false, kept));
+
+    expect(result).toMatchObject({ coverageStale: true });
+    expect(result.fixes).toEqual([JSON.stringify({ kind: "add-test", target: "src/area.js:3-4", hint: STALE_HINT })]);
   });
 
   test("after a round starts pharn-guard for a report written for the change", async () => {

@@ -43,6 +43,17 @@ All notable changes to pharn-loop are recorded here. The format follows
   when it is set to `ignore = all`, is red, and the red line names both. In a project that sets
   `ignore = all`, the squash also records a move the setup command makes, as on older git;
   `git diff --ignore-submodules=none` shows it.
+- An attribute or a git setting an agent turn writes no longer hides its change from the gate
+  ([CORE-1273](https://linear.app/pharn-dev/issue/CORE-1273)). A `.gitattributes`,
+  `.git/info/attributes`, the file `core.attributesFile` names, `diff.default.binary` or
+  `diff.interHunkContext` could hide a coverage report copied from the base, and marks on a new file
+  hid from pharn-guard an assertion that compares a value with itself, a `.only` or a coverage-ignore
+  comment: each ended green. The check that a report was written for the change now reads the text
+  whatever they say. When pharn-guard passes, and git showed it no text of a JavaScript, TypeScript or
+  Python file the run changed, the pass does not count: the run stops `terminal (check-error)` and
+  names the file. A file the base commit's own `.gitattributes` marks is left to pharn-guard, as
+  before. A run that marks such a file itself stops too: commit the mark on the base first. The
+  check, pharn-guard and the driver's own git calls also run without `GIT_DIFF_OPTS`.
 
 ## [0.2.0] - 2026-12-20
 

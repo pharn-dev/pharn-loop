@@ -122,12 +122,15 @@ const AS_RECORDED_SETTINGS = [
 
 /**
  * `env` for every git that judges a run: the driver's own calls, the check's and pharn-guard's. Objects and parents are
- * read as recorded, and a pathspec as it is written. Attributes, a textconv driver and the `diff.*` settings are still
- * read from the repository (CORE-1276). The setup, agent and gate commands get `env` as it is.
+ * read as recorded, a pathspec as it is written, and a diff with the context its options ask for. Attributes, a textconv
+ * driver and the `diff.*` settings are still read from the repository (CORE-1276). The setup, agent and gate commands get
+ * `env` as it is.
  */
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = withSettings({ ...env, ...AS_RECORDED }, AS_RECORDED_SETTINGS);
   for (const name of PATHSPEC_VARIABLES) delete out[name];
+  // It sets a diff's context and wins over `--unified`: no option turns it off (CORE-1273).
+  delete out.GIT_DIFF_OPTS;
   return out;
 }
 
