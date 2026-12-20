@@ -149,7 +149,10 @@ describe("readAttestations", () => {
     const seen = { asked: [] as string[], slept: [] as number[], logged: [] as string[] };
     let time = 0;
     const ports = {
-      fetch: async (url: string) => {
+      fetch: async (url: string, init: { redirect: "error"; signal: AbortSignal }) => {
+        // Without a limit the loop never yields, so the test's own time limit could not end it.
+        if (seen.asked.length > 100) throw new Error("asked without an end");
+        expect(init).toEqual({ redirect: "error", signal: expect.any(AbortSignal) });
         const status = statuses[seen.asked.length] ?? statuses.at(-1) ?? 500;
         seen.asked.push(url);
         return new Response(JSON.stringify({ attestations: [] }), { status });
