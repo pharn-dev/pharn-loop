@@ -4,7 +4,9 @@
 // red before the gate, and only a turn that moves that commit changes the run. A turn that leaves an edit inside the
 // checked-out submodule, which it did not commit there, is red before the gate too, whatever else it changed: the gate
 // would run on files the squash does not hold. So is a turn that writes into the directory of a submodule with no
-// repository in it. A resume still sees such an edit, which no commit holds. A turn is compared with what the run held
+// repository in it, and one after which no gate command would run on a commit it records: it moved or added a submodule
+// that is not checked out, or emptied one that was (CORE-1277). A resume still sees an edit inside a checked-out one,
+// which no commit holds. A turn is compared with what the run held
 // just before the first agent turn, so what the setup command writes or checks out, a file git does not ignore, a
 // submodule moved to another commit or a file left inside a submodule, is not the agent's change. A turn that undoes
 // it, and leaves the base's tree, changes nothing either. A commit the agent makes inside the checked-out submodule
@@ -40,12 +42,16 @@ const SETUP = "git -c protocol.file.allow=always submodule update --init --quiet
 /** The empty-change reason the next fix turn gets after a turn that left no change. */
 const EMPTY = "the run's commits hold no change from the base";
 
-/** The reason a turn that left files in `lib` that the run's commits do not record is red (E18). */
-const UNRECORDED = `the submodule "lib" holds files the run's commits do not record`;
+/** The reason a turn after which `lib` does not hold what the run's commits record is red (E18). */
+const UNRECORDED = `the submodule "lib" does not hold exactly what the run's commits record for it`;
 
 /** Commits inside `lib`, with an identity of its own: the clone `submodule update` makes has none. */
 const COMMIT_IN_LIB =
   "git -C lib -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message mul";
+
+/** The same for what is staged there only: `--all` would stage the work tree over it. */
+const COMMIT_STAGED_IN_LIB =
+  "git -C lib -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message staged";
 
 /**
  * The real driver and the real pharn-guard each start several processes, a few seconds where the machine is busy: past
@@ -382,6 +388,201 @@ describe("a turn that leaves files in a submodule the run's commits do not recor
   );
 });
 
+describe("a submodule whose recorded commit no gate command ran on (E18, CORE-1277)", () => {
+  /** A commit no repository holds. */
+  const NOWHERE = "1".repeat(40);
+
+  /** An agent command whose first turn runs `first` and every later one `later`. */
+  function inTurns(repo: FixtureRepo, first: string, later: string): string {
+    const played = JSON.stringify(join(dirname(repo.dir), "played"));
+    return `if [ -e ${played} ]; then ${later}; else touch ${played} && ${first}; fi`;
+  }
+
+  /** The reason a turn is red for the submodule at `path`. */
+  const red = (path: string): string =>
+    `the submodule ${JSON.stringify(path)} does not hold exactly what the run's commits record for it`;
+
+  test.each([
+    ["moved to another commit", "lib", (next: string) => `git update-index --cacheinfo 160000,${next},lib`],
+    ["moved to a commit no repository holds", "lib", () => `git update-index --cacheinfo 160000,${NOWHERE},lib`],
+    [
+      "added, with an empty directory",
+      "vendor/x",
+      (next: string) => `mkdir -p vendor/x && git update-index --add --cacheinfo 160000,${next},vendor/x`,
+    ],
+    [
+      "added in the index only, marked skip-worktree",
+      "vendor/x",
+      (next: string) =>
+        `git update-index --add --cacheinfo 160000,${next},vendor/x && git update-index --skip-worktree vendor/x`,
+    ],
+  ])(
+    "one that is not checked out, %s, beside a change the gate passes, is red before the gate",
+    async (_how, path, agent) => {
+      const { repo, first, next } = withLib();
+      const run = fixtureRun(repo, { task: TASK, agent: `echo x > code.txt && ${agent(next)}`, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${red(path)}` });
+      expect(state.squash).toBeNull();
+      expect(trace(state)).toEqual(["entry 0", "check 0", "build 1"]);
+      // lib is not checked out before the turn either: that record exempts it only at the commit it had then.
+      expect(state.submodulesBeforeTurns).toEqual({ lib: `${first} empty` });
+      const build = state.steps.at(-1);
+      expect(build?.unrecordedSubmodules).toEqual([path]);
+      // The turn's commit does record it: nothing else would have stopped the run.
+      const recorded = repo.git("rev-parse", `${build?.commit}:${path}`).trim();
+      expect([next, NOWHERE]).toContain(recorded);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "one inside a checked-out submodule, not checked out and moved by a commit there, is red, naming the inner one",
+    async () => {
+      const repo = withNestedLib();
+      const agent =
+        `git -C lib update-index --cacheinfo 160000,${NOWHERE},vendor && ${COMMIT_STAGED_IN_LIB} && ` +
+        "echo x > code.txt";
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      const step = `build (iteration 1): ${red("lib/vendor")}`;
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib/vendor"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "one inside a checked-out submodule that setup checked out too and the turn deinitialised is red, naming the inner one",
+    async () => {
+      const repo = withNestedLib();
+      const agent = "echo x > code.txt && git -C lib submodule --quiet deinit --force vendor";
+      const run = fixtureRun(repo, { task: TASK, setup: `${SETUP} --recursive`, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      const step = `build (iteration 1): ${red("lib/vendor")}`;
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step });
+      expect(state.submodulesBeforeTurns).toEqual({});
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test.each([
+    ["only checks it out", "green", SETUP],
+    [
+      "moves that one by a commit there",
+      "cap",
+      `${SETUP} && git -C lib update-index --cacheinfo 160000,${NOWHERE},vendor && ${COMMIT_STAGED_IN_LIB}`,
+    ],
+  ])(
+    "one inside a submodule that only the turn checked out: when the turn %s, the run stops %s",
+    async (_how, stop, agent) => {
+      const repo = withNestedLib();
+      const run = fixtureRun(repo, { task: TASK, agent: `echo x > code.txt && ${agent}`, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      // vendor is not checked out in either run. Before the turn lib was not either, so nothing recorded vendor.
+      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      expect(state.stop?.stop).toBe(stop);
+      const named = state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules;
+      expect(named).toEqual(stop === "green" ? [] : ["lib/vendor"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "one the setup command checked out and the turn deinitialised is red, though the turn's commit records it as before",
+    async () => {
+      const { repo, first } = withLib();
+      const agent = "echo x > code.txt && git submodule --quiet deinit --force lib";
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `build (iteration 1): ${UNRECORDED}` });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
+      expect(state.submodulesBeforeTurns).toEqual({});
+      expect(repo.git("rev-parse", `${state.steps.at(-1)?.commit}:lib`).trim()).toBe(first);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "stays red after a fix turn that leaves it: a turn is judged from before the first one, not from the one before it",
+    async () => {
+      const { repo, next } = withLib();
+      const agent = inTurns(repo, `git update-index --cacheinfo 160000,${next},lib`, "echo x > code.txt");
+      const run = fixtureRun(repo, { task: TASK, agent, cap: 2 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "cap", cause: "iteration-cap", step: `fix (iteration 2): ${UNRECORDED}` });
+      expect(trace(state)).toEqual(["entry 0", "check 0", "build 1", "fix 2"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test.each([
+    ["checks it out: the gate runs on it, and the squash records the move", () => SETUP, "code.txt\nlib\n"],
+    [
+      "puts its recorded commit back",
+      (first: string) => `git update-index --cacheinfo 160000,${first},lib`,
+      "code.txt\n",
+    ],
+  ])(
+    "ends green once the fix turn %s",
+    async (_how, fix, changed) => {
+      const { repo, first, next } = withLib();
+      const moves = `echo x > code.txt && git update-index --cacheinfo 160000,${next},lib`;
+      const run = fixtureRun(repo, { task: TASK, agent: inTurns(repo, moves, fix(first)), cap: 2 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
+      expect(trace(state)).toEqual(["entry 0", "check 0", "build 1", "fix 2", "gate 2", "check 2"]);
+      expect(repo.git("diff", "--name-only", state.base, state.squash ?? "")).toBe(changed);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test.each([
+    ["leaves it as it is", undefined, () => "echo x > code.txt", "code.txt\n"],
+    [
+      "checks it out at another commit",
+      undefined,
+      (next: string) => `${SETUP} && git -C lib checkout --quiet ${next}`,
+      "lib\n",
+    ],
+    ["removes it", undefined, () => "git rm --quiet lib", ".gitmodules\nlib\n"],
+    [
+      "leaves it at the commit setup moved it to",
+      (next: string) => `git update-index --cacheinfo 160000,${next},lib`,
+      () => "echo x > code.txt",
+      "code.txt\nlib\n",
+    ],
+  ])(
+    "is no reason for red in a project that does not check it out, when the turn %s",
+    async (_how, setup, agent, changed) => {
+      const { repo, next } = withLib();
+      const run = fixtureRun(repo, { task: TASK, setup: setup?.(next) ?? null, agent: agent(next), cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules).toEqual([]);
+      expect(repo.git("diff", "--name-only", state.base, state.squash ?? "")).toBe(changed);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
 describe("a report the run names inside a checked-out submodule (CORE-1279)", () => {
   test(
     "a turn that commits code at its path there stops the run when the gate writes the report",
@@ -575,10 +776,11 @@ describe("what the setup command writes or checks out before the first agent tur
       expect(state.stop).toEqual({
         stop: "cap",
         cause: "iteration-cap",
-        step: `build (iteration 1): the submodule "lib/vendor" holds files the run's commits do not record`,
+        step: `build (iteration 1): the submodule "lib/vendor" does not hold exactly what the run's commits record for it`,
       });
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
-      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      // lib for the file setup left in it, and lib/vendor, which setup does not check out.
+      expect(Object.keys(state.submodulesBeforeTurns ?? {})).toEqual(["lib", "lib/vendor"]);
       expect(state.steps.at(-1)?.unrecordedSubmodules).toEqual(["lib/vendor"]);
     },
     RUN_TIMEOUT_MS,

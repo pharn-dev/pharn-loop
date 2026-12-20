@@ -62,12 +62,13 @@ import { tailText } from "./tail.js";
 // of the files git does not ignore, and the `writtenFiles` port names those whose stat it changed, though their bytes
 // may be back as they were, and the directories it moved away and back. The coverage and JUnit reports the run names
 // are files like any other there: git must ignore them, and no commit may hold them.
-// After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
-// files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
-// directory of one that is not checked out. The gate would run on files the squash does not hold, so a turn that left
-// one is red without the gate (E18). Those that held the same files against the same recorded commit just before the
-// run's first agent turn, where the setup command left them, are not counted: the port's answer then, against the tree
-// the work tree's commit would hold, is recorded with the ignored gate files.
+// After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory does not hold
+// exactly what the turn's commit records for them: an edit not committed inside a checked-out one, a file in the
+// directory of one that is not checked out, or one with no file there at all. The gate would run on files the squash
+// does not hold, or not run on a commit it does, so a turn that left one is red without the gate (E18). Those that held
+// the same files, or none, against the same recorded commit just before the run's first agent turn, where the setup
+// command left them, are not counted: the port's answer then, against the tree the work tree's commit would hold, is
+// recorded with the ignored gate files.
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
@@ -392,7 +393,8 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
     const step = currentStep(state);
     // Before the run's first agent turn, what the work tree holds that git ignores is recorded: from then on a gate file
     // the run adds and git ignores is a change too, though no commit or tree holds it. So are the submodules that then
-    // hold files the work tree's commit does not record: what the setup command left there is not a turn's.
+    // do not hold what the work tree's commit records: what the setup command left there, or did not check out, is not a
+    // turn's.
     if (isAgentTurn(step.kind) && (state.ignoredGateFiles === null || state.submodulesBeforeTurns === null)) {
       const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, state, step);
       const submodules =
@@ -548,7 +550,7 @@ async function drive(initial: RunState, ports: Ports): Promise<RunState> {
       step.kind === "test" && !untestable && compared && workTree !== null
         ? readNonTests(ports, state, step, workTree)
         : null;
-    // A committed build or fix turn: the submodules that hold files its commit does not record (E18).
+    // A committed build or fix turn: the submodules that do not hold what its commit records for them (E18).
     const unrecorded =
       (step.kind === "build" || step.kind === "fix") && compared && workTree !== null
         ? readUnrecorded(ports, state, step, workTree.commit)
@@ -787,7 +789,7 @@ function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record
 }
 
 /**
- * The submodules that hold files the work tree's commit would not record, just before the run's first agent turn, or
+ * The submodules that do not hold what the work tree's commit would record, just before the run's first agent turn, or
  * null when they cannot be read: why is written out. They are read against the tree that commit would hold
  * (`treeBeforeTurns`), so a submodule the setup command moved to another commit is read against that commit, as the
  * first turn's commit records it.
@@ -795,7 +797,7 @@ function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record
 function readSubmodulesBeforeTurns(ports: Ports, state: RunState, step: Step): Record<string, string> | null {
   const treeish = committedTree(treeBeforeTurns(state));
   try {
-    return ports.unrecordedSubmodules({ root: state.root, treeish });
+    return ports.unrecordedSubmodules({ root: state.root, treeish, before: null });
   } catch (error) {
     ports.output(`pharn-loop: cannot read the submodules before ${stepName(step)}: ${message(error)}\n`);
     return null;
@@ -803,15 +805,13 @@ function readSubmodulesBeforeTurns(ports: Ports, state: RunState, step: Step): R
 }
 
 /**
- * The submodules whose directory holds other files than `commit`, the turn's commit, records for them, and other than
- * they held just before the run's first agent turn, or "unreadable" when the port could not say: why is written out.
+ * The submodules whose directory does not hold exactly what `commit`, the turn's commit, records for them, nor what it
+ * held just before the run's first agent turn, or "unreadable" when the port could not say: why is written out.
  */
 function readUnrecorded(ports: Ports, state: RunState, step: Step, commit: string): string[] | "unreadable" {
+  const before = state.submodulesBeforeTurns;
   try {
-    return newlyUnrecorded(
-      state.submodulesBeforeTurns,
-      ports.unrecordedSubmodules({ root: state.root, treeish: commit }),
-    );
+    return newlyUnrecorded(before, ports.unrecordedSubmodules({ root: state.root, treeish: commit, before }));
   } catch (error) {
     ports.output(`pharn-loop: cannot compare the submodules with the commit of ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";

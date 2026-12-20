@@ -496,7 +496,7 @@ describe("the agent prompt", () => {
     expect(ownBytes(prompt, MOST_GATES)).toBeLessThanOrEqual(BUDGET_BYTES);
   });
 
-  test("of a fix turn after a turn that left files in a submodule names it, and says the gate commands did not run", () => {
+  test("of a fix turn after a turn that left a submodule holding other than the commits record names it, and says the gate commands did not run", () => {
     const steps = [
       sampleStep({ seq: 1, kind: "entry", iteration: 0, command: "lint", exitCode: 0 }),
       sampleStep({ seq: 2, kind: "check", iteration: 0, command: CHECK, exitCode: 0 }),
@@ -505,8 +505,8 @@ describe("the agent prompt", () => {
     const state = sampleState({ task: TASK, phase: "fix", iteration: 2, steps });
     const prompt = promptFor(state, NOTHING);
     expect(prompt).toBe(
-      `${expectedHead(state, 2)}\nThe gate is red after iteration 1: the submodule "lib" holds files the run's commits ` +
-        "do not record, so the gate commands did not run.\n",
+      `${expectedHead(state, 2)}\nThe gate is red after iteration 1: the submodule "lib" does not hold exactly what the ` +
+        "run's commits record for it, so the gate commands did not run.\n",
     );
     expect(ownBytes(prompt, state.gates, ['"lib"'])).toBeLessThanOrEqual(BUDGET_BYTES);
   });
@@ -523,8 +523,8 @@ describe("the agent prompt", () => {
     });
     const prompt = promptFor(longest({ gates: MOST_GATES, steps: [turn] }), NOTHING);
     expect(prompt).toContain(
-      'The gate is red after iteration 99: the submodules "a", "b", "c", "d", "e", and 2 more hold files the run\'s ' +
-        "commits do not record, so the gate commands did not run.\n",
+      'The gate is red after iteration 99: the submodules "a", "b", "c", "d", "e", and 2 more do not hold exactly what ' +
+        "the run's commits record for them, so the gate commands did not run.\n",
     );
     expect(prompt).not.toContain("hold no change from the base");
     const named = paths.slice(0, 5).map((path) => JSON.stringify(path));

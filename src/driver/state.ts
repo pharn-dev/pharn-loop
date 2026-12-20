@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 20;
+export const STATE_VERSION = 21;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -262,9 +262,9 @@ export interface StepRecord extends Step {
    */
   changedFiles: string[] | null;
   /**
-   * For a committed build or fix turn, the submodules whose directory then held other files than the turn's commit
-   * records for them, and other than they held just before the run's first agent turn, as the `unrecordedSubmodules` port
-   * named them: empty when none did. Null for any other step, a turn that asked questions or was not committed, an
+   * For a committed build or fix turn, the submodules whose directory then did not hold exactly what the turn's commit
+   * records for them, nor what it held just before the run's first agent turn, as the `unrecordedSubmodules` port
+   * named them: empty when there was none. Null for any other step, a turn that asked questions or was not committed, an
    * interrupted turn, and when it could not be read. Data: shown in the stop and the next fix prompt, only counted to
    * decide.
    */
@@ -380,11 +380,12 @@ export interface RunState {
    */
   ignoredGateFiles: Record<string, string> | null;
   /**
-   * The submodules whose directory held other files than the commit the work tree's commit would then record for them,
-   * each with an id of that commit and what it held, as the `unrecordedSubmodules` port gave them just before the run's
-   * first agent turn, against the tree that commit would hold; null until then. What the setup command left there is
-   * not the agent's: a later turn counts only a submodule that holds other files than it held then, or the same files
-   * while the turn's commit records another commit for it.
+   * The submodules whose directory did not hold exactly the commit the work tree's commit would then record for them,
+   * every one that was not checked out included, each with an id of that commit and what it held, as the
+   * `unrecordedSubmodules` port gave them just before the run's first agent turn, against the tree that commit would
+   * hold; null until then. What the setup command left there, or did not check out, is not the agent's: a later turn
+   * counts only a submodule that holds other files than it held then, or the same files, or none, while the turn's
+   * commit records another commit for it.
    */
   submodulesBeforeTurns: Record<string, string> | null;
   /**

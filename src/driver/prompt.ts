@@ -10,8 +10,8 @@ import { MAX_QUESTIONS, type RunState, type StepRecord } from "./state.js";
 // fix prompt ends with the red result of the round before it: the gate commands that were red with the end of their
 // output, or the check with the fix objects of its report, each with its exit code, that it timed out or that the
 // coverage report was not written; after a turn that left no change, which the gate does not run on, that the run's
-// commits hold none; after a turn that left files in a submodule that no commit of the run records, which the gate does
-// not run on either, which submodules. Nothing a green command printed is in it, and nothing of an earlier round. The
+// commits hold none; after a turn that left a submodule holding other than what the run's commits record, which the gate
+// does not run on either, which submodules. Nothing a green command printed is in it, and nothing of an earlier round. The
 // build prompt ends with the one other outcome a build turn has: when the task is too unclear to build, it changes no
 // file and makes its final message only a JSON object of questions (schema/pharn-loop-reply.v1.json). That line is left
 // out when the agent port reads no reply from the agent (a command template) and once a person answered the questions:
@@ -183,8 +183,8 @@ export function redResult(state: RunState, files: RedFiles): string {
   const gated = judgedSteps.some(
     (step) => step.kind === "gate" || step.kind === "check" || step.kind === "check-tests",
   );
-  // A turn that left files in a submodule the run's commits do not record is red before the gate too (E18), and before
-  // E12, as the machine judges it.
+  // A turn after which a submodule does not hold what the run's commits record is red before the gate too (E18), and
+  // before E12, as the machine judges it.
   const unrecorded = gated ? undefined : judgedSteps.find((step) => (step.unrecordedSubmodules ?? []).length > 0);
   if (unrecorded?.unrecordedSubmodules != null) {
     const line = unrecordedLine(unrecorded.unrecordedSubmodules);

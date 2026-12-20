@@ -494,7 +494,7 @@ describe("a turn that changed the gate's definition (E14)", () => {
   });
 });
 
-describe("a turn that left files in a submodule the run's commits do not record (E18)", () => {
+describe("a turn after which a submodule does not hold what the run's commits record (E18)", () => {
   const building = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
   const fixing = sampleState({ phase: "fix", iteration: 2, gateTimeoutsMs: MEASURED });
   const left = (outcome: StepOutcome, ...paths: string[]): StepOutcome => ({
@@ -524,18 +524,18 @@ describe("a turn that left files in a submodule the run's commits do not record 
     expect(next(state, left(ended(0))).stop).toEqual({
       stop: "cap",
       cause: "iteration-cap",
-      step: `${step}: the submodule "lib" holds files the run's commits do not record`,
+      step: `${step}: the submodule "lib" does not hold exactly what the run's commits record for it`,
     });
   });
 
   test(`names two submodules, and the first ${MAX_NAMED_CHANGES} of more, with the rest counted`, () => {
     const capped = sampleState({ phase: "build", iteration: 1, cap: 1, gateTimeoutsMs: MEASURED });
     expect(next(capped, left(ended(0), "lib", "lib/vendor")).stop?.step).toBe(
-      'build (iteration 1): the submodules "lib", "lib/vendor" hold files the run\'s commits do not record',
+      'build (iteration 1): the submodules "lib", "lib/vendor" do not hold exactly what the run\'s commits record for them',
     );
     const seven = Array.from({ length: 7 }, (_, index) => `m${index}`);
     expect(next(capped, left(ended(0), ...seven)).stop?.step).toBe(
-      'build (iteration 1): the submodules "m0", "m1", "m2", "m3", "m4", and 2 more hold files the run\'s commits do not record',
+      'build (iteration 1): the submodules "m0", "m1", "m2", "m3", "m4", and 2 more do not hold exactly what the run\'s commits record for them',
     );
   });
 
@@ -547,7 +547,7 @@ describe("a turn that left files in a submodule the run's commits do not record 
   test("comes before E12: a turn whose only work is in a submodule is told so, not that it changed nothing", () => {
     const capped = sampleState({ phase: "build", iteration: 1, cap: 1, gateTimeoutsMs: MEASURED });
     expect(next(capped, { ...left(ended(0)), holdsBaseTree: true }).stop?.step).toBe(
-      'build (iteration 1): the submodule "lib" holds files the run\'s commits do not record',
+      'build (iteration 1): the submodule "lib" does not hold exactly what the run\'s commits record for it',
     );
   });
 
@@ -576,16 +576,20 @@ describe("a turn that left files in a submodule the run's commits do not record 
 
 describe("unrecordedLine", () => {
   test("names one submodule, several, and counts those past the first five", () => {
-    expect(unrecordedLine(["lib"])).toBe(`the submodule "lib" holds files the run's commits do not record`);
-    expect(unrecordedLine(["a", "b"])).toBe(`the submodules "a", "b" hold files the run's commits do not record`);
+    expect(unrecordedLine(["lib"])).toBe(
+      `the submodule "lib" does not hold exactly what the run's commits record for it`,
+    );
+    expect(unrecordedLine(["a", "b"])).toBe(
+      `the submodules "a", "b" do not hold exactly what the run's commits record for them`,
+    );
     expect(unrecordedLine(["a", "b", "c", "d", "e", "f"])).toBe(
-      `the submodules "a", "b", "c", "d", "e", and 1 more hold files the run's commits do not record`,
+      `the submodules "a", "b", "c", "d", "e", and 1 more do not hold exactly what the run's commits record for them`,
     );
   });
 
   test("shows each path as a JSON string", () => {
     expect(unrecordedLine(['a "quoted"\npath'])).toBe(
-      `the submodule "a \\"quoted\\"\\npath" holds files the run's commits do not record`,
+      `the submodule "a \\"quoted\\"\\npath" does not hold exactly what the run's commits record for it`,
     );
   });
 });
@@ -600,6 +604,13 @@ describe("newlyUnrecorded", () => {
   test("lists none when every submodule holds what it held before the first turn, or none holds other files", () => {
     expect(newlyUnrecorded({ lib: "files:1" }, { lib: "files:1" })).toEqual([]);
     expect(newlyUnrecorded({ lib: "files:1" }, {})).toEqual([]);
+  });
+
+  test("counts one that holds no file only when its recorded commit moved, or it was not so before the first turn", () => {
+    expect(newlyUnrecorded({ lib: "1 empty" }, { lib: "1 empty" })).toEqual([]);
+    expect(newlyUnrecorded({ lib: "1 empty" }, { lib: "2 empty" })).toEqual(["lib"]);
+    expect(newlyUnrecorded({ lib: "1 empty" }, { lib: "1 empty", added: "1 empty" })).toEqual(["added"]);
+    expect(newlyUnrecorded({}, { lib: "1 empty" })).toEqual(["lib"]);
   });
 
   test("counts every submodule when nothing was recorded before the first turn", () => {

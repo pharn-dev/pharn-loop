@@ -1,7 +1,7 @@
 // `unrecordedSubmodules` against real repositories (CORE-1262): a turn's commit records a submodule as a commit, never
 // its files, and holds nothing of a submodule's directory that holds no repository. The fact names each submodule whose
-// directory holds other files than the commit records for it, at any depth, so the driver can tell a turn whose gate
-// would run on files the squash does not hold.
+// directory does not hold exactly what the commit records for it, at any depth, so the driver can tell a turn whose gate
+// would run on files the squash does not hold, or not run on a commit it records (CORE-1277).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -190,7 +190,7 @@ describe("a checked-out submodule", () => {
     expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({ "lib/vendor": own });
   });
 
-  test("whose own submodule, not checked out, is staged at another commit names that one only for a file it holds", () => {
+  test("whose own submodule, not checked out, is staged at another commit names that one with its own id, whatever it holds", () => {
     const vendor = createFixtureRepo({ "v.js": "vendor\n" });
     onTestFinished(vendor.cleanup);
     const { repo, lib } = withLib();
@@ -201,9 +201,11 @@ describe("a checked-out submodule", () => {
     repo.git("commit", "--quiet", "--all", "--message", "lib with vendor, not checked out");
     const git = createGit(repo.env);
     const other = "1234567890123456789012345678901234567890";
+    const vendorCommit = gitIn(repo, checkout, "rev-parse", "HEAD:vendor").trim();
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({ "lib/vendor": `${vendorCommit} empty` });
     gitIn(repo, checkout, "update-index", "--cacheinfo", `160000,${other},vendor`);
     const id = `${recorded(repo, head(repo), "lib")} ${git.tree(checkout)}`;
-    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({ lib: id });
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({ lib: id, "lib/vendor": `${other} empty` });
     // lib's id does not follow the files in vendor's directory: vendor's own does, so a turn that adds one is red.
     writeFileSync(join(checkout, "vendor", "mul.js"), "mul\n");
     const after = git.unrecordedSubmodules(repo.dir, head(repo));
@@ -211,6 +213,12 @@ describe("a checked-out submodule", () => {
       lib: id,
       "lib/vendor": expect.stringMatching(new RegExp(`^${other} files:[0-9a-f]{40}$`)),
     });
+    // The move committed in lib, and lib's commit in the superproject: lib holds what is recorded, and vendor, which
+    // nothing ran on, is still named at the commit it moved to.
+    rmSync(join(checkout, "vendor", "mul.js"));
+    gitIn(repo, checkout, "commit", "--quiet", "--message", "move vendor");
+    repo.git("commit", "--quiet", "--all", "--message", "record lib");
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({ "lib/vendor": `${other} empty` });
   });
 
   test("that is named is still read below: a file in the directory of its own submodule names that one too", () => {
@@ -222,24 +230,92 @@ describe("a checked-out submodule", () => {
     gitIn(repo, join(repo.dir, "lib"), "pull", "--quiet", "origin", "main");
     repo.git("commit", "--quiet", "--all", "--message", "lib with vendor, not checked out");
     const git = createGit(repo.env);
-    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({});
+    const vendorCommit = gitIn(repo, join(repo.dir, "lib"), "rev-parse", "HEAD:vendor").trim();
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({ "lib/vendor": `${vendorCommit} empty` });
     writeFileSync(join(repo.dir, "lib", "untracked.txt"), "left by setup\n");
     writeFileSync(join(repo.dir, "lib", "vendor", "mul.js"), "mul\n");
     const unrecorded = git.unrecordedSubmodules(repo.dir, head(repo));
     expect(Object.keys(unrecorded).sort()).toEqual(["lib", "lib/vendor"]);
-    const vendorCommit = gitIn(repo, join(repo.dir, "lib"), "rev-parse", "HEAD:vendor").trim();
     expect(unrecorded["lib/vendor"]).toMatch(new RegExp(`^${vendorCommit} files:[0-9a-f]{40}$`));
   });
 });
 
 describe("a submodule that is not checked out", () => {
-  test("whose directory is empty, or absent, is not named", () => {
+  test("whose directory is empty, or absent, is named as empty, with the recorded commit", () => {
     const { repo } = withLib();
     const path = bareWorktree(repo);
     const git = createGit(repo.env);
-    expect(git.unrecordedSubmodules(path, head(repo))).toEqual({});
+    const empty = { lib: `${recorded(repo, head(repo), "lib")} empty` };
+    expect(git.unrecordedSubmodules(path, head(repo))).toEqual(empty);
     rmSync(join(path, "lib"), { recursive: true });
-    expect(git.unrecordedSubmodules(path, head(repo))).toEqual({});
+    expect(git.unrecordedSubmodules(path, head(repo))).toEqual(empty);
+  });
+
+  test("gets another id when its recorded commit moves, to a commit no repository holds too", () => {
+    const { repo } = withLib();
+    const path = bareWorktree(repo);
+    const missing = "1234567890123456789012345678901234567890";
+    const before = head(repo);
+    repo.git("update-index", "--cacheinfo", `160000,${missing},lib`);
+    repo.git("commit", "--quiet", "--message", "move lib");
+    const git = createGit(repo.env);
+    expect(git.unrecordedSubmodules(path, before)).toEqual({ lib: `${recorded(repo, before, "lib")} empty` });
+    expect(git.unrecordedSubmodules(path, head(repo))).toEqual({ lib: `${missing} empty` });
+  });
+
+  test("inside one that was not checked out for an earlier answer is left out while it is empty and did not move", () => {
+    const vendor = createFixtureRepo({ "v.js": "vendor\n" });
+    onTestFinished(vendor.cleanup);
+    const { repo, lib } = withLib();
+    lib.git(...FILE_PROTOCOL, "submodule", "add", "--quiet", vendor.dir, "vendor");
+    lib.git("commit", "--quiet", "--message", "add the submodule vendor");
+    gitIn(repo, join(repo.dir, "lib"), "pull", "--quiet", "origin", "main");
+    repo.git("commit", "--quiet", "--all", "--message", "lib with vendor");
+    const git = createGit(repo.env);
+    const path = bareWorktree(repo);
+    const inPath = (...args: string[]): string => gitIn(repo, path, ...args);
+    const inLib = (...args: string[]): string => gitIn(repo, join(path, "lib"), ...args);
+    /** What is named after the work tree's changes are committed, as an answer later than `before`. */
+    const namedSince = (before: Record<string, string> | null): string[] => {
+      inPath("commit", "--quiet", "--all", "--allow-empty", "--message", "a turn");
+      return Object.keys(git.unrecordedSubmodules(path, inPath("rev-parse", "HEAD").trim(), before));
+    };
+    const libCommit = recorded(repo, head(repo), "lib");
+    const before = git.unrecordedSubmodules(path, head(repo));
+    expect(before).toEqual({ lib: `${libCommit} empty` });
+
+    // lib checked out, and vendor not: an answer from before lib was there could not name vendor.
+    inPath(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet");
+    expect(namedSince(null)).toEqual(["lib/vendor"]);
+    expect(namedSince(before)).toEqual([]);
+    expect(namedSince({ lib: `${libCommit} files:${"a".repeat(40)}` })).toEqual([]);
+    // It was checked out then, clean or with a change: vendor was read, and is named.
+    expect(namedSince({})).toEqual(["lib/vendor"]);
+    expect(namedSince({ lib: `${libCommit} ${"a".repeat(40)}` })).toEqual(["lib/vendor"]);
+    // lib's repository does not hold the commit recorded then: nothing says what it recorded for vendor.
+    expect(namedSince({ lib: `${"1".repeat(40)} empty` })).toEqual(["lib/vendor"]);
+    // lib at another commit that records vendor as before.
+    inLib("commit", "--quiet", "--allow-empty", "--message", "vendor stays");
+    expect(namedSince(before)).toEqual([]);
+    // A file in vendor's directory, then vendor moved by a commit in lib.
+    writeFileSync(join(path, "lib", "vendor", "mul.js"), "mul\n");
+    expect(namedSince(before)).toEqual(["lib/vendor"]);
+    rmSync(join(path, "lib", "vendor", "mul.js"));
+    inLib("update-index", "--cacheinfo", `160000,${"1".repeat(40)},vendor`);
+    inLib("commit", "--quiet", "--message", "move vendor");
+    expect(namedSince(before)).toEqual(["lib/vendor"]);
+  });
+
+  test("by git submodule deinit is named as empty, and not once it is checked out again", () => {
+    const { repo } = withLib();
+    const git = createGit(repo.env);
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({});
+    repo.git("submodule", "--quiet", "deinit", "--force", "lib");
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({
+      lib: `${recorded(repo, head(repo), "lib")} empty`,
+    });
+    repo.git(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet");
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({});
   });
 
   test("whose directory holds a file is named, with an id that follows the files and their content", () => {
@@ -247,7 +323,9 @@ describe("a submodule that is not checked out", () => {
     const path = bareWorktree(repo);
     const git = createGit(repo.env);
     mkdirSync(join(path, "lib", "deep"), { recursive: true });
-    expect(git.unrecordedSubmodules(path, head(repo))).toEqual({});
+    expect(git.unrecordedSubmodules(path, head(repo))).toEqual({
+      lib: `${recorded(repo, head(repo), "lib")} empty`,
+    });
     writeFileSync(join(path, "lib", "deep", "mul.js"), "a\n");
     const first = git.unrecordedSubmodules(path, head(repo));
     expect(Object.keys(first)).toEqual(["lib"]);
@@ -299,7 +377,9 @@ describe("the submodules a tree records", () => {
     // vendor/x/lib is not checked out, and its directory holds a file.
     mkdirSync(join(repo.dir, "vendor", "x", "lib"), { recursive: true });
     writeFileSync(join(repo.dir, "vendor", "x", "lib", "mul.js"), "mul\n");
-    expect(Object.keys(git.unrecordedSubmodules(repo.dir, head(repo)))).toEqual(["vendor/x/lib"]);
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({
+      "vendor/x/lib": expect.stringMatching(new RegExp(`^${commit} files:[0-9a-f]{40}$`)),
+    });
   });
 
   test("are read without listing its files: a tree whose file listing is over 64 MiB is read", () => {
@@ -348,7 +428,7 @@ describe("a path that is not UTF-8", () => {
     });
   });
 
-  test("a submodule recorded at such a path and absent from the work tree is read as that path, and not named", () => {
+  test("a submodule recorded at such a path and absent from the work tree is read as that path, and named as empty", () => {
     const { repo, lib } = withLib();
     const commit = lib.git("rev-parse", "HEAD").trim();
     const entry = Buffer.concat([Buffer.from(`160000 ${commit}\t`), latin1("sub-café"), Buffer.from("\n")]);
@@ -356,11 +436,12 @@ describe("a path that is not UTF-8", () => {
     repo.git("commit", "--quiet", "--message", "a submodule at a Latin-1 path");
     const git = createGit(repo.env);
     expect(git.gitlinks(repo.dir, head(repo))).toContainEqual({ path: "sub-caf\udce9", commit });
-    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({});
+    const empty = { "sub-caf\udce9": `${commit} empty` };
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual(empty);
     // The name the path had when it was decoded: a directory there is another one.
     mkdirSync(join(repo.dir, "sub-caf\ufffd"));
     writeFileSync(join(repo.dir, "sub-caf\ufffd", "mul.js"), "mul\n");
-    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual({});
+    expect(git.unrecordedSubmodules(repo.dir, head(repo))).toEqual(empty);
   });
 
   test.runIf(process.platform === "linux")(

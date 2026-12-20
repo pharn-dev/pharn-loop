@@ -6,6 +6,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ## [Unreleased]
 
+### Breaking changes
+
+- The run state is version 21 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)): a run that
+  0.3.0 started cannot be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
+  run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
+
 ### Fixed
 
 - A gate command that moves a directory of files git does not ignore away and back, such as a test
@@ -21,6 +27,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   and, on macOS, `cp -R` do, stops the run too when the command also makes or removes an entry in the
   directory above it. A command that makes or removes an entry in the directory after it moved it
   back, or on Linux runs `touch` on it, is not seen.
+- A submodule that no gate command ran on can no longer change unseen in a green run
+  ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)). A turn could move the recorded commit
+  of a submodule that is not checked out, to one that breaks the code or that no repository holds, or
+  add such a submodule, and the gate ran without it before the turn and after it. It could also empty
+  a submodule the setup command had checked out, so that the tests passed only without it. Such a turn
+  is now red before the gate until the submodule is checked out at the commit the turn's commit
+  records, or is as it was before the first agent turn, at any depth. An honest update of a submodule
+  has to check it out. The reason a turn is red for a submodule now reads "the submodule "lib" does
+  not hold exactly what the run's commits record for it".
 
 ## [0.3.0] - 2026-12-20
 

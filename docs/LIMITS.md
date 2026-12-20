@@ -64,8 +64,8 @@
   a file setup wrote deleted, leaves the base's tree. When the turn's tree is either one, it is red
   without the gate, and the next turn's prompt says that the run's commits hold no change; at the
   cap the run stops `cap (iteration-cap)`. A submodule is in that tree as the commit it records,
-  never its files: checking one out changes nothing there, and a turn after which a submodule holds
-  other files than its commit records is red without the gate (next item). A run never ends green
+  never its files: checking one out changes nothing there, and a turn after which a submodule does not
+  hold what its commit records is red without the gate (next item). A run never ends green
   on an empty change, whatever `.pharn/ci.yml` sets. pharn-guard reads `.pharn/ci.yml` from the base
   commit, so a threshold the run's commits add or loosen does not count. Its report is kept in the
   run's state directory; the driver does not read it, and the check port reads only its verdict, the
@@ -81,16 +81,17 @@
   holds other files than the recorded commit: an edit or an untracked file not committed inside it,
   a commit inside it that the turn's commit does not record, or a recorded commit its repository
   lacks; its own submodules are read the same way, against the commits its work tree records,
-  whether or not it holds the recorded commit's files. One that is not checked out counts when its
-  directory holds any file or symbolic link. Such a turn is red without the gate, and the next
-  turn's prompt names the submodules, at most five, then how many more; at the cap the run stops
-  `cap (iteration-cap)` naming them. Committing inside the submodule makes the turn's commit record
-  the new commit, which is a change. Not counted: what a submodule's directory held, byte for byte
-  and with the same permission bits, just before the first agent turn, where the setup command
-  left it, while the turn's commit records the same commit for that submodule as the work tree's
-  commit would have then (the gate judges such files, and the squash does not hold them; a turn
-  that changes such a submodule must leave it exactly as a commit records it, or as setup left it
-  at the same commit), files a submodule ignores
+  whether or not it holds the recorded commit's files. One that is not checked out counts whether its
+  directory holds files or none: no gate command ran on the commit recorded for it
+  ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)). Such a turn is red without the gate,
+  and the next turn's prompt names the submodules, at most five, then how many more; at the cap the
+  run stops `cap (iteration-cap)` naming them. Committing inside the submodule makes the turn's commit
+  record the new commit, which is a change. Not counted: what a submodule's directory held, byte for
+  byte and with the same permission bits, or that it held nothing, just before the first agent turn,
+  where the setup command left it, while the turn's commit records the same commit for that submodule
+  as the work tree's commit would have then (the gate judges such files, and the squash does not hold
+  them; a turn that changes such a submodule must leave it exactly as a commit records it, or as setup
+  left it at the same commit), files a submodule ignores
   ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), and the test turn, which
   `needs-person (non-test-change)` judges instead (below); the build turn after it is counted as
   any other. A submodule's `ignore` in `.gitmodules` or in the repository's configuration, and
@@ -113,9 +114,24 @@
   turn is red for them. No ignore rule applies in such a directory: build outputs and caches written
   there count. The driver reads a submodule as its own repository and configuration say, which a
   turn can rewrite, as it can make git ignore a file
-  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). `pharn-loop clean` keeps a run
-  whose worktree holds the only copy of a commit made inside a submodule that the run records, until
-  a remote-tracking ref of that copy reaches it (below,
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)).
+  - **In a project whose setup command does not check its submodules out**, a run goes on as before
+    while no turn touches them, and a turn may remove one. A turn that moves the recorded commit of
+    one, adds one or moves one to another path must leave it checked out at the commit it records, so
+    that the gate runs with it: `git submodule update --init` does that, and needs the network and
+    access to the submodule. A run that has neither stops at its cap, and a person makes that change.
+    A turn that empties a submodule the setup command checked out, with `git submodule deinit` or by
+    hand, is red too.
+  - **A submodule inside a submodule counts the same way.** A turn that moves the outer one to a
+    commit which records another commit for the inner one, or adds a submodule that has its own, must
+    check the inner one out as well (`--recursive`). When only a turn checked the outer one out, the
+    inner one counts only if its recorded commit is not the one recorded before the first turn: so a
+    turn that checks out a submodule need not check out that one's own.
+  - Not seen: a file of a checked-out submodule that the turn marks skip-worktree there and deletes
+    (known gap below, [CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
+
+  `pharn-loop clean` keeps a run whose worktree holds the only copy of a commit made inside a submodule
+  that the run records, until a remote-tracking ref of that copy reaches it (below,
   [CORE-1263](https://linear.app/pharn-dev/issue/CORE-1263)).
 - **Test integrity runs in block mode, and a block finding is a red gate.** Every check carries
   `--test-integrity block`. pharn-guard merges it with `test_integrity.mode` in `.pharn/ci.yml`, which
@@ -294,9 +310,10 @@
   named. A test that moves a submodule set to `ignore = all` to another commit with the same files
   stops the run `needs-person (gate-changed-files)`, naming the submodule. An edit inside a checked-out
   submodule that is not committed there, code written into the directory of a submodule that is not
-  checked out, also one inside a submodule the setup command left a file in, and a commit made
-  inside a submodule the setup command left a file in, which leaves its files as they were, are red
-  before the gate, so the run stops at its cap. An edited `.pharn/loop.json` is not read, so the
+  checked out, also one inside a submodule the setup command left a file in, a submodule that is not
+  checked out moved to another commit, one the setup command checked out and the turn emptied, and a
+  commit made inside a submodule the setup command left a file in, which leaves its files as they
+  were, are red before the gate, so the run stops at its cap. An edited `.pharn/loop.json` is not read, so the
   base's gate runs and is red. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk (on Linux only:
@@ -352,6 +369,10 @@
     a `calc.js` that loads it. The turn's commit holds the file, and the work tree the gate runs on
     does not. The test writes it fixed, loads it and removes it, so the tree and the stats are the
     same before and after the command
+    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
+  - **A file of a checked-out submodule that the turn marks skip-worktree and deletes.** The same gap
+    inside a submodule: git says the submodule is as its commit records it, and the gate runs without
+    the file, so code that is wrong when the file is there passes
     ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   - **A test that writes the code under test into the directory of a submodule that is not checked
     out.** The driver compares a gate command's files with the work tree's tree id, which does not

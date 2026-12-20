@@ -54,11 +54,12 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           script, key or file
 //   E18 build or fix                        0, or killed at time   fix, iteration + 1, or cap (iteration-cap) at
 //                                           limit the run's first, the cap: the gate does not run
-//                                           and a submodule holds
-//                                           files the run's commits
-//                                           do not record, which it
-//                                           did not hold before the
-//                                           first agent turn
+//                                           and a submodule does
+//                                           not hold exactly what
+//                                           the run's commits record
+//                                           for it, nor what it held
+//                                           before the first agent
+//                                           turn at the same commit
 //   E12 build or fix                        0, or killed at time   fix, iteration + 1, or cap (iteration-cap) at
 //                                           limit the run's first, the cap: the gate does not run
 //                                           and the run's commits
@@ -159,14 +160,20 @@ import { type Cause, stopReason } from "./stops.js";
 // the directory of one that is not checked out; the gate runs on the work tree, which holds those files, and a green
 // run delivers the commit. So an edit not committed inside a checked-out submodule, an untracked file it does not
 // ignore, a commit inside it the turn's commit does not record, or any file in the directory of one that is not checked
-// out, at any depth, would let the gate pass on code the squash does not hold (CORE-1262). The `unrecordedSubmodules`
-// port names them, read with git, and the driver only counts those that held other files, or the same files against
-// another recorded commit, than just before the run's first agent turn: what the setup command left in a submodule is
-// not the agent's change, as for E12, but a commit the turn moved it to is, even one whose files are as setup left
-// them, since the squash records that commit and the gate ran on the files. It is red, not a
-// stop: the next turn can commit inside the submodule or undo the edit, and the cap bounds it. It comes before E12, so a
-// turn whose only work is such an edit is told which submodule holds it, not that it changed nothing. The test turn is
-// left to T2, which names every checked-out submodule whose files changed.
+// out, at any depth, would let the gate pass on code the squash does not hold (CORE-1262). So would a submodule with no
+// file in the work tree: one that is not checked out, whose recorded commit the turn moved or which it added, and one
+// setup checked out whose directory the turn emptied. The squash records a commit no gate command ran on (CORE-1277).
+// One inside a submodule that only a turn checked out was not there to read before the turns: the port, given the record
+// from then, names it when it holds a file or its recorded commit moved, and leaves it out otherwise.
+// The `unrecordedSubmodules` port names them, read with git, and the driver only counts those that held other files, or
+// the same files against another recorded commit, than just before the run's first agent turn: what the setup command
+// left in a submodule, or did not check out, is not the agent's change, as for E12, but a commit the turn moved it to
+// is, even one whose files are as setup left them, since the squash records that commit and the gate ran on the files.
+// The turns before it do not count as a start: a fix turn that leaves what a red turn left would then be green. It is
+// red, not a stop: the next turn can check the submodule out, commit inside it or undo the change, and the cap bounds
+// it. It comes before E12, so a turn whose only work is such a change is told which submodule holds it, not that it
+// changed nothing. The test turn is left to T2, which names every checked-out submodule whose files changed; a submodule
+// it adds or empties that T2 does not name counts after the build turn.
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
@@ -251,9 +258,9 @@ export interface StepOutcome {
    */
   headMoved: { from: string; to: string } | null;
   /**
-   * For a committed build or fix turn, the submodules whose directory holds other files than the turn's commit records
-   * for them, and other than just before the run's first agent turn (`newlyUnrecorded`); empty for any other step and
-   * when there is none. Only counted, never read.
+   * For a committed build or fix turn, the submodules whose directory does not hold exactly what the turn's commit
+   * records for them, nor what it held just before the run's first agent turn at the same commit (`newlyUnrecorded`);
+   * empty for any other step and when there is none. Only counted, never read.
    */
   unrecordedSubmodules: readonly string[];
 }
@@ -571,8 +578,9 @@ function hasTimedOutTurn(state: RunState): boolean {
 }
 
 /**
- * Why a turn that left files in a submodule the run's commits do not record is red (E18): `the submodule "lib" holds
- * files the run's commits do not record`, with at most MAX_NAMED_CHANGES submodules named and the rest counted.
+ * Why a turn after which a submodule does not hold what the run's commits record is red (E18): `the submodule "lib" does
+ * not hold exactly what the run's commits record for it`, with at most MAX_NAMED_CHANGES submodules named and the rest
+ * counted. It holds whether the submodule has an edit, has another commit checked out, or is not checked out at all.
  */
 export function unrecordedLine(paths: readonly string[]): string {
   const more = paths.length - MAX_NAMED_CHANGES;
@@ -580,18 +588,16 @@ export function unrecordedLine(paths: readonly string[]): string {
     .slice(0, MAX_NAMED_CHANGES)
     .map((path) => JSON.stringify(path))
     .join(", ");
-  const which =
-    paths.length === 1
-      ? `the submodule ${named} holds`
-      : `the submodules ${named}${more > 0 ? `, and ${more} more` : ""} hold`;
-  return `${which} files the run's commits do not record`;
+  return paths.length === 1
+    ? `the submodule ${named} does not hold exactly what the run's commits record for it`
+    : `the submodules ${named}${more > 0 ? `, and ${more} more` : ""} do not hold exactly what the run's commits record for them`;
 }
 
 /**
- * The submodules of `now`, as the `unrecordedSubmodules` port gave them after a turn, that held other files than in
- * `before`, its record from just before the run's first agent turn, sorted: what the setup command left in a submodule
- * is not the turn's. A run with no record counts every one. Only own entries are read, so a path such as `__proto__` is
- * a path.
+ * The submodules of `now`, as the `unrecordedSubmodules` port gave them after a turn, that `before`, its record from just
+ * before the run's first agent turn, does not hold with the same id, sorted: what the setup command left in a submodule,
+ * or did not check out, is not the turn's, while the run's commits record the same commit for it. A run with no record
+ * counts every one. Only own entries are read, so a path such as `__proto__` is a path.
  */
 export function newlyUnrecorded(
   before: Readonly<Record<string, string>> | null,
