@@ -1,8 +1,8 @@
 // One process at a time for a run: the run's lock under the git common directory.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { acquireLock, type Holder, lockHolder, lockPath } from "../../src/lock.js";
+import { acquireLock, type Holder, lockHolder, lockPath, removeLockDir } from "../../src/lock.js";
 import { createFixtureRepo } from "../support/fixture-repo.js";
 
 const RUN_A = "20261211T103500123Z-aaaaaa";
@@ -67,6 +67,20 @@ describe("a run's lock", () => {
     expect(files(dir)).toEqual({ 1: holder(RUN_A), 2: holder(RUN_B, 2000) });
     if (second.kind === "held") second.release();
     expect(files(dir)).toEqual({ 1: holder(RUN_A) });
+  });
+
+  test("whose directory is removed once its holder released it, and kept while a lock is in it", () => {
+    const dir = commonDir();
+    const first = acquireLock(dir, holder(RUN_A), alive);
+    // Another taker's lock, or a stale one, is in the directory: it is kept, with the directory.
+    removeLockDir(dir);
+    expect(files(dir)).toEqual({ 1: holder(RUN_A) });
+    if (first.kind === "held") first.release();
+    removeLockDir(dir);
+    expect(existsSync(dir)).toBe(false);
+    // A directory that is gone is not an error.
+    removeLockDir(dir);
+    expect(existsSync(dirname(dir))).toBe(true);
   });
 
   test("that cannot be read is stale", () => {

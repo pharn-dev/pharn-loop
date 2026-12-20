@@ -56,7 +56,7 @@ import {
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
-import { acquireLock, lockHolder, lockPath } from "./lock.js";
+import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
 import { ACTIONS_VARIABLE, hostRefusal, placeLines, placementOf, RUNNER_VARIABLE } from "./place.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
@@ -567,12 +567,20 @@ async function run(
   const clean = git.isClean(root);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") return refuse(io, `run ${id} is taken by process ${lock.holder.pid}`);
+  // A run that did not start and has no state leaves no lock either: no later command could act on it.
+  let stateless = false;
   try {
     const branch = branchName(task, id);
+    // When addWorktree throws, nothing of the run is left but what its error says is kept: the branch, and a worktree
+    // git still records on it.
     try {
       git.addWorktree(root, path, branch, base);
     } catch (error) {
-      return refuse(io, `cannot create the run's worktree ${path} on the branch ${branch}: ${messageOf(error)}`);
+      stateless = true;
+      return refuse(
+        io,
+        `cannot create the run's worktree ${path} on the branch ${branch}: ${escapeControlCharacters(messageOf(error))}`,
+      );
     }
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GUARD_PACKAGE} ${PHARN_GUARD_VERSION}\n`);
     io.stdout(modelLine(model));
@@ -636,12 +644,13 @@ async function run(
         ports(store, io, context, commonDir),
       );
     } catch (error) {
-      undoStart(git, store, io, { root, path, branch, base, id });
+      stateless = undoStart(git, store, io, { root, path, branch, base, id });
       throw error;
     }
     return report(io, state, git, root);
   } finally {
     lock.release();
+    if (stateless) removeLockDir(lockPath(commonDir, id));
   }
 }
 
@@ -1722,17 +1731,18 @@ function configLines(state: RunState, git: Git, root: string): string {
 /**
  * Removes what `run` made before the driver failed, when it failed before the run's state was written: the worktree,
  * the branch and the run's directory. Only the run's own worktree record is removed. With no state, no `clean` could
- * find them. A run whose state was written keeps everything, for `resume` and `clean`.
+ * find them. A run whose state was written keeps everything, for `resume` and `clean`. Returns true when the run has
+ * no state.
  */
 function undoStart(
   git: Git,
   store: Store,
   io: Io,
   made: { root: string; path: string; branch: string; base: string; id: string },
-): void {
+): boolean {
   try {
     store.read(made.id);
-    return;
+    return false;
   } catch {
     // No state to resume or clean the run from: what it made is removed below.
   }
@@ -1746,6 +1756,7 @@ function undoStart(
         `not start: ${escapeControlCharacters(messageOf(error))}\n`,
     );
   }
+  return true;
 }
 
 function messageOf(error: unknown): string {
