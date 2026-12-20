@@ -973,9 +973,10 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while closing CORE-1279: the turn puts src/impl.js in the index only, marked skip-worktree, with sub broken,
     // and a calc.js that loads it. The commit holds the file and the work tree does not. The test writes it with sub
-    // fixed, loads it and removes it: the tree and the stats are the same before the command and after it.
+    // fixed, loads it and removes it: the tree and the stats are the same before the command and after it
+    // (https://linear.app/pharn-dev/issue/CORE-1342).
     name: "a file the turn commits from the index only, which the test writes, loads and removes",
-    closedBy: "a check that the work tree holds every file the turn's commit does",
+    closedBy: "CORE-1342",
     steps: [
       { write: "src/calc.js", content: 'module.exports = require("./impl.js");\n' },
       {

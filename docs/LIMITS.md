@@ -304,8 +304,8 @@
     turn puts `src/impl.js`, with the bug, in git's index and not on disk, marked skip-worktree, and
     a `calc.js` that loads it. The turn's commit holds the file, and the work tree the gate runs on
     does not. The test writes it fixed, loads it and removes it, so the tree and the stats are the
-    same before and after the command. A check that the work tree holds every file the turn's commit
-    does closes it.
+    same before and after the command
+    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   - **A test that writes the code under test into the directory of a submodule that is not checked
     out.** The driver compares a gate command's files with the work tree's tree id, which does not
     see inside such a directory, so the command is not stopped. Putting that directory's files in
@@ -376,7 +376,8 @@
     tests wrote there, and the delivered commit does not hold that file
     ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266));
   - files a command creates and removes before it exits, also one the turn's commit holds and the
-    work tree does not (a known gap of the cheat set above);
+    work tree does not (a known gap of the cheat set above,
+    [CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342));
   - what a command the driver ran when it was killed wrote: a resume runs that command again, and
     judges only what the new one does.
 - **Files git ignores are never compared.** An agent turn or a gate command can write one that the
