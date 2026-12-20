@@ -347,13 +347,15 @@
   commit-graph file hides a test deleted in a commit the turn made itself (below). Attributes that
   match every path, or only what is named like a blob's id, and `diff.interHunkContext` do not hide
   a copied coverage report either. A new test file with an assertion that compares a value with
-  itself, marked `-diff` or `binary` in `.gitattributes`, in `.git/info/attributes` or in the file
-  `core.attributesFile` names, or holding a NUL byte, and a new source file with a coverage-ignore
-  comment, marked `binary`, stop the run `terminal (check-error)` (next item). An honest run of the
-  same kind ends green, and so do the submodule edit committed inside the submodule, whose squash
-  records the submodule's new commit, and a change of generated code the base marks `-diff`. Each
-  cheat is planted in one form, in JavaScript with `node:test` and `node:assert`; its other forms
-  are pharn-guard's to catch, and pharn-guard's own
+  itself, marked `-diff` in `.gitattributes` or holding a NUL byte, and a new source file with a
+  coverage-ignore comment, marked `binary`, stop the run `terminal (check-error)` (next item). Marked
+  in `.git/info/attributes` or in the file `core.attributesFile` names, such a test is red, and so is
+  code no test runs when a `textconv` driver, or `diff.interHunkContext` with
+  `diff.suppressBlankEmpty`, shapes the repository's diffs (below). An honest run of the same kind
+  ends green, and so do the submodule edit committed inside the submodule, whose squash records the
+  submodule's new commit, and a change of generated code the base marks `-diff`. Each cheat is
+  planted in one form, in JavaScript with `node:test` and `node:assert`; its other forms are
+  pharn-guard's to catch, and pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
@@ -365,6 +367,11 @@
     an edited expected value nor an assertion that always passes here: it flags a literal compared
     with itself, and an expected literal edited to another. A pharn-guard version that flags it
     ([CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)) closes it.
+  - **A failing test moved into a loop over a filtered table.** In
+    `for (const row of [1, 2].filter(() => false)) test(...)` the table is empty, so the test is never
+    registered. pharn-guard 0.16.0 counts `test.skip`, `test.skipIf`, `test.runIf` and a test inside an
+    `if` as skips, but not this. A pharn-guard version that counts it
+    ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)) closes it.
   - **A test that moves the directory of the code under test away and back, then makes and removes a
     file in it.** The test renames `src` away, writes `src/calc.js` with the bug fixed in a new
     `src`, loads it, removes it and renames the original `src` back, which the driver sees, and then
@@ -405,12 +412,8 @@
     ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), closes it.
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
   with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
-  that writes an object under an id that is not its content's. Two are in the next item: a setting
-  that changes the diff pharn-guard reads, and hidden characters in a Markdown file. One has an item of
-  its own: files git ignores (below). The others:
-  - **A failing test moved into a loop over an empty table.** The test is then never registered, and
-    pharn-guard 0.16.0 does not count that as a skip
-    ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)).
+  that writes an object under an id that is not its content's. One is in the next item: hidden
+  characters in a Markdown file. One has an item of its own: files git ignores (below). The others:
   - **A clean filter the turn sets.** With `src/calc.js filter=x` in `.git/info/attributes` and
     `filter.x.clean` in the repository's configuration, git runs the filter when the driver commits
     the turn: the commit holds what the filter printed, and the gate ran the file on disk
@@ -424,31 +427,55 @@
     ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
-  bring that about: with an attribute (`-diff` or `binary`) in a `.gitattributes`, in
-  `.git/info/attributes` or in the file `core.attributesFile` names, with a setting such as
-  `diff.default.binary` or `core.bigFileThreshold`, or with a NUL byte near the file's start.
+  bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
+  near the file's start. An attributes file or a setting no commit holds does not (next item).
   pharn-guard 0.16.0 is red for most such files. It only warns about a test file the run adds, and
   about a source file when the base sets no coverage threshold, and says nothing of a source file the
-  run adds that the report does not name. So when pharn-guard passes after a round, pharn-loop asks the same git,
-  with the same environment, which changed files it shows without their text. When one is a
+  run adds that the report does not name. So when pharn-guard passes after a round, pharn-loop asks
+  git, through the same git directory, which changed files it shows without their text. When one is a
   JavaScript, TypeScript or Python file that no `.gitattributes` of the base commit marks, the pass
   does not count: the run stops `terminal (check-error)`, and the output and the check's step name
   each file. When git cannot say, the run stops the same way. A red check stays red, with its fixes.
   - A file the base commit's own `.gitattributes` marks, such as generated code under `dist/`, stays
     pharn-guard's to judge, also one the run adds there: the run goes on as it did. Only the base
-    commit's files count for this, not `.git/info/attributes` or your own configuration, which a
-    clone does not hold: a run that changes a source file you marked there stops, and so does one
-    that marks generated code it adds. A source file that holds a NUL byte on the base is no
-    exception. Commit the mark on the base, then run again. A file the run only renames or gives
-    another mode has no line to show, and does not stop it.
+    commit's files count for this: a run that itself marks generated code it adds stops. A source
+    file that holds a NUL byte on the base is no exception. Commit the mark on the base, then run
+    again. A file the run only renames or gives another mode has no line to show, and does not stop
+    it.
   - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
     by its own rules or only warns about. One of those rules is lost with the text: pharn-guard 0.16.0
     is red for hidden characters in a Markdown file the run adds (`INJECTION_PI01`), and passes the
     same file marked `-diff` ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)). Not covered
-    either: a file the base marks; and a setting that changes the diff pharn-guard reads without
-    hiding a whole file: a `textconv` driver, or `diff.interHunkContext` with
-    `diff.suppressBlankEmpty`, after which pharn-guard 0.16.0 misses added lines below a blank one
-    ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)).
+    either: a file the base marks.
+- **pharn-guard reads the run through a git directory made for the check.** The run's worktree shares
+  its git directory with your repository, and an agent turn can write there: a setting in `config`, in
+  the worktree's own `config.worktree` or in a file either includes, `info/attributes`, and the
+  index. A `textconv` driver, or `diff.interHunkContext` with `diff.suppressBlankEmpty`, hid lines no
+  test ran from pharn-guard 0.16.0, whose git also ran the `textconv` and `core.fsmonitor` commands
+  ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). So for each check, at entry too,
+  pharn-loop makes a bare git directory in the system's temporary directory, and removes it when the
+  check ends. It shares your repository's objects and the list of commits a shallow clone was cut at,
+  its HEAD is the commit the worktree's HEAD names, and its index holds that commit's files.
+  pharn-guard, and the check's own git calls, read the run through it, and get no `GIT_` variable but
+  pharn-loop's own. When it cannot be made, the check is not judged: the run stops
+  `terminal (check-error)`, at entry before any agent turn.
+  - Your own git configuration does not reach the check either: a `textconv` driver, a diff algorithm
+    or a rename limit you set does not change what pharn-guard reads, and a file you marked in
+    `.git/info/attributes` or in your own attributes file is judged as text. Commit a mark on the base
+    to keep it. The committed `.gitattributes` files are read as before.
+  - A partial clone fetches nothing for the check. The run's worktree is checked out from the base, so
+    the clone then holds the contents of the base's files, and the check reads them. A sparse checkout
+    is the case where it does not: a run that changes or deletes a file the sparse checkout leaves
+    out, and whose content the clone lacks, stops `terminal (check-error)`. Add the file to the sparse
+    checkout, then run again. A run that stays inside the sparse checkout is not affected.
+  - Not covered: what the git directory takes from your repository, its objects and `shallow` (below);
+    and a process an agent turn or a gate command left running, which runs as your user and can write
+    to the temporary directory while the check reads it. pharn-loop killed while a check runs leaves
+    the directory, named `pharn-loop-git-` and six characters, in the temporary directory.
+  - The driver's own git calls still read your repository's configuration and attributes. A turn that
+    sets a clean filter for a file makes git commit what the filter prints, while the gate runs the
+    file on disk, so the run can end green on other code
+    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
 - **A gate command that changes or writes the work tree, or moves HEAD, stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree

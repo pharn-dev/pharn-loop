@@ -162,6 +162,16 @@ writes them. One in which the setup command, an agent turn or a gate command mov
   check, pharn-guard and the driver's own git calls also run without `GIT_DIFF_OPTS`.
 - A list of files or worktrees git prints that passes the size pharn-loop reads is now always an error.
   A git that had already exited 0 made the part that was read count as the whole list.
+- A git setting, an attributes file or an index that an agent turn writes to the git directory its
+  worktree shares with the repository no longer reaches pharn-guard
+  ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). A `textconv` driver, or
+  `diff.interHunkContext` with `diff.suppressBlankEmpty`, hid from pharn-guard 0.16.0 code no test
+  ran, a deleted failing test or an assertion that compares a value with itself, and the run ended
+  green; pharn-guard's git also ran the `textconv` and `core.fsmonitor` commands. pharn-guard and the
+  check's own git calls now read the run through a git directory made for that one check, which shares
+  the repository's objects and reads no configuration of the repository, the user or the system. Your
+  own diff settings and the files you marked in `.git/info/attributes` no longer change what the check
+  reads: commit a mark in `.gitattributes` on the base to keep it.
 
 ### Known gaps
 

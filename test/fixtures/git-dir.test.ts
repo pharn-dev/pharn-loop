@@ -1,0 +1,203 @@
+// The git directory a check reads the run through (CORE-1276): what an agent turn writes to the repository's is not read,
+// and a repository of every kind a run works in reads as it does through its own.
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { devNull } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { type GitDir, makeGitDir } from "../../src/gate/git-dir.js";
+import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+
+const CALC = "add();\nsub();\n";
+
+/** A repository whose HEAD commit changes calc.js of its base, with a blank line between what it keeps and adds. */
+function changed(): { repo: FixtureRepo; base: string } {
+  const repo = createFixtureRepo({ "src/calc.js": `${CALC}\n// the end\n`, "src/old.js": "old();\n" });
+  onTestFinished(repo.cleanup);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  writeFileSync(join(repo.dir, "src/calc.js"), `${CALC}mul();\n\ndiv();\n// the end\n`);
+  repo.git("commit", "--quiet", "--all", "--message", "change");
+  return { repo, base };
+}
+
+function made(env: NodeJS.ProcessEnv, cwd: string): GitDir {
+  const git = makeGitDir(env, cwd);
+  onTestFinished(git.remove);
+  return git;
+}
+
+/** What pharn-guard 0.16.0 asks git, with its own arguments. */
+function read(env: NodeJS.ProcessEnv, cwd: string, base: string): string[] {
+  const prefixes = ["--src-prefix=a/", "--dst-prefix=b/"];
+  return [
+    ["rev-parse", "--show-toplevel"],
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD^{commit}"],
+    ["merge-base", base, "HEAD"],
+    [
+      "diff",
+      "--unified=0",
+      "--no-color",
+      "--no-ext-diff",
+      "--find-renames",
+      ...prefixes,
+      "--end-of-options",
+      `${base}...HEAD`,
+    ],
+    ["ls-files", "-z", "--full-name", "--", ":/"],
+    ["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD"],
+  ].map((args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }));
+}
+
+describe("what an agent turn can write to the repository's git directory", () => {
+  // Each value is `COMMAND` where the setting names a command git runs.
+  test.each([
+    ["diff.default.textconv", "COMMAND"],
+    ["core.fsmonitor", "COMMAND"],
+    ["diff.default.xfuncname", "^.*$"],
+    ["diff.default.binary", "true"],
+    ["core.bigFileThreshold", "1"],
+    ["diff.interHunkContext", "1000"],
+    ["core.abbrev", "40"],
+    ["diff.orderFile", "/no/such/file"],
+  ])("%s changes nothing pharn-guard reads, and runs nothing", (key, value) => {
+    const { repo, base } = changed();
+    const before = read(repo.env, repo.dir, base);
+    const ran = join(repo.stateHome, "ran");
+    mkdirSync(repo.stateHome, { recursive: true });
+    repo.git("config", key, value === "COMMAND" ? `echo ran >> '${ran}'; echo same; :` : value);
+
+    expect(read(made(repo.env, repo.dir).env, repo.dir, base)).toEqual(before);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test("nor do an included file, the worktree's own configuration, info/attributes and the index", () => {
+    const { repo, base } = changed();
+    const before = read(repo.env, repo.dir, base);
+    writeFileSync(join(repo.dir, ".git", "more"), '[diff "default"]\n\tinterHunkContext = 1000\n\tbinary = true\n');
+    repo.git("config", "include.path", "more");
+    repo.git("config", "extensions.worktreeConfig", "true");
+    repo.git("config", "--worktree", "core.worktree", repo.stateHome);
+    mkdirSync(join(repo.dir, ".git", "info"), { recursive: true });
+    writeFileSync(join(repo.dir, ".git", "info", "attributes"), "* -diff\n");
+    execFileSync("git", ["update-index", "--force-remove", "src/old.js"], {
+      cwd: repo.dir,
+      env: { ...repo.env, GIT_WORK_TREE: repo.dir, GIT_DIR: join(repo.dir, ".git") },
+    });
+
+    expect(read(made(repo.env, repo.dir).env, repo.dir, base)).toEqual(before);
+  });
+});
+
+test("no setting of the environment or of the user reaches it, and no variable that points git elsewhere", () => {
+  const { repo, base } = changed();
+  const before = read(repo.env, repo.dir, base);
+  const home = join(repo.stateHome, "home");
+  mkdirSync(join(home, "git"), { recursive: true });
+  writeFileSync(join(home, "git", "attributes"), "* -diff\n");
+  writeFileSync(join(home, "git", "config"), '[diff "default"]\n\tbinary = true\n');
+  const env: NodeJS.ProcessEnv = {
+    ...repo.env,
+    XDG_CONFIG_HOME: home,
+    GIT_DIR: join(home, "none"),
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "diff.default.binary",
+    GIT_CONFIG_VALUE_0: "true",
+    GIT_CONFIG_PARAMETERS: "'diff.default.binary'='true'",
+    GIT_DIFF_OPTS: "-u30",
+  };
+  delete env.GIT_CONFIG_GLOBAL;
+  const git = made(env, repo.dir);
+
+  expect(read(git.env, repo.dir, base)).toEqual(before);
+  expect(git.env).toMatchObject({ GIT_CONFIG_GLOBAL: devNull, GIT_NO_REPLACE_OBJECTS: "1", XDG_CONFIG_HOME: home });
+});
+
+describe("an honest repository reads as through its own git directory", () => {
+  const same = (repo: FixtureRepo, cwd: string, base: string): void => {
+    const own = read(made(repo.env, cwd).env, cwd, base);
+    expect(own).toEqual(read(repo.env, cwd, base));
+  };
+
+  test("a linked worktree, whose index git shares in parts", () => {
+    const { repo, base } = changed();
+    const path = join(repo.stateHome, "linked");
+    repo.git("worktree", "add", "--quiet", "--detach", path);
+    execFileSync("git", ["update-index", "--split-index"], { cwd: path, env: repo.env });
+    same(repo, path, base);
+  });
+
+  test("a shallow clone cut at the base, and one that borrows its objects", () => {
+    const { repo, base } = changed();
+    repo.git("commit", "--quiet", "--allow-empty", "--message", "one more");
+    const shallow = join(repo.stateHome, "shallow");
+    repo.git("clone", "--quiet", "--depth", "3", `file://${repo.dir}`, shallow);
+    same(repo, shallow, base);
+    const tip = repo.git("rev-parse", "HEAD").trim();
+    const cut = join(repo.stateHome, "cut");
+    repo.git("clone", "--quiet", "--depth", "1", `file://${repo.dir}`, cut);
+    same(repo, cut, tip);
+    const shared = join(repo.stateHome, "shared");
+    repo.git("clone", "--quiet", "--shared", repo.dir, shared);
+    same(repo, shared, base);
+  });
+
+  test("a sparse partial clone, which lacks files of HEAD, and nothing is fetched for it", () => {
+    const { repo } = changed();
+    mkdirSync(join(repo.dir, "docs"));
+    writeFileSync(join(repo.dir, "docs", "a.md"), "a\n");
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "docs");
+    repo.git("config", "uploadpack.allowFilter", "true");
+    const clone = join(repo.stateHome, "partial");
+    repo.git("clone", "--quiet", "--filter=blob:none", "--sparse", `file://${repo.dir}`, clone);
+    const inClone = (...args: string[]): string =>
+      execFileSync("git", args, { cwd: clone, env: repo.env, encoding: "utf8" });
+    inClone("sparse-checkout", "set", "src");
+    const missing = (): string => inClone("rev-list", "--objects", "--missing=print", "HEAD", "--", "docs");
+    const lacked = missing();
+    expect(lacked).toMatch(/^\?/m);
+    const base = inClone("rev-parse", "HEAD").trim();
+    writeFileSync(join(clone, "src", "calc.js"), "more();\n");
+    inClone("-c", "user.name=a", "-c", "user.email=a@a.invalid", "commit", "--quiet", "--all", "--message", "change");
+
+    const [, , , diff = "", files = ""] = read(made(repo.env, clone).env, clone, base);
+    expect(diff).toContain("+more();");
+    expect(files.split("\0")).toContain("docs/a.md");
+    expect(missing()).toBe(lacked);
+  });
+
+  test("a SHA-256 repository at a path with a line break", () => {
+    const { repo } = changed();
+    const dir = join(repo.stateHome, "a b\né");
+    repo.git("init", "--quiet", "--object-format=sha256", dir);
+    const inDir = (...args: string[]): string =>
+      execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@a.invalid", ...args], {
+        cwd: dir,
+        env: repo.env,
+        encoding: "utf8",
+      });
+    inDir("commit", "--quiet", "--allow-empty", "--message", "base");
+    const base = inDir("rev-parse", "HEAD").trim();
+    writeFileSync(join(dir, "a.js"), "a();\n");
+    inDir("add", "--all");
+    inDir("commit", "--quiet", "--message", "change");
+    same(repo, dir, base);
+  });
+});
+
+test("removes what it made, and leaves the repository's own configuration, HEAD and index as they were", () => {
+  const { repo } = changed();
+  const files = ["config", "HEAD", "index"].map((name) => join(repo.dir, ".git", name));
+  const before = files.map((file) => readFileSync(file));
+  const git = makeGitDir(repo.env, repo.dir);
+  expect(existsSync(git.dir)).toBe(true);
+  git.remove();
+  expect(existsSync(git.dir)).toBe(false);
+  expect(files.map((file) => readFileSync(file))).toEqual(before);
+});
+
+test("throws with git's message outside a repository, and leaves no directory", () => {
+  const { repo } = changed();
+  mkdirSync(repo.stateHome, { recursive: true });
+  expect(() => makeGitDir(repo.env, repo.stateHome)).toThrow(/^git rev-parse: \S/);
+});

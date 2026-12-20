@@ -1,6 +1,7 @@
 // The check port with the real pinned pharn-guard, in a fixture repository: the version it answers, and the three exit
 // codes the driver decides from. Driver tests use a fake pharn-guard (test/support/fake-pharn-guard.mjs); this file proves
 // the fake answers as the real one does.
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -188,6 +189,42 @@ describe("the pinned pharn-guard", () => {
     expect(result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false });
     expect(result.fixes.join("\n")).toContain("restore-test");
     expect(output).not.toContain("graft");
+  });
+
+  // What an agent turn can write to the git directory its worktree shares: 0.16.0's own git passes neither --no-textconv
+  // nor core.fsmonitor= (CORE-1276).
+  test("exits 1 on uncovered lines a textconv driver hides, and starts neither it nor the core.fsmonitor command", async () => {
+    const { repo, base } = changedRepo({ ".pharn/ci.yml": "coverage:\n  threshold: 80\n" }, UNCOVERED);
+    const ran = join(scratchDir(), "ran");
+    const command = `echo ran >> '${ran}'; echo same; :`;
+    mkdirSync(join(repo.dir, ".git", "info"), { recursive: true });
+    writeFileSync(join(repo.dir, ".git", "info", "attributes"), "*.js diff=x\n");
+    repo.git("config", "diff.x.textconv", command);
+    repo.git("config", "core.fsmonitor", command);
+    // git run by hand runs both: the fixture holds.
+    repo.git("diff", `${base}...HEAD`);
+    const textconv = readFileSync(ran, "utf8").length;
+    repo.git("ls-files");
+    expect(readFileSync(ran, "utf8").length).toBeGreaterThan(textconv);
+    rmSync(ran);
+
+    const { result } = await check(repo, base);
+    expect(result).toMatchObject({ exitCode: 1, timedOut: false, noChange: false });
+    expect(result.fixes.join("\n")).toContain("src.js:1");
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test("a check whose git directory cannot be made is not judged, and pharn-guard does not start", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    writeFileSync(join(repo.dir, ".git", "HEAD"), "ref: refs/heads/none\n");
+    const { result, output } = await check(repo, base, fake.argv);
+    const why = "spawnError" in result ? result.spawnError : "";
+    expect(why).toMatch(/^cannot make the git directory the check reads the run through: git rev-parse: \S/);
+    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(result).toMatchObject({ report: null, coverageMissing: false, coverageStale: false });
+    expect(fake.calls()).toEqual([]);
   });
 
   test("exits 2 when it cannot diff against the base", async () => {
@@ -595,8 +632,10 @@ describe("the check port", () => {
   test("a program that cannot be spawned is a spawn error, with no report", async () => {
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
     const reportPath = join(scratchDir(), "report.json");
-    // No sh on the PATH: the shell that holds the program cannot be spawned.
-    const result = await createCheckPort({ PATH: join(scratchDir(), "empty") }, ["/no/such/program"]).run({
+    // git alone on the PATH, and no sh: the shell that holds the program cannot be spawned.
+    const bin = scratchDir();
+    symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
+    const result = await createCheckPort({ ...repo.env, PATH: bin }, ["/no/such/program"]).run({
       base,
       coverage: "lcov.info",
       junit: [],

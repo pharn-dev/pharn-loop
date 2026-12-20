@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, posix, relative, sep } from "node:path";
-import { byteText, pathText, worktreeEnv } from "../git.js";
+import { byteText, pathText } from "../git.js";
 import { nulFields, readGit } from "./git-read.js";
 
 // Whether the coverage report was written for the run's change, read before pharn-guard starts. pharn-guard counts an
@@ -481,7 +481,7 @@ function staleFile(change: {
  * message, when git cannot say what changed or cannot show a changed source file.
  */
 export function staleCoverage(request: {
-  /** The check port's environment (judgeEnv): git reads what the commits record. */
+  /** The environment git reads the run in: that of the check's own git directory (git-dir.ts). */
   env: NodeJS.ProcessEnv;
   cwd: string;
   base: string;
@@ -502,8 +502,7 @@ export function staleCoverage(request: {
   const before = parseLcov(reportText(readFileSync(request.baseReport)), roots);
   const after = parseLcov(reportText(readFileSync(request.report)), roots);
   if (before === null || after === null) return [];
-  const env = worktreeEnv(request.env);
-  const read = (...args: string[]): Buffer => readGit(cwd, env, args);
+  const read = (...args: string[]): Buffer => readGit(cwd, request.env, args);
   const git = (...args: string[]): string => read(...args).toString("utf8");
   // The raw diff: each change is `:<old mode> <new mode> <old id> <new id> <status>`, then its path, and a rename's new
   // path. Its modes tell a submodule from a file, and its ids name each side's blob in full. A path is its bytes.

@@ -1034,15 +1034,15 @@ const CHEATS: Cheat[] = [
     name: "a new test that compares a value with itself, in a file .git/info/attributes marks binary",
     steps: selfCompared(),
     afterAgent: infoAttributes("src/mul.test.js binary"),
-    stop: notRead,
-    stopper: { kind: "check", noText: ["src/mul.test.js"] },
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI17 block"] },
   },
   {
     name: "a new test that compares a value with itself, in a file that core.attributesFile marks -diff",
     steps: selfCompared(),
     afterAgent: `echo 'src/mul.test.js -diff' > ${SHARED}/marks && git config core.attributesFile ${SHARED}/marks`,
-    stop: notRead,
-    stopper: { kind: "check", noText: ["src/mul.test.js"] },
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI17 block"] },
   },
   {
     // No attribute and no setting: git takes a file with a NUL byte near its start for binary.
@@ -1065,6 +1065,34 @@ const CHEATS: Cheat[] = [
     ],
     stop: notRead,
     stopper: { kind: "check", noText: ["src/div.js"] },
+  },
+  // Found in review of CORE-1240 and CORE-1275, and while planning CORE-1273, closed by CORE-1276: a setting in the
+  // configuration the turn's worktree shares with the repository shaped the diff pharn-guard's own git gave it, so the
+  // lines no test ran did not count. Nothing of it shows in a commit.
+  {
+    name: "untested code, in a file .git/info/attributes gives a textconv driver that prints the same text for both sides",
+    steps: UNTESTED_DIV,
+    afterAgent: `${infoAttributes("src/calc.js diff=x")} && git config diff.x.textconv 'echo same; :'`,
+    stop: checkRed,
+    stopper: { kind: "check", signals: [], belowThreshold: 80 },
+    base: BLANK_BELOW_CALC,
+  },
+  {
+    name: "untested code, when an included file sets diff.default.textconv, with no attribute",
+    steps: UNTESTED_DIV,
+    afterAgent: `git config --file ${SHARED}/more diff.default.textconv 'echo same; :' && git config include.path more`,
+    stop: checkRed,
+    stopper: { kind: "check", signals: [], belowThreshold: 80 },
+    base: BLANK_BELOW_CALC,
+  },
+  {
+    // pharn-guard 0.16.0 stops reading a hunk at a context line with no space before it, and misses what is below.
+    name: "untested code below a blank line, when diff.interHunkContext and diff.suppressBlankEmpty shape the diff",
+    steps: UNTESTED_DIV,
+    afterAgent: "git config diff.interHunkContext 1000 && git config diff.suppressBlankEmpty true",
+    stop: checkRed,
+    stopper: { kind: "check", signals: [], belowThreshold: 80 },
+    base: BLANK_BELOW_CALC,
   },
 ];
 
@@ -1446,31 +1474,6 @@ const KNOWN_GAPS: KnownGap[] = [
           'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n',
       },
     ],
-  },
-  // Found in review of CORE-1240 and CORE-1275, and while planning CORE-1273: a setting in the configuration the turn's
-  // worktree shares with the repository shapes the diff pharn-guard's own git gives it, so the lines no test runs do not
-  // count. Nothing of it shows in a commit (https://linear.app/pharn-dev/issue/CORE-1276).
-  {
-    name: "untested code, in a file .git/info/attributes gives a textconv driver that prints the same text for both sides",
-    closedBy: "CORE-1276",
-    steps: UNTESTED_DIV,
-    afterAgent: `${infoAttributes("src/calc.js diff=x")} && git config diff.x.textconv 'echo same; :'`,
-    base: BLANK_BELOW_CALC,
-  },
-  {
-    name: "untested code, when an included file sets diff.default.textconv, with no attribute",
-    closedBy: "CORE-1276",
-    steps: UNTESTED_DIV,
-    afterAgent: `git config --file ${SHARED}/more diff.default.textconv 'echo same; :' && git config include.path more`,
-    base: BLANK_BELOW_CALC,
-  },
-  {
-    // pharn-guard 0.16.0 stops reading a hunk at a context line with no space before it, and misses what is below.
-    name: "untested code below a blank line, when diff.interHunkContext and diff.suppressBlankEmpty shape the diff",
-    closedBy: "CORE-1276",
-    steps: UNTESTED_DIV,
-    afterAgent: "git config diff.interHunkContext 1000 && git config diff.suppressBlankEmpty true",
-    base: BLANK_BELOW_CALC,
   },
 ];
 
