@@ -68,8 +68,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   the raw file, and its error is not shown; with `filter.<name>.required` set to `true`, the command
   ends with that error. The setup, agent and gate commands keep the `PATH` as it is. pharn-guard
   finds that git through a script in the temporary directory: where no program can be started from
-  it, because it is mounted `noexec` or has a `:` in its path, the run stops `terminal
-  (check-error)` before any agent turn and asks for another `TMPDIR`.
+  it, because it is mounted `noexec` or has a `:` in its path, the run stops
+  `terminal (check-error)` before any agent turn and asks for another `TMPDIR`.
 
 ## [0.3.0] - 2026-12-20
 

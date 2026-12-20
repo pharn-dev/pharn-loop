@@ -205,6 +205,8 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 export interface Git {
+  /** Why git cannot be found, as `gitVersionProblem` says it, or null when it can. Starts no process. */
+  missing: () => string | null;
   /** The top of the work tree that contains `cwd`. Throws when `cwd` is not inside a work tree. */
   toplevel: (cwd: string) => string;
   /** The absolute path of the repository's common git directory. In a linked worktree it is the main `.git`. */
@@ -974,6 +976,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     );
   };
   return {
+    missing: () => gitMissing(env),
     toplevel: (cwd) => git(cwd, "rev-parse", "--show-toplevel"),
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
     // before 2.31 does not know it and prints it back as a second line.
@@ -1642,7 +1645,7 @@ function firstLine(text: string): string {
 }
 
 /** Why no git can judge a run in `env`, or null when one can: no directory of its PATH that is searched holds a git. */
-export function gitMissing(env: NodeJS.ProcessEnv): string | null {
+function gitMissing(env: NodeJS.ProcessEnv): string | null {
   if (env.PATH === undefined || lookupOf(env.PATH).git !== null) return null;
   return "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched";
 }
