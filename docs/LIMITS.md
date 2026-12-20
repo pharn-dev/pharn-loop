@@ -433,16 +433,17 @@
   the directory above it: then it looks like a move
   ([measured](../measurements/gate-directory-times.md)). `rsync -a`, `cp -a`, `install -d` and, on
   macOS, `cp -R`, which copies extended attributes, set them: a command that makes a new `build` in
-  the root and copies it with one of these into `public`, where git tracks a file, stops the run, on
-  the base or after the first turn. Copy with a command that leaves the directory as it is, such as
-  node's `cpSync` or `cp -RX` on macOS, or into a directory that holds no file git tracks. Above the
-  root is the directory of the repository's other runs, so a run started or cleaned meanwhile counts
-  as a change there. On an overlay file system whose lower layer holds the work tree, such as a run
-  resumed in a container started from an image of it, the first entry made in a directory copies the
-  directories above it to the upper layer, which sets their change time alone, so they may be named
-  though nothing moved them (reasoned from how overlayfs copies a directory up, not measured). A
-  tracked file hard-linked to a report git ignores is named as written too: removing the report sets
-  its change time.
+  the root and copies it with one of these into `public`, where git tracks a file, stops the run,
+  most often on the base. `rsync` compares whole seconds, so on Linux it may pass there and stop a
+  later round when the build takes under a second. Copy with a command that leaves the directory as
+  it is, such as node's `cpSync` or `cp -RX` on macOS, or into a directory that holds no file git
+  tracks. Above the root is the directory of the repository's other runs, so a run started or
+  cleaned meanwhile counts as a change there. On an overlay file system whose lower layer holds the
+  work tree, such as a run resumed in a container started from an image of it, the first entry made
+  in a directory copies the directories above it to the upper layer, which sets their change time
+  alone, so they may be named though nothing moved them (reasoned from how overlayfs copies a
+  directory up, not measured). A tracked file hard-linked to a report git ignores is named as
+  written too: removing the report sets its change time.
   So a code generator, a formatter that writes, a test runner that writes new snapshots, and build
   outputs and caches that git does not ignore stop the run, even when what they write is what the
   file held: so do a build that regenerates committed output with the same bytes, a formatter that
@@ -455,10 +456,10 @@
   tree, or run the gate so that it only checks. The setup command and the check are not compared.
   Not seen:
   - a directory moved away and back when the command then makes or removes an entry in it, or sets
-    its modification time to the current time where that sets both times to one value: they are then
-    those any temporary file next to the code leaves (a known gap of the cheat set above,
-    [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)); and a directory above the work tree
-    moved away and back;
+    its modification time to the current time where that sets both times to one value, as `touch`
+    does on Linux: they are then those any temporary file next to the code leaves (a known gap of
+    the cheat set above, [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)); and a directory
+    above the work tree moved away and back;
   - code substituted in memory, such as a patched module loader, `require.cache` or a source map:
     no file is written ([CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272));
   - a mount over a file or directory (a bind mount in a namespace of its own, a disk image), root,

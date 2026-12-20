@@ -141,8 +141,8 @@ writes them. One in which the setup command, an agent turn or a gate command mov
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-times.md)).
   A copy that sets the attributes or times of a directory that holds a file git tracks, as `rsync -a`
   and, on macOS, `cp -R` do, stops the run too when the command also makes or removes an entry in the
-  directory above it. A command that makes or removes an entry in the directory after it moved it back
-  is not seen.
+  directory above it. A command that makes or removes an entry in the directory after it moved it
+  back, or on Linux runs `touch` on it, is not seen.
 
 ### Known gaps
 

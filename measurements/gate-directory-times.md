@@ -44,7 +44,8 @@ modification time as it was.
 - A single file moved away and back has another change time: the stat of the files already shows it.
 - A file made or removed in the directory after the move sets both its times to one value, as the
   temporary file of an honest test does. One made or removed before the move leaves two values: the
-  move then sets the change time alone. So does a modification time the command sets after the move.
+  move then sets the change time alone. So does a modification time the command sets after the move,
+  but one set to the current time by the kernel, as `touch` sets it on Linux ([below](#linux)).
 
 ## What honest commands leave
 
@@ -54,7 +55,8 @@ those of them whose entries are the same ones after the command, and those whose
 alone. "Named" is what the driver's check names. The first 22 rows are what a project's commands leave
 next to its code. The last eight make a new `build` in the root and fill `public`, where git tracks a
 file: node's `cpSync` names nothing, and the three that set the directory's attributes or times are
-named, though they moved nothing.
+named, though they moved nothing. Each run starts over a second after the last one ended, as `rsync`
+compares whole seconds. On Linux these eight differ ([below](#linux)).
 
 | Command | Run | Exit | Directories | Change time: root | Change time: others | Same entries | Change time alone | Named: directories | Named: files |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -84,8 +86,8 @@ named, though they moved nothing.
 | a new `build` copied into a tracked directory with node's `cpSync` | 2 | 0 | 8 | 1 | 0 | 0 | 0 | 0 | 0 |
 | the same with `cp -R build/. public/` | 1 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
 | the same with `cp -R build/. public/` | 2 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
-| the same with `rsync -a build/ public/` | 1 | 0 | 8 | 1 | 1 | 1 | 0 | 1 | 0 |
-| the same with `rsync -a build/ public/` | 2 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
+| the same with `rsync -a build/ public/` | 1 | 0 | 8 | 1 | 1 | 0 | 0 | 1 | 0 |
+| the same with `rsync -a build/ public/` | 2 | 0 | 8 | 1 | 1 | 0 | 0 | 1 | 0 |
 | a new `build`, and `install -d` of a tracked directory | 1 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
 | a new `build`, and `install -d` of a tracked directory | 2 | 0 | 8 | 1 | 1 | 1 | 1 | 1 | 0 |
 
@@ -157,7 +159,7 @@ which `fs.watch`, with `recursive`, named `src` as renamed, on macOS:
 | `src/calc.js` read | 500 | 15 | 0 | 0 |
 | `src/calc.js` read | 2000 | 10 | 0 | 0 |
 
-On Linux it missed most moves ([below](#linux)). The gate is deterministic, so it is not used.
+On Linux it missed 5 of 15 moves ([below](#linux)). The gate is deterministic, so it is not used.
 
 A copy of the work tree to run the gate on does not help: the test moves the copy's directories. A
 work tree the gate cannot write would close this and the file writes, but test runners, builds and
@@ -187,24 +189,49 @@ POSIX lets a file system leave the change time of a renamed file as it was: on o
 is not seen. `test/fixtures/written-files.test.ts` holds the cases on Linux and on macOS on every pull
 request.
 
-The script ran on a GitHub-hosted runner, `ubuntu-latest` (Ubuntu 26.04, x64, node 24.24.0, git
-2.56.1), in its temporary directory, whose file system was not recorded:
+The script ran on a GitHub-hosted runner, `ubuntu-latest` (Ubuntu 26.04, x64, Linux 7.0.0, node 24.24.0,
+git 2.56.1, GNU coreutils 9.7, rsync 3.5.2), in its temporary directory, on ext4:
 
-- Each operation leaves what the first table says.
-- Each honest command gives the counts of the second table, but one: the first `vitest run
+- Each operation leaves what the first table says, but one: `touch src` after the move sets both times
+  to one value, so the driver does not see that move. `touch` asks the kernel for the current time, and
+  the kernel sets both from one reading. A time the command gives itself leaves two values.
+- Each of the first 22 runs gives the counts of the second table, but one: the first `vitest run
   --coverage` left the root with the same entries, as when the new `coverage/` gets the inode of the
-  one it replaces. The check named no directory and no file.
+  one it replaces. The check named no directory and no file in any of them.
+- The last eight are not those of macOS. GNU `cp -R` copies no attributes to the directory, and is not
+  named:
 
-| Files | Directories | git lists the files, ms | `fileStats`, ms | `writtenFiles`, ms | of each, the directories, ms |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 20000 | 2102 | 108.0 | 207.6 | 84.9 | 4.3 |
-| 20000 | 6769 | 148.0 | 267.6 | 103.9 | 16.2 |
+| Command | Run | Exit | Directories | Change time: root | Change time: others | Same entries | Change time alone | Named: directories | Named: files |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| a new `build` copied into a tracked directory with node's `cpSync` | 1 | 0 | 8 | 1 | 1 | 0 | 0 | 0 | 0 |
+| a new `build` copied into a tracked directory with node's `cpSync` | 2 | 0 | 8 | 1 | 0 | 1 | 0 | 0 | 0 |
+| the same with `cp -R build/. public/` | 1 | 0 | 8 | 1 | 0 | 1 | 0 | 0 | 0 |
+| the same with `cp -R build/. public/` | 2 | 0 | 8 | 1 | 0 | 1 | 0 | 0 | 0 |
+| the same with `rsync -a build/ public/` | 1 | 0 | 8 | 1 | 1 | 1 | 0 | 0 | 0 |
+| the same with `rsync -a build/ public/` | 2 | 0 | 8 | 1 | 1 | 1 | 0 | 1 | 0 |
+| a new `build`, and `install -d` of a tracked directory | 1 | 0 | 8 | 1 | 1 | 2 | 1 | 1 | 0 |
+| a new `build`, and `install -d` of a tracked directory | 2 | 0 | 8 | 1 | 1 | 2 | 1 | 1 | 0 |
 
-The file watcher missed most moves, also a second after the command exited:
+`rsync -a` compares whole seconds: it leaves the directory's times as its own temporary file set them
+when they are in the same second as those of `build`. In a work tree with only `src` and `public`, it
+was named in 10 of 10 runs that started it over a second after `build` was made, and in none of 10 that
+started it at once. So a project whose build is that quick may pass on the base and stop in a later
+round. `cp -a` and Python's `shutil.copytree` with `dirs_exist_ok=True` were named in both of two runs.
+
+The directories add about 8 ms to each command in the first tree and 34 ms in the second, and taking
+them again once the reports are removed 11 ms and 28 ms:
+
+| Files | Directories | git lists the files, ms | `fileStats`, ms | `writtenFiles`, ms | the directories again, ms | of each, the directories, ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20000 | 2102 | 111.9 | 207.6 | 84.6 | 11.1 | 4.2 |
+| 20000 | 6769 | 150.1 | 270.6 | 104.7 | 28.3 | 17.1 |
+
+The file watcher missed 5 of 15 moves, also a second after the command exited. In two earlier runs of
+the script it missed 11 and 4:
 
 | Command | Directory made before the watch, ms | Runs | Named when it exits | Named 1 s later |
 | --- | ---: | ---: | ---: | ---: |
-| `src` moved away and back | 2000 | 15 | 4 | 4 |
+| `src` moved away and back | 2000 | 15 | 10 | 10 |
 | the same, then 40,000 files made and removed in `src` | 2000 | 3 | 3 | 3 |
 | `src/calc.js` read | 0 | 25 | 0 | 0 |
 | `src/calc.js` read | 500 | 15 | 0 | 0 |
@@ -219,6 +246,6 @@ node measurements/gate-directory-times.mjs <git work tree> "<command>"
 ```
 
 The first prints the tables of the operations, the honest commands, the cost and the file watcher,
-from temporary directories, in about four minutes. The second prints a row for each of two runs of
+from temporary directories, in about five minutes. The second prints a row for each of two runs of
 one command in a project of yours: run it on a copy. An exchange and the `__pycache__` row need
 `python3`.

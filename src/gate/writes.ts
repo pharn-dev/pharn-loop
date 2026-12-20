@@ -28,10 +28,11 @@ import { type Git, pathBytes } from "../git.js";
 // is not its modification time, and the directory above it changed: a cache, a report or a temporary file made or
 // removed next to the code, or a `chmod`, names nothing (measurements/gate-directory-times.md).
 //
-// Not seen: a directory moved away and back in which the command made or removed an entry after the move, or in the same
-// tick, or one above the work tree; code substituted in memory, a write in the same tick of a coarse clock as the
-// file's last change (whole seconds on HFS+, FAT, or ext4 with 128-byte inodes), mounts, forged times, a process left
-// running that writes and puts back between two commands, and files git ignores. docs/LIMITS.md lists them.
+// Not seen: a directory moved away and back in which the command made or removed an entry after the move, or in the
+// same tick, or whose times `touch` then set on Linux, or one above the work tree; code substituted in memory, a write
+// in the same tick of a coarse clock as the file's last change (whole seconds on HFS+, FAT, or ext4 with 128-byte
+// inodes), mounts, forged times, a process left running that writes and puts back between two commands, and files git
+// ignores. docs/LIMITS.md lists them.
 
 /** What `lstat` says of the file at `path`, or null when nothing is there. Throws when it cannot be read otherwise. */
 function lstatOf(path: Buffer): BigIntStats | null {
