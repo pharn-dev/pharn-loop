@@ -1453,8 +1453,9 @@ function onlyCopiesOf(
 /**
  * The oldest git the driver runs, set by `git worktree list --porcelain -z` (2.36), which is read by `run` to place the
  * run's worktree, and by `clean` and a run that cannot start to find it. The next newest the driver uses: `git add
- * --sparse` (2.34), `git rev-parse --path-format` (2.31), `git diff --no-relative` (2.28), `git add
- * --pathspec-from-file` (2.25) and `git config --type` (2.18). The versions come from git's Documentation/RelNotes.
+ * --sparse` (2.34), `git rev-parse --path-format` (2.31), `git diff --no-relative` (2.28), `git init
+ * --object-format` (2.27), `git add --pathspec-from-file` (2.25) and `git config --type` (2.18). The versions come from
+ * git's Documentation/RelNotes, and 2.27, which they do not give, from Documentation/git-init.txt.
  */
 export const GIT_MIN_VERSION = "2.36.0";
 

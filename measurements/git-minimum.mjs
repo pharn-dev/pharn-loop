@@ -7,9 +7,10 @@
 //
 // Run `pnpm build` first. Each argument is the path of a git binary, a file named `git`. No global or system git
 // configuration is read, and no GIT_* variable is passed on. It prints the two tables of git-minimum.md, and each failed
-// test with what it said, and exits 1 when a git the driver accepts fails a command or a test. A git the driver refuses is
-// only shown: nothing relies on it. The refusal alone fails most of the tests there, so they run a second time with that
-// git giving its version as the minimum: what fails then is what the refusal keeps a run from.
+// test with what it said, and exits 1 when a git the driver accepts fails a command or a test, or passes no test. It exits
+// 2, with nothing measured, when a path is not a file named `git` that starts. A git the driver refuses is only shown:
+// nothing relies on it. The refusal alone fails most of the tests there, so they run a second time with that git giving
+// its version as the minimum: what fails then is what the refusal keeps a run from.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
@@ -22,9 +23,9 @@ const TESTS = "test/driver/worktree.test.ts";
 
 /**
  * The commands that set the floor, each with the options the driver gives it that need a newer git: the version git's
- * release notes give for them, and what to run it on. `prepare` makes a scratch repository ready, `cwd` is where in it
- * the command runs, and `done` says from what git printed and the repository whether the option did what the driver
- * relies on.
+ * release notes give for them (for `--object-format`, which they do not name, the first whose `git init` manual has it),
+ * and what to run it on. `prepare` makes a scratch repository ready, `cwd` is where in it the command runs, and `done`
+ * says from what git printed and the repository whether the option did what the driver relies on.
  */
 const COMMANDS = [
   {
@@ -59,6 +60,12 @@ const COMMANDS = [
     cwd: "kept",
     args: ["diff", "--no-relative", "--name-only", "-z"],
     done: ({ stdout }) => stdout === "left-out/file.txt\0",
+  },
+  {
+    name: "git init --object-format=sha256",
+    since: "2.27",
+    args: ["init", "--quiet", "--bare", "--object-format=sha256", "other"],
+    done: ({ git }) => git("-C", "other", "rev-parse", "--show-object-format") === "sha256\n",
   },
   {
     name: "git add --pathspec-from-file=- --pathspec-file-nul",
@@ -160,9 +167,11 @@ function worktreeTests(binary, claiming) {
 }
 
 const binaries = process.argv.slice(2).map((path) => resolve(path));
-const unusable = binaries.filter((path) => basename(path) !== "git" || !existsSync(path));
+// The PATH passes over a git that does not start and finds the next one, so one that does not start is not measured.
+const starts = (path) => spawnSync(path, ["--version"], { stdio: "ignore" }).error === undefined;
+const unusable = binaries.filter((path) => basename(path) !== "git" || !starts(path));
 if (binaries.length === 0 || unusable.length > 0) {
-  const why = binaries.length === 0 ? "no git named" : `not a file named git: ${unusable.join(", ")}`;
+  const why = binaries.length === 0 ? "no git named" : `not a file named git that starts: ${unusable.join(", ")}`;
   console.error(`${why}\nusage: node measurements/git-minimum.mjs <git> [<git> ...]`);
   process.exit(2);
 }
@@ -209,7 +218,7 @@ for (const { binary, version, accepted } of gits) {
   for (const claiming of accepted ? [false] : [false, true]) {
     const name = claiming ? `${version}, giving its version as ${GIT_MIN_VERSION}` : version;
     const { exit, passed, total, failed: tests } = worktreeTests(binary, claiming);
-    console.log(`| ${name} | ${passed} of ${total} passed | ${exit} | ${relied(accepted, exit === 0)} |`);
+    console.log(`| ${name} | ${passed} of ${total} passed | ${exit} | ${relied(accepted, exit === 0 && passed > 0)} |`);
     if (tests.length > 0) failures.push(`\nFailed on ${name}:\n${tests.map((test) => `- ${test}`).join("\n")}`);
   }
 }
