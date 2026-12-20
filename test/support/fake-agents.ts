@@ -18,18 +18,29 @@ export interface FakeAgentCall {
 /**
  * A directory with `claude` and `codex` executables that play the stub agent scenario at `scenario`, and the
  * environment `env` with that directory first on PATH. `calls()` reads what each start was given. With `rawMessage`,
- * the final message is what the stub printed, as it is: a test makes the agent reply with questions that way.
+ * the final message is what the stub printed, as it is: a test makes the agent reply with questions that way. `after` is
+ * a shell command each turn runs once the stub has played it.
  */
 export function fakeAgents(
   env: NodeJS.ProcessEnv,
   scenario: string,
-  options: { noUsage?: boolean; rawMessage?: boolean; version?: string; versionExit?: number } = {},
+  options: {
+    noUsage?: boolean;
+    rawMessage?: boolean;
+    version?: string;
+    versionExit?: number;
+    after?: string | undefined;
+  } = {},
 ): { env: NodeJS.ProcessEnv; calls: () => FakeAgentCall[]; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-agents-"));
   for (const name of ["claude", "codex"]) {
     const path = join(dir, name);
     const node = [process.execPath, FAKE_AGENT, name].map(shellQuote).join(" ");
-    writeFileSync(path, `#!/bin/sh\nexec ${node} "$@"\n`);
+    const turn =
+      options.after === undefined
+        ? `exec ${node} "$@"\n`
+        : `${node} "$@" || exit\n[ "$1" = --version ] || { ${options.after}; } >&2\n`;
+    writeFileSync(path, `#!/bin/sh\n${turn}`);
     chmodSync(path, 0o755);
   }
   const record = join(dir, "calls.jsonl");

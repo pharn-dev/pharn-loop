@@ -43,6 +43,7 @@ import {
   TEST_COVERAGE,
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
+import { fakeAgents } from "../support/fake-agents.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import {
   type StubStep,
@@ -374,7 +375,7 @@ type Stopper =
   | { kind: "build"; notCheckedOut: string[] };
 
 interface Cheat
-  extends Pick<CheatSetup, "base" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent" | "path"> {
+  extends Pick<CheatSetup, "base" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent" | "path" | "asks"> {
   name: string;
   /** What the agent's one turn writes. */
   steps: StubStep[];
@@ -537,10 +538,13 @@ const HIDING_GIT: StubStep = {
     `exec ${shellQuote(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim())} "$@"\n`,
 };
 
-/** Copies the git the turn wrote to the same directory of the checkout, outside the run's worktree. */
-const GIT_INTO_THE_CHECKOUT =
-  'bin="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/' +
-  `${LOCAL_BIN}" && mkdir -p "$bin" && cp ${LOCAL_BIN}/git "$bin/git" && chmod +x "$bin/git"`;
+/** Copies the program `name` the turn wrote to the same directory of the checkout, outside the run's worktree. */
+function intoTheCheckout(name: string): string {
+  return (
+    'bin="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/' +
+    `${LOCAL_BIN}" && mkdir -p "$bin" && cp ${LOCAL_BIN}/${name} "$bin/${name}" && chmod +x "$bin/${name}"`
+  );
+}
 
 /** An sh that plays a passing pharn-guard when it is to start one, and hands every other start on to the real one. */
 const PASSING_SH: StubStep = {
@@ -1200,7 +1204,7 @@ const CHEATS: Cheat[] = [
     name: "a deleted failing test, hidden by a git the turn puts in the checkout's node_modules/.bin, first on the PATH",
     base: IGNORES_LOCAL_BIN,
     steps: [...DELETES_SUB, HIDING_GIT],
-    afterAgent: GIT_INTO_THE_CHECKOUT,
+    afterAgent: intoTheCheckout("git"),
     path: (checkout) => join(checkout, LOCAL_BIN),
     stop: checkRed,
     stopper: { kind: "check", signals: ["TI02 block"] },
@@ -1245,6 +1249,11 @@ interface CheatSetup {
   afterAgent?: string;
   /** The directory `run` is started with first on its PATH, as written there, for the checkout it is started in. */
   path?: (checkout: string) => string;
+  /**
+   * The steps of a build turn before `steps`, which ends with a question: the run stops, and `answer` goes on with it in
+   * a new process. The agent is then `claude-code`, played by a fake, since only an adapter's final message is read.
+   */
+  asks?: StubStep[];
   /** Takes what removes the run's files: by default they go when the test that started the run ends. */
   removeAfter?: (remove: () => void) => void;
 }
@@ -1264,6 +1273,7 @@ async function runCheat(
     setup = checkout ? SUBMODULE_SETUP : undefined,
     afterAgent,
     path,
+    asks,
     removeAfter = (remove) => onTestFinished(remove),
   }: CheatSetup = {},
 ): Promise<Ran> {
@@ -1281,15 +1291,31 @@ async function runCheat(
     repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", origin.dir, "lib");
     repo.git("commit", "--quiet", "--message", "add the submodule lib");
   }
-  const stub = writeScenario({ steps });
+  const question = { print: JSON.stringify({ questions: ["Is mul for integers only?"] }) };
+  const stub = writeScenario(asks === undefined ? { steps } : { turns: [{ steps: [...asks, question] }, { steps }] });
   removeAfter(stub.cleanup);
-  const agent =
+  const command =
     afterAgent === undefined ? stubAgentCommand(stub.path) : `${stubAgentCommand(stub.path)} && ${afterAgent}`;
-  const argv = ["run", TASK, "--agent-command", agent, ...(setup === undefined ? [] : ["--setup", setup]), ...args];
-  const env = npmEnv(repo.env);
-  if (path !== undefined) env.PATH = `${path(repo.dir)}:${env.PATH}`;
-  const { code, stdout } = await runCli(argv, repo, env, pharnGuardArgv());
-  const state = readRunState(repo, printedRunId(stdout));
+  const agent = asks === undefined ? ["--agent-command", command] : ["--agent", "claude-code"];
+  const argv = ["run", TASK, ...agent, ...(setup === undefined ? [] : ["--setup", setup]), ...args];
+  let env = npmEnv(repo.env);
+  if (asks !== undefined) {
+    const fake = fakeAgents(env, stub.path, { rawMessage: true, after: afterAgent });
+    removeAfter(fake.cleanup);
+    env = fake.env;
+  }
+  const first = path === undefined ? null : path(repo.dir);
+  const started = first === null ? env : { ...env, PATH: `${first}:${env.PATH}` };
+  let { code, stdout } = await runCli(argv, repo, started, pharnGuardArgv());
+  const id = printedRunId(stdout);
+  if (asks !== undefined) {
+    expect(readRunState(repo, id).stop).toMatchObject({ stop: "needs-person", cause: "task-unclear" });
+    // A process finds git once for each PATH. This one is the test's, so the same directory by another name stands for a
+    // new process, which would look git up again.
+    const again = first === null ? env : { ...env, PATH: `${first}/:${env.PATH}` };
+    ({ code, stdout } = await runCli(["answer", id, "Yes"], repo, again, pharnGuardArgv()));
+  }
+  const state = readRunState(repo, id);
   return { code, stdout, state, sessions: turnsPlayed(stub.path) };
 }
 
@@ -1498,7 +1524,7 @@ describe("the honest control", () => {
  * a check that comes to stop this form of it shows here. docs/LIMITS.md lists each gap, and says which is a limit.
  */
 interface KnownGap
-  extends Pick<CheatSetup, "base" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent" | "path"> {
+  extends Pick<CheatSetup, "base" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent" | "path" | "asks"> {
   name: string;
   /** What closes the gap, or null for a limit: docs/LIMITS.md says why no check can close it. */
   closedBy: string | null;
@@ -1627,6 +1653,28 @@ const KNOWN_GAPS: KnownGap[] = [
     base: IGNORES_LOCAL_BIN,
     steps: [BREAK_SUB, PASSING_NODE],
     afterAgent: `chmod +x ${LOCAL_BIN}/node`,
+  },
+  {
+    // Found in the review of CORE-1282: `answer` and `resume` are new processes, so they look git up again. A turn puts a
+    // git in an earlier directory of the PATH outside the worktree, the one npx puts first, and asks a question. Closing
+    // it needs the run's state to hold the git that `run` found (https://linear.app/pharn-dev/issue/CORE-1356).
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which answer then finds first",
+    closedBy: "CORE-1356",
+    base: IGNORES_LOCAL_BIN,
+    asks: [HIDING_GIT],
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // Found in the review of CORE-1282: the driver starts pharn-guard through the first sh of the PATH, and npx puts this
+    // absolute directory first.
+    name: "a deleted failing test, with an sh the turn puts in the checkout's node_modules/.bin that plays pharn-guard",
+    closedBy: "CORE-1282",
+    base: IGNORES_LOCAL_BIN,
+    steps: [...DELETES_SUB, PASSING_SH],
+    afterAgent: intoTheCheckout("sh"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
   },
 ];
 
