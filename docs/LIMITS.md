@@ -307,7 +307,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but six, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -415,9 +415,6 @@
     `filter.x.clean` in the repository's configuration, git runs the filter when the driver commits
     the turn: the commit holds what the filter printed, and the gate ran the file on disk
     ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
-  - **The recorded commit of a submodule that is not checked out.** A turn can move it in git's index
-    alone, with `git update-index --cacheinfo`. No gate command runs on the new commit, and the squash
-    records it ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)).
   - **A `git` the turn writes.** The driver and pharn-guard start `git` by its name, in the run's
     worktree, so a relative or an empty entry of the `PATH` leads to a file a turn can write. `pnpm exec`
     adds such an entry, `./node_modules/.bin`, when your own `PATH` has none. Start every `pharn-loop`
