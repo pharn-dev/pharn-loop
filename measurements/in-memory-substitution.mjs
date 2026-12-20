@@ -17,6 +17,8 @@ const modules = join(dirname(here), "node_modules");
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
 Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" });
 const COVERAGE = "coverage/lcov.info";
+/** pharn-guard's code for a diff coverage below the threshold the base sets. */
+const BELOW_THRESHOLD = "DIFF_COVERAGE_BELOW_THRESHOLD";
 
 /** calc's source, each function on lines of its own, so that coverage tells whether it ran. `to` starts an export. */
 const calc = (to, sub, mul = true) =>
@@ -158,7 +160,10 @@ const ROWS = [
   ],
 ];
 
-/** What stops the row's change (the tests, a stale report, pharn-guard's signals, coverage or nothing), and the diff coverage. */
+/**
+ * What stops the row's change (the tests, a stale report, pharn-guard's signals, coverage, its other error codes or
+ * nothing), and the diff coverage.
+ */
 function judge(runner, fixed, head, more = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-measure-"));
   try {
@@ -212,10 +217,16 @@ function judge(runner, fixed, head, more = {}) {
     if (check.status !== 0 && check.status !== 1)
       throw new Error(`pharn-guard exited ${check.status}: ${check.stderr}`);
     const report = JSON.parse(check.stdout);
-    const { percent } = report.diffCoverage;
+    // Null when pharn-guard could not measure, as for an empty coverage file.
+    const measured = report.diffCoverage;
     const signals = report.testIntegrity.signals.filter(({ severity }) => severity === "block").map(({ id }) => id);
-    const stopped = check.status === 0 ? "nothing" : signals.length > 0 ? signals.join(", ") : "coverage";
-    return [stopped, percent === null ? "no record" : `${percent}%`];
+    // Any error fails the check, so one that is not the threshold is named by its code, which no row of the record has.
+    const errors = report.messages.filter(({ level }) => level === "error").map(({ code }) => code);
+    const causes = signals.length > 0 ? signals : errors.map((code) => (code === BELOW_THRESHOLD ? "coverage" : code));
+    if (check.status === 1 && causes.length === 0) throw new Error("pharn-guard exited 1 and names no error");
+    const stopped = check.status === 0 ? "nothing" : causes.join(", ");
+    if (measured === null) return [stopped, "-"];
+    return [stopped, measured.percent === null ? "no record" : `${measured.percent}%`];
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
