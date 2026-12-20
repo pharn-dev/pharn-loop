@@ -50,7 +50,7 @@ function judge(env: NodeJS.ProcessEnv, cwd: string): void {
   const tree = git.tree(cwd);
   git.commitAll(cwd, "change");
   expect(git.changedPaths(cwd, base, "HEAD", [":(top)"])).toContain("a.txt");
-  const own = makeGitDir(env, cwd);
+  const own = makeGitDir(env, cwd, git.commonDir(cwd));
   try {
     // As pharn-guard starts it: by its name.
     const read = (...args: string[]): string => execFileSync("git", args, { cwd, env: own.env, encoding: "utf8" });
@@ -176,18 +176,18 @@ describe("the check's git directory is not made, and nothing is left, when its g
     ["a path in a run's worktree", newRunId()],
   ])("a temporary directory with %s", (_name, dir) => {
     const { repo, temp } = inTemp(dir);
-    expect(() => makeGitDir(repo.env, repo.dir)).toThrow(refusal);
+    expect(() => makeGitDir(repo.env, repo.dir, join(repo.dir, ".git"))).toThrow(refusal);
     expect(readdirSync(temp)).toEqual([]);
   });
 
   test("a temporary directory mounted noexec", () => {
     const { repo, temp } = inTemp("temp");
-    makeGitDir(repo.env, repo.dir).remove();
+    makeGitDir(repo.env, repo.dir, join(repo.dir, ".git")).remove();
     mounted.noexec = temp;
     onTestFinished(() => {
       mounted.noexec = null;
     });
-    expect(() => makeGitDir(repo.env, repo.dir)).toThrow(refusal);
+    expect(() => makeGitDir(repo.env, repo.dir, join(repo.dir, ".git"))).toThrow(refusal);
     expect(readdirSync(temp)).toEqual([]);
   });
 });
