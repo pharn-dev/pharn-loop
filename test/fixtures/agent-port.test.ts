@@ -318,8 +318,9 @@ describe("the process runner", () => {
     const transcript = join(dir, "transcript.jsonl");
     const result = await runProcess({
       argv: ["/no/such/program"],
-      cwd: dir,
-      env: { PATH: join(dir, "empty") },
+      // No process starts in a directory that is not there.
+      cwd: join(dir, "gone"),
+      env: isolatedGitEnv(),
       stdin: "ignore",
       output: () => {},
       onStart: () => {},

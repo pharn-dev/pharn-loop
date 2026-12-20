@@ -1,7 +1,6 @@
 // The check port with the real pinned pharn-guard, in a fixture repository: the version it answers, and the three exit
 // codes the driver decides from. Driver tests use a fake pharn-guard (test/support/fake-pharn-guard.mjs); this file proves
 // the fake answers as the real one does.
-import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -683,13 +682,22 @@ describe("the check port", () => {
     expect(existsSync(reportPath)).toBe(false);
   });
 
+  test("the shell that starts pharn-guard is not one the PATH names", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const bin = scratchDir();
+    writeFileSync(join(bin, "sh"), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
+    const { result } = await check({ ...repo, env: { ...repo.env, PATH: `${bin}:${repo.env.PATH}` } }, base, fake.argv);
+    expect(result).toMatchObject({ exitCode: 0 });
+    expect(fake.calls()).toHaveLength(1);
+  });
+
   test("a program that cannot be spawned is a spawn error, with no report", async () => {
     const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
-    const reportPath = join(scratchDir(), "report.json");
-    // git alone on the PATH, and no sh: the shell that holds the program cannot be spawned.
-    const bin = scratchDir();
-    symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
-    const result = await createCheckPort({ ...repo.env, PATH: bin }, ["/no/such/program"], join(repo.dir, ".git")).run({
+    // Its report cannot be written there, so it is not spawned. /bin/sh holds it, and no PATH takes that shell away.
+    const reportPath = join(scratchDir(), "gone", "report.json");
+    const result = await createCheckPort(repo.env, ["/no/such/program"], join(repo.dir, ".git")).run({
       base,
       coverage: "lcov.info",
       junit: [],

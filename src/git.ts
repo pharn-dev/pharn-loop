@@ -144,17 +144,28 @@ const lookups = new Map<string, Lookup>();
 function lookupOf(path: string): Lookup {
   const known = lookups.get(path);
   if (known !== undefined) return known;
-  const kept = path.split(delimiter).filter((entry) => isAbsolute(entry) && !isInRun(entry));
-  const git = kept.map((entry) => join(entry, "git")).find(isProgram) ?? null;
+  const kept = path.split(delimiter).filter(isOutsideRuns);
+  // Not `join`, which drops a `..` and the name before it: the system follows that name first when it is a link.
+  const git = kept.map((entry) => `${entry}/git`).find((file) => isProgram(file) && isOutsideRuns(file)) ?? null;
   const lookup = { path: kept.length === 0 ? NO_DIRECTORY : kept.join(delimiter), git };
   lookups.set(path, lookup);
   lookups.set(lookup.path, lookup);
   return lookup;
 }
 
-/** True when `path`, its symbolic links resolved, is in a run's worktree: the directory a run id names. */
-function isInRun(path: string): boolean {
-  return realPlaceOf(path).split(sep).some(isRunId);
+/**
+ * True when `path` is absolute and, its symbolic links resolved, not in a run's worktree: the directory a run id names.
+ * The system resolves it (`native`): Node's own realpath drops a `..` and the name before it, a link or not.
+ */
+function isOutsideRuns(path: string): boolean {
+  if (!isAbsolute(path)) return false;
+  let real: string;
+  try {
+    real = realpathSync.native(path);
+  } catch {
+    real = placeOf(path);
+  }
+  return !real.split(sep).some(isRunId);
 }
 
 /** True when `path` is a file this user may execute, or a symbolic link to one. */
@@ -185,8 +196,8 @@ export function gitProgram(env: NodeJS.ProcessEnv): string {
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = withSettings({ ...env, ...AS_RECORDED }, AS_RECORDED_SETTINGS);
   if (out.PATH !== undefined) out.PATH = lookupOf(out.PATH).path;
-  // git starts its own programs from this directory, a git among them: a relative one is looked up as a PATH entry is.
-  if (!isAbsolute(out.GIT_EXEC_PATH ?? "")) delete out.GIT_EXEC_PATH;
+  // git starts its own programs from this directory, a git among them: the rule of a PATH entry holds for it too.
+  if (!isOutsideRuns(out.GIT_EXEC_PATH ?? "")) delete out.GIT_EXEC_PATH;
   for (const name of PATHSPEC_VARIABLES) delete out[name];
   // It sets a diff's context and wins over `--unified`: no option turns it off (CORE-1273).
   delete out.GIT_DIFF_OPTS;
@@ -1630,14 +1641,18 @@ function firstLine(text: string): string {
   return text.split("\n")[0]?.replace(/\r$/, "") ?? "";
 }
 
+/** Why no git can judge a run in `env`, or null when one can: no directory of its PATH that is searched holds a git. */
+export function gitMissing(env: NodeJS.ProcessEnv): string | null {
+  if (env.PATH === undefined || lookupOf(env.PATH).git !== null) return null;
+  return "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched";
+}
+
 /**
  * Why the driver refuses the git on the PATH of `env`, or null when it does not. It is killed after `limit` ms. Every
  * later call of this process runs the git read here (gitProgram).
  */
 export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VERSION_TIMEOUT_MS): string | null {
-  const judged = judgeEnv(env);
-  if (judged.PATH !== undefined && gitProgram(judged) === "git") {
-    return "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched";
-  }
-  return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judged, timeout: limit }), limit);
+  const missing = gitMissing(env);
+  if (missing !== null) return missing;
+  return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judgeEnv(env), timeout: limit }), limit);
 }

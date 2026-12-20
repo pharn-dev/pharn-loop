@@ -6,6 +6,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import { makeGitDir } from "../../src/gate/git-dir.js";
 import { createGit, gitProgram, gitVersionProblem } from "../../src/git.js";
+import { runCli } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 
@@ -79,18 +80,67 @@ describe("a git in the run's worktree is not run", () => {
     expect(ran()).toEqual([""]);
   });
 
-  test("through an absolute entry, or a symbolic link, that leads into the worktree of a run", () => {
+  test("through an absolute entry, or a symbolic link to the entry or to the git, that leads into a run's worktree", () => {
     const { repo, gitIn, ran } = changed();
     const worktree = join(repo.stateHome, newRunId());
     repo.git("worktree", "add", "--quiet", "--detach", worktree);
     writeFileSync(join(worktree, "a.txt"), "b\n");
-    gitIn(join(worktree, "bin"));
+    const planted = gitIn(join(worktree, "bin"));
     const link = join(repo.stateHome, "link");
     symlinkSync(join(worktree, "bin"), link);
+    // Read as text, `inner/../bin` is a directory that is not there: the system follows `inner` first.
+    mkdirSync(join(worktree, "deep"));
+    symlinkSync(join(worktree, "deep"), join(repo.stateHome, "inner"));
+    const dots = `${repo.stateHome}/inner/../bin`;
+    const linked = join(repo.stateHome, "linked");
+    mkdirSync(linked);
+    symlinkSync(planted, join(linked, "git"));
 
-    judge({ ...repo.env, PATH: [join(worktree, "bin"), link, repo.env.PATH].join(":") }, worktree);
+    judge({ ...repo.env, PATH: [join(worktree, "bin"), link, dots, linked, repo.env.PATH].join(":") }, worktree);
     expect(ran()).toEqual([]);
   });
+});
+
+test("a directory of the PATH named through a symbolic link and `..` is the one the system finds", () => {
+  const { repo, gitIn } = changed();
+  gitIn(join(repo.stateHome, "releases/bin"));
+  mkdirSync(join(repo.stateHome, "releases/5"));
+  symlinkSync(join(repo.stateHome, "releases/5"), join(repo.stateHome, "current"));
+  const entry = `${repo.stateHome}/current/../bin`;
+  expect(gitProgram({ PATH: entry })).toBe(`${entry}/git`);
+});
+
+// The check's own git comes first on the PATH the check runs with: a wrapper must not be led back to it.
+test("a git that is a wrapper, which starts the next git of the PATH, judges the run", () => {
+  const { repo, log, ran } = changed();
+  const bin = join(repo.stateHome, "wrapper");
+  mkdirSync(bin);
+  // It leaves its own directory out, as the shim of a version manager does. A tenth call in a row ends a loop.
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\nDEPTH=$((\${DEPTH:-0} + 1))\nexport DEPTH\n[ "$DEPTH" -lt 10 ] || exit 9\necho "$0" >> ${shellQuote(log)}\n` +
+      `PATH="$(printf '%s' "$PATH" | tr ':' '\\n' | grep -vxF ${shellQuote(bin)} | paste -sd ':' -)"\nexec git "$@"\n`,
+  );
+  chmodSync(join(bin, "git"), 0o755);
+
+  judge({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }, repo.dir);
+  expect(ran()).toEqual([join(bin, "git")]);
+});
+
+// git starts a filter by its name: without the relative entry it finds none, and goes on unless the filter is required.
+test("a clean filter only a relative entry leads to is not run: the commit holds the file as it is, or required stops it", () => {
+  const { repo } = changed();
+  mkdirSync(join(repo.dir, "bin"));
+  writeFileSync(join(repo.dir, "bin/upper-case"), "#!/bin/sh\ntr a-z A-Z\n", { mode: 0o755 });
+  writeFileSync(join(repo.dir, ".gitattributes"), "*.txt filter=upper\n");
+  repo.git("config", "filter.upper.clean", "upper-case");
+  const git = createGit({ ...repo.env, PATH: `bin:${repo.env.PATH}` });
+  git.commitAll(repo.dir, "change");
+  expect(git.showFile(repo.dir, "HEAD", "a.txt")).toBe("b\n");
+
+  repo.git("config", "filter.upper.required", "true");
+  writeFileSync(join(repo.dir, "a.txt"), "c\n");
+  expect(() => git.commitAll(repo.dir, "change")).toThrow("clean filter 'upper' failed");
 });
 
 test("a git put in an earlier directory of the PATH once the version is read is not run, by pharn-guard either", () => {
@@ -148,8 +198,25 @@ test("without a PATH, git is the one in the system's own directories", () => {
   judge(env, repo.dir);
 });
 
+const NO_GIT = "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched";
+
 test.each(["bin", "", "/no/such/directory"])("a PATH of %j holds no git the driver runs", (path) => {
-  expect(gitVersionProblem({ ...isolatedGitEnv(), PATH: path })).toBe(
-    "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched",
-  );
+  expect(gitVersionProblem({ ...isolatedGitEnv(), PATH: path })).toBe(NO_GIT);
+});
+
+const ID = newRunId();
+test.each([
+  ["run", ["run", "a task", "--agent-command", "true"]],
+  ["resume", ["resume", ID]],
+  ["answer", ["answer", ID, "yes"]],
+  ["clean", ["clean"]],
+  ["status", ["status"]],
+  ["init", ["init", "--agent", "claude-code"]],
+])("%s says so when only a relative entry of the PATH leads to a git", async (_name, argv) => {
+  const { repo, gitIn, ran } = changed();
+  gitIn(join(repo.dir, "bin"));
+  const result = await runCli(argv, repo, { ...repo.env, PATH: "bin" });
+  expect(result).toMatchObject({ stdout: "", stderr: `pharn-loop: ${NO_GIT}\n` });
+  expect(result.code).not.toBe(0);
+  expect(ran()).toEqual([]);
 });

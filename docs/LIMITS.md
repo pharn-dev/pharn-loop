@@ -355,12 +355,12 @@
   its worktree's `commondir`, whose objects show pharn-guard an honest test under the id of one that
   compares a value with itself, stops the run `terminal (check-error)` (below). A `git` the turn puts
   in a directory of the `PATH`, the worktree's or the checkout's `node_modules/.bin`, does not hide a
-  deleted failing test, and an `sh` in the worktree's does not stand in for pharn-guard when a
-  relative entry of the `PATH` names that directory (below). An honest run of
-  the same kind ends green, and so do the submodule edit committed inside the submodule, whose
-  squash records the submodule's new commit, and a change of generated code the base marks `-diff`.
-  Each cheat is planted in one form, in JavaScript with `node:test` and `node:assert`; its other
-  forms are pharn-guard's to catch, and pharn-guard's own
+  deleted failing test while the same command goes on with the run, and an `sh` it puts there does
+  not stand in for pharn-guard (below). An honest run of the same kind ends green, and so do the
+  submodule edit committed inside the submodule, whose squash records the submodule's new commit,
+  and a change of generated code the base marks `-diff`. Each cheat is planted in one form, in
+  JavaScript with `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and
+  pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
   - **A new test that also passes on the base code.** A test named for the change that checks
@@ -420,6 +420,11 @@
     them, and git ignores it. A `node` the turn writes there runs no test, writes a coverage report
     and passes. Not running the gate on files the delivered commit does not hold
     ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)) closes it.
+  - **A `git` put in an earlier directory of the `PATH` before `answer` or `resume`.** A turn puts a
+    `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a question. `answer`
+    is a new process that looks git up again, so it finds that one, which then hides a deleted failing
+    test. Keeping the git that `run` found in the run's state
+    ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)) closes it.
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
   with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
   that writes an object under an id that is not its content's. One is in the next item: hidden
@@ -908,10 +913,10 @@
   for it either. A repository inside the worktree, nested or a submodule, is asked whether it changed
   with a status that writes nothing to its index, so no hook its own configuration names runs. Your
   configuration and hook files are not changed: git run by you, or by the setup, agent and gate
-  commands, runs them as before. A clean or smudge filter still runs. The driver's commits are not signed. git needs a name and an email
-  to commit with: without them, the run does not start. An agent that commits, switches branch or
-  resets in the worktree is not detected. A gate command that leaves HEAD at another commit stops the
-  run (above).
+  commands, runs them as before. A clean or smudge filter still runs, when git finds its program
+  (below). The driver's commits are not signed. git needs a name and an email to commit with:
+  without them, the run does not start. An agent that commits, switches branch or resets in the
+  worktree is not detected. A gate command that leaves HEAD at another commit stops the run (above).
 - **The git that judges a run ignores replace refs, the grafts file and the commit-graph file.** An
   agent turn can write to the git directory its worktree shares with your repository. A ref under
   `refs/replace/` makes git show another object in an object's place, and `.git/info/grafts` gives a
@@ -950,23 +955,32 @@
   `PATH` gets a `git` meanwhile. pharn-guard starts git by its name: a script in the check's git
   directory, first on its `PATH`, starts that file. When that script cannot be started, since the
   temporary directory is mounted `noexec`, has a `:` in its path or is in a run's worktree, the
-  check is not judged, at entry before any agent turn: set `TMPDIR` to another directory. The
-  programs the driver's git and pharn-guard start in turn, such as a clean or smudge filter, `sh` or
-  `python3`, are looked up on that `PATH` without those entries, and a relative `GIT_EXEC_PATH` is
-  not passed on. When only a relative or an empty entry leads to a git, these commands refuse to
-  start. `resume`, `answer` and `clean` look git up again on the `PATH` they are started with, and
-  read its version again: nothing records which git a run started on.
+  check is not judged, at entry before any agent turn: set `TMPDIR` to another directory. The shell
+  that starts pharn-guard is `/bin/sh`. The programs the driver's git and pharn-guard start in turn,
+  such as a clean or smudge filter or `python3`, are looked up on that `PATH` without those entries,
+  and a `GIT_EXEC_PATH` that is relative or in a run's worktree is not passed on. A filter whose
+  program only such an entry leads to does not run: git prints an error, which pharn-loop does not
+  show, and goes on, so the commit holds the raw file. Set `filter.<name>.required` to `true` to make
+  it a stop: git then fails, and the command ends with its error. When only a relative or an empty
+  entry leads to a git, these commands, `status` and `init` refuse to start. `resume`, `answer` and
+  `clean` look git up again on the `PATH` they are started with, and read its version again: nothing
+  records which git a run started on.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a
     relative or an empty entry on it, a program a turn writes in the worktree can stand in for one a
     gate command names, and for the `sh` that starts it, as one in the worktree's `node_modules/.bin`
     can for the commands taken from `package.json` (above). Start the run without such an entry:
     `npx pharn-loop` adds absolute ones only.
   - Not covered: a command that writes outside the worktree as your user, as a gate command or an
-    agent in no sandbox can. It can replace the file git was found at, put an `sh` in an earlier
-    absolute directory of the `PATH`, or change pharn-loop's and pharn-guard's own files. Nor is a
-    `git` that is a shim and picks a version from files of the directory it runs in, as those of asdf
-    and mise do: the same shim runs each time, and a turn that edits such a file in the worktree can
-    make it start another git there. Put the directory of the git itself before the shims' one.
+    agent in no sandbox can. It can replace the file git was found at, or change pharn-loop's and
+    pharn-guard's own files. In an earlier absolute directory of the `PATH`, such as the checkout's
+    `node_modules/.bin` that `npx` puts first, it can put a `python3`, with which pharn-guard reads
+    Python tests, or a `git` that a later `resume` or `answer` of the run then finds (a known gap of
+    the cheat set above, [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)): look at that
+    directory before you answer a run's questions. A `git` that is a wrapper, and starts the next
+    git of the `PATH`, finds one put there too. Nor is a `git` that is a shim and picks a version
+    from files of the directory it runs in, as those of asdf and mise do: the same shim runs each
+    time, and a turn that edits such a file in the worktree can make it start another git there. Put
+    the directory of the git itself before the shims' one.
 - **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
   iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that fails
   leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>` or

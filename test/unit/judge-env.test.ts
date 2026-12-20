@@ -47,8 +47,9 @@ test.each(["", ":", "bin"])("a PATH of %j names no directory then, not the worki
   expect(judgeEnv({ PATH: path }).PATH).toBe(join(devNull, "no-path"));
 });
 
-test("drops a relative GIT_EXEC_PATH, and keeps an absolute one", () => {
+test("drops a GIT_EXEC_PATH that is relative or in a run's worktree, and keeps any other", () => {
   expect(judgeEnv({ GIT_EXEC_PATH: "exec" })).toEqual(AS_RECORDED);
+  expect(judgeEnv({ GIT_EXEC_PATH: `/runs/${newRunId()}/exec` })).toEqual(AS_RECORDED);
   expect(judgeEnv({ GIT_EXEC_PATH: "/opt/git/exec" })).toEqual({ GIT_EXEC_PATH: "/opt/git/exec", ...AS_RECORDED });
 });
 

@@ -102,7 +102,8 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       transcriptFd = null;
     };
 
-    const child = spawn("sh", ["-c", HOLD, "sh", ...spec.argv], {
+    // By its path: an `sh` that an agent turn puts in a directory of the PATH would otherwise play the check (CORE-1282).
+    const child = spawn("/bin/sh", ["-c", HOLD, "sh", ...spec.argv], {
       cwd: spec.cwd,
       env: spec.env,
       stdio: [spec.stdin, "pipe", "pipe", "pipe"],

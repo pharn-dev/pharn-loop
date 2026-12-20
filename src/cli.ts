@@ -41,7 +41,7 @@ import {
 import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats } from "./gate/watch.js";
 import { fileStats, writtenFiles } from "./gate/writes.js";
-import { createGit, type Git, gitVersionProblem, type OnlyCopy, pathBytes, worktreeEnv } from "./git.js";
+import { createGit, type Git, gitMissing, gitVersionProblem, type OnlyCopy, pathBytes, worktreeEnv } from "./git.js";
 import {
   type AcceptanceRequest,
   acceptancePlace,
@@ -1052,6 +1052,8 @@ function init(
   const names = Object.keys(AGENT_SKILLS);
   const unknown = given.find((agent) => !Object.hasOwn(AGENT_SKILLS, agent));
   if (unknown !== undefined) return usageError(io, `--agent takes one of ${names.join(", ")}, not ${shown(unknown)}`);
+  const missing = gitMissing(context.env);
+  if (missing !== null) return refuse(io, missing);
   let root: string;
   try {
     root = realpathSync(createGit(context.env).toplevel(context.cwd));
@@ -1126,6 +1128,8 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   if (rest.length > 1) return usageError(io, "status takes at most one run id");
   const [given] = rest;
   if (given !== undefined && !isRunId(given)) return usageError(io, `not a run id: ${shown(given)}`);
+  const missing = gitMissing(context.env);
+  if (missing !== null) return refuse(io, missing);
   const git = createGit(context.env);
   const root = git.toplevel(context.cwd);
   const store = createStore(git.commonDir(root));

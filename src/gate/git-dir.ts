@@ -129,8 +129,10 @@ function identity(path: string): string | null {
 /**
  * The PATH of `env` with the directory `bin` first, made here to hold one program, `git`, which runs gitProgram: so
  * pharn-guard, which starts git by its name, runs the git whose version was read. A script, not a symbolic link: a git
- * that looks for its own programs next to itself, as Apple's does, does not find them from a link. Nothing is set for an
- * `env` with no PATH: git is then the one in the system's own directories.
+ * that looks for its own programs next to itself, as Apple's does, does not find them from a link. It gives that git the
+ * PATH of `env`, without `bin`: a git that is itself a wrapper, and starts the next git of the PATH, would otherwise
+ * start the script again, without end. Nothing is set for an `env` with no PATH: git is then the one in the system's own
+ * directories.
  *
  * Throws when that PATH does not lead to the script: a program started by its name would pass over it, with no word, and
  * run the next git. That it starts is known once the caller's own reads have gone through it.
@@ -139,7 +141,8 @@ function pinnedGit(env: NodeJS.ProcessEnv, bin: string): { PATH?: string } {
   if (env.PATH === undefined) return {};
   const script = join(bin, "git");
   mkdirSync(bin);
-  writeFileSync(script, `#!/bin/sh\nexec ${shellWord(gitProgram(env))} "$@"\n`, { mode: 0o755 });
+  const text = `#!/bin/sh\nPATH=${shellWord(env.PATH)}\nexec ${shellWord(gitProgram(env))} "$@"\n`;
+  writeFileSync(script, text, { mode: 0o755 });
   const PATH = [bin, env.PATH].join(delimiter);
   if (gitProgram({ PATH }) !== script) {
     throw new Error(
