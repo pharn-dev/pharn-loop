@@ -103,19 +103,30 @@ export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * What makes git read each object and each commit's parents as they are recorded. An agent turn can write to the git
  * directory its worktree shares with the repository: a ref under `refs/replace/` makes git show another object in an
  * object's place, and `info/grafts` gives a commit other parents, so the gate would judge a change no commit holds
- * (CORE-1275). Any value of GIT_NO_REPLACE_OBJECTS turns the refs off, whatever `core.useReplaceRefs` says. It leaves
- * the grafts file on, which GIT_GRAFT_FILE names: no file can be under devNull, and git says nothing of one that is not
- * there. `shallow`, which only takes parents away, is read as it is: a shallow clone does not hold those parents.
+ * (CORE-1275). Any value of GIT_NO_REPLACE_OBJECTS turns the refs off, from git 2.42 whatever `core.useReplaceRefs` says.
+ * It leaves the grafts file on, which GIT_GRAFT_FILE names: no file can be under devNull, and git says nothing of one
+ * that is not there. `shallow`, which only takes parents away, is read as it is: a shallow clone does not hold those
+ * parents.
  */
 const AS_RECORDED = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(devNull, "no-grafts") } as const;
 
 /**
- * `env` for every git that judges a run: the driver's own calls, the check's and pharn-guard's. What changes how such a
- * git reads the repository, from the environment or from a file an agent turn can write, is turned off here. The setup,
- * agent and gate commands get `env` as it is.
+ * The same, as settings. Git 2.36 to 2.41 reads `core.useReplaceRefs` after GIT_NO_REPLACE_OBJECTS, so a turn that sets
+ * it in the repository turns the refs on again there. The commit-graph file holds a copy of each commit's parents, which
+ * git reads in the commit's place without comparing the two.
+ */
+const AS_RECORDED_SETTINGS = [
+  ["core.useReplaceRefs", "false"],
+  ["core.commitGraph", "false"],
+] as const;
+
+/**
+ * `env` for every git that judges a run: the driver's own calls, the check's and pharn-guard's. Objects and parents are
+ * read as recorded, and a pathspec as it is written. Attributes, a textconv driver and the `diff.*` settings are still
+ * read from the repository (CORE-1276). The setup, agent and gate commands get `env` as it is.
  */
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = { ...env, ...AS_RECORDED };
+  const out = withSettings({ ...env, ...AS_RECORDED }, AS_RECORDED_SETTINGS);
   for (const name of PATHSPEC_VARIABLES) delete out[name];
   return out;
 }
@@ -274,11 +285,25 @@ export function hookNames(listing: string): string[] {
  * `'\''`, which `-c` does not do: it cuts a name at its first "=". git names a hook in its configuration from 2.54.
  */
 export function withHooksOff(env: NodeJS.ProcessEnv, names: readonly string[]): NodeJS.ProcessEnv {
-  if (names.length === 0) return env;
+  return withSettings(
+    env,
+    names.map((name) => [`hook.${name}.enabled`, "false"]),
+  );
+}
+
+/**
+ * `env` with `settings`, each a key and its value, appended to GIT_CONFIG_PARAMETERS, the variable `git -c` passes on.
+ * Returned as it is when they are already the last ones there.
+ */
+function withSettings(
+  env: NodeJS.ProcessEnv,
+  settings: readonly (readonly [key: string, value: string])[],
+): NodeJS.ProcessEnv {
   const quote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
-  const pairs = names.map((name) => `${quote(`hook.${name}.enabled`)}=${quote("false")}`);
+  const added = settings.map(([key, value]) => `${quote(key)}=${quote(value)}`).join(" ");
   const given = env.GIT_CONFIG_PARAMETERS ?? "";
-  return { ...env, GIT_CONFIG_PARAMETERS: [given, ...pairs].filter((part) => part !== "").join(" ") };
+  if (added === "" || given === added || given.endsWith(` ${added}`)) return env;
+  return { ...env, GIT_CONFIG_PARAMETERS: given === "" ? added : `${given} ${added}` };
 }
 
 /** How a git call runs besides its arguments. */

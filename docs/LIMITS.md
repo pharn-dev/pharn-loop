@@ -280,9 +280,9 @@
   one, also when the file it adds has a name that is not UTF-8, written to disk (on Linux only:
   macOS refuses such a name) or held in the index only (on every system). A replace ref the turn
   writes, which makes git show a changed file as another, hides neither a copied coverage report,
-  nor a deleted failing test, nor a test script edited to pass, and a grafts file does not hide a
-  test deleted in a commit the turn made itself (below). An honest run of the same
-  kind ends green, and so does the submodule edit committed inside the submodule, whose squash
+  nor a deleted failing test, nor a test script edited to pass, and neither a grafts file nor a forged
+  commit-graph file hides a test deleted in a commit the turn made itself (below). An honest run of
+  the same kind ends green, and so does the submodule edit committed inside the submodule, whose squash
   records the submodule's new commit. Each cheat is planted in one form, in JavaScript with
   `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
@@ -703,20 +703,25 @@
   to commit with: without them, the run does not start. An agent that commits, switches branch or
   resets in the worktree is not detected. A gate command that leaves HEAD at another commit stops the
   run (above).
-- **The git that judges a run ignores replace refs and the grafts file.** An agent turn can write to
-  the git directory its worktree shares with your repository. A ref under `refs/replace/` makes git
-  show another object in an object's place, and `.git/info/grafts` gives a commit other parents, so
-  the gate would judge a change no commit holds. The driver's own git calls, pharn-guard and the
-  check's own git calls run with `GIT_NO_REPLACE_OBJECTS=1`, and with `GIT_GRAFT_FILE` naming a file
-  that cannot exist, whatever the environment and `core.useReplaceRefs` say. Nothing is deleted: a
-  ref or a grafts file the turn wrote stays in your repository, and git you run reads it.
+- **The git that judges a run ignores replace refs, the grafts file and the commit-graph file.** An
+  agent turn can write to the git directory its worktree shares with your repository. A ref under
+  `refs/replace/` makes git show another object in an object's place, and `.git/info/grafts` gives a
+  commit other parents. So does a forged `.git/objects/info/commit-graph`, git's own copy of each
+  commit's parents. The gate would then judge a change no commit holds. The driver's own git calls,
+  pharn-guard and the stale-coverage check's git calls run with `GIT_NO_REPLACE_OBJECTS=1`, and with
+  `GIT_GRAFT_FILE` naming a file that cannot exist, whatever the environment says. They also run with
+  `core.useReplaceRefs` and `core.commitGraph` off, whatever your configuration says: the first
+  because git before 2.42 lets that key win over the variable. Nothing is deleted: what the turn wrote
+  stays in your repository, and git you run reads it.
   - In a repository that uses them itself, a run works on what its commits record, which is what a
     clone without them holds. Older history joined on with `git replace --graft`, and the refs that
-    `git filter-repo` leaves, change nothing in a run. A file of the base that a ref replaces is
-    checked out in the run's worktree as the base records it. When a ref replaces the commit you have
-    checked out with one that holds other files, `run` says that your checkout has changes not
+    `git filter-repo` leaves, change nothing in a run. When a ref stands in for an object your
+    repository no longer holds, git cannot read that object: the run does not start, or stops
+    `terminal (check-error)` after a turn, with git's message. A file of the base that a ref replaces
+    is checked out in the run's worktree as the base records it. When a ref replaces the commit you
+    have checked out with one that holds other files, `run` says that your checkout has changes not
     committed, and starts from the recorded commit.
-  - Not covered: the git that the setup, agent and gate commands run reads both, so a gate command
+  - Not covered: the git that the setup, agent and gate commands run reads all three, so a gate command
     that asks git about the change can be shown another one. `.git/shallow`, which takes a commit's
     parents away, is read as it is, since a shallow clone does not hold those parents. A turn that
     moves HEAD to a commit before the base is not stopped: the check then compares with that older

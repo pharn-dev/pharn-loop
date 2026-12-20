@@ -157,7 +157,8 @@ export function installedVersion(argv: readonly [string, ...string[]], env: Node
 export function createCheckPort(inherited: NodeJS.ProcessEnv, argv: readonly [string, ...string[]]): CheckPort {
   // pharn-guard's own git calls, and the check's, read a pathspec as it is written: GIT_LITERAL_PATHSPECS would make
   // pharn-guard list no tracked file, and GIT_GLOB_PATHSPECS with GIT_NOGLOB_PATHSPECS would make its git fail. They
-  // read what the commits record too, not what a replace ref or a grafts file an agent turn wrote puts in its place.
+  // read what the commits record too, not what a replace ref, a grafts file or a commit-graph file an agent turn wrote
+  // puts in its place.
   const env = judgeEnv(inherited);
   return {
     clear: clearCoverage,

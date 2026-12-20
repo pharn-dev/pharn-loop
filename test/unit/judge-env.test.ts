@@ -4,9 +4,14 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { judgeEnv } from "../../src/git.js";
 
-const AS_RECORDED = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(devNull, "no-grafts") };
+const SETTINGS = "'core.useReplaceRefs'='false' 'core.commitGraph'='false'";
+const AS_RECORDED = {
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: join(devNull, "no-grafts"),
+  GIT_CONFIG_PARAMETERS: SETTINGS,
+};
 
-test("turns replace refs and the grafts file off, whatever the environment sets, and keeps the rest", () => {
+test("turns replace refs, the grafts file and the commit-graph file off, whatever the environment sets, and keeps the rest", () => {
   expect(judgeEnv({ PATH: "/bin" })).toEqual({ PATH: "/bin", ...AS_RECORDED });
   const given = { GIT_NO_REPLACE_OBJECTS: "", GIT_GRAFT_FILE: ".git/info/grafts", GIT_REPLACE_REF_BASE: "refs/x/" };
   const before = { ...given };
@@ -26,5 +31,12 @@ test("drops every variable that changes how git reads a pathspec", () => {
 
 test("given its own result, changes nothing", () => {
   const env = judgeEnv({ PATH: "/bin", GIT_GLOB_PATHSPECS: "1" });
+  expect(judgeEnv(env)).toEqual(env);
+});
+
+test("puts its settings after those the environment passes git, so they win, and only once", () => {
+  const given = "'core.useReplaceRefs'='true'";
+  const env = judgeEnv({ GIT_CONFIG_PARAMETERS: given });
+  expect(env.GIT_CONFIG_PARAMETERS).toBe(`${given} ${SETTINGS}`);
   expect(judgeEnv(env)).toEqual(env);
 });

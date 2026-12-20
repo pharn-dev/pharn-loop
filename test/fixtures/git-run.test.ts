@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
@@ -872,6 +872,28 @@ describe("what an agent turn can put in place of what the commits record", () =>
     const path = join(repo.stateHome, "worktrees", RUN);
     git.addWorktree(repo.dir, path, BRANCH, head);
     expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("changed\n");
+  });
+
+  test("a git that puts core.useReplaceRefs before GIT_NO_REPLACE_OBJECTS, as 2.36 to 2.41 do, reads no replace ref", () => {
+    const repo = createFixtureRepo({ "a.txt": "base\n" });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "a.txt"), "changed\n");
+    repo.git("commit", "--quiet", "--all", "--message", "change");
+    const head = repo.git("rev-parse", "HEAD").trim();
+    repo.git("replace", head, base);
+    repo.git("config", "core.useReplaceRefs", "true");
+    const bin = mkdtempSync(join(tmpdir(), "pharn-loop-older-git-"));
+    onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    const script =
+      `#!/bin/sh\n[ "$('${real}' config --type=bool --get core.useReplaceRefs)" = true ] && ` +
+      `unset GIT_NO_REPLACE_OBJECTS\nexec '${real}' "$@"\n`;
+    writeFileSync(join(bin, "git"), script, { mode: 0o755 });
+
+    const git = createGit({ ...repo.env, PATH: `${bin}${delimiter}${repo.env.PATH}` });
+    expect(git.showFile(repo.dir, head, "a.txt")).toBe("changed\n");
+    expect(git.changedPaths(repo.dir, base, head, [":(top)"])).toEqual(["a.txt"]);
   });
 
   test("the squash holds the tree the last iteration records, on the parent it records", () => {
