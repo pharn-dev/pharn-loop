@@ -248,7 +248,7 @@ interface GitCall {
   input?: string | undefined;
   /** Where standard output goes: a pipe by default, read whole up to GIT_BUFFER. */
   stdout?: "pipe" | "ignore" | number;
-  /** The milliseconds after which git is killed; no limit by default. */
+  /** The milliseconds after which git is killed, with SIGKILL, which it cannot ignore; no limit by default. */
   timeout?: number;
 }
 
@@ -269,6 +269,8 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
     stdio: [call.input === undefined ? "ignore" : "pipe", call.stdout ?? "pipe", "pipe"],
     maxBuffer: GIT_BUFFER,
     timeout: call.timeout,
+    // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
+    killSignal: call.timeout === undefined ? "SIGTERM" : "SIGKILL",
   });
 }
 
@@ -1219,19 +1221,22 @@ export const GIT_VERSION_TIMEOUT_MS = 30_000;
 
 /**
  * Why the driver refuses the git whose `git --version` gave `read`, as `spawnSync` returns it, or null when it does
- * not. What git printed is shown escaped, and at most 100 characters of it.
+ * not. What git printed is shown escaped, and at most 100 characters of it. `limit` is the milliseconds it had.
  */
-export function gitVersionRefusal(read: {
-  error?: Error;
-  status: number | null;
-  signal?: string | null;
-  stdout: string;
-  stderr?: string;
-}): string | null {
+export function gitVersionRefusal(
+  read: {
+    error?: Error;
+    status: number | null;
+    signal?: string | null;
+    stdout: string;
+    stderr?: string;
+  },
+  limit: number = GIT_VERSION_TIMEOUT_MS,
+): string | null {
   const unreadable = `cannot read git's version: "git --version"`;
   if (read.error !== undefined) {
     if ((read.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
-      return `${unreadable} was killed at its limit of ${GIT_VERSION_TIMEOUT_MS / 1000}s`;
+      return `${unreadable} was killed at its limit of ${limit / 1000}s`;
     }
     return `cannot run "git --version": ${read.error.message}`;
   }
@@ -1252,9 +1257,10 @@ function firstLine(text: string): string {
   return text.split("\n")[0]?.replace(/\r$/, "") ?? "";
 }
 
-/** Why the driver refuses the git on the PATH of `env`, or null when it does not. */
-export function gitVersionProblem(env: NodeJS.ProcessEnv): string | null {
+/** Why the driver refuses the git on the PATH of `env`, or null when it does not. It is killed after `limit` ms. */
+export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VERSION_TIMEOUT_MS): string | null {
   return gitVersionRefusal(
-    spawnGit(undefined, ["--version"], { env: withoutPathspecVariables(env), timeout: GIT_VERSION_TIMEOUT_MS }),
+    spawnGit(undefined, ["--version"], { env: withoutPathspecVariables(env), timeout: limit }),
+    limit,
   );
 }
