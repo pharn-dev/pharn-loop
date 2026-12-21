@@ -1,7 +1,7 @@
 // The copy of a run's objects that git writes from their content (CORE-1344), on real repositories: an honest one, in
 // every form git keeps its objects, names nothing, and an object stored under another object's id is named, never
 // copied under that id.
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
@@ -22,6 +22,12 @@ import type { ObjectCopy } from "../../src/driver/ports.js";
 import { gitProgram } from "../../src/git.js";
 import { copyObjects, copyRepositoryObjects, ownGitEnv } from "../../src/objects.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv, largeIndexFiles } from "../support/fixture-repo.js";
+
+/** Every process this file's code starts, as spawn() returned it, so a test can tell how a process it caused ended. */
+vi.mock("node:child_process", async (importOriginal) => {
+  const child = await importOriginal<typeof import("node:child_process")>();
+  return { ...child, spawn: vi.fn(child.spawn) };
+});
 
 const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
 const FILES = { "README.md": "# objects\n", "src/a.js": "a\n", "src/b.js": "b\n" };
@@ -386,8 +392,7 @@ test("when index-pack does not start, ends pack-objects before it returns", asyn
   onTestFinished(() => rmSync(to, { recursive: true, force: true }));
   const own = ownGitEnv(isolatedGitEnv());
   execFileSync("git", ["init", "--quiet", "--bare", to], { env: own });
-  const running = (): number => process.getActiveResourcesInfo().filter((kind) => kind === "ProcessWrap").length;
-  const before = running();
+  const started = vi.mocked(spawn).mock.results.length;
   // No git on index-pack's PATH: it fails to start, as it would for want of a file descriptor.
   const copying = copyObjects({
     from: { cwd: repo.dir, env: { ...repo.env, PATH: `${bin}:/usr/bin:/bin` } },
@@ -395,11 +400,15 @@ test("when index-pack does not start, ends pack-objects before it returns", asyn
     commits: [head],
   });
   await expect(within10s(copying)).rejects.toThrow(/^git index-pack: spawn git ENOENT$/);
-  // A process handle is let go of a moment after its process closes. A pack-objects left running holds its own for 30 s.
-  for (let tries = 0; tries < 100 && running() !== before; tries++) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  expect(running()).toBe(before);
+  // The pack-objects this copy started, and no process of another test: it was killed and has ended. One left running
+  // would have neither an exit code nor a signal for 30 s.
+  const packers = vi
+    .mocked(spawn)
+    .mock.results.slice(started)
+    .map((result) => result.value as ChildProcess)
+    .filter((child) => child.spawnargs[1] === "pack-objects");
+  expect(packers).toHaveLength(1);
+  expect({ code: packers[0]?.exitCode, signal: packers[0]?.signalCode }).toEqual({ code: null, signal: "SIGKILL" });
 });
 
 test("gives up at its limit on an object git cannot finish reading", async () => {
