@@ -46,7 +46,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    driver too refuses such a run before it writes its state. Where it executes, whether it is
    unattended and who accepted the host go into the run's state, `status` and the summary, and
    nothing reads them again. The driver records the base commit, creates a git worktree and a branch for the run,
-   and asks the agent port whether it starts the run's agent: one it does not, such as a Claude
+   and reads the checkout back: a base with a file git writes there otherwise than a round's checkout would, or
+   would record otherwise from there, is refused with what to do, and nothing is left of the run. It then
+   asks the agent port whether it starts the run's agent: one it does not, such as a Claude
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
    ask again before they go on, and refuse, changing nothing. The driver then
    runs the setup command in the worktree when there is one (to install what the gate needs; what it

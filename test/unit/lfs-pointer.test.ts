@@ -1,7 +1,7 @@
 // CORE-1345: a file a round's checkout writes otherwise than the commit holds it counts as the commit's when it is in
 // Git LFS and holds what its pointer names. Only a pointer of the v1 spec, with no extension, names anything.
 import { describe, expect, test } from "vitest";
-import { lfsPointer, notAsCommittedMessage } from "../../src/git.js";
+import { lfsPointer, notAsCommittedMessage, ownFilterMessage, recordedOtherwiseMessage } from "../../src/git.js";
 
 const OID = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
 const VALID = `version https://git-lfs.github.com/spec/v1\noid sha256:${OID}\nsize 12345\n`;
@@ -44,5 +44,28 @@ describe("notAsCommittedMessage", () => {
     expect(said).toMatch(/^git wrote "f0", "f1", .*"f9" and 2 more otherwise than the commit holds them: /);
     expect(said).not.toContain('"f10"');
     expect(said).toContain("goes in a .gitattributes the commit holds");
+  });
+});
+
+describe("the messages of a base run refuses (CORE-1370)", () => {
+  test("ownFilterMessage says how to set Git LFS, and nothing to do for any other filter", () => {
+    const lfs = ownFilterMessage([{ path: "a.bin", filter: "lfs" }]);
+    expect(lfs).toMatch(/^git wrote "a\.bin" with the filter lfs, which the repository's own configuration sets: /);
+    expect(lfs).toContain("git lfs install --skip-repo");
+    const both = ownFilterMessage([
+      { path: "a.bin", filter: "lfs" },
+      { path: "s.key", filter: "git-crypt" },
+    ]);
+    expect(both).toMatch(/^git wrote "a\.bin", "s\.key" with the filters git-crypt, lfs, /);
+    expect(both).toMatch(/a run cannot start from a base that needs this filter$/);
+    expect(both).not.toContain("git lfs install");
+  });
+
+  test("recordedOtherwiseMessage names each file, at most ten, and says what to commit", () => {
+    const said = recordedOtherwiseMessage(Array.from({ length: 11 }, (_, at) => `f${at}`));
+    expect(said).toMatch(
+      /^git would record "f0", .*"f9" and 1 more otherwise than the base holds them once checked out: /,
+    );
+    expect(said).toContain("git add --renormalize .");
   });
 });

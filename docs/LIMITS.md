@@ -829,11 +829,22 @@
        configuration, or a directory replaced by a symbolic link, stops the run the same way, naming
        the files.
 
-    Changed for an honest project: Git LFS installed with `git lfs install --local`, as
-    actions/checkout does with `lfs: true`, and git-crypt after `git-crypt unlock` no longer convert a
-    round's files, though the entry round still runs them: the gate runs the pointers or the encrypted
-    bytes. Define the filter in your global or system configuration (`git lfs install --skip-repo`).
-    Stops too, though honest: a filter of your global or system configuration other than Git LFS that
+    **A base no round would take is refused at `run`** ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)).
+    Right after it checks the base out, with your repository's filters on, `run` refuses the base, naming the files
+    and what to do, before the setup command and any agent turn, and leaves no worktree and no branch:
+    1. when a filter the repository's own configuration sets wrote a file otherwise than a round's checkout would:
+       Git LFS installed with `git lfs install --local`, as actions/checkout does with `lfs: true` (run
+       `git lfs install --skip-repo`), or git-crypt after `git-crypt unlock`, which cannot run yet
+       ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)). A filter that changes nothing at a checkout is not refused;
+    2. when git wrote a file otherwise than the commit holds it, as in the list below: commit the attribute in
+       `.gitattributes`, or turn the setting off;
+    3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a `text`
+       attribute: commit the output of `git add --renormalize .`. Every file is hashed again for this, also one a
+       round would pass over because its stat did not change, so a base that some runs got through is refused now.
+
+    With Git LFS, this runs its `clean` filter over every file it keeps once per run, which is not measured.
+    What a turn commits is still judged at its round, and stops it there, though honest: a filter of
+    your global or system configuration other than Git LFS that
     converts a file; `core.autocrlf` or `core.eol` in the repository's, your global or the system's
     configuration, or in `GIT_CONFIG_*`; an attribute in `.git/info/attributes` or in your own
     attributes file; a Git LFS pointer with an extension; a file a run moves into Git LFS under a
@@ -841,8 +852,7 @@
     file system that does not tell them apart, also where your sparse checkout kept them out
     ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)); a repository on a file system without symbolic links or executable bits; and a
     committed file git would record otherwise after a new checkout, such as one with CRLF line ends
-    under a `text` attribute, when the turn's commit did not record it anew: commit the output of
-    `git add --renormalize .`. Commit an attribute in `.gitattributes` ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)).
+    under a `text` attribute. Commit an attribute in `.gitattributes`.
     Not covered: what a filter program of your global or system configuration does, which a turn can
     change only by writing outside the worktree, such as in your home directory ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); the
     programs Git LFS itself reads from the repository's configuration, such as `lfs.extension.*` and a
@@ -852,9 +862,7 @@
     nothing ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)); a process a turn or its
     filter left running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); the
     files of a submodule, the one the run moved and the one the setup command checks out, whose git
-    directory a turn can write too ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)); and a setup command that checks files out again. A
-    base whose own checkout converts this way is refused only after the first agent turn
-    ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)).
+    directory a turn can write too ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)); and a setup command that checks files out again.
   - **The gate files git ignores stay**, since each is held against a record taken before the first
     agent turn (below).
   - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
@@ -1262,10 +1270,10 @@
   only in letter case on macOS, or a name macOS refuses, no longer keeps them out of the run. A
   checkout that cannot write such a path makes `run` refuse, or a round stop `terminal (git-error)`.
   Two paths that differ only in case are written to one file with no error and no warning, which
-  holds the contents of one of them, so the entry round may judge other code than the base holds.
-  When the two hold other contents, the first round after an agent turn, whose checkout is read
-  back, stops `terminal (git-error)`, naming the path whose contents the file does not hold
-  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345),
+  holds the contents of one of them. When the two hold other contents, `run` refuses the base, whose
+  checkout it reads back, naming the path whose contents the file does not hold; a round whose turn added
+  such a path stops `terminal (git-error)` the same way
+  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345), [CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370),
   [CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
   An agent's own `git checkout`, `git reset --hard` or `git stash` in the worktree may apply the
   sparse checkout again and remove such files; the next round writes them back. A setup command that

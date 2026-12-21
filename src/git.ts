@@ -435,7 +435,9 @@ export interface Git {
    * Creates branch `branch` at `base` and checks it out in a new worktree at `path`, every file of it, whatever sparse
    * checkout the checkout at `root` has: in a partial clone, git fetches the contents it lacks, asking for no password,
    * and the checkout is killed after `limitMs` (WORKTREE_CHECKOUT_TIMEOUT_MS by default). The parent directory is
-   * created.
+   * created. Throws too, saying what to do, for a base whose checkout a round after an agent turn would not take
+   * (CORE-1370): a file that a filter only a checkout here runs converts, one `checkOutAlone` would name, or one git
+   * would record otherwise from there.
    * When it throws, the branch it created is gone: deleted only from `base`, and only once no worktree has it checked
    * out. When it cannot be deleted, the error says the branch is kept and why. A branch of that name that was already
    * there is never deleted.
@@ -677,11 +679,21 @@ export function filterSettings(listing: string): [key: string, value: string][] 
  * reads the configuration with `gitArgs` first, such as the git directory of a run's worktree.
  */
 function filtersOff(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[] = []): NodeJS.ProcessEnv {
+  const settings = ownFilterSettings(cwd, env, gitArgs);
+  return settings.length === 0 ? env : withSettings(env, settings);
+}
+
+/** The settings filterSettings gives for the configuration git reads at `cwd` with `gitArgs` first: none for no filter. */
+function ownFilterSettings(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  gitArgs: readonly string[] = [],
+): [key: string, value: string][] {
   const args = [...gitArgs, "config", "--null", "--show-scope", "--get-regexp", "^filter\\."];
   const listed = spawnGit(cwd, args, { env });
   // 1: no key matched.
-  if (listed.status === 1 && listed.error === undefined) return env;
-  return withSettings(env, filterSettings(outputOf(args, listed)));
+  if (listed.status === 1 && listed.error === undefined) return [];
+  return filterSettings(outputOf(args, listed));
 }
 
 /**
@@ -1160,19 +1172,58 @@ function holdsLfsContent(path: Buffer, pointer: LfsPointer): boolean {
   return held !== null && held.size === pointer.size && held.digest === pointer.oid;
 }
 
-/** The paths notAsCommitted names in its message at most: the rest are counted. */
+/** The paths a message about a checkout names at most: the rest are counted. */
 const NAMED_AT_MOST = 10;
+
+/** `paths`, as pathText gives them, as a message names them: the first NAMED_AT_MOST, then how many more. */
+function namedPaths(paths: readonly string[]): string {
+  const named = paths.slice(0, NAMED_AT_MOST).map((path) => JSON.stringify(path));
+  const more = paths.length - named.length;
+  return more > 0 ? `${named.join(", ")} and ${more} more` : named.join(", ");
+}
 
 /** The message of a checkout that wrote `paths`, as pathText gives them, otherwise than the commit holds them. */
 export function notAsCommittedMessage(paths: readonly string[]): string {
-  const named = paths.slice(0, NAMED_AT_MOST).map((path) => JSON.stringify(path));
-  const more = paths.length - named.length;
-  const list = more > 0 ? `${named.join(", ")} and ${more} more` : named.join(", ");
   const them = paths.length === 1 ? "it" : "them";
   return (
-    `git wrote ${list} otherwise than the commit holds ${them}: a filter, an attribute or a setting in the ` +
+    `git wrote ${namedPaths(paths)} otherwise than the commit holds ${them}: a filter, an attribute or a setting in the ` +
     `repository's git directory or in git's configuration converts ${them}, and a clone of the commit would not. An ` +
     "attribute the project needs goes in a .gitattributes the commit holds"
+  );
+}
+
+/** A file of a base, as pathText gives its path, and the filter that converts it. */
+export interface FilteredFile {
+  path: string;
+  filter: string;
+}
+
+/**
+ * Why a run cannot start from a base whose files `files` a filter the repository's own configuration sets writes
+ * otherwise than a round's checkout, which runs none (CORE-1370). Git LFS in git's global configuration runs in a round.
+ * Any other filter there converts the file in a round too, which stops it, so it is not said to help.
+ */
+export function ownFilterMessage(files: readonly FilteredFile[]): string {
+  const filters = [...new Set(files.map((file) => file.filter))].sort();
+  const the = filters.length === 1 ? "the filter" : "the filters";
+  const others = filters.filter((filter) => filter !== "lfs");
+  const these = others.length === 1 ? "this filter" : "these filters";
+  return (
+    `git wrote ${namedPaths(files.map((file) => file.path))} with ${the} ${filters.join(", ")}, which the repository's ` +
+    "own configuration sets: a round after an agent turn runs no such filter, so its gate would read other content. " +
+    (others.length === 0
+      ? "Set Git LFS in git's global configuration, with git lfs install --skip-repo, and run again"
+      : `As things are, a run cannot start from a base that needs ${these}`)
+  );
+}
+
+/** Why a run cannot start from a base whose files `paths` git would record otherwise once checked out (CORE-1370). */
+export function recordedOtherwiseMessage(paths: readonly string[]): string {
+  const them = paths.length === 1 ? "it" : "them";
+  return (
+    `git would record ${namedPaths(paths)} otherwise than the base holds ${them} once checked out: an attribute, a ` +
+    `filter or a setting converts ${them}, and the base was committed without that. Commit the output of ` +
+    "git add --renormalize . and run again"
   );
 }
 
@@ -1210,7 +1261,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
     // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
     // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
-    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], { env });
+    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], { env: indexEnv });
     const add = sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"];
     run(add);
     // From git 2.54, `git add --all` passes over a submodule that .gitmodules sets to `ignore = all`, whatever commit it
@@ -1711,6 +1762,89 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     }
   };
   /**
+   * The files of `base` that the checkout in the worktree at `path` wrote with a filter the repository's own
+   * configuration sets, otherwise than a round's checkout, which runs no such filter, would write them. Each file such a
+   * filter converts is written again without it, beside the worktree, and the two are compared: a filter that changes
+   * nothing at a checkout, and Git LFS that git's global configuration sets too, name none. `quiet` is the worktree's
+   * environment with its hooks off.
+   */
+  const convertedByOwnFilter = (path: string, base: string, quiet: NodeJS.ProcessEnv): FilteredFile[] => {
+    const settings = ownFilterSettings(path, quiet);
+    const filters = new Set(settings.map(([key]) => key.slice("filter.".length, key.lastIndexOf("."))));
+    if (filters.size === 0) return [];
+    const regular = new Map<string, { file: Buffer; mode: string; id: string }>();
+    eachRecord(path, ["ls-tree", "-r", "-z", "--full-tree", base], { env: quiet }, (entry) => {
+      const tab = entry.indexOf(0x09);
+      const [mode = "", , id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
+      const file = entry.subarray(tab + 1);
+      if (mode === "100644" || mode === "100755") regular.set(file.toString("latin1"), { file, mode, id });
+    });
+    const filtered: { file: Buffer; mode: string; id: string; filter: string }[] = [];
+    const attributes = ["check-attr", "--cached", "-z", "--stdin", "filter"];
+    const asked = records([...regular.values()].map(({ file }) => file));
+    eachAttribute(path, attributes, { env: quiet, input: asked }, (name, value) => {
+      const entry = regular.get(name.toString("latin1"));
+      const filter = value.toString("utf8");
+      if (entry !== undefined && filters.has(filter)) filtered.push({ ...entry, filter });
+    });
+    if (filtered.length === 0) return [];
+    const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-checkout-"));
+    try {
+      const args = [...WHOLE_CHECKOUT, "checkout-index", `--prefix=${scratch}${sep}`, "-z", "--stdin"];
+      const asRound = { ...withSettings(quiet, settings), ...NO_FETCH };
+      outputOf(args, spawnGit(path, args, { env: asRound, input: records(filtered.map(({ file }) => file)) }));
+      const idIn = (dir: string, { file, mode, id }: { file: Buffer; mode: string; id: string }): string | null =>
+        blobIdOnDisk(within(dir, file), mode, id.length);
+      return filtered
+        .filter((entry) => idIn(path, entry) !== idIn(scratch, entry))
+        .map(({ file, filter }) => ({ path: pathText(file), filter }));
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  };
+  /**
+   * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there, as a round
+   * reads the tree: with no filter the repository's own configuration sets. Every file is hashed, into an index of its
+   * own that holds no file's stat: with the worktree's own index, as `tree` reads it, git passes over a file whose stat it
+   * has, and a round may name later what this did not (CORE-1390).
+   */
+  const recordedOtherwise = (path: string, base: string, quiet: NodeJS.ProcessEnv): string[] => {
+    const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
+    try {
+      const scoped = { ...filtersOff(path, quiet), GIT_INDEX_FILE: join(scratch, "index") };
+      const run = (args: string[]): string => outputOf(args, spawnGit(path, args, { env: scoped }));
+      run([...WHOLE_CHECKOUT, "read-tree", base]);
+      stageAll(path, scoped);
+      const held = run(["write-tree"]).trim();
+      const diff = ["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, held];
+      return split(outputOf(diff, spawnGit(path, diff, { env: scoped, bytes: true }))).map(pathText);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  };
+  /**
+   * Throws, saying what to do, when a round after an agent turn would not take the checkout of `base` in the worktree at
+   * `path` as the base's: `run` refuses it then, before an agent turn is spent (CORE-1370). A filter is asked for first:
+   * the read-back names what one converts too, and the attribute it says to commit is there already. `quiet` is the
+   * worktree's environment with its hooks off, never the environment `run` was started with, whose GIT_DIR can name
+   * the developer's checkout.
+   */
+  const refuseConverted = (path: string, base: string, quiet: NodeJS.ProcessEnv): void => {
+    const filtered = convertedByOwnFilter(path, base, quiet);
+    if (filtered.length > 0) throw new Error(ownFilterMessage(filtered));
+    const ask = (...args: string[]): string => outputOf(args, spawnGit(path, args, { env: quiet })).trim();
+    const objects = join(resolve(path, ask("rev-parse", "--git-common-dir")), "objects");
+    const commit = ask("rev-parse", "--verify", `${base}^{commit}`);
+    const before = ask("rev-parse", "--verify", `${base}^{tree}`);
+    const converted = notAsCommitted(path, [], { commit, before, reads: quiet, objects });
+    if (converted.length > 0) {
+      const how = 'commit it there, such as "*.bat text eol=crlf", or turn the setting off, and run again';
+      throw new Error(`${notAsCommittedMessage(converted)}: ${how}`);
+    }
+    const recorded = recordedOtherwise(path, base, quiet);
+    if (recorded.length > 0) throw new Error(recordedOtherwiseMessage(recorded));
+  };
+  /**
    * The submodules `treeish` records, at any depth, that are checked out under `cwd` and for which `then`, a commit or a
    * tree of the same repository or null for none, records another commit or none, each as its path, its commit and its
    * git directory, an outer one before its own.
@@ -1846,6 +1980,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
             );
           }
           outputOf(args, checkout);
+          // Read back as each round reads its own checkout, so that a base no round would take is refused here.
+          refuseConverted(path, base, hooksOff(path, inWorktree));
         } catch (error) {
           spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
           throw error;
