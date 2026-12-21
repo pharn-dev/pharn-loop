@@ -258,9 +258,7 @@
   reports `COVERAGE_PATHS_UNMATCHED` only when the report names no file git tracks. So the check at
   entry keeps the base round's report in the run's directory, and its digest in the run's sealed
   state, and after a round, before pharn-guard starts, pharn-loop holds the round's report against
-  it. A kept report that is gone or another than the digest says is not read: the check is not
-  judged, and the run stops `terminal (check-error)`
-  ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). The round is red, pharn-guard does not
+  it. The round is red, pharn-guard does not
   start, and the fix turn gets each file and its added lines of code as a fix object, when:
   - the run modified a source file the base report records, the round's report holds the same
     record for it, hits included (for a renamed file, under its new path or its old one, which only a
@@ -286,6 +284,12 @@
   line when the report records it, and a coverage tool records the first line of a statement only.
   So pharn-loop never asks for a record on a given line, which a report written afresh may not have
   either, and uses lines of code only to tell whether a change added any.
+
+  The kept report is under the git directory, which an agent turn can write. A kept report that is
+  gone, or holds other bytes than the digest says, is not read: pharn-guard does not start, the run
+  stops `terminal (check-error)`, and the output says that the base round's coverage report kept at
+  its path is not the one the check at entry kept
+  ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)).
 
   When git cannot say what the run changed, or cannot show a changed source file the rules must
   read, the check cannot tell whether the report was written for the change, and does not pass:
@@ -503,21 +507,9 @@
     turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
     question. `answer` asks the git of its own `PATH` for its version and where the repository is
     before it reads the run's state, so that `git` runs first: it writes its own path into the state
-    as the run's git, and then hides a deleted failing test. Finding the repository and the run's
+    as the run's git, and the state's seal, as any program that runs as your user in no sandbox can,
+    and then hides a deleted failing test. Finding the repository and the run's
     state without running git ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) closes it.
-  - **A process the asking turn leaves running, which rewrites the run's state before `answer`
-    reads it.** The turn starts a process in a session of its own, which outlives the turn: its end
-    kills the turn's process group only. Once the run stops for the question, the process rewrites
-    every gate command in the run's state to pass whatever the tests say. The state is under the git
-    common directory, which Claude Code's sandbox lets a command write. `answer` reads the state as
-    it is written, so a broken `sub` ends green. A driver that refuses a state it did not write last
-    ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)) closes it.
-  - **A coverage report copied from the base, when the turn removes the base round's report the run
-    kept.** The check at entry keeps the base round's coverage report in the run's directory, under
-    the git common directory, and the stale-coverage check passes over a run whose kept report is
-    gone. The turn removes it, and a gate command copies the base's report into place, which
-    pharn-guard alone passes. A check that refuses a kept report other than the one the check at
-    entry kept ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)) closes it.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -1419,10 +1411,20 @@
     `sh` that starts it. One a turn leaves in the worktree's `node_modules/.bin` and does not commit is
     gone before the round (above). Start the run without such an entry: `npx pharn-loop` adds absolute
     ones only.
-  - Not covered: a command that writes outside the worktree as your user, as a gate command or an
-    agent in no sandbox can. It can replace the file git was found at, change pharn-loop's and
-    pharn-guard's own files, or the run's state, which names that git, and `resume`, `answer` and
-    `clean` run it ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). In an earlier
+  - The run's state is sealed ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a
+    process an agent turn leaves running can write the git directory, the state's included, when the
+    agent is Claude Code, whose sandbox lets a command write it, but not the seal in your account's
+    home, so `resume`, `answer`, `clean` and `status` refuse a state it rewrote, and change nothing
+    (that the sandbox refuses the seal's place is not
+    [measured yet](../measurements/claude-code-state-reach.md)). The same holds for the base
+    round's coverage report the check at entry keeps there: a check whose kept report is gone or
+    another is not judged.
+  - Not covered: a command that writes outside the worktree as your user, as a gate command, a
+    command template, an agent in no sandbox, or a command your user's or managed settings exclude
+    from Claude Code's sandbox can. It can replace the file git was found at, change pharn-loop's and
+    pharn-guard's own files, or the run's state, which names that git, and its seal both, and
+    `resume`, `answer` and `clean` run it. `--sandbox`
+    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it. In an earlier
     absolute directory of
     the `PATH`, such as the checkout's `node_modules/.bin` that `npx` puts first, it can put a
     `python3`, with which pharn-guard reads Python tests, or a `git`: `resume`, `answer`, `clean` and
