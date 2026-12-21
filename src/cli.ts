@@ -45,7 +45,7 @@ import {
   ignoredGateFiles,
   manifestRepeats,
   setupBaseOf,
-  setupFiles,
+  setupReach,
 } from "./gate/watch.js";
 import { fileStats, writtenFiles } from "./gate/writes.js";
 import {
@@ -579,8 +579,9 @@ async function run(
   const gateFiles = values["gate-file"] ?? [];
   // The setup command runs again before each round, on the turn's commit (CORE-1266): the scripts it runs and the files
   // of the base it reaches are compared as a gate command's are (CORE-1360).
-  const named = setup === null ? [] : setupFiles(setup, manifest, setupBaseOf(git, root, base));
-  const watch = gateWatch(manifest, discovered, setup === null ? gates : [...gates, setup], [...gateFiles, ...named]);
+  const reach = setup === null ? null : setupReach(setup, manifest, setupBaseOf(git, root, base));
+  const named = reach?.files ?? [];
+  const watch = gateWatch(manifest, discovered, [...gates, ...(reach?.commands ?? [])], [...gateFiles, ...named]);
   // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
   // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
   // cannot be told, so the run is refused before anything is made.

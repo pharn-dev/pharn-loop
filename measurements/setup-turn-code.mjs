@@ -1,5 +1,5 @@
 // Measures three ways to keep a later round's setup command from running code the turn controls (CORE-1360,
-// docs/LIMITS.md): A, the comparison with the base the driver makes (setupFiles and the gateChanges port, from dist/);
+// docs/LIMITS.md): A, the comparison with the base the driver makes (setupReach and the gateChanges port, from dist/);
 // B, a comparison of node_modules/.bin, the directory the gate puts first on the PATH, after the setup command on the
 // turn's commit against what it held after the setup command on the base; C, the setup command on the turn's commit run
 // with install scripts and pnpm's hooks file off. Run `pnpm build`, then `node measurements/setup-turn-code.mjs`.
@@ -26,7 +26,7 @@ import {
 import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createGateChangesPort, gateWatch, setupBaseOf, setupFiles } from "../dist/gate/watch.js";
+import { createGateChangesPort, gateWatch, setupBaseOf, setupReach } from "../dist/gate/watch.js";
 import { createGit } from "../dist/git.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -332,8 +332,9 @@ function measure(row) {
     // A: the driver's own comparison, on the work tree the turn left.
     const driverGit = createGit(env);
     const manifest = driverGit.showFile(dir, base, "package.json");
-    const named = setupFiles(row.setup, manifest, setupBaseOf(driverGit, dir, base));
-    const watch = gateWatch(manifest, ["test"], ["npm test", row.setup], named);
+    const reach = setupReach(row.setup, manifest, setupBaseOf(driverGit, dir, base));
+    const named = reach.files;
+    const watch = gateWatch(manifest, ["test"], ["npm test", ...reach.commands], named);
     const changes = createGateChangesPort(driverGit)({
       root: dir,
       base,
@@ -395,11 +396,11 @@ for (const row of rows) {
 // This repository's own setup command, read and not run: the files A names.
 const own = createGit(env);
 const ownSetup = "pnpm install --frozen-lockfile";
-const ownNamed = setupFiles(
+const ownNamed = setupReach(
   ownSetup,
   own.showFile(checkout, "HEAD", "package.json"),
   setupBaseOf(own, checkout, "HEAD"),
-);
+).files;
 const ownLine = `This repository, \`${ownSetup}\`: ${ownNamed.length === 0 ? "no file" : ownNamed.join(", ")}.`;
 console.log(ownLine);
 

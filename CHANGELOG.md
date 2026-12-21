@@ -34,10 +34,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 - The comparison now reaches everything the setup command runs from the repository
   ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/setup-turn-code.md)): a file a
-  word names in the setup command, in a package script it runs, in the package managers' settings at the root
-  (`.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, `bunfig.toml`) and, when it installs, in every
-  `package.json`'s install scripts, then a file such a file names, to any depth; and a path inside a submodule. When
-  the setup command installs, the install scripts of every `package.json` are compared too, since an install runs a
+  word names in the setup command, in a package script it runs, in the package managers' files at the root
+  (`.npmrc`, `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, `bunfig.toml`) and, when it installs,
+  in every `package.json`'s install scripts, then a file such a file names, to any depth, whose words name scripts and
+  installs as the setup command's do; and a path inside a submodule. When the setup command installs, the install
+  scripts of every `package.json`, a checked-out submodule's included, are compared too, since an install runs a
   workspace package's and a `file:` dependency's own, and so is pnpm's `pnpm:devPreinstall`. `.pnpmfile.*` and
   `pnpm-workspace.yaml` are default gate files. A `package.json` or a lockfile is never named. A turn could have had
   any of these put a `node` in `node_modules/.bin`; now a task that must change one of these files, such as a workspace

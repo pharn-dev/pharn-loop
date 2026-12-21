@@ -17,7 +17,7 @@ import {
   manifestChanges,
   manifestRepeats,
   type SetupBase,
-  setupFiles,
+  setupReach,
   submodulePathspecs,
   watchedScripts,
 } from "../../src/gate/watch.js";
@@ -458,7 +458,10 @@ describe("gateFilePathspecs", () => {
   });
 });
 
-describe("setupFiles", () => {
+describe("setupReach", () => {
+  /** The files the setup command reaches. */
+  const setupFiles = (setup: string, manifest: string | null, base: SetupBase): string[] =>
+    setupReach(setup, manifest, base).files;
   /** A base that holds `files`, by path and text, and nothing else. */
   const holding = (files: Record<string, string> = {}): SetupBase => ({
     read: (path) => (Object.hasOwn(files, path) ? (files[path] ?? null) : null),
@@ -584,6 +587,40 @@ describe("setupFiles", () => {
     expect(setupFiles("sh lib/setup.sh > lib/build.out", null, base)).toEqual(["lib/setup.sh", "lib/tools/x.sh"]);
     const unreadable: SetupBase = { read: (path) => (path.startsWith("lib/") ? undefined : null), manifests: [] };
     expect(setupFiles("sh lib/setup.sh", null, unreadable)).toEqual(["lib/setup.sh"]);
+  });
+
+  test("a file the setup command runs that installs or runs a package script reaches what the setup command would", () => {
+    const manifest = manifestOf({ "prepare-env": "sh tools/env.sh", test: "node --test" });
+    const base = holding({
+      "package.json": manifest,
+      "setup.sh": "npm run prepare-env && npm ci\n",
+      "tools/env.sh": "",
+      "pkgs/a/package.json": manifestOf({ postinstall: "sh scripts/build.sh" }),
+      "pkgs/a/scripts/build.sh": "",
+    });
+    const reach = setupReach("sh setup.sh", manifest, base);
+    expect(reach.files).toEqual(["pkgs/a/scripts/build.sh", "setup.sh", "tools/env.sh"]);
+    expect(reach.commands).toEqual(["sh setup.sh", "npm run prepare-env && npm ci\n", "", ""]);
+    // The run watches the scripts the texts name, the install's among them.
+    const watched = gateWatch(manifest, [], reach.commands, reach.files).scripts;
+    expect(watched).toEqual(expect.arrayContaining(["prepare-env", "postinstall", "prepare"]));
+    expect(watched).not.toContain("test");
+  });
+
+  test("follows what pnpm's default hooks file loads", () => {
+    const base = holding({
+      ".pnpmfile.cjs": 'module.exports = require("./tools/hooks.cjs");\n',
+      "tools/hooks.cjs": "",
+    });
+    expect(setupFiles("pnpm install", null, base)).toEqual(["tools/hooks.cjs"]);
+  });
+
+  test("names a file git cannot read whole, and does not follow it", () => {
+    const base: SetupBase = {
+      read: (path) => (path === "setup.sh" ? "sh big.bin\n" : path === "big.bin" ? undefined : null),
+      manifests: [],
+    };
+    expect(setupFiles("sh setup.sh", null, base)).toEqual(["big.bin", "setup.sh"]);
   });
 
   test("never names a package.json or a lockfile, and does not follow a large or binary file", () => {

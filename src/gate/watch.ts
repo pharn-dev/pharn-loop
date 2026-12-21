@@ -31,7 +31,7 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   values, and JSON.parse, npm and pnpm the last, so a script compared equal can still run differently. The tools'
 //   own readers were not all measured, so a repeat under one of their keys counts too, whichever value each takes.
 // - the gate files: the paths that match DEFAULT_GATE_FILES, the run's own patterns or a file the setup command reaches
-//   (setupFiles: one its text, a script it runs or a package manager's settings name, then one such a file names, and
+//   (setupReach: one its text, a script it runs or a package manager's settings name, then one such a file names, and
 //   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
 //   inside each checked-out submodule, in its own work tree against the commit the base records for it.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
@@ -392,7 +392,14 @@ export function createGateChangesPort(
    * `tree` gives it, from those `base` records (none when it is null), each named by its path from the run's root,
    * through `prefix`. A tree with no "+" has no checked-out submodule, and nothing more is read.
    */
-  const inSubmodules = (dir: string, prefix: string, base: string | null, tree: string, files: readonly string[]) => {
+  const inSubmodules = (
+    dir: string,
+    prefix: string,
+    base: string | null,
+    tree: string,
+    files: readonly string[],
+    scripts: readonly string[],
+  ): string[] => {
     const [id = tree, checkedOut] = tree.split("+");
     if (checkedOut === undefined) return [];
     const before = new Map((base === null ? [] : git.gitlinks(dir, base)).map(({ path, commit }) => [path, commit]));
@@ -407,30 +414,40 @@ export function createGateChangesPort(
       const specs = submodulePathspecs(files, full);
       const changed = git.changedPaths(subdir, from, subtree.split("+")[0] ?? subtree, specs);
       changes.push(...changed.map((file) => `file ${JSON.stringify(`${full}/${file}`)}`));
-      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files));
+      // A submodule's package.json, its own root's included, is one an install of the superproject can run.
+      changes.push(...installScripts(subdir, from, subtree.split("+")[0] ?? subtree, scripts, `${full}/`));
+      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts));
     }
     return changes;
   };
   /**
-   * The install scripts of `scripts` that changed in a package.json other than the root's, between `base` and `id`: an
-   * install runs a workspace package's and a `file:` dependency's own. Only a package.json that changed is read.
+   * The install scripts of `scripts` that changed in a package.json of the repository at `dir` between `base` (none
+   * when it is null) and `id`, each named by its path from the run's root, through `prefix`: an install runs a workspace
+   * package's and a `file:` dependency's own. The run's root package.json is compared on its own. Only a package.json
+   * that changed is read.
    */
-  const installScripts = (root: string, base: string, id: string, scripts: readonly string[]): string[] => {
+  function installScripts(
+    dir: string,
+    base: string | null,
+    id: string,
+    scripts: readonly string[],
+    prefix: string,
+  ): string[] {
     const lifecycle = scripts.filter((name) => INSTALL_LIFECYCLE.has(name));
     if (lifecycle.length === 0) return [];
     return git
-      .changedPaths(root, base, id, [MANIFESTS])
-      .filter((path) => path !== "package.json")
+      .changedPaths(dir, base, id, [MANIFESTS])
+      .filter((path) => `${prefix}${path}` !== "package.json")
       .flatMap((path) =>
         manifestChanges(
-          git.showFile(root, base, path),
-          git.showFile(root, id, path),
+          base === null ? null : git.showFile(dir, base, path),
+          git.showFile(dir, id, path),
           lifecycle,
           [],
-          JSON.stringify(path),
+          JSON.stringify(`${prefix}${path}`),
         ),
       );
-  };
+  }
   return ({ root, base, tree, watch, ignored }) => {
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
@@ -442,15 +459,24 @@ export function createGateChangesPort(
         watch.scripts,
         watch.keys,
       ),
-      ...installScripts(root, base, id, watch.scripts),
+      ...installScripts(root, base, id, watch.scripts, ""),
       ...git.changedPaths(root, base, id, gateFilePathspecs(watch.files)).map((path) => `file ${JSON.stringify(path)}`),
-      ...inSubmodules(root, "", base, tree, watch.files),
+      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
   };
 }
 
-/** What setupFiles reads of the base commit. */
+/**
+ * What the setup command reaches: the files a word names (setupReach), and the texts whose words can name a root package
+ * script or an install, the setup command's first, which the run watches as it watches a gate command's (gateWatch).
+ */
+export interface SetupReach {
+  files: string[];
+  commands: string[];
+}
+
+/** What setupReach reads of the base commit. */
 export interface SetupBase {
   /**
    * The text of the file the base holds at `path`, relative to the root, or null when it holds no file there. Inside a
@@ -462,7 +488,7 @@ export interface SetupBase {
 }
 
 /**
- * What the setup command can reach of the base commit `base` of the repository at `root`, for setupFiles: its files,
+ * What the setup command can reach of the base commit `base` of the repository at `root`, for setupReach: its files,
  * listed once, and its package.json files. A file inside a submodule the base records is read from the submodule
  * checked out at `root`, at the commit the base records: undefined when it is not checked out there or git cannot read
  * that commit in it.
@@ -487,17 +513,28 @@ export function setupBaseOf(
     }
   };
   return {
-    read: (path) => (files.has(path) ? git.showFile(root, base, path) : inSubmodule(path)),
+    read: (path) => {
+      if (!files.has(path)) return inSubmodule(path);
+      try {
+        return git.showFile(root, base, path);
+      } catch {
+        // A file larger than git's output may be read whole (64 MiB): named, and not followed.
+        return undefined;
+      }
+    },
     manifests: [...files].filter((path) => path === "package.json" || path.endsWith("/package.json")),
   };
 }
 
 /**
- * The package managers' settings at the root that can name a file an install runs: pnpm's `pnpmfile`, Yarn's `yarnPath`
- * and `plugins`, Bun's `preload`. They are gate files themselves (DEFAULT_GATE_FILES); the files they name are followed.
+ * The package managers' files at the root that can name a file an install runs: pnpm's `pnpmfile`, Yarn's `yarnPath`
+ * and `plugins`, Bun's `preload`, and pnpm's default hooks file, which can load another. They are gate files themselves
+ * (DEFAULT_GATE_FILES); the files they name are followed.
  */
 const PACKAGE_MANAGER_SETTINGS: readonly string[] = [
   ".npmrc",
+  ".pnpmfile.cjs",
+  ".pnpmfile.mjs",
   "pnpm-workspace.yaml",
   ".yarnrc.yml",
   ".yarnrc",
@@ -527,55 +564,68 @@ const FOLLOWED_BYTES = 1024 * 1024;
  * word names in the setup command's text, in the text of each root package.json script the setup command alone reaches
  * (watchedScripts), in the package managers' settings at the root (PACKAGE_MANAGER_SETTINGS) and, when the setup command
  * runs an install, in the install scripts of every other package.json of the base; then those a word of a named file's
- * own text names, and so on, to any depth (CORE-1360). A word is split as a script's name is (WORD_SEPARATORS), with
+ * own text names, and so on, to any depth (CORE-1360). A followed file's words name root scripts and installs as the
+ * setup command's do: `npm ci` in `setup.sh` is an install, and its texts are among `commands`, which the run watches. A word is split as a script's name is (WORD_SEPARATORS), with
  * each leading `./` dropped, and is taken from the root, and, for a text in a directory below it, from that directory
  * too: an install runs a package's scripts there, and a script names a file beside it. A word that cannot be a gate file
  * pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an empty, `.` or `..` part from the root
  * or that leaves the root from its directory, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. A path inside a
  * submodule the base records is named when the commit it records holds a file there, and followed; when that commit
  * cannot be read, it is named and not followed. A package.json and a lockfile are never named (DEPENDENCY_FILES), and a file over FOLLOWED_BYTES or with a NUL byte is
- * named, not followed. Sorted, with no duplicate. A path a script computes is not named (docs/LIMITS.md).
+ * named, not followed, as is one git cannot read whole. Sorted, with no duplicate. A path a script computes is not named
+ * (docs/LIMITS.md).
  */
-export function setupFiles(setup: string, manifest: string | null, base: SetupBase): string[] {
+export function setupReach(setup: string, manifest: string | null, base: SetupBase): SetupReach {
   const named = new Set<string>();
   const followed = new Set<string>();
-  const queue: { text: string; dir: string }[] = [{ text: setup, dir: "" }];
   const table = scriptsOf(manifest) ?? {};
-  const reached = watchedScripts(manifest, [], [setup]);
-  for (const name of reached) {
-    const text = Object.hasOwn(table, name) ? table[name] : undefined;
-    if (typeof text === "string") queue.push({ text, dir: "" });
-  }
+  // The texts whose words can name a root package script or an install: the setup command's and each followed file's.
+  const commands = [setup];
+  const queue: { text: string; dir: string }[] = [{ text: setup, dir: "" }];
   for (const path of PACKAGE_MANAGER_SETTINGS) {
     const text = base.read(path);
     if (typeof text === "string") queue.push({ text, dir: "" });
   }
-  if (reached.some((name) => INSTALL_LIFECYCLE.has(name))) {
-    for (const path of base.manifests) {
-      if (path === "package.json") continue;
-      const scripts = scriptsOf(base.read(path) ?? null) ?? {};
-      const dir = posix.dirname(path);
-      for (const name of INSTALL_LIFECYCLE) {
-        const text = Object.hasOwn(scripts, name) ? scripts[name] : undefined;
-        if (typeof text === "string") queue.push({ text, dir });
+  const seeded = new Set<string>();
+  let installs = false;
+  for (;;) {
+    const reached = watchedScripts(manifest, [], commands);
+    for (const name of reached) {
+      if (seeded.has(name)) continue;
+      seeded.add(name);
+      const text = Object.hasOwn(table, name) ? table[name] : undefined;
+      if (typeof text === "string") queue.push({ text, dir: "" });
+    }
+    if (!installs && reached.some((name) => INSTALL_LIFECYCLE.has(name))) {
+      installs = true;
+      for (const path of base.manifests) {
+        if (path === "package.json") continue;
+        const scripts = scriptsOf(base.read(path) ?? null) ?? {};
+        const dir = posix.dirname(path);
+        for (const name of INSTALL_LIFECYCLE) {
+          const text = Object.hasOwn(scripts, name) ? scripts[name] : undefined;
+          if (typeof text === "string") queue.push({ text, dir });
+        }
+      }
+    }
+    if (queue.length === 0) break;
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+      for (const word of next.text.split(WORD_SEPARATORS)) {
+        for (const path of pathsOf(word, next.dir)) {
+          if (named.has(path) || DEPENDENCY_FILES.has(posix.basename(path))) continue;
+          const text = base.read(path);
+          if (text === null) continue;
+          named.add(path);
+          if (text === undefined || followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES) continue;
+          if (text.includes("\0")) continue;
+          followed.add(path);
+          commands.push(text);
+          queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path) });
+        }
       }
     }
   }
-  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-    for (const word of next.text.split(WORD_SEPARATORS)) {
-      for (const path of pathsOf(word, next.dir)) {
-        if (named.has(path) || DEPENDENCY_FILES.has(posix.basename(path))) continue;
-        const text = base.read(path);
-        if (text === null) continue;
-        named.add(path);
-        if (text === undefined || followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES || text.includes("\0"))
-          continue;
-        followed.add(path);
-        queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path) });
-      }
-    }
-  }
-  return [...named].sort();
+  return { files: [...named].sort(), commands };
 }
 
 /**

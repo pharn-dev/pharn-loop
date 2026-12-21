@@ -913,10 +913,12 @@
     as `setup.sh` in `sh setup.sh` or `requirements.txt` in `pip install -r requirements.txt`; so is
     one a word names in a root `package.json` script the setup command reaches (the scripts above,
     from the setup command alone, so a test file a test script names is not one), in the package
-    managers' settings at the root (`.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc` and
-    `bunfig.toml`: pnpm's `pnpmfile`, Yarn's `yarnPath` and `plugins`) and, when the setup command
-    runs an install, in the install scripts of every other `package.json` of the base; then one a word
-    of such a file's own text names, and so on, to any depth
+    managers' files at the root (`.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `pnpm-workspace.yaml`,
+    `.yarnrc.yml`, `.yarnrc` and `bunfig.toml`: pnpm's `pnpmfile` and what its hooks file loads, Yarn's
+    `yarnPath` and `plugins`) and, when the setup command runs an install, in the install scripts of
+    every other `package.json` of the base; then one a word of such a file's own text names, and so
+    on, to any depth. A word of such a file names package scripts and installs as the setup command's
+    words do, and those are watched as the setup command's are: `npm ci` in `setup.sh` is an install
     ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360),
     [measured](../measurements/setup-turn-code.md)). A word is split as a script's name is, with each
     leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
@@ -928,15 +930,18 @@
     inside the checked-out submodule. A `package.json` and a
     lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
     `bun.lockb`) are never one: every install reads them, and a turn that adds a dependency changes
-    them. A file over 1 MiB, or with a NUL byte, is one, and the files it names are not followed. A
+    them. A file over 1 MiB, with a NUL byte, or that git cannot read whole (over 64 MiB), is one, and the
+    files it names are not followed. A
     path a script computes (`sh "tools/$name.sh"`) is not one. `run` prints them: `gate files the
     setup command names:`. A task that must change one, such as a dependency added to
     `requirements.txt`, stops for a person ([CORE-1362](https://linear.app/pharn-dev/issue/CORE-1362)).
   - **The install scripts of every other `package.json`**: when the watched scripts hold an
     install's, as `npm ci`, `pnpm install` and their aliases give them, the `preinstall`, `install`,
     `postinstall`, `prepublish`, `prepare` scripts and their `pre` and `post` scripts of each
-    `package.json` below the root, by their text, an absent one counting as a value: an install runs a
-    workspace package's and a `file:` dependency's own. A `package.json` the turn adds with one of
+    `package.json` below the root, and of each one in a checked-out submodule against the commit the
+    base records for it, by their text, an absent one counting as a value: an install runs a
+    workspace package's and a `file:` dependency's own, and one the setup command runs in a submodule
+    runs that submodule's. The words of a submodule's install scripts are not followed. A `package.json` the turn adds with one of
     them is a change. The stop names it by its path, as `"pkgs/a/package.json" script "postinstall"`.
     pnpm's `pnpm:devPreinstall` of the root is watched with the scripts an install runs.
   - **The gate files inside each checked-out submodule**, against the commit the base records for

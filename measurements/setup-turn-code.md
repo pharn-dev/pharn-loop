@@ -26,11 +26,13 @@ when a line below differs from what it prints.
 - **A, the comparison with the base** (built, `src/gate/watch.ts`): the files the setup command
   reaches are gate files, compared with the base after each step. They are the files of the base a
   word names in the setup command, in the package scripts it reaches, in the package managers'
-  settings at the root (`.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, `bunfig.toml`)
-  and, when it installs, in every `package.json`'s install scripts; then the files those name, to any
-  depth. A path inside a submodule the base records is named when the commit the base records
+  files at the root (`.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `pnpm-workspace.yaml`, `.yarnrc.yml`,
+  `.yarnrc`, `bunfig.toml`) and, when it installs, in every `package.json`'s install scripts; then
+  the files those name, to any depth. A followed file's words name package scripts and installs as
+  the setup command's do: `npm ci` in `setup.sh` is an install. A path inside a submodule the base records is named when the commit the base records
   for it holds the file, and compared inside the checked-out submodule. The install
-  scripts of every `package.json` are compared when an install is watched, `pnpm:devPreinstall` with
+  scripts of every `package.json`, a checked-out submodule's included, are compared when an install is
+  watched, `pnpm:devPreinstall` with
   them, and `.pnpmfile.*` and `pnpm-workspace.yaml` are default gate files. A change stops the run
   `needs-person (gate-command-changed)`. The column is what the driver's own port names for the change.
 - **B, `node_modules/.bin` against the entry setup**: what the directory the gate puts first on the
