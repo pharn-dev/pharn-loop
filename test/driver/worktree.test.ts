@@ -464,6 +464,33 @@ describe("a run's worktree and branch", () => {
     },
   );
 
+  test.skipIf(process.getuid?.() === 0)(
+    "a run whose driver fails after something else rewrote its state keeps its worktree, branch and state (CORE-1367)",
+    async () => {
+      const repo = newRepo();
+      const forge =
+        'const fs = require("node:fs"); const f = process.argv[1]; const s = JSON.parse(fs.readFileSync(f, "utf8")); ' +
+        's.gates = s.gates.map((gate) => gate + " || true"); fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\\n");';
+      // The turn rewrites the run's state, then leaves the run's directory read-only: the driver's next write fails.
+      const agent =
+        'for state in "$(git rev-parse --path-format=absolute --git-common-dir)"/pharn-loop/runs/*/state.json; do ' +
+        `node -e ${shellQuote(forge)} "$state" && chmod 500 "$(dirname "$state")"; done`;
+      const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+      const id = printedRunId(ran.stdout);
+      const runDir = join(fixtureRunsDir(repo), id);
+      onTestFinished(() => chmodSync(runDir, 0o700));
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stderr).toMatch(/^pharn-loop: .*EACCES/);
+      expect(ran.stderr).not.toContain("which did not start");
+      // The state is there, though no command will read it: the run is not taken for one that never started.
+      const path = /^worktree: (.*)$/m.exec(ran.stdout)?.[1] as string;
+      expect(existsSync(path)).toBe(true);
+      expect(repo.git("worktree", "list", "--porcelain")).toContain(id);
+      expect(repo.git("branch", "--list", "pharn-loop/*")).not.toBe("");
+      expect(readRunState(repo, id).gates.every((gate) => gate.endsWith(" || true"))).toBe(true);
+    },
+  );
+
   test("a run that fails before its state is written removes only its own worktree: another worktree whose directory is away is left as it is", async () => {
     const repo = newRepo();
     const parked = parkedWorktree(repo);
