@@ -47,7 +47,7 @@ export function parseStat(text: string): ProcessEntry | null {
   return entryOf(text.slice(0, text.indexOf(" ")), fields[1], fields[2], fields[19]);
 }
 
-function psTable(): ProcessEntry[] {
+export function psTable(): ProcessEntry[] {
   const ps = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "lstart="], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },

@@ -42,6 +42,7 @@ import {
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
+import { plantPs } from "../support/planted-ps.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 import { shellQuote, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
@@ -611,6 +612,23 @@ describe("resume refuses", () => {
       reason: `it is still running: its driver is process ${sleeper.pid}`,
     });
     expect(readFileSync(statePath(repo, id), "utf8")).toBe(before);
+  });
+
+  // The start is /bin/ps's where there is no /proc, as on macOS: a `ps` an agent turn put first on the PATH would make
+  // the running driver one that has ended (CORE-1358).
+  test("a run whose driver is still running, though a ps first on the PATH says it started at another time", async () => {
+    const { repo, id } = await startAndKill(3, "before-step");
+    const sleeper = sleeping();
+    plant(repo, id, { driverPid: sleeper.pid, driverStart: processStart(sleeper.pid) });
+    const before = readFileSync(statePath(repo, id), "utf8");
+    const ps = plantPs();
+
+    expect(await resumeRun(id, fixturePorts(repo))).toEqual({
+      kind: "refused",
+      reason: `it is still running: its driver is process ${sleeper.pid}`,
+    });
+    expect(readFileSync(statePath(repo, id), "utf8")).toBe(before);
+    expect(ps.ran()).toBe(false);
   });
 
   test("a run whose interrupted step still has a process running", async () => {
