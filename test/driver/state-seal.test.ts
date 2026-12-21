@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
-import { sealsDir } from "../../src/run-seal.js";
+import { SEAL_HOME_ADVICE, sealPlace, sealsDir } from "../../src/run-seal.js";
 import {
   driverRepo,
   fixtureRunsDir,
@@ -133,8 +133,17 @@ describe("run, where it cannot seal the run's state", () => {
     );
     expect(result.code).toBe(EXIT_STOPPED);
     expect(result.stderr).toMatch(/^pharn-loop: no place for the seals of the runs' states: cannot make .+: ENOTDIR/);
+    expect(result.stderr).toContain(`; ${SEAL_HOME_ADVICE}\n`);
     expect(existsSync(fixtureRunsDir(repo))).toBe(false);
     expect(repo.git("branch", "--list")).not.toContain("pharn-loop/");
+  });
+
+  test("says what to do where the system names no home for the account, as for a container's user given by id alone", () => {
+    const repo = newRepo();
+    const places = { checkout: repo.dir, gitDir: join(repo.dir, ".git"), worktrees: [] };
+    expect(sealPlace(null, places)).toEqual({
+      why: `the system names no home directory for this account; ${SEAL_HOME_ADVICE}`,
+    });
   });
 
   test("is refused when the seals would be inside the repository", async () => {

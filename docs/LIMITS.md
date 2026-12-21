@@ -1649,7 +1649,10 @@
   `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json` of your account's home, which the
   system names, not `HOME` ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). `resume`,
   `answer`, `clean` and `status` refuse a state whose seal is missing or does not match, and change
-  nothing; `run` refuses to start where it cannot make that directory. `clean <id>`
+  nothing; `run` refuses to start where it cannot make that directory. That holds in CI and in a
+  container too: a user given by a numeric id alone, with no entry in the system's account database,
+  has no home the system names, so it cannot start a run, whatever `HOME` says; nor can a user whose
+  home it cannot write. Give the user an entry with a home it can write. `clean <id>`
   removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state, its seal
   and its lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
   run whose lock another process holds, a run whose driver or step is alive and a run that `resume`

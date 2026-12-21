@@ -24,11 +24,19 @@ export function sealsDir(home: string, commonDir: string): string {
 }
 
 /**
+ * What a person can do when the account's home cannot hold the seals: in a container or a CI job, a user given by a
+ * numeric id alone has no home the system names, and HOME is not read.
+ */
+export const SEAL_HOME_ADVICE =
+  "pharn-loop keeps them in the home the system names for this account, never in HOME: run it as a user with an " +
+  "entry in the system's account database and a home it can write, in a container or a CI job too";
+
+/**
  * Where the seals of the repository's runs are kept, or why they cannot be: the system names no home directory for
  * the account, or the place is inside the repository's work trees or its git directory. Creates nothing.
  */
 export function sealPlace(home: string | null, places: RepositoryPlaces): { dir: string } | { why: string } {
-  if (home === null) return { why: "the system names no home directory for this account" };
+  if (home === null) return { why: `the system names no home directory for this account; ${SEAL_HOME_ADVICE}` };
   let dir: string;
   let inside: ReturnType<typeof guardOf>;
   try {

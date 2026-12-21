@@ -14,6 +14,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
+- A run now needs a home directory that the system names for its user, and that the user can write, in CI
+  and in a container too ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): the seal of the run's
+  state is kept there, never in `HOME`. A container started with a numeric user that has no entry in the
+  system's account database, such as `docker run --user 1001`, cannot start a run, and the refusal says
+  so: give that user an entry with a home it can write.
 - Each gate round after an agent turn now starts from the turn's commit alone, and runs the setup command
   again ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): the driver first removes every other file
   from the run's worktree, those git ignores included. `--setup` must be a command that can run again:

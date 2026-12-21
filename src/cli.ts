@@ -93,7 +93,7 @@ import {
   placementOf,
   RUNNER_VARIABLE,
 } from "./place.js";
-import { sealPlace } from "./run-seal.js";
+import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
@@ -1374,7 +1374,7 @@ function storeAt(places: RepositoryPlaces, context: Context, make = false): Stor
     try {
       mkdirSync(place.dir, { recursive: true, mode: DIR_MODE });
     } catch (error) {
-      return escapeControlCharacters(`${none}: cannot make ${place.dir}: ${messageOf(error)}`);
+      return escapeControlCharacters(`${none}: cannot make ${place.dir}: ${messageOf(error)}; ${SEAL_HOME_ADVICE}`);
     }
   }
   return createStore(places.gitDir, place.dir);
