@@ -519,6 +519,18 @@ export function isTime(value: unknown): value is string {
 /** Thrown when a state file cannot be used. The message says which field is wrong. */
 export class StateError extends Error {}
 
+/** True when `value` is a SHA-256 digest as hex: 64 characters, each a digit or a lower-case letter a to f. */
+export function isDigest(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 64) return false;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    const digit = code >= 0x30 && code <= 0x39;
+    const letter = code >= 0x61 && code <= 0x66;
+    if (!digit && !letter) return false;
+  }
+  return true;
+}
+
 /** Parses and validates a state file's text. */
 export function parseState(text: string): RunState {
   let value: unknown;

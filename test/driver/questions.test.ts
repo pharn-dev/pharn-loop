@@ -439,7 +439,7 @@ describe("answer refuses", () => {
     const code = await main(
       ["answer", id, "-"],
       { stdout: () => {}, stderr: (text) => (stderr += text) },
-      { cwd: repo.dir, env: fake.env, pharnGuard: other.argv, stdin },
+      { cwd: repo.dir, env: fake.env, pharnGuard: other.argv, home: repo.home, stdin },
     );
     expect(code).toBe(EXIT_STOPPED);
     expect(stderr).toBe(

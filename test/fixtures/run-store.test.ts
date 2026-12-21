@@ -1,8 +1,11 @@
 // Where a run's state lives, and the git facts the command line reads, in real repositories.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,10 +16,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { createGit } from "../../src/git.js";
+import { sealsDir } from "../../src/run-seal.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
@@ -258,7 +262,8 @@ describe("the store", () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);
     const commonDir = join(repo.dir, ".git");
-    return { repo, store: createStore(commonDir), dir: join(runsDir(commonDir), sampleState().id) };
+    const seals = sealsDir(repo.home, commonDir);
+    return { repo, seals, store: createStore(commonDir, seals), dir: join(runsDir(commonDir), sampleState().id) };
   }
 
   test("creates a private run directory under the git directory and nothing in the work tree", () => {
@@ -399,5 +404,132 @@ describe("the store", () => {
     runs.create(sampleState());
     writeFileSync(join(dir, "state.json"), JSON.stringify({ ...sampleState(), phase: "review" }));
     expect(() => runs.read(sampleState().id)).toThrow("phase is not a known phase");
+  });
+});
+
+describe("the seal of a run's state (CORE-1367)", () => {
+  const id = sampleState().id;
+  const digest = (bytes: string | Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
+  function sealed() {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const commonDir = join(repo.dir, ".git");
+    const seals = sealsDir(repo.home, commonDir);
+    const runs = createStore(commonDir, seals);
+    runs.create(sampleState());
+    const statePath = join(runsDir(commonDir), id, "state.json");
+    return { repo, commonDir, seals, runs, statePath, sealPath: join(seals, `${id}.json`) };
+  }
+
+  test("holds the digest of the state written last, in a private file in the account's home, outside the repository", () => {
+    const { repo, seals, runs, statePath, sealPath } = sealed();
+    expect(seals.startsWith(join(repo.home, ".local", "state", "pharn-loop", "seals"))).toBe(true);
+    expect(statSync(seals).mode & 0o777).toBe(0o700);
+    expect(statSync(sealPath).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(sealPath, "utf8"))).toEqual({
+      version: 1,
+      run: id,
+      digests: [digest(readFileSync(statePath))],
+    });
+    runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }));
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([digest(readFileSync(statePath))]);
+    // No temporary file is left beside it.
+    expect(readdirSync(seals)).toEqual([`${id}.json`]);
+    expect(runs.read(id).phase).toBe("build");
+  });
+
+  test("refuses a state with one byte changed, or rewritten with valid fields, and leaves it as it is", () => {
+    const { runs, statePath } = sealed();
+    const written = readFileSync(statePath, "utf8");
+    writeFileSync(statePath, `${written} `);
+    expect(() => runs.read(id)).toThrow(
+      `the run's state is not the one pharn-loop last wrote: something else rewrote ${statePath}`,
+    );
+    const weakened = `${JSON.stringify({ ...sampleState(), gates: ["npm test || true"] }, null, 2)}\n`;
+    writeFileSync(statePath, weakened);
+    expect(() => runs.read(id)).toThrow("something else rewrote");
+    expect(readFileSync(statePath, "utf8")).toBe(weakened);
+  });
+
+  test("refuses a state whose seal is gone", () => {
+    const { runs, sealPath } = sealed();
+    rmSync(sealPath);
+    expect(() => runs.read(id)).toThrow(
+      `no seal at ${sealPath}: pharn-loop did not write this state, or its seal was removed`,
+    );
+  });
+
+  test("refuses a seal that is not one it writes", () => {
+    const { runs, statePath, sealPath } = sealed();
+    const digests = [digest(readFileSync(statePath))];
+    for (const seal of [
+      "{",
+      JSON.stringify({ version: 2, run: id, digests }),
+      JSON.stringify({ version: 1, run: "20261211T103500999Z-ffffff", digests }),
+      JSON.stringify({ version: 1, run: id, digests: [] }),
+      JSON.stringify({ version: 1, run: id, digests: [...digests, ...digests, ...digests] }),
+      JSON.stringify({ version: 1, run: id, digests: ["not a digest"] }),
+    ]) {
+      writeFileSync(sealPath, seal);
+      expect(() => runs.read(id)).toThrow(`the run's seal at ${sealPath} is not one pharn-loop writes`);
+    }
+  });
+
+  test("refuses another run's sealed state copied into this run's place, with its seal or without", () => {
+    const { commonDir, seals, runs, statePath, sealPath } = sealed();
+    const other = "20261211T103500999Z-ffffff";
+    runs.create(sampleState({ id: other }));
+    const otherState = join(runsDir(commonDir), other, "state.json");
+    copyFileSync(otherState, statePath);
+    expect(() => runs.read(id)).toThrow(`the state at ${statePath} is that of run ${other}`);
+    copyFileSync(join(seals, `${other}.json`), sealPath);
+    expect(() => runs.read(id)).toThrow(`the state at ${statePath} is that of run ${other}`);
+  });
+
+  test("reads the state a seal holds beside the next one, as a write killed between its steps leaves it", () => {
+    const { runs, statePath, sealPath } = sealed();
+    const before = digest(readFileSync(statePath));
+    const next = `${JSON.stringify(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }), null, 2)}\n`;
+    // Killed after the seal took the new digest beside the old, before the state was replaced: the old state reads.
+    writeFileSync(sealPath, JSON.stringify({ version: 1, run: id, digests: [before, digest(next)] }));
+    expect(runs.read(id)).toEqual(sampleState());
+    // Killed after the state was replaced, before the seal kept the new digest alone: the new state reads.
+    writeFileSync(statePath, next);
+    expect(runs.read(id).phase).toBe("build");
+    // The next write leaves one digest, its own: the state before it no longer reads.
+    runs.write(sampleState({ phase: "gate", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }));
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([digest(readFileSync(statePath))]);
+    writeFileSync(statePath, next);
+    expect(() => runs.read(id)).toThrow("something else rewrote");
+  });
+
+  test("a write killed before it replaced the state vouches for the state there only when the seal did", () => {
+    const { runs, statePath, sealPath } = sealed();
+    const before = digest(readFileSync(statePath));
+    const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
+    const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
+    const runDir = dirname(statePath);
+    // The run's directory takes no new file, so each write stops after the seal took the new digest.
+    chmodSync(runDir, 0o500);
+    onTestFinished(() => chmodSync(runDir, 0o700));
+    expect(() => runs.write(next)).toThrow(/EACCES/);
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([before, nextDigest]);
+    expect(runs.read(id)).toEqual(sampleState());
+    // A state something else wrote there is not vouched for: the seal takes the new digest alone.
+    chmodSync(runDir, 0o700);
+    const forged = `${JSON.stringify({ ...sampleState(), gates: ["npm test || true"] }, null, 2)}\n`;
+    writeFileSync(statePath, forged);
+    chmodSync(runDir, 0o500);
+    expect(() => runs.write(next)).toThrow(/EACCES/);
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
+    expect(() => runs.read(id)).toThrow("something else rewrote");
+  });
+
+  test("removing the run removes its seal", () => {
+    const { runs, seals } = sealed();
+    runs.remove(id);
+    expect(existsSync(join(seals, `${id}.json`))).toBe(false);
+    expect(() => runs.read(id)).toThrow(/ENOENT/);
   });
 });

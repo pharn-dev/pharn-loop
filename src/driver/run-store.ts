@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -15,20 +15,30 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isRunId } from "./run-id.js";
-import { parseState, type RunState, type StepRecord } from "./state.js";
+import { isDigest, parseState, type RunState, StateError, type StepRecord } from "./state.js";
 import { tailText } from "./tail.js";
 
 // Where a run's state lives: `<git common dir>/pharn-loop/runs/<id>/`, inside the git directory, so no file of the run
 // appears in a work tree. The directory is private to the user: it holds the task text, the prompts and the end of what
 // red gate commands printed.
+//
+// The state is sealed (CORE-1367): each write also writes the digest of the state's bytes to `<seal dir>/<id>.json`, a
+// directory outside the repository that the caller names (src/run-seal.ts), and a read refuses a state whose bytes no
+// digest of its seal matches. A process an agent turn left running can write the git directory, but not the seal.
 
 /** What the driver needs from the run's directory. The driver receives it as a port. */
 export interface Store {
   /** Creates the run's directory, which must not exist yet, and writes its first state. */
   create: (state: RunState) => void;
-  /** Reads and validates the run's state. Throws when it is missing or invalid. */
+  /**
+   * Reads and validates the run's state. Throws when it is missing or invalid, when it is another run's, and when its
+   * bytes are not those pharn-loop wrote last, as the run's seal records them, or the seal is missing.
+   */
   read: (id: string) => RunState;
-  /** Replaces the run's state in one step: a reader sees the old state or the new one, never a part. */
+  /**
+   * Replaces the run's state in one step: a reader sees the old state or the new one, never a part. The seal first takes
+   * the new digest beside the old, then the new one alone, so a write killed between the two leaves a state that reads.
+   */
   write: (state: RunState) => void;
   /** Appends one finished step to the run's log. */
   appendLog: (id: string, step: StepRecord) => void;
@@ -60,7 +70,10 @@ export interface Store {
   writtenTranscript: (id: string, seq: number) => string | null;
   /** The ids of the runs in this repository, oldest first. */
   list: () => string[];
-  /** Removes the run's directory: its state, its log, its prompts, its transcripts, its reports and the output it kept. */
+  /**
+   * Removes the run's directory, its state, its log, its prompts, its transcripts, its reports and the output it kept,
+   * and the run's seal.
+   */
   remove: (id: string) => void;
 }
 
@@ -72,7 +85,22 @@ export function runsDir(commonDir: string): string {
   return join(commonDir, "pharn-loop", "runs");
 }
 
-export function createStore(commonDir: string): Store {
+/** The version of a seal's form. A seal of any other is refused. */
+export const SEAL_VERSION = 1;
+
+/** The most digests a seal holds: the one written last, and the one before it while a write is under way. */
+const MAX_DIGESTS = 2;
+
+/** The hex SHA-256 digest of `bytes`. */
+function digestOf(bytes: string | Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/**
+ * The run store of the repository whose git common directory is `commonDir`, whose seals are kept in `sealDir`, a
+ * directory outside the repository (src/run-seal.ts).
+ */
+export function createStore(commonDir: string, sealDir: string): Store {
   const runs = runsDir(commonDir);
   const runDir = (id: string): string => {
     if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
@@ -84,24 +112,62 @@ export function createStore(commonDir: string): Store {
   const outputPath = (id: string, seq: number): string => join(runDir(id), `output-${seq}.txt`);
   const fixesPath = (id: string, seq: number): string => join(runDir(id), `fixes-${seq}.jsonl`);
 
-  const write = (state: RunState): void => {
-    const target = statePath(state.id);
-    const temp = `${target}.${randomBytes(4).toString("hex")}.tmp`;
+  const sealPath = (id: string): string => {
+    if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
+    return join(sealDir, `${id}.json`);
+  };
+
+  /** The digests the run's seal holds, or null when it has none. Throws when the seal is not one this store writes. */
+  const sealOf = (id: string): string[] | null => {
+    const path = sealPath(id);
+    const bytes = readIfThere(path);
+    if (bytes === null) return null;
+    let seal: unknown;
     try {
-      const fd = openSync(temp, "wx", FILE_MODE);
-      try {
-        // writeFileSync on a descriptor writes until every byte is written, or throws: a short write never reaches the
-        // rename, so the previous state stays.
-        writeFileSync(fd, `${JSON.stringify(state, null, 2)}\n`);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      renameSync(temp, target);
-    } catch (error) {
-      rmSync(temp, { force: true });
-      throw error;
+      seal = JSON.parse(bytes.toString("utf8"));
+    } catch {
+      seal = null;
     }
+    const record = seal !== null && typeof seal === "object" ? (seal as Record<string, unknown>) : {};
+    const { digests } = record;
+    if (
+      record.version !== SEAL_VERSION ||
+      record.run !== id ||
+      !Array.isArray(digests) ||
+      digests.length === 0 ||
+      digests.length > MAX_DIGESTS ||
+      !digests.every(isDigest)
+    ) {
+      throw new StateError(`the run's seal at ${path} is not one pharn-loop writes`);
+    }
+    return digests as string[];
+  };
+
+  const writeSeal = (id: string, digests: readonly string[]): void => {
+    mkdirSync(sealDir, { recursive: true, mode: DIR_MODE });
+    replaceFile(sealPath(id), `${JSON.stringify({ version: SEAL_VERSION, run: id, digests })}\n`);
+  };
+
+  const write = (state: RunState): void => {
+    const text = `${JSON.stringify(state, null, 2)}\n`;
+    const digest = digestOf(text);
+    // Until the new state is in place, the seal also holds the digest of the state there, when it vouched for it: a write
+    // killed in between leaves a state the seal matches. A seal that cannot be read vouches for nothing, and is replaced:
+    // what this store writes is the driver's own state.
+    const there = readIfThere(statePath(state.id));
+    const kept = there === null ? null : digestOf(there);
+    let held: string[];
+    try {
+      held = sealOf(state.id) ?? [];
+    } catch {
+      held = [];
+    }
+    writeSeal(
+      state.id,
+      kept !== null && kept !== digest && held.some((one) => one === kept) ? [kept, digest] : [digest],
+    );
+    replaceFile(statePath(state.id), text);
+    writeSeal(state.id, [digest]);
   };
 
   return {
@@ -111,7 +177,24 @@ export function createStore(commonDir: string): Store {
       mkdirSync(runDir(state.id), { mode: DIR_MODE });
       write(state);
     },
-    read: (id) => parseState(readFileSync(statePath(id), "utf8")),
+    read: (id) => {
+      const path = statePath(id);
+      // Read once: the bytes that are parsed are the bytes the seal is checked against.
+      const bytes = readFileSync(path);
+      const state = parseState(bytes.toString("utf8"));
+      if (state.id !== id) throw new StateError(`the state at ${path} is that of run ${state.id}`);
+      const digests = sealOf(id);
+      if (digests === null) {
+        throw new StateError(
+          `no seal at ${sealPath(id)}: pharn-loop did not write this state, or its seal was removed`,
+        );
+      }
+      const digest = digestOf(bytes);
+      if (!digests.some((one) => one === digest)) {
+        throw new StateError(`the run's state is not the one pharn-loop last wrote: something else rewrote ${path}`);
+      }
+      return state;
+    },
     write,
     appendLog: (id, step) => appendFileSync(logPath(id), `${JSON.stringify(step)}\n`, { mode: FILE_MODE }),
     repairLog: (id) => {
@@ -168,8 +251,31 @@ export function createStore(commonDir: string): Store {
       }
       return names.filter((name) => isRunId(name)).sort();
     },
-    remove: (id) => rmSync(runDir(id), { recursive: true, force: true }),
+    remove: (id) => {
+      rmSync(runDir(id), { recursive: true, force: true });
+      rmSync(sealPath(id), { force: true });
+    },
   };
+}
+
+/** Replaces the file at `path` with `text` in one step: a reader sees the old file or the new one, never a part. */
+function replaceFile(path: string, text: string): void {
+  const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    const fd = openSync(temp, "wx", FILE_MODE);
+    try {
+      // writeFileSync on a descriptor writes until every byte is written, or throws: a short write never reaches the
+      // rename, so the previous file stays.
+      writeFileSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, path);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
 }
 
 /** The bytes of the file at `path`, or null when there is none. Any other failure to read it throws. */

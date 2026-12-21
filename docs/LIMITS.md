@@ -1638,9 +1638,14 @@
 - **A run's state stays until `pharn-loop clean`.** It holds the task text, the prompts, the
   agents' transcripts and the end of what red gate commands printed, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`
-  (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). `clean <id>`
-  removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state and its
-  lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
+  (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). The digest of
+  the state pharn-loop wrote last is its seal, in
+  `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json` of your account's home, which the
+  system names, not `HOME` ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). `resume`,
+  `answer`, `clean` and `status` refuse a state whose seal is missing or does not match, and change
+  nothing; `run` refuses to start where it cannot make that directory. `clean <id>`
+  removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state, its seal
+  and its lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
   run whose lock another process holds, a run whose driver or step is alive and a run that `resume`
   can go on with. A run that has not stopped and that no resume can go on with, because its
   worktree changed since its last step or is gone, is removed, and `clean` says why. A locked
@@ -1712,10 +1717,11 @@
   version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand:
   first push any submodule commit its branch records that only its worktree holds, then `git worktree remove --force <root>`,
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
-  `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.
+  `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`
+  and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one.
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that
   shell, such as Claude Code's or Codex's `workspace-write`, can refuse the run's writes under the
-  git directory and in the state directory, or the network that `npx --yes` needs outside a Node
+  git directory and in the state directory, its seals' directory included, or the network that `npx --yes` needs outside a Node
   project. The run then does not start, and the log the skill reads says why. Whether a run started
   from inside Claude Code can start its own `claude -p` with the variables the outer session sets
   is not measured yet.

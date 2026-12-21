@@ -43,6 +43,7 @@ import {
   testIntegrityLines,
   WRITES_COVERAGE,
   whereLines,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { logHooks } from "../support/hook-log.js";
@@ -1277,13 +1278,13 @@ describe("clean", () => {
     const id = printedRunId(ran.stdout);
     const state = readRunState(repo, id);
 
-    expect((await runCli(["clean", id], state.root)).stderr).toBe(
+    expect((await runCli(["clean", id], { ...repo, dir: state.root })).stderr).toBe(
       `pharn-loop: cannot clean run ${id}: this directory is in its worktree; run clean from another checkout\n`,
     );
     // A directory whose name starts with two dots is still inside the worktree.
     const dotted = join(state.root, "..cache");
     mkdirSync(dotted);
-    expect((await runCli(["clean", id], dotted)).stderr).toBe(
+    expect((await runCli(["clean", id], { ...repo, dir: dotted })).stderr).toBe(
       `pharn-loop: cannot clean run ${id}: this directory is in its worktree; run clean from another checkout\n`,
     );
     rmSync(dotted, { recursive: true });
@@ -1381,7 +1382,7 @@ describe("clean", () => {
     repo.git("worktree", "lock", locked.root);
     writeFileSync(statePath(repo, unreadable.id), "{");
 
-    const cleaned = await runCli(["clean"], here.root, repo.env);
+    const cleaned = await runCli(["clean"], { ...repo, dir: here.root });
     expect(cleaned.code).toBe(EXIT_STOPPED);
     expect(cleaned.stdout).toBe(`${removedLines(plain, 0)}removed 1 run; kept 3\n`);
     const errors = cleaned.stderr.split("\n");
@@ -1497,8 +1498,7 @@ function markerDir(): string {
 
 /** Overwrites fields of a run's state, as a driver still running or killed would have left it. */
 function plant(repo: FixtureRepo, id: string, fields: Record<string, unknown>): void {
-  const path = join(fixtureRunsDir(repo), id, "state.json");
-  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...fields }));
+  writeRunState(repo, { ...readRunState(repo, id), ...fields } as RunState);
 }
 
 function statePath(repo: FixtureRepo, id: string): string {

@@ -86,6 +86,16 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- A process an agent turn leaves running can no longer rewrite the run's state for `resume`, `answer`
+  or `clean` to go on with ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). The state is
+  under the git directory, which Claude Code's sandbox lets a command write, and such a process could
+  weaken the gate commands or name another git there once the run stopped for a question. Each write
+  now also writes the state's digest, its seal, to
+  `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json` in your account's home, which the
+  system names, not `HOME`. `resume`, `answer`, `clean` and `status` refuse a state whose seal is
+  missing or does not match, and change nothing. `run` refuses to start when it cannot make that
+  directory, or when it would be inside the repository. A command that runs as your user in no
+  sandbox, as a gate command does, can still rewrite both ([`docs/LIMITS.md`](./docs/LIMITS.md)).
 - An object an agent turn or a gate command writes to the repository under another object's id can
   no longer end a run green ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). git reads
   an object by the id it is stored under and does not hash it, so a turn could store the test file it

@@ -176,7 +176,7 @@ also decides whether it stays on by default.
 | Driver        | The state machine. Decides every step from exit codes, validated fields, git facts. |
 | Agent adapter | Starts one headless agent session, with the model the run asks for, and returns its exit code, message, usage, transcript. Its agent port refuses an agent older than the version its limits need, or whose version it cannot read. |
 | Gate          | Runs the project's commands, then pharn-guard. Returns green, red or error.          |
-| Run state     | One directory per run under the git directory. Never in the work tree.              |
+| Run state     | One directory per run under the git directory. Never in the work tree. Sealed by its digest in the account's home. |
 | Publisher     | Pushes a green branch and opens a draft pull request. Runs no model.                |
 
 The driver core names no agent, no code host and no issue tracker. Each of them is behind an
@@ -192,7 +192,9 @@ interface, and a test checks the import boundary.
   one) or the git directory, even where git ignores it. Every agent turn is one commit; on `green` the turns are squashed into one commit
   and kept under `refs/pharn-loop/runs/<id>/iterations` until `pharn-loop clean`, which keeps a run whose
   worktree holds the only copy of a submodule commit its branch records.
-- **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`.
+- **The run's state and log:** under `$(git rev-parse --git-common-dir)/pharn-loop/`. The seal of the state, the
+  digest of the bytes pharn-loop wrote last, is in `~/.local/state/pharn-loop/seals/` of the account's home, which an
+  agent's sandbox does not let it write: a state something else rewrote is refused, and nothing reads it.
 - **The task text:** in the run's state. It is never committed. Nor are a person's answers to the
   run's questions, kept in the same state.
 - **Configuration:** one file in the repository, `.pharn/loop.json`, read from the base commit and

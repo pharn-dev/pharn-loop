@@ -30,6 +30,7 @@ import {
   runCli,
   WRITES_COVERAGE,
   WRITES_FEATURE,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -219,7 +220,7 @@ describe("a submodule the setup command checks out", () => {
       // As a driver killed after it recorded the build turn and before it ran the fix turn would have left it.
       const path = join(fixtureRunsDir(repo), stopped.id, "state.json");
       const planted = { ...stopped, phase: "fix", iteration: 2, cap: 2, stop: null };
-      writeFileSync(path, JSON.stringify(planted));
+      writeRunState(repo, planted as RunState);
       const before = readFileSync(path, "utf8");
 
       writeFileSync(join(stopped.root, "lib", "file"), "edited\n");
