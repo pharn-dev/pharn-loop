@@ -2060,8 +2060,8 @@ function configLines(state: RunState, git: Git, root: string): string {
  * Removes what `run` made before the driver failed, when it failed before the run's state was written: the worktree,
  * the branch and the run's directory. Only the run's own worktree record is removed. With no state, no `clean` could
  * find them. A run whose state was written keeps everything, for `resume` and `clean`, and so does one whose state is
- * there but refused, as a state something else rewrote is (CORE-1367): what the run made stays for a person to look at.
- * Returns true when the run has no state.
+ * there but cannot be read, as a state something else rewrote, or one whose seal cannot be read (CORE-1367): what the
+ * run made stays for a person to look at. Returns true when the run has no state.
  */
 function undoStart(
   git: Git,
@@ -2069,16 +2069,9 @@ function undoStart(
   io: Io,
   made: { root: string; path: string; branch: string; base: string; id: string },
 ): boolean {
-  try {
-    store.read(made.id);
-    return false;
-  } catch (error) {
-    // A state file that is there was written, whatever the read says of it now. None is there when a directory above it
-    // is missing, or is a file.
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") return false;
-    // No state to resume or clean the run from: what it made is removed below.
-  }
+  // A state file that is there was written, whatever a read of it, or of its seal, says now. Only with none is there
+  // nothing to resume or clean the run from: what it made is removed below.
+  if (store.hasState(made.id)) return false;
   try {
     git.removeWorktree(made.root, made.path);
     git.deleteBranch(made.root, made.branch, made.base);

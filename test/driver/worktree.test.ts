@@ -27,6 +27,7 @@ import { processStart } from "../../src/command-ports.js";
 import { iterationsRef, runRefs } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import { lockPath } from "../../src/lock.js";
+import { sealsDir } from "../../src/run-seal.js";
 import { worktreesDir } from "../../src/worktree-path.js";
 import {
   CI_LINES,
@@ -491,6 +492,23 @@ describe("a run's worktree and branch", () => {
       expect(readRunState(repo, id).gates.every((gate) => gate.endsWith(" || true"))).toBe(true);
     },
   );
+
+  test("a run whose driver fails because its seal cannot be read or written keeps its worktree, branch and state (CORE-1367)", async () => {
+    const repo = newRepo();
+    const seals = sealsDir(repo.home, join(repo.dir, ".git"));
+    // The turn puts a file where the seals' directory is: the driver's next write fails, and so does a read of the seal.
+    const agent = `mv ${shellQuote(seals)} ${shellQuote(`${seals}.aside`)} && : > ${shellQuote(seals)}`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    const id = printedRunId(ran.stdout);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.stderr).toMatch(/^pharn-loop: .*(EEXIST|ENOTDIR)/);
+    expect(ran.stderr).not.toContain("which did not start");
+    const path = /^worktree: (.*)$/m.exec(ran.stdout)?.[1] as string;
+    expect(existsSync(path)).toBe(true);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(id);
+    expect(repo.git("branch", "--list", "pharn-loop/*")).not.toBe("");
+    expect(existsSync(join(fixtureRunsDir(repo), id, "state.json"))).toBe(true);
+  });
 
   test("a run that fails before its state is written removes only its own worktree: another worktree whose directory is away is left as it is", async () => {
     const repo = newRepo();

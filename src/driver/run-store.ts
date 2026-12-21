@@ -6,6 +6,7 @@ import {
   fstatSync,
   fsyncSync,
   ftruncateSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -36,6 +37,11 @@ export interface Store {
    * bytes are not those pharn-loop wrote last, as the run's seal records them, or the seal is missing.
    */
   read: (id: string) => RunState;
+  /**
+   * Whether anything stands at the run's state path, whether a read would take it or not: a state something else
+   * rewrote, or one whose seal cannot be read, is there. A symbolic link at the path is not followed.
+   */
+  hasState: (id: string) => boolean;
   /**
    * Replaces the run's state in one step: a reader sees the old state or the new one, never a part. The seal first takes
    * the new digest beside the old, then the new one alone, so a write killed between the two leaves a state that reads.
@@ -219,6 +225,16 @@ export function createStore(commonDir: string, sealDir: string): Store {
         const now = readIfThere(path);
         if (attempt < READ_ATTEMPTS && (now === null || digestOf(now) !== digest)) continue;
         throw new StateError(`the run's state is not the one pharn-loop last wrote: something else rewrote ${path}`);
+      }
+    },
+    hasState: (id) => {
+      try {
+        lstatSync(statePath(id));
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // Nothing at the path: it is not there, or a directory above it is missing or is a file.
+        return code !== "ENOENT" && code !== "ENOTDIR";
       }
     },
     write,
