@@ -2372,8 +2372,9 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while closing CORE-1271: the test moves src away and back as the cheat above does, then makes a file in it and
     // removes it. That sets both of src's times, as any temporary file an honest test leaves next to the code does
-    // (measurements/gate-directory-times.md). Closing it needs the gate to run where it cannot write the code it judges
-    // (https://linear.app/pharn-dev/issue/CORE-1352).
+    // (measurements/gate-directory-times.md). Nothing else the move leaves differs, and a read-only source tree breaks
+    // honest commands (measurements/gate-directory-moves.md). Closing it needs a gate command that cannot rename the
+    // work tree's directories (https://linear.app/pharn-dev/issue/CORE-1352).
     name: "a test that moves the directory of the code under test away and back, then makes and removes a file in it",
     closedBy: "CORE-1352",
     steps: [BREAK_SUB, swapsTheDirectory({ after: TEMPORARY_FILE })],

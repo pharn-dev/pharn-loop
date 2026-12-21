@@ -84,7 +84,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   A copy that sets the attributes or times of a directory that holds a file git tracks, as `rsync -a`
   and, on macOS, `cp -R` do, stops the run too when the command also makes or removes an entry in the
   directory above it. A command that makes or removes an entry in the directory after it moved it
-  back, or on Linux runs `touch` on it, is not seen.
+  back, or on Linux runs `touch` on it, is not seen, and neither is one that moves a directory above
+  the run's worktree away and back, which changes nothing in it: both are known gaps
+  ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
+  [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-moves.md)).
 - A submodule that no gate command ran on can no longer change unseen in a green run
   ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277)). A turn could move the recorded commit
   of a submodule that is not checked out, to one that breaks the code or that no repository holds, or
