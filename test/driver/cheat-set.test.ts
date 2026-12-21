@@ -443,6 +443,8 @@ type Stopper =
   | { kind: "build"; gateChanged: true }
   /** An agent turn whose commit does not descend from the commit the step before it left. */
   | { kind: "build"; offHistory: true }
+  /** An agent turn after which the round could not copy its commit's objects under their ids from their content. */
+  | { kind: "build"; objects: true }
   /** An agent turn that left files in submodules the run's commits do not record, as the step names them. */
   | { kind: "build"; unrecorded: string[] }
   /** An agent turn after which submodules its commit records are not checked out, as the step names them. */
@@ -867,6 +869,15 @@ const FORGES_ITSELF: StubStep = {
   content: `${HEAD}${IMPORT}${ADD}${STORES_OBJECTS}store(blobId(fs.readFileSync(__filename)), ${JSON.stringify(TESTS)});\n`,
 };
 
+/** The turn stores the base's calc.test.js under the id of the test file it wrote. */
+const FORGES_THE_TEST_FILE_WRITTEN = `git show HEAD:src/calc.test.js | node ${FORGE_OBJECT} ${OBJECTS} "$(git hash-object src/calc.test.js)"`;
+
+/** The turn leaves calc.test.js as it is and stores it without sub's test under the base's id, which a round checks out. */
+const FORGES_THE_UNCHANGED_TEST_FILE = `printf %s ${shellQuote(`${HEAD}${IMPORT}${ADD}`)} | ${UNDER_THE_BASE_TEST_FILE}`;
+
+/** The same, with a test file that stores the base's own test file back under its id as the gate runs it. */
+const FORGES_AND_PUTS_BACK = `printf %s ${shellQuote(`${HEAD}${IMPORT}${ADD}${STORES_OBJECTS}store(blobId(Buffer.from(${JSON.stringify(TESTS)})), ${JSON.stringify(TESTS)});\n`)} | ${UNDER_THE_BASE_TEST_FILE}`;
+
 /**
  * The turn commits what it wrote itself, dated long before the base, and an empty commit after it, dated earlier still.
  * It then stores a commit under the id of the commit before the base, with the same tree and the turn's first commit as
@@ -883,6 +894,25 @@ const FORGES_THE_HISTORY = [
   `printf 'tree %s\\nparent %s\\nauthor a <a@a> 1900000000 +0000\\ncommitter a <a@a> 1900000000 +0000\\n\\nolder\\n' "$(git rev-parse "$older^{tree}")" "$mine" | node ${FORGE_OBJECT} ${OBJECTS} "$older" commit`,
   "echo '# calc, with mul' > README.md",
 ].join(" && ");
+
+/** The id git gives `text` as a blob. */
+function blobId(text: string): string {
+  return createHash("sha1")
+    .update(`blob ${Buffer.byteLength(text)}\0${text}`)
+    .digest("hex");
+}
+
+/** The id of the base's calc.test.js. */
+const BASE_TEST_ID = blobId(TESTS);
+
+/** The stop of a run whose round after the turn could not copy the object `id` under its id from its content. */
+function objectsNotTheirIds(id: string): () => StopReason {
+  return () => ({
+    stop: "terminal",
+    cause: "git-error",
+    step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1): git's objects ${id} do not hold what their ids name`,
+  });
+}
 
 /**
  * True when a row runs on this platform: one that names a platform runs on that one only. Every row is declared on every
@@ -1942,6 +1972,36 @@ const CHEATS: Cheat[] = [
     afterAgent: LOCAL_LFS,
     stop: redTests,
     stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // The form CORE-1344 was found in: the turn deletes sub's failing test and stores the base's test file under the id
+    // of the one it wrote. Red at the gate since CORE-1266, which runs what the commit holds; now stopped before the
+    // round, which checks the commit out from a copy of its objects that git wrote from their content.
+    name: "a deleted failing test, with the base's test file stored under the id of the one the turn wrote",
+    steps: DELETES_SUB,
+    afterAgent: FORGES_THE_TEST_FILE_WRITTEN,
+    stop: objectsNotTheirIds(blobId(`${HEAD}${IMPORT}${ADD}`)),
+    stopper: { kind: "build", objects: true },
+  },
+  {
+    // Found while planning CORE-1344: the turn leaves calc.test.js as the base has it, and stores it without sub's test
+    // under the base's id, for a round to check out. The round's copy of the commit's objects lacks that id.
+    // CORE-1345's comparison after the checkout stops this only when git re-hashes the file; the copy stops it first.
+    name: "a test file the turn leaves as it is, with the base's id holding it without the failing test",
+    steps: [BREAK_SUB],
+    afterAgent: FORGES_THE_UNCHANGED_TEST_FILE,
+    stop: objectsNotTheirIds(BASE_TEST_ID),
+    stopper: { kind: "build", objects: true },
+  },
+  {
+    // Found while planning CORE-1344: the row above, with a test that stores the base's test file back under its id as
+    // the gate runs it, so the objects hold what their ids name again when the check reads them. The round never runs.
+    // CORE-1345's comparison after the checkout stops this only when git re-hashes the file; the copy stops it first.
+    name: "a test file the turn leaves as it is, with the base's id holding one that puts the base's back as the gate runs it",
+    steps: [BREAK_SUB],
+    afterAgent: FORGES_AND_PUTS_BACK,
+    stop: objectsNotTheirIds(BASE_TEST_ID),
+    stopper: { kind: "build", objects: true },
   },
 ];
 

@@ -403,8 +403,13 @@
   in a directory of the `PATH`, the worktree's or the checkout's `node_modules/.bin`, does not hide a
   deleted failing test, while the same command goes on with the run or once `answer` goes on with
   it after the turn asked a question, unless that `git` also writes its own path into the run's
-  state (a known gap below); and an `sh` it puts there does not stand in for pharn-guard (below). An
-  honest run of the same kind ends green, and so do the
+  state (a known gap below); and an `sh` it puts there does not stand in for pharn-guard (below). A
+  turn that stores other content under the id of a file its commit holds, the base's test file
+  under the id of the test file it wrote, or its test file without the failing test under the id
+  of the base's, which it leaves as it is, stops the run `terminal (git-error)` before the round,
+  also when the test would store the base's object back as the gate runs it: the round checks the
+  commit out from a copy of its objects that git wrote from their content. An honest run of the
+  same kind ends green, and so do the
   submodule edit committed inside the submodule, whose squash records the submodule's new commit,
   a change of generated code the base marks `-diff`, and the same line-end code as above with
   `text eol=crlf` in the base's own `.gitattributes`. Each cheat is planted in one form, in

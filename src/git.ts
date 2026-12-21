@@ -440,6 +440,7 @@ export interface Git {
    * another repository in its place included; and one that another file system is mounted in. No symbolic link in it is
    * followed. With `setAside`, only the files of the commit are removed, which the caller knows to be as the commit holds
    * them, and any other is moved to a new directory beside the worktree, whose path is returned; null when none was.
+   * With `objects`, an object directory, the commit is checked out from the objects there instead of the repository's.
    * Throws when something cannot go, or the commit cannot be checked out.
    *
    * No filter the repository's own configuration defines runs at the checkout, nor at that of a moved submodule: each
@@ -454,7 +455,7 @@ export interface Git {
   checkOutAlone: (
     root: string,
     path: string,
-    request: { keep: readonly string[]; before: string; setAside: boolean },
+    request: { keep: readonly string[]; before: string; setAside: boolean; objects?: string },
   ) => string | null;
   /**
    * True when every file the work tree at `cwd` holds that git does not ignore is as `commit` holds it, though some may
@@ -1848,7 +1849,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       stageAll(cwd, quiet);
       write(cwd, quiet, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
     },
-    checkOutAlone: (root, path, { keep, before, setAside }) => {
+    checkOutAlone: (root, path, { keep, before, setAside, objects }) => {
       const { gitDir, commonDir } = runGitDir(root, path);
       const mounted = mountPointIn(path);
       if (mounted !== null) throw new Error(`another file system is mounted in the worktree, at ${mounted}`);
@@ -1878,7 +1879,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // off the disk for a test to write and remove unseen (CORE-1342).
       rmSync(join(gitDir, "index"), { force: true });
       const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
-      write(path, quiet, ...WHOLE_CHECKOUT, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
+      const from = objects === undefined ? quiet : { ...quiet, GIT_OBJECT_DIRECTORY: objects };
+      write(path, from, ...WHOLE_CHECKOUT, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
       for (const { path: at, commit, repository } of moved) {
         // Into an index of its own: the `.git` of a submodule can name any repository, a person's included.
         const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
@@ -1904,9 +1906,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         const args = ["rev-parse", "--verify", name];
         return outputOf(args, spawnGit(path, [...gitArgs, ...args], { env: reads })).trim();
       };
-      const objects = join(commonDir, "objects");
+      const read = join(commonDir, "objects");
       const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
-      const converted = notAsCommitted(path, gitArgs, { ...ids, reads, objects });
+      const converted = notAsCommitted(path, gitArgs, { ...ids, reads, objects: read });
       if (converted.length > 0) {
         const moved =
           aside === null ? "" : `; what the work tree held beside the commit may be yours, and is in ${aside}`;

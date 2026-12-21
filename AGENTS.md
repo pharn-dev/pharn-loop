@@ -43,7 +43,9 @@ and reads `status`.
   run's own, finds a file system mounted in it, and marks beside it when the driver last left it
   with no step running, for a resume to tell a person's files; `git.ts` then checks the commit out,
   with no filter the repository's own configuration defines, and reads every file back, so a round
-  whose checkout git converted stops,
+  whose checkout git converted stops, `objects.ts` copies the objects of the commits a round checks
+  out and the check reads into an object directory of their own, as git writes them from their
+  content, and names an object whose content is not its id's,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,

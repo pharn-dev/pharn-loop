@@ -631,6 +631,59 @@ describe("an agent turn whose history git cannot read", () => {
   });
 });
 
+describe("a round whose commit git cannot copy from the objects' content", () => {
+  const ROUND = `gate ${JSON.stringify("true")} (iteration 1)`;
+
+  test("a copy that names objects stops the run terminal (git-error) before anything is removed, naming them", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const ids = Array.from({ length: 21 }, (_, at) => at.toString(16).padStart(40, "0"));
+    const removed: string[] = [];
+    let checkedOut = false;
+    const ports = fixturePorts(repo, {
+      copyObjects: async () => ({ objects: "/no/such/copy", mismatched: ids, remove: () => removed.push("copy") }),
+      checkOutAlone: () => {
+        checkedOut = true;
+        return null;
+      },
+    });
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const state = await startRun(run, ports);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `${ROUND}: git's objects ${ids.slice(0, 20).join(", ")}, and 1 more do not hold what their ids name`,
+    });
+    expect(state.inFlight).toBeNull();
+    expect(checkedOut).toBe(false);
+    expect(removed).toEqual(["copy"]);
+    expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0 });
+  });
+
+  test("a copy git cannot make stops the run terminal (git-error), and says why on the output", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    let checkedOut = false;
+    const ports = fixturePorts(repo, {
+      copyObjects: async () => {
+        throw new Error("git index-pack: fatal: early EOF");
+      },
+      checkOutAlone: () => {
+        checkedOut = true;
+        return null;
+      },
+    });
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const state = await startRun(run, ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: ROUND });
+    expect(state.inFlight).toBeNull();
+    expect(checkedOut).toBe(false);
+    expect(ports.collected()).toContain(
+      `pharn-loop: cannot copy the objects of the turn's commit before ${ROUND}: git index-pack: fatal: early EOF\n`,
+    );
+  });
+});
+
 describe("status", () => {
   test("without an id shows the latest run", async () => {
     const ran = await runTask({ steps: [BUILT] }, ["true"]);

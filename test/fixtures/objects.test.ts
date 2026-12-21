@@ -1,0 +1,288 @@
+// The copy of a run's objects that git writes from their content (CORE-1344), on real repositories: an honest one, in
+// every form git keeps its objects, names nothing, and an object stored under another object's id is named, never
+// copied under that id.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, onTestFinished, test } from "vitest";
+import type { ObjectCopy } from "../../src/driver/ports.js";
+import { copyObjects, copyRepositoryObjects, ownGitEnv } from "../../src/objects.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv, largeIndexFiles } from "../support/fixture-repo.js";
+
+const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
+const FILES = { "README.md": "# objects\n", "src/a.js": "a\n", "src/b.js": "b\n" };
+
+function fixture(files: Record<string, string> = FILES): FixtureRepo {
+  const repo = createFixtureRepo(files);
+  onTestFinished(repo.cleanup);
+  return repo;
+}
+
+/** A copy of the objects of `commits` in `repo`, removed when the test ends. */
+async function copied(repo: FixtureRepo, commits: string[], dir = repo.dir): Promise<ObjectCopy> {
+  const copy = await copyRepositoryObjects(repo.env, gitDirOf(repo, dir), commits);
+  onTestFinished(copy.remove);
+  return copy;
+}
+
+function gitDirOf(repo: FixtureRepo, dir: string): string {
+  return execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: dir,
+    env: repo.env,
+    encoding: "utf8",
+  }).trim();
+}
+
+function git(repo: FixtureRepo, dir: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd: dir, env: repo.env, encoding: "utf8" }).trim();
+}
+
+/** Stores `content` as the loose object `id` of `type` in the objects of the repository at `dir`. */
+function forge(repo: FixtureRepo, id: string, content: string | Buffer, type = "blob", dir = repo.dir): void {
+  execFileSync("node", [FORGE_OBJECT, join(gitDirOf(repo, dir), "objects"), id, type], { input: content });
+}
+
+/** What the copy holds under `id`, or null when it does not hold it. */
+function inCopy(repo: FixtureRepo, copy: ObjectCopy, id: string): string | null {
+  const env = { ...repo.env, GIT_DIR: join(copy.objects, ".."), GIT_OBJECT_DIRECTORY: copy.objects };
+  try {
+    return execFileSync("git", ["cat-file", "-p", id], { cwd: repo.dir, env, encoding: "utf8", stdio: "pipe" });
+  } catch {
+    return null;
+  }
+}
+
+/** The packs in the objects of the repository at `dir`. */
+function packs(repo: FixtureRepo, dir: string): string[] {
+  const pack = join(gitDirOf(repo, dir), "objects", "pack");
+  return existsSync(pack) ? readdirSync(pack).filter((name) => name.endsWith(".pack")) : [];
+}
+
+test("an honest repository names nothing, with its objects loose, packed, in a multi-pack index, or borrowed", async () => {
+  const repo = fixture();
+  repo.git("commit", "--quiet", "--allow-empty", "--message", "second");
+  const head = git(repo, repo.dir, "rev-parse", "HEAD");
+  const base = git(repo, repo.dir, "rev-parse", "HEAD~1");
+  expect((await copied(repo, [base, head])).mismatched).toEqual([]);
+  repo.git("gc", "--quiet");
+  expect(packs(repo, repo.dir)).toHaveLength(1);
+  expect((await copied(repo, [base, head])).mismatched).toEqual([]);
+  repo.git("multi-pack-index", "write");
+  const copy = await copied(repo, [base, head]);
+  expect(copy.mismatched).toEqual([]);
+  expect(inCopy(repo, copy, `${head}:src/a.js`)).toBe("a\n");
+  // A clone that borrows the objects of another through its alternates.
+  const shared = join(repo.dir, "..", "shared");
+  execFileSync("git", ["clone", "--quiet", "--shared", repo.dir, shared], { env: repo.env });
+  expect(readdirSync(join(shared, ".git", "objects")).filter((name) => /^[0-9a-f]{2}$/.test(name))).toEqual([]);
+  expect((await copied(repo, [head], shared)).mismatched).toEqual([]);
+});
+
+test("names a blob of the commit's tree stored under another id, and the copy holds the true content", async () => {
+  const repo = fixture();
+  const id = git(repo, repo.dir, "rev-parse", "HEAD:src/a.js");
+  forge(repo, id, "forged\n");
+  expect(repo.git("cat-file", "blob", id)).toBe("forged\n");
+  const copy = await copied(repo, ["HEAD"]);
+  expect(copy.mismatched).toEqual([id]);
+  expect(inCopy(repo, copy, id)).toBeNull();
+  expect(inCopy(repo, copy, git(repo, repo.dir, "rev-parse", "HEAD:src/b.js"))).toBe("b\n");
+});
+
+test("names a blob of the base's tree stored under another id, which the turn's commit no longer holds", async () => {
+  const repo = fixture();
+  const base = git(repo, repo.dir, "rev-parse", "HEAD");
+  const id = git(repo, repo.dir, "rev-parse", "HEAD:src/a.js");
+  writeFileSync(join(repo.dir, "src/a.js"), "a, changed\n");
+  repo.git("commit", "--quiet", "--all", "--message", "change a");
+  forge(repo, id, "a, changed\n");
+  expect((await copied(repo, ["HEAD"])).mismatched).toEqual([]);
+  expect((await copied(repo, [base, "HEAD"])).mismatched).toEqual([id]);
+});
+
+test("a pack that holds other content under a loose object's id leaves the copy with the true content or naming it", async () => {
+  const repo = fixture();
+  const id = git(repo, repo.dir, "rev-parse", "HEAD:src/a.js");
+  const other = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+    cwd: repo.dir,
+    env: repo.env,
+    input: "forged\n",
+    encoding: "utf8",
+  }).trim();
+  const prefix = join(repo.dir, ".git", "objects", "pack", "pack");
+  const name = execFileSync("git", ["pack-objects", "-q", prefix], {
+    cwd: repo.dir,
+    env: repo.env,
+    input: `${other}\n`,
+    encoding: "utf8",
+  }).trim();
+  rmSync(join(repo.dir, ".git", "objects", other.slice(0, 2), other.slice(2)));
+  renameIdInIndex(`${prefix}-${name}.idx`, other, id);
+  // Two copies of the id: the true loose one, and the pack's.
+  expect(repo.git("cat-file", "-e", id)).toBe("");
+  const copy = await copied(repo, ["HEAD"]);
+  const held = inCopy(repo, copy, id);
+  if (held === null) expect(copy.mismatched).toEqual([id]);
+  else expect(held).toBe("a\n");
+});
+
+/**
+ * Rewrites the index of a pack that holds one object so that it names `from` as `to`: its fan-out table, the id, and
+ * its checksum. The pack itself is not changed.
+ */
+function renameIdInIndex(path: string, from: string, to: string): void {
+  const index = readFileSync(path);
+  const fanout = 8;
+  const names = fanout + 256 * 4;
+  expect(index.toString("hex", names, names + 20)).toBe(from);
+  const first = Number.parseInt(to.slice(0, 2), 16);
+  for (let byte = 0; byte < 256; byte++) index.writeUInt32BE(byte < first ? 0 : 1, fanout + byte * 4);
+  Buffer.from(to, "hex").copy(index, names);
+  createHash("sha1")
+    .update(index.subarray(0, index.length - 20))
+    .digest()
+    .copy(index, index.length - 20);
+  chmodSync(path, 0o644);
+  writeFileSync(path, index);
+}
+
+test("names a tree and a commit stored under another's id", async () => {
+  const repo = fixture();
+  const head = git(repo, repo.dir, "rev-parse", "HEAD");
+  const tree = git(repo, repo.dir, "rev-parse", "HEAD:src");
+  const raw = execFileSync("git", ["cat-file", "tree", tree], { cwd: repo.dir, env: repo.env });
+  // The same entries with a's and b's ids swapped.
+  const a = git(repo, repo.dir, "rev-parse", "HEAD:src/a.js");
+  const b = git(repo, repo.dir, "rev-parse", "HEAD:src/b.js");
+  const swapped = Buffer.from(
+    raw.toString("hex").replace(a, "x".repeat(40)).replace(b, a).replace("x".repeat(40), b),
+    "hex",
+  );
+  forge(repo, tree, swapped, "tree");
+  expect((await copied(repo, [head])).mismatched).toEqual([tree]);
+  const commit = execFileSync("git", ["cat-file", "commit", head], { cwd: repo.dir, env: repo.env, encoding: "utf8" });
+  forge(repo, head, `${commit}more\n`, "commit");
+  // git 2.36 hashes a commit it is given as it parses it, and fails: the copy is not made.
+  const named = await copied(repo, [head]).then(
+    (copy) => copy.mismatched,
+    (error: Error) => error.message,
+  );
+  if (typeof named === "string") expect(named).toContain(`hash mismatch ${head}`);
+  else expect(named).toContain(head);
+});
+
+test("hashes the objects of a SHA-256 repository with SHA-256", async () => {
+  const repo = fixture();
+  const dir = join(repo.dir, "..", "sha256");
+  mkdirSync(dir);
+  git(repo, dir, "init", "--quiet", "--object-format=sha256");
+  writeFileSync(join(dir, "a.js"), "a\n");
+  git(repo, dir, "add", "a.js");
+  git(repo, dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "one");
+  expect((await copied(repo, ["HEAD"], dir)).mismatched).toEqual([]);
+  const id = git(repo, dir, "rev-parse", "HEAD:a.js");
+  expect(id).toHaveLength(64);
+  forge(repo, id, "forged\n", "blob", dir);
+  expect((await copied(repo, ["HEAD"], dir)).mismatched).toEqual([id]);
+});
+
+test("in a sparse partial clone, names nothing and fetches nothing", async () => {
+  const origin = fixture({ "README.md": "# objects\n", "deep/a.js": "a\n", "deep/b.js": "b\n" });
+  origin.git("config", "uploadpack.allowFilter", "true");
+  const clone = join(origin.dir, "..", "partial");
+  const url = `file://${origin.dir}`;
+  execFileSync("git", ["clone", "--quiet", "--filter=blob:none", "--sparse", url, clone], { env: origin.env });
+  const before = packs(origin, clone);
+  expect(git(origin, clone, "rev-list", "--objects", "--missing=print", "HEAD")).toContain("?");
+  const copy = await copied(origin, ["HEAD"], clone);
+  expect(copy.mismatched).toEqual([]);
+  expect(packs(origin, clone)).toEqual(before);
+  expect(inCopy(origin, copy, git(origin, clone, "rev-parse", "HEAD:README.md"))).toBe("# objects\n");
+});
+
+test("in a shallow clone cut at HEAD, names nothing", async () => {
+  const origin = fixture();
+  origin.git("commit", "--quiet", "--allow-empty", "--message", "second");
+  const clone = join(origin.dir, "..", "shallow");
+  execFileSync("git", ["clone", "--quiet", "--depth", "1", `file://${origin.dir}`, clone], { env: origin.env });
+  expect(existsSync(join(clone, ".git", "shallow"))).toBe(true);
+  expect((await copied(origin, ["HEAD"], clone)).mismatched).toEqual([]);
+});
+
+test("does not copy the commit a gitlink names, which is in the submodule's repository", async () => {
+  const repo = fixture();
+  const elsewhere = "1".repeat(40);
+  repo.git("update-index", "--add", "--cacheinfo", `160000,${elsewhere},lib`);
+  repo.git("commit", "--quiet", "--message", "a gitlink");
+  expect((await copied(repo, ["HEAD"])).mismatched).toEqual([]);
+});
+
+test("copies a tree too large for one pipe's buffer", async () => {
+  const repo = fixture(largeIndexFiles());
+  const copy = await copied(repo, ["HEAD"]);
+  expect(copy.mismatched).toEqual([]);
+  expect(inCopy(repo, copy, git(repo, repo.dir, "rev-parse", "HEAD^{tree}"))).not.toBeNull();
+});
+
+test("throws with git's message for a commit the repository does not hold, and leaves nothing behind", async () => {
+  const repo = fixture();
+  const left = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith("pharn-loop-objects-"));
+  const before = left();
+  await expect(copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["2".repeat(40)])).rejects.toThrow(
+    /^git rev-list: .*2{40}/,
+  );
+  expect(left()).toEqual(before);
+});
+
+test("remove() removes the copy", async () => {
+  const repo = fixture();
+  const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["HEAD"]);
+  expect(existsSync(copy.objects)).toBe(true);
+  copy.remove();
+  expect(existsSync(join(copy.objects, ".."))).toBe(false);
+  copy.remove();
+});
+
+test("with a history, copies the commits of the range without their trees, and names its boundary", async () => {
+  const repo = fixture();
+  const base = git(repo, repo.dir, "rev-parse", "HEAD");
+  writeFileSync(join(repo.dir, "src/a.js"), "a, in the middle\n");
+  repo.git("commit", "--quiet", "--all", "--message", "middle");
+  const middle = git(repo, repo.dir, "rev-parse", "HEAD");
+  writeFileSync(join(repo.dir, "src/a.js"), "a, at the head\n");
+  repo.git("commit", "--quiet", "--all", "--message", "head");
+  const to = mkdtempSync(join(tmpdir(), "pharn-loop-objects-test-"));
+  onTestFinished(() => rmSync(to, { recursive: true, force: true }));
+  const own = ownGitEnv(isolatedGitEnv());
+  execFileSync("git", ["init", "--quiet", "--bare", to], { env: own });
+  const from = { cwd: repo.dir, env: repo.env };
+  const copy = await copyObjects({
+    from,
+    to: { cwd: to, env: { ...own, GIT_DIR: to } },
+    commits: [base, "HEAD"],
+    history: { base, head: "HEAD" },
+  });
+  expect(copy).toEqual({ mismatched: [], boundary: [base] });
+  const held = (id: string): boolean => {
+    try {
+      execFileSync("git", ["cat-file", "-e", id], { env: { ...own, GIT_DIR: to }, stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  expect(held(middle)).toBe(true);
+  expect(held(git(repo, repo.dir, "rev-parse", `${middle}:src/a.js`))).toBe(false);
+});

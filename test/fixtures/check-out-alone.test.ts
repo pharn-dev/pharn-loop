@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import { blobIdOnDisk, createGit } from "../../src/git.js";
+import { copyRepositoryObjects } from "../../src/objects.js";
 import {
   asidesOf,
   markIdle,
@@ -85,6 +86,7 @@ function listing(dir: string): string[] {
     .sort();
 }
 
+const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
 const FILES = { ".gitignore": "ignored/\n*.local\nnode_modules\n", "src/a.txt": "a\n", "tool.sh": "#!/bin/sh\n" };
 const ALLOW = ["-c", "protocol.file.allow=always"];
 /** An identity for a commit in a repository the fixture did not make, which has none of its own. */
@@ -100,6 +102,21 @@ test("leaves the commit and nothing else: ignored, untracked, nested repositorie
   expect(readdirSync(join(root, "src"))).toEqual(["a.txt"]);
   expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
   expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+});
+
+test("checks the commit out from the objects directory it is given", async () => {
+  const { repo, root, common, git } = withWorktree(FILES);
+  const copy = await copyRepositoryObjects(repo.env, common, [git.head(root)]);
+  onTestFinished(copy.remove);
+  // The repository's own objects then show other content under the id of src/a.txt: the copy does not.
+  const id = repo.git("rev-parse", "HEAD:src/a.txt").trim();
+  execFileSync("node", [FORGE_OBJECT, join(common, "objects"), id], { input: "forged\n" });
+  expect(repo.git("cat-file", "blob", id)).toBe("forged\n");
+  rmSync(join(root, "src/a.txt"));
+  git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false, objects: copy.objects });
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+  git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false });
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("forged\n");
 });
 
 test("writes a file the index held marked skip-worktree", () => {

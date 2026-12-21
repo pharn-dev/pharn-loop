@@ -18,6 +18,7 @@ import {
   type FileStats,
   type GateResult,
   iterationsRef,
+  type ObjectCopy,
   type Ports,
 } from "./ports.js";
 import { promptFor, RED_OUTPUT_BYTES, type RedFiles } from "./prompt.js";
@@ -77,6 +78,8 @@ import { tailText } from "./tail.js";
 // `leftOutFiles` port), or no longer checks a submodule out, also one whose index so leaves a file out, makes the round
 // red (CORE-1342). The first round of a resumed or answered run whose work tree may hold a person's file that git
 // ignores moves what it would remove beside the work tree (`mayHoldOthersFiles`).
+// The commit is checked out from a copy of its objects that git wrote from their content (`copyObjects`): an object an
+// agent turn or a gate command stored under another object's id stops the run terminal (git-error) before the round.
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
 // files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
 // directory of one that is not checked out. The gate would run on files the squash does not hold, so a turn that left
@@ -489,7 +492,19 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       ports.store.write({ ...state, inFlight: starting });
       // The reports the run names are its own, and go before each round anyway: one that stays is set aside with the rest.
       if (othersFiles) clearReports(ports, state);
-      roundTree = leaveCommitAlone(ports, state, step, othersFiles);
+      // The commit is checked out from a copy of its objects that git wrote from their content: one an agent turn or a
+      // gate command stored under another object's id stops the run before anything is removed.
+      const copy = await copyRoundObjects(ports, state, step);
+      if ("stop" in copy) {
+        state = { ...stopRun(state, "git-error", copy.stop), inFlight: null };
+        ports.store.write(state);
+        break;
+      }
+      try {
+        roundTree = leaveCommitAlone(ports, state, step, othersFiles, copy.objects);
+      } finally {
+        copy.remove();
+      }
       if (roundTree === null) {
         state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
         ports.store.write(state);
@@ -794,13 +809,19 @@ function recordedOtherwise(paths: readonly string[]): string {
  * them too. With `setAside`, what goes is moved and not removed, and the output says where. The tree git would then
  * record must be the commit's, submodules' own files aside: a file added, removed or changed after the checkout read
  * every file back is not the commit's (CORE-1345). Null when the port could not, or the tree is another: why is written
- * to the output.
+ * to the output. The commit is checked out from `objects`, the copy `copyRoundObjects` made.
  */
-function leaveCommitAlone(ports: Ports, state: RunState, step: Step, setAside: boolean): string | null {
+function leaveCommitAlone(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  setAside: boolean,
+  objects: string,
+): string | null {
   try {
     const keep = Object.keys(state.ignoredGateFiles ?? {});
     const before = committedTree(treeBeforeTurns(state));
-    const aside = ports.checkOutAlone({ root: state.root, keep, before, setAside });
+    const aside = ports.checkOutAlone({ root: state.root, keep, before, setAside, objects });
     if (aside !== null) {
       ports.output(`pharn-loop: what the work tree held beside the commit may be yours, and is now in ${aside}\n`);
     }
@@ -815,6 +836,32 @@ function leaveCommitAlone(ports: Ports, state: RunState, step: Step, setAside: b
     );
     return null;
   }
+}
+
+/** The most ids of objects whose content is not their id's that a stop names; past it, one more entry counts the rest. */
+const MAX_NAMED_OBJECTS = 20;
+
+/**
+ * A copy of the objects of the commit the round before `step` starts from, the last step's, that git wrote from their
+ * content, or the step a stop names when there is none: the ids of the objects whose content is not their id's, or
+ * the step alone when the copy could not be made, with why written to the output.
+ */
+async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Promise<ObjectCopy | { stop: string }> {
+  const commit = state.steps.at(-1)?.commit ?? state.base;
+  let copy: ObjectCopy;
+  try {
+    copy = await ports.copyObjects({ commits: [commit] });
+  } catch (error) {
+    ports.output(
+      `pharn-loop: cannot copy the objects of the turn's commit before ${stepName(step)}: ${message(error)}\n`,
+    );
+    return { stop: stepName(step) };
+  }
+  if (copy.mismatched.length === 0) return copy;
+  copy.remove();
+  const named = copy.mismatched.slice(0, MAX_NAMED_OBJECTS);
+  if (copy.mismatched.length > MAX_NAMED_OBJECTS) named.push(`and ${copy.mismatched.length - MAX_NAMED_OBJECTS} more`);
+  return { stop: `${stepName(step)}: git's objects ${named.join(", ")} do not hold what their ids name` };
 }
 
 /**
