@@ -103,6 +103,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- `pharn-loop host` refuses a git older than 2.36.0, or one it cannot find or whose version it cannot
+  read, before it asks git anything, as `run` does
+  ([CORE-1391](https://linear.app/pharn-dev/issue/CORE-1391)). `accept`, `revoke` and `status` change
+  nothing then. On such a git, `host` listed the repository's worktrees in a form that cuts a path
+  short at a newline.
 - An object an agent turn or a gate command writes to the repository under another object's id can
   no longer end a run green ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). git reads
   an object by the id it is stored under and does not hash it, so a turn could store the test file it

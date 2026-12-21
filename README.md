@@ -355,8 +355,8 @@ base's copy.
   timeout and runs your gate commands, and those differ on native Windows. CI runs the tests on
   macOS and on Linux.
 - Node 24.
-- git 2.36.0 or later. `run`, `resume`, `answer` and `clean` refuse an older git before they
-  change anything ([why](./docs/LIMITS.md#platforms)).
+- git 2.36.0 or later. `run`, `resume`, `answer`, `clean` and `host` refuse an older git before
+  they change anything ([why](./docs/LIMITS.md#platforms)).
 - The gate's sandbox: on macOS `sandbox-exec`, which macOS ships; on Linux bubblewrap (`bwrap`) and
   unprivileged user namespaces. On a GitHub-hosted Ubuntu runner, a step before the run:
 

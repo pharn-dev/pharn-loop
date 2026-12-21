@@ -1809,14 +1809,15 @@ the run's state keeps them. What this does not do:
 
 macOS and Linux. On Windows, through WSL.
 
-git 2.36.0 or later. `run`, `resume`, `answer` and `clean` read `git --version` before they ask
-git anything else, and refuse an older git, or one whose version they cannot read: nothing is made
-or changed. A run refused this way goes on once git is newer: `resume`, `answer` and `clean` work
-on it as before. `status` does not read the version: it shows a run on any git. The newest options
-the driver uses: `git worktree list --porcelain -z` (2.36), which `run` reads to place the run's
-worktree, and `clean` and a run that cannot start read to find it; `git add --sparse` (2.34), in a
-sparse checkout; `git rev-parse --path-format` (2.31); `git diff --no-relative` (2.28);
-`git init --object-format` (2.27); `git add --pathspec-from-file` (2.25); `git config --type` (2.18).
+git 2.36.0 or later. `run`, `resume`, `answer`, `clean` and `host` read `git --version` before
+they ask git anything else, and refuse an older git, or one whose version they cannot read: nothing
+is made or changed. A run refused this way goes on once git is newer: `resume`, `answer` and
+`clean` work on it as before. `status` does not read the version: it shows a run on any git. The
+newest options the driver uses: `git worktree list --porcelain -z` (2.36), which `run` reads to
+place the run's worktree, `host` to place the acceptance, and `clean` and a run that cannot start
+to find the worktree; `git add --sparse` (2.34), in a sparse checkout;
+`git rev-parse --path-format` (2.31); `git diff --no-relative` (2.28); `git init --object-format`
+(2.27); `git add --pathspec-from-file` (2.25); `git config --type` (2.18).
 The versions come from git's release notes, and 2.27, which they do not give, from the `git init`
 manual. Built from source, git 2.35.8 refuses the first of them, and 2.36.0 runs them all and
 passes the worktree tests, [measured](../measurements/git-minimum.md) by hand on macOS. CI runs the

@@ -45,6 +45,7 @@ import {
   WRITES_COVERAGE,
   whereLines,
 } from "../support/driver-harness.js";
+import { fakeGit } from "../support/fake-git.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { logHooks } from "../support/hook-log.js";
 import {
@@ -935,24 +936,6 @@ describe("a state home inside the repository (CORE-1241)", () => {
     expect(existsSync(stateHome)).toBe(false);
   });
 });
-
-/**
- * `repo.env` with a `git` first on the PATH that prints `git version <version>` for `--version`, after the driver's `-c`
- * pairs, and hands every other call to the real git.
- */
-function fakeGit(repo: FixtureRepo, version: string): NodeJS.ProcessEnv {
-  const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
-  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-fake-git-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const script = [
-    "#!/bin/sh",
-    `for arg in "$@"; do [ "$arg" = --version ] && { echo ${shellQuote(`git version ${version}`)}; exit 0; }; done`,
-    `exec ${shellQuote(real)} "$@"`,
-    "",
-  ].join("\n");
-  writeFileSync(join(dir, "git"), script, { mode: 0o755 });
-  return { ...repo.env, PATH: `${dir}:${repo.env.PATH ?? ""}` };
-}
 
 describe("--setup", () => {
   test("runs in the run's worktree before the entry gate, and again before the round after a turn", async () => {
