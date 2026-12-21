@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { ObjectCopy } from "../../src/driver/ports.js";
 import { copyObjects, copyRepositoryObjects, ownGitEnv } from "../../src/objects.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv, largeIndexFiles } from "../support/fixture-repo.js";
@@ -319,12 +319,22 @@ test("copies a tree it is given, with every tree and blob in it", async () => {
 
 test("throws with git's message for a commit the repository does not hold, and leaves nothing behind", async () => {
   const repo = fixture();
-  const left = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith("pharn-loop-objects-"));
-  const before = left();
+  const temp = join(repo.stateHome, "temp");
+  mkdirSync(temp, { recursive: true });
+  vi.stubEnv("TMPDIR", temp);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const made = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [
+    git(repo, repo.dir, "rev-parse", "HEAD"),
+  ]);
+  // The directory is made there: the fixture holds.
+  expect(readdirSync(temp).filter((name) => name.startsWith("pharn-loop-objects-"))).toHaveLength(1);
+  made.remove();
   await expect(copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["2".repeat(40)])).rejects.toThrow(
     /^git rev-list: .*2{40}/,
   );
-  expect(left()).toEqual(before);
+  expect(readdirSync(temp)).toEqual([]);
 });
 
 /** `promise`, or a rejection once 10 s have passed without it settling. */

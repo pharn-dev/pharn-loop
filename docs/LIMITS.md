@@ -1259,7 +1259,7 @@
   it: an agent turn or a gate command can write an object to `.git/objects` under another object's
   id, and every git that reads the id then shows that content. `git add` keeps such an object, since
   one is there under the id. With two copies under one id, a loose one and a packed one, which one a
-  git process reads depends on what it read before, and on its version
+  git process reads depends on its version, and may depend on the read
   ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). So the objects are not hashed where
   they are. `git pack-objects` reads them and `git index-pack` writes them to an object directory
   of their own, outside the repository, under the ids it computes from their content: an object
@@ -1291,7 +1291,10 @@
   - The copy costs 0.1 to 0.5 s for most projects and about 8 s for a tree of 80,000 files and 1 GB,
     made once at the entry check and twice per round
     ([measured](../measurements/object-copy.md)). It writes about the packed size of the trees to
-    the temporary directory and removes it after the read. A copy that takes longer than 10 minutes,
+    the temporary directory and removes it after the read. pharn-loop killed while it makes or reads
+    a copy leaves it in the temporary directory, named `pharn-loop-objects-` and six characters for a
+    round's copy, or inside the check's `pharn-loop-git-` directory, about as large as the packed
+    trees, 420 MB for the generated tree of 1 GB; nothing removes it later. A copy that takes longer than 10 minutes,
     the check's own limit, is killed: the run stops `terminal (git-error)` before the round, or the
     check is not judged.
   - Honest repositories name nothing: loose and packed objects, a multi-pack index, objects borrowed

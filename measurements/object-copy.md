@@ -38,20 +38,31 @@ was written by hand.
   0.07 s per round after the first: [CORE-1382](https://linear.app/pharn-dev/issue/CORE-1382). It needs
   the kept copy checked before each use, and a new one after a resume.
 - The copy writes about the packed size of the trees to the temporary directory, 420 MB for the
-  generated tree, and removes it once the round's checkout or the check has read it.
+  generated tree, and removes it once the round's checkout or the check has read it. pharn-loop killed
+  while it makes or reads a copy leaves it there, named `pharn-loop-objects-` and six characters for a
+  round's copy, or inside the check's `pharn-loop-git-` directory; nothing removes it later.
 
 ## What was weighed against it
 
 Re-hashing each object where it is, through `git cat-file --batch`, costs about half as much and stopped
 every form of the cheat in a prototype. It was not taken: it is not sound.
 
-- **Two copies of one id.** In a repository with a pack that holds other content under an id beside the
-  true loose object, `git cat-file blob <id>` read the pack's copy. A `git cat-file --batch` over the
-  commit's objects read the loose one, since it had already read objects from that directory. Which
-  copy a git process reads depends on what it read before: a re-hash and the git that checks out or
-  judges the commit can read other bytes under the same id.
-- **The order changed between versions.** git 2.54 reads a loose object before a packed one; 2.36.0 and
-  2.41.0 read the pack first.
+- **Two copies of one id.** A repository can hold an id twice, loose and in a pack, one copy with the
+  id's content and one with other content. Which one a read gets was measured with
+  `node measurements/object-copy.mjs --two-copies <dir>`, once per version, each way round, with four
+  reads of the id: `git cat-file blob <id>`, `git cat-file --batch` asked the id first, and
+  `git cat-file --batch` asked first another object of the same pack, or a loose object:
+
+  | git | Each read of the id gets |
+  | --- | --- |
+  | 2.36.0 | the packed copy, both ways round, in all four reads |
+  | 2.41.0 | the packed copy, both ways round, in all four reads |
+  | 2.54.0 | the loose copy, both ways round, in all four reads |
+
+  Which copy a read gets depends on the version, and may depend on the read: in the prototype, on
+  2.54.0, `git cat-file blob <id>` read the packed copy and a `git cat-file --batch` over the commit's
+  objects the loose one; these four reads did not show that. A re-hash and the git that checks out or
+  judges the commit can then read other bytes under the same id.
 
 `index-pack` computes every id from the bytes it is given. A copy of an id whose content is not that id's
 lands in the new directory under its true id, so the id it was stored under is missing there, and the run

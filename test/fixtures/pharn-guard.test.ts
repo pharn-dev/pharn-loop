@@ -423,6 +423,16 @@ describe("the pinned pharn-guard", () => {
     expect((await check(repo, "0".repeat(40))).result).toMatchObject({ exitCode: 2, timedOut: false });
   });
 
+  test("a base stored as a tree is passed over by the copy, and pharn-guard, which cannot resolve it either, exits 2", async () => {
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    // The base's id then names HEAD's tree: no commit, for the copy or for pharn-guard.
+    const tree = execFileSync("git", ["cat-file", "tree", "HEAD^{tree}"], { cwd: repo.dir, env: repo.env });
+    execFileSync("node", [FORGE_OBJECT, join(repo.dir, ".git", "objects"), base, "tree"], { input: tree });
+    expect(repo.git("cat-file", "-t", base).trim()).toBe("tree");
+    const { result } = await check(repo, base);
+    expect(result).toMatchObject({ exitCode: 2, timedOut: false });
+  });
+
   // The check at entry runs on the base itself: there is no change to measure. Test integrity in block mode, the loop's
   // own mode, makes a diff that cannot be computed an error, whatever the base's .pharn/ci.yml sets: exit 1, for no
   // change to measure alone.

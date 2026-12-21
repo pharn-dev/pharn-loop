@@ -12,8 +12,8 @@ import { gitProgram, judgeEnv, NO_FETCH, worktreeEnv } from "./git.js";
 // stored under, a loose object's path or a pack's index, and does not hash its content again: an object written under
 // another object's id shows that content to every git that reads the id, and `git add` keeps it, since an object is
 // there under that id. An agent turn or a gate command can write one to the repository's objects. Hashing them where
-// they are is not enough: with two copies under one id, which one a git process reads depends on what it read before,
-// and on its version. So the objects of the commits a run is judged on are copied: `git pack-objects` reads them, and
+// they are is not enough: with two copies under one id, which one a git process reads depends on its version, and may
+// depend on the read (measurements/object-copy.md). So the objects of the commits a run is judged on are copied: `git pack-objects` reads them, and
 // `git index-pack` writes them to another object directory under the ids it computes from their content. An object
 // whose content is not its id's lands there under its true id, and the id it was stored under is missing. Whatever
 // copy pack-objects read, the copy holds no other content under an id. Nothing is fetched for an object the repository

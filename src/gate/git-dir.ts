@@ -135,11 +135,15 @@ export async function readThroughCopy(
   cwd: string,
   base: string,
 ): Promise<{ git: GitDir; missing: string[] } | { mismatched: string[] }> {
-  const commit = spawnSync(gitProgram(git.env), ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], {
-    cwd,
-    env: git.env,
-    encoding: "utf8",
-  });
+  const commit = spawnSync(
+    gitProgram(git.env),
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", `${base}^{commit}`],
+    {
+      cwd,
+      env: git.env,
+      encoding: "utf8",
+    },
+  );
   if (commit.status !== 0) return { git, missing: [] };
   const from = commit.stdout.trim();
   const head = readGit(cwd, git.env, ["rev-parse", "--verify", "HEAD^{commit}"]).toString().trim();

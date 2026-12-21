@@ -14,13 +14,29 @@
 //     builds <dir>/tree, a base commit of <files> source-like files of <mean> bytes on average and a head commit that
 //     changes 20, adds 5 and deletes 2, and <dir>/history, <commits> commits in a line, with git fast-import. Each is
 //     the same for the same arguments. It prints the commands that measure them.
+//   node measurements/object-copy.mjs --two-copies <dir>
+//     builds two repositories in <dir> that hold one id twice, loose and in a pack of two objects, one copy with the
+//     id's content and one with other content, each way round, and prints which content three reads of the id get:
+//     `git cat-file blob <id>`, `git cat-file --batch` asked that id first, `git cat-file --batch` asked the pack's
+//     other object first, and `git cat-file --batch` asked a loose object first. It uses the `git` of the PATH, so run
+//     it once per version.
 // It never writes to <repo>. No GIT_ variable of the environment reaches git.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { deflateSync } from "node:zlib";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -31,6 +47,7 @@ const { values, positionals } = parseArgs({
     files: { type: "string", default: "80000" },
     mean: { type: "string", default: "12000" },
     commits: { type: "string", default: "1000000" },
+    "two-copies": { type: "string" },
   },
 });
 
@@ -47,6 +64,110 @@ if (values.generate !== undefined) {
   console.log(`${script} ${join(dir, "tree")} main~1 main --round ${join(dir, "work")} --alternatives`);
   console.log(`${script} ${join(dir, "history")} main~1 main --alternatives`);
   process.exit(0);
+}
+
+if (values["two-copies"] !== undefined) {
+  const dir = resolve(values["two-copies"]);
+  if (existsSync(dir)) throw new Error(`${dir} is there already`);
+  console.log(git(process.cwd(), "--version").trim());
+  console.log(
+    "| Loose copy | Packed copy | `cat-file blob <id>` | `--batch`, the id first | `--batch`, after the pack's other object | `--batch`, after a loose object |",
+  );
+  console.log("| --- | --- | --- | --- | --- | --- |");
+  for (const looseIsTrue of [true, false]) {
+    const at = join(dir, looseIsTrue ? "loose-true" : "loose-other");
+    const reads = twoCopies(at, looseIsTrue);
+    const loose = looseIsTrue ? "the id's content" : "other content";
+    const packed = looseIsTrue ? "other content" : "the id's content";
+    console.log(`| ${loose} | ${packed} | ${reads.join(" | ")} |`);
+  }
+  process.exit(0);
+}
+
+/**
+ * A repository at `at` that holds the id of the blob "true\n" twice: loose, and in a pack beside the blob "beside\n".
+ * The loose copy holds "true\n" when `looseIsTrue`, else "other\n", and the packed one the other way round. Returns
+ * which content each read of the id gets: "the loose", "the packed", or what git said.
+ */
+function twoCopies(at, looseIsTrue) {
+  git(process.cwd(), "init", "--quiet", at);
+  const write = (content) =>
+    execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: at, env, input: content, encoding: "utf8" }).trim();
+  const id = write("true\n");
+  const other = write("other\n");
+  const beside = write("beside\n");
+  const alone = write("alone\n");
+  const objects = join(at, ".git", "objects");
+  const looseFile = (blob) => join(objects, blob.slice(0, 2), blob.slice(2));
+  const prefix = join(objects, "pack", "pack");
+  // The pack holds `beside` and the id: the true blob, or the other one, renamed in the pack's index.
+  const packed = looseIsTrue ? other : id;
+  const name = execFileSync("git", ["pack-objects", "-q", prefix], {
+    cwd: at,
+    env,
+    input: `${packed}\n${beside}\n`,
+    encoding: "utf8",
+  }).trim();
+  if (looseIsTrue) renameInIndex(`${prefix}-${name}.idx`, other, id);
+  for (const blob of [other, beside]) rmSync(looseFile(blob), { force: true });
+  // The loose copy: the true blob, or the other content stored under the id.
+  if (!looseIsTrue) {
+    chmodSync(looseFile(id), 0o644);
+    writeFileSync(looseFile(id), deflateSync(Buffer.from("blob 6\0other\n")));
+  }
+  const looseHolds = looseIsTrue ? "true\n" : "other\n";
+  const said = (content) => (content === looseHolds ? "the loose" : content === "beside\n" ? "?" : "the packed");
+  const read = (args, input) => {
+    const result = spawnSync("git", args, { cwd: at, env, input, encoding: "utf8" });
+    return result.status === 0 ? result.stdout : `fails: ${result.stderr.trim()}`;
+  };
+  const blob = read(["cat-file", "blob", id]);
+  const first = read(["cat-file", "--batch"], `${id}\n`).split("\n").slice(1, 2).join("\n");
+  const after = read(["cat-file", "--batch"], `${beside}\n${id}\n`).split("\n").slice(4, 5).join("\n");
+  const afterLoose = read(["cat-file", "--batch"], `${alone}\n${id}\n`).split("\n").slice(4, 5).join("\n");
+  return [blob, `${first}\n`, `${after}\n`, `${afterLoose}\n`].map((content) =>
+    content.startsWith("fails") ? content : said(content),
+  );
+}
+
+/**
+ * Rewrites a version 2 pack index so that it names `from` as `to`: the names stay sorted, with their CRCs and offsets,
+ * the fan-out table follows, and the checksum is computed again. The pack itself is not changed.
+ */
+function renameInIndex(path, from, to) {
+  const index = readFileSync(path);
+  const count = index.readUInt32BE(8 + 255 * 4);
+  const names = 8 + 256 * 4;
+  const crcs = names + count * 20;
+  const offsets = crcs + count * 4;
+  const entries = [];
+  for (let at = 0; at < count; at++) {
+    const id = index.toString("hex", names + at * 20, names + at * 20 + 20);
+    entries.push({
+      id: id === from ? to : id,
+      crc: index.subarray(crcs + at * 4, crcs + at * 4 + 4),
+      offset: index.subarray(offsets + at * 4, offsets + at * 4 + 4),
+    });
+  }
+  entries.sort((a, b) => (a.id < b.id ? -1 : 1));
+  const out = Buffer.from(index);
+  for (let byte = 0; byte < 256; byte++) {
+    out.writeUInt32BE(
+      entries.filter((entry) => Number.parseInt(entry.id.slice(0, 2), 16) <= byte).length,
+      8 + byte * 4,
+    );
+  }
+  entries.forEach((entry, at) => {
+    Buffer.from(entry.id, "hex").copy(out, names + at * 20);
+    entry.crc.copy(out, crcs + at * 4);
+    entry.offset.copy(out, offsets + at * 4);
+  });
+  createHash("sha1")
+    .update(out.subarray(0, out.length - 20))
+    .digest()
+    .copy(out, out.length - 20);
+  chmodSync(path, 0o644);
+  writeFileSync(path, out);
 }
 
 const [repoArg, base, head] = positionals;
@@ -169,7 +290,11 @@ const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 const packed = Number(/size-pack: (\d+)/.exec(git(repo, "count-objects", "-v"))?.[1] ?? 0) * 1024;
 
 const copy = await timed(async () => {
-  const made = await copyRepositoryObjects(env, common, [base, head]);
+  const made = await copyRepositoryObjects(
+    env,
+    common,
+    [base, head].map((name) => git(repo, "rev-parse", name).trim()),
+  );
   made.remove();
   if (made.mismatched.length > 0) throw new Error(`the copy names ${made.mismatched.length} objects`);
 });
