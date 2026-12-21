@@ -33,9 +33,11 @@ so the record holds no path of the machine.
 - **The repository's `config`** was refused, as Claude Code's sandboxing page says for the shared git
   directory's `config` and `hooks`: the control that the sandbox was on.
 
-What it does not measure: a command the user's or managed settings exclude from the sandbox, a
-command template, Codex CLI (whose `workspace-write` cannot write the git directory at all), and the
-gate commands, which run in no sandbox. Any of those can write the seal too (docs/LIMITS.md).
+What it does not measure: a command the user's or managed settings exclude from the sandbox, user's
+or managed settings that let the sandbox write the seals' directory, an MCP server an organization's
+`managed-mcp.json` names, a command template, Codex CLI (whose `workspace-write` cannot write the git
+directory at all), and the gate commands, which run in no sandbox. Any of those but Codex CLI can
+write the seal too (docs/LIMITS.md).
 
 ## How to run it again
 

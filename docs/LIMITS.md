@@ -1422,7 +1422,11 @@
     another is not judged.
   - Not covered: a command that writes outside the worktree as your user, as a gate command, a
     command template, an agent in no sandbox, or a command your user's or managed settings exclude
-    from Claude Code's sandbox can. It can replace the file git was found at, change pharn-loop's and
+    from Claude Code's sandbox can. So can a Claude Code turn whose user's or managed settings let
+    the sandbox write a directory that holds the seals, such as your home or `~/.local/state`: Claude
+    Code adds such entries of every settings file it loads to the adapter's, and pharn-loop does not
+    read them. So can the tools of an MCP server that an organization's `managed-mcp.json` names, which
+    Claude Code starts outside the sandbox where that file is deployed. It can replace the file git was found at, change pharn-loop's and
     pharn-guard's own files, or the run's state, which names that git, and its seal both, and
     `resume`, `answer` and `clean` run it. `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it. In an earlier

@@ -16,7 +16,9 @@ import { guardOf, type RepositoryPlaces, repositoryKey } from "./worktree-path.j
 //
 // What it cannot stop: code that runs as the user in no sandbox, the gate commands above all, a command template, and a
 // command the user's or managed settings exclude from Claude Code's sandbox, can rewrite the state and its seal both
-// (docs/LIMITS.md). `--sandbox` (CORE-735) is what closes that.
+// (docs/LIMITS.md). So can a turn whose user's or managed settings let the sandbox write the seals' directory, since
+// Claude Code adds those entries to the adapter's, and an MCP server a deployed managed-mcp.json names, which Claude
+// Code starts outside the sandbox. `--sandbox` (CORE-735) is what closes that.
 
 /** The directory of the seals of the runs of the repository whose git common directory is `commonDir`, under `home`. */
 export function sealsDir(home: string, commonDir: string): string {
