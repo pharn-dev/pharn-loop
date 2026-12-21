@@ -15,7 +15,7 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isRunId } from "./run-id.js";
 import { isDigest, parseState, type RunState, StateError, type StepRecord } from "./state.js";
 import { tailText } from "./tail.js";
@@ -148,9 +148,9 @@ export function createStore(commonDir: string, sealDir: string): Store {
     return digests as string[];
   };
 
-  const writeSeal = (id: string, digests: readonly string[], durable: boolean): void => {
+  const writeSeal = (id: string, digests: readonly string[], syncDir: boolean): void => {
     mkdirSync(sealDir, { recursive: true, mode: DIR_MODE });
-    replaceFile(sealPath(id), `${JSON.stringify({ version: SEAL_VERSION, run: id, digests })}\n`, durable);
+    replaceFile(sealPath(id), `${JSON.stringify({ version: SEAL_VERSION, run: id, digests })}\n`, syncDir);
   };
 
   /** The digest of the state this store wrote last for each run, in this process. */
@@ -181,8 +181,10 @@ export function createStore(commonDir: string, sealDir: string): Store {
     const text = `${JSON.stringify(state, null, 2)}\n`;
     const digest = digestOf(text);
     // Until the new state is in place, the seal also holds the digest of the state pharn-loop wrote before: a write
-    // killed in between leaves a state the seal matches. Once it is, the seal holds the new digest alone; a seal that
-    // write did not leave still holds both, so it need not reach the disk before the write returns.
+    // killed in between leaves a state the seal matches. Once it is, the seal holds the new digest alone. The seal and the
+    // state are in two directories, often on two file systems, so each of the first two renames reaches the disk before
+    // the next step starts: after a crash the disk never holds the new state beside the old seal, nor the new seal alone
+    // beside the old state. A crash that loses the last rename leaves the seal that holds both, which matches either.
     const last = lastWritten(state.id);
     writeSeal(state.id, last !== null && last !== digest ? [last, digest] : [digest], true);
     replaceFile(statePath(state.id), text, true);
@@ -285,10 +287,11 @@ export function createStore(commonDir: string, sealDir: string): Store {
 }
 
 /**
- * Replaces the file at `path` with `text` in one step: a reader sees the old file or the new one, never a part. With
- * `durable`, the new bytes reach the disk before the rename.
+ * Replaces the file at `path` with `text` in one step: a reader sees the old file or the new one, never a part. The new
+ * bytes reach the disk before the rename, so a crash never leaves the name on a file with no bytes. With `syncDir`, the
+ * rename itself reaches the disk before this returns, so no later write, in another directory, can outlast it in a crash.
  */
-function replaceFile(path: string, text: string, durable: boolean): void {
+function replaceFile(path: string, text: string, syncDir: boolean): void {
   const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     const fd = openSync(temp, "wx", FILE_MODE);
@@ -296,7 +299,7 @@ function replaceFile(path: string, text: string, durable: boolean): void {
       // writeFileSync on a descriptor writes until every byte is written, or throws: a short write never reaches the
       // rename, so the previous file stays.
       writeFileSync(fd, text);
-      if (durable) fsyncSync(fd);
+      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
@@ -304,6 +307,17 @@ function replaceFile(path: string, text: string, durable: boolean): void {
   } catch (error) {
     rmSync(temp, { force: true });
     throw error;
+  }
+  if (syncDir) syncDirectory(dirname(path));
+}
+
+/** Makes what the directory at `dir` names, a rename in it included, reach the disk. */
+function syncDirectory(dir: string): void {
+  const fd = openSync(dir, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
   }
 }
 

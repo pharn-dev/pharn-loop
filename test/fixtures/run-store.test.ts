@@ -6,11 +6,14 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -25,10 +28,17 @@ import { sealsDir } from "../../src/run-seal.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
 
-// readFileSync as it is, so that one test can run a driver's write between the store's read of a state and of its seal.
+// The calls as they are, so that one test can run a driver's write between the store's read of a state and of its seal,
+// and another can see in what order a write makes its files and their names reach the disk.
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+  return {
+    ...fs,
+    readFileSync: vi.fn(fs.readFileSync),
+    openSync: vi.fn(fs.openSync),
+    fsyncSync: vi.fn(fs.fsyncSync),
+    renameSync: vi.fn(fs.renameSync),
+  };
 });
 
 const git = createGit(isolatedGitEnv());
@@ -546,6 +556,53 @@ describe("the seal of a run's state (CORE-1367)", () => {
     // The same pair when nothing changes the state meanwhile: rewritten by something else.
     writeFileSync(statePath, `${JSON.stringify(sampleState(), null, 2)}\n`);
     expect(() => runs.read(id)).toThrow("something else rewrote");
+  });
+
+  test("a write makes each rename reach the disk before the next step, so a crash leaves a state the seal on disk holds", () => {
+    const { commonDir, seals, runs } = sealed();
+    const runDir = join(runsDir(commonDir), id);
+    const opened = vi.mocked(openSync);
+    const synced = vi.mocked(fsyncSync);
+    const renamed = vi.mocked(renameSync);
+    for (const mock of [opened, synced, renamed]) mock.mockClear();
+    runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }));
+    // Each file a descriptor was opened on, by the order of the calls: a descriptor's number is used again once closed.
+    const name = (path: string): string =>
+      path === seals ? "seal dir" : path === runDir ? "run dir" : path.endsWith(".tmp") ? "temp" : path;
+    const events = [
+      ...opened.mock.calls.map((call, index) => ({
+        order: opened.mock.invocationCallOrder[index] ?? 0,
+        open: { fd: opened.mock.results[index]?.value as number, path: String(call[0]) },
+      })),
+      ...synced.mock.calls.map((call, index) => ({
+        order: synced.mock.invocationCallOrder[index] ?? 0,
+        sync: call[0],
+      })),
+      ...renamed.mock.calls.map((call, index) => ({
+        order: renamed.mock.invocationCallOrder[index] ?? 0,
+        rename: String(call[1]),
+      })),
+    ].sort((a, b) => a.order - b.order);
+    const files = new Map<number, string>();
+    const steps: string[] = [];
+    for (const event of events) {
+      if ("open" in event) files.set(event.open.fd, name(event.open.path));
+      else if ("sync" in event) steps.push(`sync ${files.get(event.sync)}`);
+      else steps.push(`rename to ${event.rename === join(runDir, "state.json") ? "state" : "seal"}`);
+    }
+    expect(steps).toEqual([
+      // The seal takes both digests, and its name reaches the disk before the state is replaced.
+      "sync temp",
+      "rename to seal",
+      "sync seal dir",
+      // The state, whose name reaches the disk before the seal narrows to its digest.
+      "sync temp",
+      "rename to state",
+      "sync run dir",
+      // The seal of the new digest alone: its bytes reach the disk, its name may not, which leaves both digests.
+      "sync temp",
+      "rename to seal",
+    ]);
   });
 
   test("a write killed before it replaced the state leaves the state before it readable", () => {
