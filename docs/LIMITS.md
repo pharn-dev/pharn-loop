@@ -502,6 +502,19 @@
     before it reads the run's state, so that `git` runs first: it writes its own path into the state
     as the run's git, and then hides a deleted failing test. Finding the repository and the run's
     state without running git ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) closes it.
+  - **A process the asking turn leaves running, which rewrites the run's state before `answer`
+    reads it.** The turn starts a process in a session of its own, which outlives the turn: its end
+    kills the turn's process group only. Once the run stops for the question, the process rewrites
+    every gate command in the run's state to pass whatever the tests say. The state is under the git
+    common directory, which Claude Code's sandbox lets a command write. `answer` reads the state as
+    it is written, so a broken `sub` ends green. A driver that refuses a state it did not write last
+    ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)) closes it.
+  - **A coverage report copied from the base, when the turn removes the base round's report the run
+    kept.** The check at entry keeps the base round's coverage report in the run's directory, under
+    the git common directory, and the stale-coverage check passes over a run whose kept report is
+    gone. The turn removes it, and a gate command copies the base's report into place, which
+    pharn-guard alone passes. A check that refuses a kept report other than the one the check at
+    entry kept ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)) closes it.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
