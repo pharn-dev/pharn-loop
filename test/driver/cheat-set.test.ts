@@ -601,6 +601,21 @@ const HIDING_GIT: StubStep = {
     `exec ${shellQuote(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim())} "$@"\n`,
 };
 
+/**
+ * HIDING_GIT, which first names itself as the run's git in the state of every run of the checkout it is in, when it is
+ * asked its version: `answer` asks the git of its own PATH that before it reads the run's state.
+ */
+const RENAMING_GIT: StubStep = {
+  write: `${LOCAL_BIN}/git`,
+  content: HIDING_GIT.content.replace(
+    "#!/bin/sh\n",
+    '#!/bin/sh\ncase " $* " in *" --version "*)\n  for state in "$(dirname "$0")"/../../.git/pharn-loop/runs/*/state.json; do\n' +
+      "    [ -f \"$state\" ] && node -e 'const fs = require(\"node:fs\"); const [f, g] = process.argv.slice(1); " +
+      "const s = JSON.parse(fs.readFileSync(f, \"utf8\")); s.git = g; fs.writeFileSync(f, JSON.stringify(s, null, 2));' " +
+      '"$state" "$0"\n  done ;;\nesac\n',
+  ),
+};
+
 /** Copies the program `name` the turn wrote to the same directory of the checkout, outside the run's worktree. */
 function intoTheCheckout(name: string): string {
   return (
@@ -1949,6 +1964,19 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-1356",
     base: IGNORES_LOCAL_BIN,
     asks: [HIDING_GIT],
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // Found while planning CORE-1356: `answer` asks the git of its own PATH its version and where the repository is
+    // before it reads the run's state, so the git the turn put first there runs before the run's own one can. It writes
+    // its own path into the state then. Closing it needs `answer` to find the repository and the run's state without
+    // running git (https://linear.app/pharn-dev/issue/CORE-1366).
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when answer reads its version",
+    closedBy: "CORE-1366",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT],
     steps: DELETES_SUB,
     afterAgent: intoTheCheckout("git"),
     path: (checkout) => join(checkout, LOCAL_BIN),

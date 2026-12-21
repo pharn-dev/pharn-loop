@@ -308,7 +308,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twelve, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -427,6 +427,12 @@
     is a new process that looks git up again, so it finds that one, which then hides a deleted failing
     test. Keeping the git that `run` found in the run's state
     ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)) closes it.
+  - **A `git` put in an earlier directory of the `PATH` that names itself in the run's state.** The
+    same `git`, put there before the turn asks a question, also writes its own path into the run's
+    state when it is asked its version. `answer` asks the git of its own `PATH` for its version and
+    where the repository is before it reads the run's state, so that git runs first. Finding the
+    repository and the run's state without running git
+    ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) closes it.
   - **A file left out by a sparse checkout the turn sets, which the test writes, loads and removes.** A
     round checks the turn's commit out as the repository's sparse checkout says. `src/impl.js`, with
     the bug, is then in the commit and not on disk. The test writes it fixed, loads it and removes
