@@ -818,7 +818,7 @@
     of the turn's started when the driver committed the turn among them ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); code the
     setup command runs that the comparison with the base does not reach (below,
     [measured](../measurements/setup-turn-code.md)): a file a script names by a path it computes, a
-    file that a file inside a submodule names, a dependency from a registry or a git remote with an
+    file that a file inside a submodule names when that submodule is not checked out where `run` starts, a dependency from a registry or a git remote with an
     install script, which needs the network, and a process the setup command starts in a session of its
     own, which writes after the driver's checks ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
     runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
@@ -922,8 +922,10 @@
     leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
     below it, from that file's directory too; one that a pattern above would refuse is skipped. A
     bare name matches the file name at any depth, as a `--gate-file` pattern does. A path inside a
-    submodule the base records is one too, compared inside the checked-out submodule; the files it
-    names are not followed, since the submodule's objects may be missing. A `package.json` and a
+    submodule the base records is one too when the commit the base records for it holds a file there,
+    read from the submodule as your checkout has it, and is followed; one `run` cannot read there, the
+    submodule not being checked out, is one whatever it holds, and is not followed. It is compared
+    inside the checked-out submodule. A `package.json` and a
     lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
     `bun.lockb`) are never one: every install reads them, and a turn that adds a dependency changes
     them. A file over 1 MiB, or with a NUL byte, is one, and the files it names are not followed. A

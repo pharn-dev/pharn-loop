@@ -459,10 +459,9 @@ describe("gateFilePathspecs", () => {
 });
 
 describe("setupFiles", () => {
-  /** A base that holds `files`, by path and text, the submodules `submodules`, and nothing else. */
-  const holding = (files: Record<string, string> = {}, submodules: string[] = []): SetupBase => ({
+  /** A base that holds `files`, by path and text, and nothing else. */
+  const holding = (files: Record<string, string> = {}): SetupBase => ({
     read: (path) => (Object.hasOwn(files, path) ? (files[path] ?? null) : null),
-    submodules,
     manifests: Object.keys(files).filter((path) => path === "package.json" || path.endsWith("/package.json")),
   });
   /** A base that holds each of `paths`, with no word in it. */
@@ -487,7 +486,6 @@ describe("setupFiles", () => {
         asked.push(path);
         return "";
       },
-      submodules: [],
       manifests: [],
     };
     expect(
@@ -566,18 +564,26 @@ describe("setupFiles", () => {
       "tools/helper/package.json": manifestOf({ prepare: "node ../../tools/prepare.js" }),
       "tools/prepare.js": "",
     });
-    expect(setupFiles("npm ci", base.read("package.json"), base)).toEqual([
+    expect(setupFiles("npm ci", base.read("package.json") ?? null, base)).toEqual([
       "pkgs/a/scripts/build.sh",
       "tools/prepare.js",
     ]);
-    expect(setupFiles("sh -c true", base.read("package.json"), base)).toEqual([]);
+    expect(setupFiles("sh -c true", base.read("package.json") ?? null, base)).toEqual([]);
   });
 
-  test("names a path inside a submodule the base records, without reading it", () => {
-    const asked: string[] = [];
-    const base: SetupBase = { ...holding({}, ["lib"]), read: (path) => (asked.push(path), null) };
-    expect(setupFiles("git submodule update --init && sh lib/setup.sh lib", null, base)).toEqual(["lib/setup.sh"]);
-    expect(asked).not.toContain("lib/setup.sh");
+  test("names a path inside a submodule the base records: followed when its commit can be read, not when it cannot", () => {
+    const inLib = (path: string): string | null | undefined =>
+      path === "lib/setup.sh"
+        ? "sh tools/x.sh\n"
+        : path === "lib/tools/x.sh"
+          ? ""
+          : path.startsWith("lib/")
+            ? null
+            : null;
+    const base: SetupBase = { read: inLib, manifests: [] };
+    expect(setupFiles("sh lib/setup.sh > lib/build.out", null, base)).toEqual(["lib/setup.sh", "lib/tools/x.sh"]);
+    const unreadable: SetupBase = { read: (path) => (path.startsWith("lib/") ? undefined : null), manifests: [] };
+    expect(setupFiles("sh lib/setup.sh", null, unreadable)).toEqual(["lib/setup.sh"]);
   });
 
   test("never names a package.json or a lockfile, and does not follow a large or binary file", () => {

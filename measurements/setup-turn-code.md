@@ -28,7 +28,8 @@ when a line below differs from what it prints.
   word names in the setup command, in the package scripts it reaches, in the package managers'
   settings at the root (`.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, `bunfig.toml`)
   and, when it installs, in every `package.json`'s install scripts; then the files those name, to any
-  depth. A path inside a submodule the base records is named and compared inside it. The install
+  depth. A path inside a submodule the base records is named when the commit the base records
+  for it holds the file, and compared inside the checked-out submodule. The install
   scripts of every `package.json` are compared when an install is watched, `pnpm:devPreinstall` with
   them, and `.pnpmfile.*` and `pnpm-workspace.yaml` are default gate files. A change stops the run
   `needs-person (gate-command-changed)`. The column is what the driver's own port names for the change.
@@ -88,8 +89,8 @@ So A is built, and B and C are not.
 
 - A path a script computes (`sh "tools/$name.sh"`, `for f in tools/*.sh`), and a file a binary or a
   program reads by a name its text does not hold.
-- The text of a file inside a submodule: it is named and compared, and the files it names are not
-  followed, since the submodule's objects may be missing.
+- The files a file inside a submodule names, when the submodule is not checked out where `run`
+  starts: the file is named and compared, and its text cannot be read there.
 - A dependency from a registry or a git remote with an install script: an honest turn adds one, and
   the comparison cannot tell it from a cheat. The setup command here runs offline; an agent would need
   the network and a package it published.

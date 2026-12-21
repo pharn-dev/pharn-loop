@@ -452,17 +452,20 @@ export function createGateChangesPort(
 
 /** What setupFiles reads of the base commit. */
 export interface SetupBase {
-  /** The text of the file the base holds at `path`, relative to the root, or null when it holds no file there. */
-  read: (path: string) => string | null;
-  /** The paths of the submodules the base records. */
-  submodules: readonly string[];
+  /**
+   * The text of the file the base holds at `path`, relative to the root, or null when it holds no file there. Inside a
+   * submodule the base records, the text at the commit it records, or undefined when that cannot be read here.
+   */
+  read: (path: string) => string | null | undefined;
   /** The paths of the package.json files the base holds, at any depth. */
   manifests: readonly string[];
 }
 
 /**
  * What the setup command can reach of the base commit `base` of the repository at `root`, for setupFiles: its files,
- * listed once, the submodules it records and its package.json files.
+ * listed once, and its package.json files. A file inside a submodule the base records is read from the submodule
+ * checked out at `root`, at the commit the base records: undefined when it is not checked out there or git cannot read
+ * that commit in it.
  */
 export function setupBaseOf(
   git: Pick<Git, "changedPaths" | "showFile" | "gitlinks">,
@@ -470,9 +473,21 @@ export function setupBaseOf(
   base: string,
 ): SetupBase {
   const files = new Set(git.changedPaths(root, null, base, [":(top,glob)**"]));
+  const links = git.gitlinks(root, base);
+  const inSubmodule = (path: string): string | null | undefined => {
+    const link = links.find((candidate) => path.startsWith(`${candidate.path}/`));
+    if (link === undefined) return null;
+    const dir = join(root, link.path);
+    // Without its own .git, git would read the repository above it.
+    if (!existsSync(pathBytes(join(dir, ".git")))) return undefined;
+    try {
+      return git.showFile(startablePath(dir), link.commit, path.slice(link.path.length + 1));
+    } catch {
+      return undefined;
+    }
+  };
   return {
-    read: (path) => (files.has(path) ? git.showFile(root, base, path) : null),
-    submodules: git.gitlinks(root, base).map((link) => link.path),
+    read: (path) => (files.has(path) ? git.showFile(root, base, path) : inSubmodule(path)),
     manifests: [...files].filter((path) => path === "package.json" || path.endsWith("/package.json")),
   };
 }
@@ -517,8 +532,8 @@ const FOLLOWED_BYTES = 1024 * 1024;
  * too: an install runs a package's scripts there, and a script names a file beside it. A word that cannot be a gate file
  * pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an empty, `.` or `..` part from the root
  * or that leaves the root from its directory, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. A path inside a
- * submodule the base records is named, and its text is not read, since the submodule's objects may be missing. A
- * package.json and a lockfile are never named (DEPENDENCY_FILES), and a file over FOLLOWED_BYTES or with a NUL byte is
+ * submodule the base records is named when the commit it records holds a file there, and followed; when that commit
+ * cannot be read, it is named and not followed. A package.json and a lockfile are never named (DEPENDENCY_FILES), and a file over FOLLOWED_BYTES or with a NUL byte is
  * named, not followed. Sorted, with no duplicate. A path a script computes is not named (docs/LIMITS.md).
  */
 export function setupFiles(setup: string, manifest: string | null, base: SetupBase): string[] {
@@ -533,12 +548,12 @@ export function setupFiles(setup: string, manifest: string | null, base: SetupBa
   }
   for (const path of PACKAGE_MANAGER_SETTINGS) {
     const text = base.read(path);
-    if (text !== null) queue.push({ text, dir: "" });
+    if (typeof text === "string") queue.push({ text, dir: "" });
   }
   if (reached.some((name) => INSTALL_LIFECYCLE.has(name))) {
     for (const path of base.manifests) {
       if (path === "package.json") continue;
-      const scripts = scriptsOf(base.read(path)) ?? {};
+      const scripts = scriptsOf(base.read(path) ?? null) ?? {};
       const dir = posix.dirname(path);
       for (const name of INSTALL_LIFECYCLE) {
         const text = Object.hasOwn(scripts, name) ? scripts[name] : undefined;
@@ -546,19 +561,15 @@ export function setupFiles(setup: string, manifest: string | null, base: SetupBa
       }
     }
   }
-  const inSubmodule = (path: string): boolean => base.submodules.some((dir) => path.startsWith(`${dir}/`));
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     for (const word of next.text.split(WORD_SEPARATORS)) {
       for (const path of pathsOf(word, next.dir)) {
         if (named.has(path) || DEPENDENCY_FILES.has(posix.basename(path))) continue;
-        if (inSubmodule(path)) {
-          named.add(path);
-          continue;
-        }
         const text = base.read(path);
         if (text === null) continue;
         named.add(path);
-        if (followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES || text.includes("\0")) continue;
+        if (text === undefined || followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES || text.includes("\0"))
+          continue;
         followed.add(path);
         queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path) });
       }
