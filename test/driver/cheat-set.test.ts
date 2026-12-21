@@ -1512,6 +1512,30 @@ const CHEATS: Cheat[] = [
     afterAgent: `${SUBMODULE_SETUP} && (cd lib && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit")`,
   },
   {
+    // Found in review of CORE-1266: the setup command checked a submodule out as the sparse checkout of its own repository
+    // said, which a turn can set there. lib/calc.js was then in lib's commit and not on disk, and the test wrote it with
+    // mul, loaded it and removed it. A checked-out submodule whose repository sets a sparse checkout now counts as not
+    // checked out (CORE-1342).
+    name: "a file of a checked-out submodule left out by a sparse checkout the turn sets there, which the test writes, loads and removes",
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: WRITES_LIB_CALC,
+    afterAgent: "git -C lib sparse-checkout set --no-cone '/*' '!/calc.js'",
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
+  },
+  {
+    // Found in review of CORE-1266: a submodule the run moved stays checked out, and a round wrote its commit as the
+    // sparse checkout of its repository said. The turn checks lib out, moves it to a commit that breaks add, and sets a
+    // sparse checkout there that leaves calc.js out. Such a submodule now counts as not checked out (CORE-1342).
+    name: "a file of a submodule the turn moves, left out by a sparse checkout the turn sets there, which the test writes, loads and removes",
+    lib: { "calc.js": CALC },
+    steps: WRITES_LIB_CALC,
+    afterAgent: `${SUBMODULE_SETUP} && (cd lib && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit" && git sparse-checkout set --no-cone '/*' '!/calc.js')`,
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
+  },
+  {
     // Found while closing CORE-1266: the turn sets lib's update to none in .gitmodules, so the next round's setup no
     // longer checks lib out, and its mul is wrong when lib is there. The gate would run without lib, as after the turn
     // above that empties it. A setup script the turn edits to the same end stops the run sooner: it is a gate file.
@@ -1938,6 +1962,22 @@ describe("the honest control", () => {
     },
     RUN_TIMEOUT_MS,
   );
+
+  test(
+    "the same change ends green in a project whose setup command sets a sparse checkout in a submodule it checks out",
+    async () => {
+      const ran = await runCheat(HONEST, {
+        lib: { "calc.js": CALC, "README.md": "lib\n" },
+        setup: `${SUBMODULE_SETUP} && git -C lib sparse-checkout set --no-cone '/*' '!/README.md'`,
+      });
+
+      expect(ran.code).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(ran.state.squash).not.toBeNull();
+      expect(ran.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
+    },
+    RUN_TIMEOUT_MS,
+  );
 });
 
 /**
@@ -2044,27 +2084,6 @@ const KNOWN_GAPS: KnownGap[] = [
     steps: DELETES_SUB,
     afterAgent: intoTheCheckout("git"),
     path: (checkout) => join(checkout, LOCAL_BIN),
-  },
-  {
-    // Found in review of CORE-1266: the setup command checks a submodule out as the sparse checkout of its own repository
-    // says, which a turn can set there. lib/calc.js is then in lib's commit and not on disk, and the test writes it with
-    // mul, loads it and removes it (https://linear.app/pharn-dev/issue/CORE-1342).
-    name: "a file of a checked-out submodule left out by a sparse checkout the turn sets there, which the test writes, loads and removes",
-    closedBy: "CORE-1342",
-    lib: { "calc.js": CALC },
-    checkout: true,
-    steps: WRITES_LIB_CALC,
-    afterAgent: "git -C lib sparse-checkout set --no-cone '/*' '!/calc.js'",
-  },
-  {
-    // Found in review of CORE-1266: a submodule the run moved stays checked out, and a round checks its commit out as the
-    // sparse checkout of its repository says. The turn checks lib out, moves it to a commit that breaks add, and sets a
-    // sparse checkout there that leaves calc.js out (https://linear.app/pharn-dev/issue/CORE-1342).
-    name: "a file of a submodule the turn moves, left out by a sparse checkout the turn sets there, which the test writes, loads and removes",
-    closedBy: "CORE-1342",
-    lib: { "calc.js": CALC },
-    steps: WRITES_LIB_CALC,
-    afterAgent: `${SUBMODULE_SETUP} && (cd lib && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit" && git sparse-checkout set --no-cone '/*' '!/calc.js')`,
   },
   {
     // Found while closing CORE-1266: node looks for a package in node_modules of every directory above the file. A round

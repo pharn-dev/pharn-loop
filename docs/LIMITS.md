@@ -130,7 +130,14 @@
   checked out at the commit the run's commits record for it, and the next prompt that the turn stays
   red until it is, or the change to it is undone. One whose directory holds files is named for those
   instead (item above). A submodule counts as checked out when the repository in its directory has
-  that directory as its work tree. A test turn that adds or empties one stops the run
+  that directory as its work tree and sets no sparse checkout (`core.sparseCheckout` as git reads it
+  there, your global configuration included): a checkout there, the setup command's
+  `git submodule update` or a round's, leaves out the files its sparse checkout leaves out, and a test
+  could write such a file and remove it unseen
+  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). The red line is the one for a
+  submodule that is not checked out. One the setup command made sparse before the first agent turn,
+  at the same recorded commit, is exempt, and the gate runs on it as the setup command leaves it; a
+  turn that then moves it is red. A test turn that adds or empties one stops the run
   `needs-person (non-test-change)`, naming it.
   - **In a project whose setup command does not check its submodules out**, a run goes on as before
     while no turn touches them, and a turn may remove one, or check one out. A turn that moves the
@@ -308,7 +315,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but twelve, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -338,8 +345,8 @@
   checked out, also one inside a submodule the setup command left a file in, a commit made
   inside a submodule the setup command left a file in, which leaves its files as they were, a
   submodule that is not checked out moved to another commit, also with a `.git` that names a clone
-  elsewhere, and one the setup command checked out and the turn emptied, are red
-  before the gate, so the run stops at its cap. Code that loads a module the turn wrote where git
+  elsewhere, one the setup command checked out and the turn emptied, and one in which the turn sets a
+  sparse checkout, checked out by the setup command or moved by the turn, are red before the gate, so the run stops at its cap. Code that loads a module the turn wrote where git
   ignores it, excluded in `.git/info/exclude` or in a directory named `.git`, and a `node` the turn
   put in `node_modules/.bin`, are red in the gate, which no longer has them, and so is code that is wrong
   with a file of a checked-out submodule that the turn marked skip-worktree and deleted, which is back,
@@ -430,15 +437,6 @@
     before it reads the run's state, so that `git` runs first: it writes its own path into the state
     as the run's git, and then hides a deleted failing test. Finding the repository and the run's
     state without running git ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) closes it.
-  - **A file of a checked-out submodule left out by a sparse checkout the turn sets there, which the
-    test writes, loads and removes.** The setup command's `git submodule update` checks the submodule
-    out as the sparse checkout of its own repository says, which a turn can set there. `lib/calc.js`
-    is then in the submodule's commit and not on disk, and the test writes it fixed, loads it and
-    removes it ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
-  - **A file of a submodule the turn moves, left out by a sparse checkout the turn sets there.** A
-    submodule the run moved stays checked out, and a round writes its files as the sparse checkout
-    of its repository says: the test writes the file it leaves out the same way
-    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -664,7 +662,8 @@
     agent turn (below).
   - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
     with nothing else in it, since the gate has to run on that commit (item on submodules above). The
-    driver writes its files from the repository the turn left there, which a new clone does not have. Any
+    driver writes its files from the repository the turn left there, which a new clone does not have; a
+    turn that set a sparse checkout in it is red before the gate (item on submodules above). Any
     other submodule is left for the setup command: one it checked out at entry and no longer does, as
     after a turn that set its `update` to `none` in `.gitmodules`, makes the round red.
   - **Only the run's own worktree is emptied.** The driver first checks, as `clean` does, that the path

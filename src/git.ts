@@ -357,12 +357,13 @@ export interface Git {
    * The submodules `treeish`, a commit or tree id, records at any depth that are not checked out in the work tree at
    * `cwd`, whether their directory holds files or none, or is absent: each by its path relative to `cwd`, with the commit
    * recorded for it, which nothing that runs in the work tree runs on. One is checked out when its directory holds a
-   * `.git` whose repository has that directory as its work tree. The submodules of a checked-out one are read against the
-   * commit recorded for it, or against its HEAD when its repository lacks that commit. `before` is an earlier answer for
-   * the same work tree, if there is one: it could name none inside a submodule that was not checked out then. Inside one
-   * that is now, one is left out while the commit `before` has for the outer one records it at the same commit, and
-   * named when that commit is not there to read. Each path as pathText gives it. Throws when git cannot read `treeish`,
-   * and on a checked-out submodule whose path is not UTF-8.
+   * `.git` whose repository has that directory as its work tree and sets no sparse checkout (`core.sparseCheckout`, as
+   * git reads it there). The submodules of a checked-out one are read against the commit recorded for it, or against its
+   * HEAD when its repository lacks that commit. `before` is an earlier answer for the same work tree, if there is one: it
+   * could name none inside a submodule that was not checked out then. Inside one that is now, one is left out while the
+   * commit `before` has for the outer one records it at the same commit, and named when that commit is not there to read.
+   * Each path as pathText gives it. Throws when git cannot read `treeish`, and on a checked-out submodule whose path is
+   * not UTF-8.
    */
   notCheckedOut: (cwd: string, treeish: string, before: Readonly<Record<string, string>>) => Record<string, string>;
   /**
@@ -1012,6 +1013,18 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     return found;
   };
   /**
+   * True when git reads `core.sparseCheckout` as true in the repository checked out at `at`: a checkout there, such as
+   * the setup command's `git submodule update`, leaves out what its sparse checkout says, and a test could write such a
+   * file and remove it unseen (CORE-1342). Throws when git fails to read it.
+   */
+  const setsSparseCheckout = (at: string): boolean => {
+    const args = ["config", "--type=bool", "--get", "core.sparseCheckout"];
+    const read = spawnGit(startablePath(at), args, { env });
+    // 1: not set.
+    if (read.status === 1 && read.stdout === "") return false;
+    return outputOf(args, read).trim() === "true";
+  };
+  /**
    * The submodules `treeish` records that are not checked out under `cwd`, at any depth, each as its path with `prefix`
    * before it and the commit recorded for it (`notCheckedOut`). `then` is the tree that the commit of `cwd`'s repository
    * recorded for `before` holds, when `cwd` is a submodule that was not checked out for it, else null.
@@ -1028,7 +1041,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     for (const { path, commit } of gitlinks(cwd, treeish)) {
       const name = `${prefix}${path}`;
       const at = join(cwd, path);
-      if (!isCheckedOut(at)) {
+      // One whose repository sets a sparse checkout counts as not checked out: the gate would not run on every file of
+      // the commit recorded for it.
+      if (!isCheckedOut(at) || setsSparseCheckout(at)) {
         if (was.get(path) !== commit) found.push([name, commit]);
         continue;
       }

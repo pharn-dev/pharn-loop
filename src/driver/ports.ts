@@ -338,8 +338,9 @@ export interface Ports {
   unrecordedSubmodules: (request: { root: string; treeish: string }) => Record<string, string>;
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, that are not checked out in the work tree at
-   * `root`, whether their directory holds files or none, each by its path relative to the root with the commit recorded
-   * for it: no gate command runs on that commit. `before` is the record from just before the run's first agent turn, empty
+   * `root`, whether their directory holds files or none, or whose repository sets a sparse checkout, each by its path
+   * relative to the root with the commit recorded for it: no gate command runs on that commit, or not on every file of
+   * it. `before` is the record from just before the run's first agent turn, empty
    * when that record is what is read: one inside a submodule that was not checked out then, so that the record could not
    * name it, is left out while the same commit is recorded for it as was then. Throws when git cannot read it. The driver
    * records the answer just before the run's first agent turn, against the tree the work tree's commit would then hold,

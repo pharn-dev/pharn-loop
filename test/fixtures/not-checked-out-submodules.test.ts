@@ -79,6 +79,39 @@ describe("a submodule that is not checked out", () => {
   });
 });
 
+describe("a checked-out submodule whose repository sets a sparse checkout", () => {
+  test("is named with its recorded commit, and is not once the sparse checkout is turned off", () => {
+    const { git, root, libCommit, inRoot, inLib } = withNestedLib();
+    inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
+    inLib("sparse-checkout", "set", "--no-cone", "/*", "!/file");
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({ lib: libCommit });
+    inLib("sparse-checkout", "disable");
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
+  });
+
+  test("is named when the sparse checkout is set in its configuration alone", () => {
+    const { git, root, libCommit, inRoot, inLib } = withNestedLib();
+    inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
+    inLib("config", "core.sparseCheckout", "true");
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({ lib: libCommit });
+  });
+
+  test("is named when its core.sparseCheckout is not a boolean: git cannot be started there", () => {
+    const { git, root, libCommit, inRoot, inLib } = withNestedLib();
+    inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
+    inLib("config", "core.sparseCheckout", "maybe");
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({ lib: libCommit });
+  });
+
+  test("a file marked skip-worktree and removed in one that sets none does not name it: the setup command writes it", () => {
+    const { git, root, inRoot, inLib } = withNestedLib();
+    inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
+    inLib("update-index", "--skip-worktree", "file");
+    rmSync(join(root, "lib", "file"));
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
+  });
+});
+
 describe("a .git that does not make its directory a checkout", () => {
   test("one that names a repository whose work tree is elsewhere leaves the submodule not checked out", () => {
     const { git, root, repo, libCommit, libDir } = withNestedLib();

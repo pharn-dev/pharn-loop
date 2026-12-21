@@ -77,8 +77,9 @@ import { tailText } from "./tail.js";
 // one is red without the gate (E18). Those that held the same files against the same recorded commit just before the
 // run's first agent turn, where the setup command left them, are not counted: the port's answer then, against the tree
 // the work tree's commit would hold, is recorded with the ignored gate files. The `notCheckedOut` port names the
-// submodules the turn's commit records that are not checked out: no gate command would run on the commit recorded for
-// them, so a turn that moved, added or emptied one is red in the same way, judged against the port's answer from the same
+// submodules the turn's commit records that are not checked out, or whose repository sets a sparse checkout: no gate
+// command would run on the commit recorded for them, or not on every file of it, so a turn that moved, added or emptied
+// one, or set a sparse checkout in one, is red in the same way, judged against the port's answer from the same
 // moment. Such a submodule after the test turn is a change that is not a test (T2).
 // After a committed test, build or fix turn, the `descends` port says whether the turn's commit descends from the commit
 // the step before it left: one that does not moved HEAD off the run's history, so the run's commits would no longer
