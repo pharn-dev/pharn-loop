@@ -9,7 +9,7 @@ import { CONFIG_KEYS, CONFIG_PATH, type FileOnlyValues, type RunFlag, type RunVa
 import { answerBlocker, answerRun, resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
-import { type Ports, runRefs } from "./driver/ports.js";
+import { iterationsRef, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
@@ -41,7 +41,19 @@ import {
 import { shellWord } from "./gate/shell.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats, setupFiles } from "./gate/watch.js";
 import { fileStats, writtenFiles } from "./gate/writes.js";
-import { createGit, type Git, gitVersionProblem, type OnlyCopy, pathBytes, worktreeEnv } from "./git.js";
+import {
+  createGit,
+  GIT_MIN_VERSION,
+  type Git,
+  gitVersionProblem,
+  judgingGit,
+  type OnlyCopy,
+  pathBytes,
+  recordedGitProblem,
+  recordedGitVersionProblem,
+  useRecordedGit,
+  worktreeEnv,
+} from "./git.js";
 import {
   type AcceptanceRequest,
   acceptancePlace,
@@ -671,6 +683,7 @@ async function run(
           coverage,
           junit: [...junit],
           watch,
+          git: judgingGit(context.env),
           checker: {
             version: PHARN_GUARD_VERSION,
             command: checkCommand(base, coverage, junit),
@@ -1210,12 +1223,18 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
       const mismatch = pharnGuardMismatch(context);
       if (mismatch !== null) return refuse(io, `cannot resume run ${id}: ${mismatch}`);
     }
-    const result = await resumeRun(id, ports(store, io, context, commonDir));
-    if (result.kind === "refused") {
-      return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
+    const runsGit = theRunsGit(store, id, context);
+    if (typeof runsGit === "string") return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(runsGit)}`);
+    try {
+      const result = await resumeRun(id, ports(store, io, context, commonDir));
+      if (result.kind === "refused") {
+        return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
+      }
+      if (!result.ran) io.stdout(`run ${id} had already stopped\n`);
+      return report(io, result.state, git, root);
+    } finally {
+      runsGit.restore();
     }
-    if (!result.ran) io.stdout(`run ${id} had already stopped\n`);
-    return report(io, result.state, git, root);
   } finally {
     lock.release();
   }
@@ -1266,11 +1285,17 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
     }
     const mismatch = pharnGuardMismatch(context);
     if (mismatch !== null) return refuse(io, `cannot answer run ${id}: ${mismatch}`);
-    const result = await answerRun(id, read.text, ports(store, io, context, commonDir));
-    if (result.kind === "refused") {
-      return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(result.reason)}`);
+    const runsGit = theRunsGit(store, id, context);
+    if (typeof runsGit === "string") return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(runsGit)}`);
+    try {
+      const result = await answerRun(id, read.text, ports(store, io, context, commonDir));
+      if (result.kind === "refused") {
+        return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(result.reason)}`);
+      }
+      return report(io, result.state, git, root);
+    } finally {
+      runsGit.restore();
     }
-    return report(io, result.state, git, root);
   } finally {
     lock.release();
   }
@@ -1297,6 +1322,47 @@ function answerSource(rest: readonly string[], files: readonly string[]): { sour
   if (argument === "-") return { source: { kind: "stdin" } };
   if (argument !== undefined && argument.trim() !== "") return { source: { kind: "argument", text: argument } };
   return { error: NEEDS_ANSWERS };
+}
+
+/**
+ * Why `git`, the git run `id`'s state names, cannot judge the run in `env`, and what puts that right, or null when it
+ * can: `resume` and `answer` refuse the run then, and `clean` counts it as one no resume can go on with. It is gone, in a
+ * run's worktree, older than GIT_MIN_VERSION, or of a version that cannot be read: its version is read by running it. A
+ * run started with no PATH names no git, and goes on only in a process with no PATH.
+ */
+function runsGitProblem(git: string | null, env: NodeJS.ProcessEnv, id: string): { why: string; fix: string } | null {
+  const removes = `pharn-loop clean ${id} removes it`;
+  const problem = recordedGitProblem(git, env);
+  if (problem !== null) {
+    const goOn = git === null ? "start pharn-loop with no PATH" : "put a git back at that path";
+    return { why: problem, fix: `${goOn} to go on with the run, or ${removes}` };
+  }
+  if (git === null) return null;
+  const old = recordedGitVersionProblem(git, env);
+  if (old === null) return null;
+  return {
+    why: `the git it started with, ${JSON.stringify(git)}: ${old}`,
+    fix: `put git ${GIT_MIN_VERSION} or later at that path, or ${removes}`,
+  };
+}
+
+/**
+ * Has the rest of this process run the git run `id` started with, which its state names, in place of the one on the
+ * PATH, which has only found the repository (CORE-1356), with no PATH too: a git a turn put in an earlier directory of
+ * the PATH before it asked a question is not the one that judges the run. Returns what puts the PATH's git back, or why
+ * the run cannot go on, changing nothing: its state cannot be read, or its git cannot judge it any more, its version
+ * included.
+ */
+function theRunsGit(store: Store, id: string, context: Context): { restore: () => void } | string {
+  let recorded: string | null;
+  try {
+    recorded = store.read(id).git;
+  } catch (error) {
+    return `cannot read its state: ${messageOf(error)}`;
+  }
+  const problem = runsGitProblem(recorded, context.env, id);
+  if (problem !== null) return `${problem.why}: ${problem.fix}`;
+  return { restore: useRecordedGit(context.env, recorded) };
 }
 
 /** The check run `id` started with, or null when its state cannot be read: the driver then says why. */
@@ -1375,7 +1441,8 @@ type CleanOutcome =
 /**
  * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, or when its
  * worktree holds the only copy of a submodule commit its branch records, and otherwise squashes a green run that is not
- * squashed, then removes its worktree, its refs, its state and its lock. With
+ * squashed with the git it started with, or keeps its iterations when that git cannot judge it, then removes its
+ * worktree, its refs, its state and its lock. With
  * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`,
  * reads the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
  */
@@ -1403,7 +1470,7 @@ function cleanOne(
     } catch (error) {
       return { kind: "failed", why: `cannot read its state: ${escapeControlCharacters(messageOf(error))}` };
     }
-    const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)));
+    const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)), context.env);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
       return { kind: "unfinished", unresumable: unfinished.unresumable };
@@ -1421,18 +1488,38 @@ function cleanOne(
       return { kind: "failed", why: `cannot tell whether ${ONLY_COPY}: ${escapeControlCharacters(messageOf(error))}` };
     }
     if (copies.length > 0) return { kind: "kept", why: onlyCopiesWhy(copies, state.branch, state.root) };
+    // A green run that is not squashed is squashed with the git it started with, as a resume would, and only with it: when
+    // that git cannot judge the run any more, its iterations are kept, not squashed (CORE-1356).
+    const green = state.stop?.stop === "green" && state.squash === null;
+    const notSquashing = green ? runsGitProblem(state.git, context.env, id) : null;
     if (options.dryRun) {
+      const squashing =
+        notSquashing === null
+          ? "; clean squashes its iterations first"
+          : `; clean keeps its iterations, not squashed: ${escapeControlCharacters(notSquashing.why)}`;
       const why =
         state.stop === null
           ? `it has not stopped and ${unfinished.unresumable}`
-          : `it stopped ${state.stop.stop} (${state.stop.cause})` +
-            (state.stop.stop === "green" && state.squash === null ? "; clean squashes its iterations first" : "");
+          : `it stopped ${state.stop.stop} (${state.stop.cause})${green ? squashing : ""}`;
       return { kind: "would-remove", line: `would remove run ${id}, on the branch ${state.branch}: ${why}` };
     }
     if (unfinished.unresumable !== null) io.stdout(`run ${id} had not stopped and ${unfinished.unresumable}\n`);
-    // A green run is squashed first, as a resume would. One whose squash cannot be done keeps its iterations under its
-    // ref, so its last commit stays reachable once its worktree is gone.
-    state = squashGreen(state, ports(store, io, context, commonDir));
+    // A green run is squashed first, as a resume would. One whose squash cannot be done, or whose git cannot judge it,
+    // keeps its iterations under its ref, so its last commit stays reachable once its worktree is gone.
+    if (green && notSquashing === null) {
+      const restore = useRecordedGit(context.env, state.git);
+      try {
+        state = squashGreen(state, ports(store, io, context, commonDir));
+      } finally {
+        restore();
+      }
+    } else if (notSquashing !== null) {
+      io.stderr(
+        `pharn-loop: cannot squash the iterations of run ${id}: ${escapeControlCharacters(notSquashing.why)}\n`,
+      );
+      const tip = state.steps.at(-1)?.commit ?? null;
+      if (tip !== null) git.keepIterations(commonDir, iterationsRef(id), tip);
+    }
     const unsquashed = state.stop?.stop === "green" && state.squash === null;
     if (state.squash !== null && unfinished.squashed !== state.squash) {
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
@@ -1561,14 +1648,17 @@ function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context):
 
 /**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
- * on with it. For a run that has not stopped and that no resume can ever go on with, because its worktree is not the
- * one its last step left or it started with another pharn-guard, `unresumable` says why, as what follows "it has not
- * stopped and". `squashed` is the squash the state recorded before `clean`.
+ * on with it. For a run that has not stopped and that no resume in `clean`'s environment can go on with, because its
+ * worktree is not the one its last step left, it started with another pharn-guard, or the git it started with cannot
+ * judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and". `squashed` is the
+ * squash the state recorded before `clean`.
  */
 function whyUnfinished(
   state: RunState,
   /** Git for the run's worktree. */
   git: Git,
+  /** The environment `clean` runs in: `resume` would run the run's own git in it. */
+  env: NodeJS.ProcessEnv,
 ): { keep: string | null; unresumable: string | null; squashed: string | null } {
   const result = { keep: null, unresumable: null, squashed: state.squash };
   if (state.stop !== null) return result;
@@ -1587,6 +1677,13 @@ function whyUnfinished(
         `cannot be resumed by this pharn-loop: it started with ${gateOf(state.checker)}, ` +
         `and this pharn-loop calls ${PHARN_GUARD_VERSION}`,
     };
+  }
+  // A run whose git cannot judge it is one resume refuses until that is put right (CORE-1356). One started with no PATH
+  // goes on only in a process with none.
+  const problem = runsGitProblem(state.git, env, state.id);
+  if (problem !== null) {
+    const withPath = state.git === null ? " with a PATH" : "";
+    return { ...result, unresumable: `cannot be resumed${withPath}: ${escapeControlCharacters(problem.why)}` };
   }
   const blocked = resumeBlocker(state, {
     isAlive,

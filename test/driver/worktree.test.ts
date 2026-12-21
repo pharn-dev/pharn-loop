@@ -60,8 +60,14 @@ const NO_BUG = "! grep -q bug code.txt";
 const BUG = { write: "code.txt", content: "bug\n" };
 const FIXED = { write: "code.txt", content: "fixed\n" };
 
-/** Runs TASK in `repo` with the stub agent playing `scenario`. */
-async function runIn(repo: FixtureRepo, scenario: Scenario, gates: string[], extra: string[] = []): Promise<CliResult> {
+/** Runs TASK in `repo` with the stub agent playing `scenario`, in `env`: the repository's own by default. */
+async function runIn(
+  repo: FixtureRepo,
+  scenario: Scenario,
+  gates: string[],
+  extra: string[] = [],
+  env: NodeJS.ProcessEnv = repo.env,
+): Promise<CliResult> {
   const stub = writeScenario(scenario);
   onTestFinished(stub.cleanup);
   const argv = [
@@ -72,7 +78,7 @@ async function runIn(repo: FixtureRepo, scenario: Scenario, gates: string[], ext
     // The last gate command writes the coverage report, as a project's tests do: the check needs it.
     ...[...gates, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]),
   ];
-  return runCli([...argv, ...extra], repo);
+  return runCli([...argv, ...extra], repo, env);
 }
 
 /** What is left under the runs' locks: a run that did not start leaves no lock directory. */
@@ -598,6 +604,247 @@ describe("the oldest git (CORE-1281)", () => {
     const lock = lockPath(join(repo.dir, ".git"), id);
     expect(existsSync(lock) ? readdirSync(lock) : []).toEqual([]);
     expect((await runCli(["status", id], repo, old)).code).toBe(EXIT_OK);
+  });
+});
+
+describe("the git a run started with (CORE-1356)", () => {
+  /**
+   * A git in a directory of its own, made here, that writes the arguments of each call to its log, and hands the call on
+   * to the real git: the directory, the git's path, and the lines of its log.
+   */
+  function loggingGit(repo: FixtureRepo, name: string): { dir: string; git: string; calls: () => string[] } {
+    const dir = join(repo.stateHome, name);
+    const log = join(repo.stateHome, `${name}.log`);
+    mkdirSync(dir, { recursive: true });
+    const git = join(dir, "git");
+    writeFileSync(git, wrapper(repo, log), { mode: 0o755 });
+    // Without the settings the driver gives each call.
+    const calls = (): string[] =>
+      existsSync(log)
+        ? readFileSync(log, "utf8")
+            .trim()
+            .split("\n")
+            .map((call) => call.replace(/^(-c \S+ )*/, ""))
+        : [];
+    return { dir, git, calls };
+  }
+
+  /** The text of a git that writes the arguments of each call to `log`, and hands it on to the real git. */
+  function wrapper(repo: FixtureRepo, log: string): string {
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    return `#!/bin/sh\necho "$*" >> ${shellQuote(log)}\nexec ${shellQuote(real)} "$@"\n`;
+  }
+
+  /** `repo.env` with `dirs` first on the PATH. */
+  const first = (repo: FixtureRepo, ...dirs: string[]): NodeJS.ProcessEnv => ({
+    ...repo.env,
+    PATH: [...dirs, repo.env.PATH].join(":"),
+  });
+
+  test("run keeps the git it found in the run's state, by the path it found it at", async () => {
+    const repo = newRepo();
+    const env = fakeGit(repo, "2.36.0");
+    const ran = await runCli(["run", TASK, "--agent-command", "true", "--gate", WRITES_COVERAGE], repo, env);
+    const dir = (env.PATH ?? "").split(":")[0] as string;
+    expect(readRunState(repo, printedRunId(ran.stdout)).git).toBe(join(dir, "git"));
+  });
+
+  test("resume runs the git the run started with; a git put first on the PATH since only finds the repository", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const state = await resumableRun(repo, first(repo, own.dir));
+    expect(state.git).toBe(own.git);
+    const before = own.calls().length;
+    const planted = loggingGit(repo, "planted");
+
+    const resumed = await runCli(["resume", state.id], repo, first(repo, planted.dir, own.dir));
+    expect(resumed.stderr).toBe("");
+    expect(planted.calls()).toEqual(["--version", "rev-parse --show-toplevel", "rev-parse --git-common-dir"]);
+    const since = own.calls().slice(before);
+    expect(since[0]).toBe("--version");
+    expect(since.some((call) => call.startsWith("commit "))).toBe(true);
+    expect(readRunState(repo, state.id).steps.length).toBeGreaterThan(state.steps.length);
+  });
+
+  test("resume refuses a run whose git is gone, changing nothing, and says what to do; clean then removes it", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const { id, root } = await resumableRun(repo, first(repo, own.dir));
+    rmSync(own.git);
+    const stateBytes = readFileSync(statePath(repo, id));
+    const gone = `the git it started with, ${JSON.stringify(own.git)}, is no longer a program this user can run`;
+
+    expect(await runCli(["resume", id], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        `pharn-loop: cannot resume run ${id}: ${gone}: put a git back at that path to go on with the run, ` +
+        `or pharn-loop clean ${id} removes it\n`,
+    });
+    expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(existsSync(root)).toBe(true);
+
+    const why = `it has not stopped and cannot be resumed: ${gone}; pharn-loop clean ${id} removes it\n`;
+    expect(await runCli(["clean", "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout: `would keep run ${id}: ${why}would remove 0 runs; would keep 1\n`,
+      stderr: "",
+    });
+    expect(await runCli(["clean"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout: `kept run ${id}: ${why}removed 0 runs; kept 1\n`,
+      stderr: "",
+    });
+    const cleaned = await runCli(["clean", id], repo);
+    expect(cleaned.code).toBe(EXIT_OK);
+    expect(cleaned.stdout).toMatch(new RegExp(`^run ${id} had not stopped and cannot be resumed: `));
+    expect(existsSync(join(fixtureRunsDir(repo), id))).toBe(false);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  test("a git updated at the same path: resume and clean agree it cannot go on while it is older than 2.36.0, and resume goes on with it once newer", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const { id, steps } = await resumableRun(repo, first(repo, own.dir));
+    const stateBytes = readFileSync(statePath(repo, id));
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    writeFileSync(
+      own.git,
+      `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = --version ] && { echo "git version 2.35.9"; exit 0; }; done\n` +
+        `exec ${shellQuote(real)} "$@"\n`,
+    );
+
+    expect(await runCli(["resume", id], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        `pharn-loop: cannot resume run ${id}: the git it started with, ${JSON.stringify(own.git)}: git 2.35.9 is older ` +
+        `than 2.36.0, the oldest git this pharn-loop runs: put git 2.36.0 or later at that path, or pharn-loop clean ${id} ` +
+        "removes it\n",
+    });
+    expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(await runCli(["clean", "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `would keep run ${id}: it has not stopped and cannot be resumed: the git it started with, ` +
+        `${JSON.stringify(own.git)}: git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs; ` +
+        `pharn-loop clean ${id} removes it\nwould remove 0 runs; would keep 1\n`,
+      stderr: "",
+    });
+
+    const updated = join(repo.stateHome, "updated.log");
+    writeFileSync(own.git, wrapper(repo, updated));
+    expect((await runCli(["resume", id], repo)).stderr).toBe("");
+    expect(readFileSync(updated, "utf8").split("\n")[0]).toMatch(/ --version$/);
+    expect(readRunState(repo, id).steps.length).toBeGreaterThan(steps.length);
+  });
+
+  /** A green run that is not squashed, as a driver killed after the green stop and before its squash leaves it. */
+  async function unsquashedRun(repo: FixtureRepo, env: NodeJS.ProcessEnv): Promise<RunState> {
+    const ran = await runIn(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG], [], env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    repo.git("update-ref", `refs/heads/${state.branch}`, state.steps.at(-1)?.commit as string);
+    repo.git("update-ref", "-d", iterationsRef(state.id));
+    plant(repo, state.id, { squash: null });
+    return state;
+  }
+
+  test("clean squashes a green run that is not squashed with the git it started with, not one put first on the PATH since", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const state = await unsquashedRun(repo, first(repo, own.dir));
+    expect(state.git).toBe(own.git);
+    const before = own.calls().length;
+    const planted = loggingGit(repo, "planted");
+
+    const cleaned = await runCli(["clean", state.id], repo, first(repo, planted.dir, own.dir));
+    const squash = repo.git("rev-parse", state.branch).trim();
+    expect(cleaned.stderr).toBe("");
+    expect(cleaned.stdout.split("\n")[0]).toBe(`squashed the iterations of run ${state.id}: ${squash}`);
+    expect(planted.calls().some((call) => call.startsWith("commit-tree "))).toBe(false);
+    expect(
+      own
+        .calls()
+        .slice(before)
+        .some((call) => call.startsWith("commit-tree ")),
+    ).toBe(true);
+    expect(repo.git("rev-list", "--parents", "-n", "1", state.branch).trim()).toBe(`${squash} ${state.base}`);
+  });
+
+  test("clean keeps the iterations of a green run that is not squashed, unsquashed, once the git it started with is gone", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const { id, branch, root, steps } = await unsquashedRun(repo, first(repo, own.dir));
+    const tip = steps.at(-1)?.commit as string;
+    rmSync(own.git);
+    const gone = `the git it started with, ${JSON.stringify(own.git)}, is no longer a program this user can run`;
+
+    expect(await runCli(["clean", id, "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `would remove run ${id}, on the branch ${branch}: it stopped green (gate-passed); clean keeps its iterations, ` +
+        `not squashed: ${gone}\n`,
+      stderr: "",
+    });
+    expect(await runCli(["clean", id], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `removed the worktree ${root}\n` +
+        `kept the refs under ${runRefs(id)}: the run is green and not squashed; its last commit is ${tip}\n` +
+        `removed the state of run ${id}\n` +
+        `kept the branch ${branch}: git branch -D ${branch} removes it\n`,
+      stderr: `pharn-loop: cannot squash the iterations of run ${id}: ${gone}\n`,
+    });
+    expect(repo.git("rev-parse", iterationsRef(id)).trim()).toBe(tip);
+    expect(repo.git("rev-parse", branch).trim()).toBe(tip);
+  });
+
+  test("resume with no PATH runs the git the run started with, not the system's own", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const state = await resumableRun(repo, first(repo, own.dir));
+    const before = own.calls().length;
+    const { PATH: _, ...pathless } = repo.env;
+
+    const resumed = await runCli(["resume", state.id], repo, pathless);
+    expect(resumed.stderr).toBe("");
+    const since = own.calls().slice(before);
+    expect(since[0]).toBe("--version");
+    expect(since.some((call) => call.startsWith("commit "))).toBe(true);
+    expect(readRunState(repo, state.id).steps.length).toBeGreaterThan(state.steps.length);
+  });
+
+  test("a run started with no PATH names no git: resume with a PATH says to start it with none, clean agrees, and resume with none goes on", async () => {
+    const repo = newRepo();
+    const { PATH: _, ...pathless } = repo.env;
+    const { id, steps, git } = await resumableRun(repo, pathless);
+    expect(git).toBeNull();
+    const stateBytes = readFileSync(statePath(repo, id));
+
+    expect(await runCli(["resume", id], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        `pharn-loop: cannot resume run ${id}: it started with no PATH, and its state names no git: ` +
+        `start pharn-loop with no PATH to go on with the run, or pharn-loop clean ${id} removes it\n`,
+    });
+    expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(await runCli(["clean", "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `would keep run ${id}: it has not stopped and cannot be resumed with a PATH: it started with no PATH, and its ` +
+        `state names no git; pharn-loop clean ${id} removes it\nwould remove 0 runs; would keep 1\n`,
+      stderr: "",
+    });
+    expect(await runCli(["clean", "--dry-run"], repo, pathless)).toEqual({
+      code: EXIT_OK,
+      stdout: `would keep run ${id}: it has not stopped: pharn-loop resume ${id} goes on with it\nwould remove 0 runs; would keep 1\n`,
+      stderr: "",
+    });
+
+    expect((await runCli(["resume", id], repo, pathless)).stderr).toBe("");
+    expect(readRunState(repo, id).git).toBeNull();
+    expect(readRunState(repo, id).steps.length).toBeGreaterThan(steps.length);
   });
 });
 
@@ -1265,9 +1512,12 @@ async function stoppedRun(repo: FixtureRepo, scenario: Scenario, gates: string[]
   return state;
 }
 
-/** A run whose driver was killed in its build step, as its last step left the worktree: a resume goes on with it. */
-async function resumableRun(repo: FixtureRepo): Promise<RunState> {
-  const state = readRunState(repo, printedRunId((await runIn(repo, { steps: [] }, ["true"])).stdout));
+/**
+ * A run whose driver was killed in its build step, as its last step left the worktree: a resume goes on with it. It is
+ * started in `env`: the repository's own by default.
+ */
+async function resumableRun(repo: FixtureRepo, env: NodeJS.ProcessEnv = repo.env): Promise<RunState> {
+  const state = readRunState(repo, printedRunId((await runIn(repo, { steps: [] }, ["true"], [], env)).stdout));
   repo.git("update-ref", `refs/heads/${state.branch}`, state.steps.at(-1)?.commit as string);
   plant(repo, state.id, {
     phase: "build",

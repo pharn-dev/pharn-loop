@@ -151,6 +151,11 @@ export interface RunOptions {
   junit: string[];
   /** What the run compares with its base after each step but the check: passed to the `gateChanges` port as it is. */
   watch: GateWatch;
+  /**
+   * The git that judges the run, as the state keeps it: `resume` and `answer` run it, and `clean`'s squash. The driver
+   * never reads it.
+   */
+  git: string | null;
   checker: Checker;
   /** Whether the run writes and sees its tests red before the build turn, as the base's configuration says. */
   testFirst: TestFirstMode;

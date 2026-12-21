@@ -137,11 +137,19 @@ interface Lookup {
 const lookups = new Map<string, Lookup>();
 
 /**
+ * The git a run's state names, which every call of this process with no PATH runs while useRecordedGit has set it; null
+ * when none is set, and git is then the one in the system's own directories.
+ */
+let noPathGit: string | null = null;
+
+/**
  * The lookup of `path`. A relative entry is looked up from the directory a process runs in, and so is an empty one,
  * which stands for that directory: for a call in the run's worktree, both name a directory an agent turn can write
  * (CORE-1282). `pnpm exec` puts one first. Those, and the entries in a run's worktree, are left out. The git is found
  * once in this process for each PATH, by the version check before a run's first step, so a git that an agent turn or a
- * gate command puts in a directory of the PATH is not the one that runs.
+ * gate command puts in a directory of the PATH is not the one that runs. `resume` and `answer` are new processes: once
+ * they have found the repository, they put the git the run's state names in place of the one found (useRecordedGit),
+ * with no PATH too.
  */
 function lookupOf(path: string): Lookup {
   const known = lookups.get(path);
@@ -182,10 +190,63 @@ function isProgram(path: string): boolean {
 
 /**
  * The git that judges a run in `env`, by its absolute path, as found when this process first judged with that PATH.
- * By its name when there is none, so that starting it fails, or when `env` has no PATH: the system's own directories.
+ * By its name when there is none, so that starting it fails. When `env` has no PATH, the git a run's state names, put
+ * in place by useRecordedGit, or else by its name: the system's own directories.
  */
 export function gitProgram(env: NodeJS.ProcessEnv): string {
-  return (env.PATH === undefined ? null : lookupOf(env.PATH).git) ?? "git";
+  if (env.PATH === undefined) return noPathGit ?? "git";
+  return lookupOf(env.PATH).git ?? "git";
+}
+
+/**
+ * The git that judges a run in `env`, by the absolute path it was found at on the PATH, for the run's state to keep; null
+ * when `env` has no PATH. Not where a link there leads: a package manager moves that on each update.
+ */
+export function judgingGit(env: NodeJS.ProcessEnv): string | null {
+  return env.PATH === undefined ? null : lookupOf(env.PATH).git;
+}
+
+/**
+ * Why `git`, the git a run's state names, cannot judge it in `env` any more, or null when it can: it is still a program
+ * this user can run, outside every run's worktree. Its version is not read here. Null names no git, which is right only
+ * when `env` has no PATH either.
+ */
+export function recordedGitProblem(git: string | null, env: NodeJS.ProcessEnv): string | null {
+  if (git === null) return env.PATH === undefined ? null : "it started with no PATH, and its state names no git";
+  if (!isAbsolute(git) || !isProgram(git)) {
+    return `the git it started with, ${JSON.stringify(git)}, is no longer a program this user can run`;
+  }
+  if (!isOutsideRuns(git)) return `the git it started with, ${JSON.stringify(git)}, is in a run's worktree`;
+  return null;
+}
+
+/**
+ * Has every later call of this process with the PATH of `env` run `git`, the git a run's state names, in place of the
+ * one found there (CORE-1356): the driver's calls, the check's and pharn-guard's. The entries of the PATH that are kept
+ * stay as they are. When `env` has no PATH, every call of this process with none runs `git` in place of the system's
+ * own. Returns what puts the earlier lookup back; the caller calls it once it is done. Does nothing when `git` is null.
+ */
+export function useRecordedGit(env: NodeJS.ProcessEnv, git: string | null): () => void {
+  if (git === null) return () => {};
+  if (env.PATH === undefined) {
+    const was = noPathGit;
+    noPathGit = git;
+    return () => {
+      noPathGit = was;
+    };
+  }
+  const found = lookupOf(env.PATH);
+  const keys = [env.PATH, found.path];
+  const before = keys.map((key) => lookups.get(key));
+  const pinned = { path: found.path, git };
+  for (const key of keys) lookups.set(key, pinned);
+  return () => {
+    for (const [index, key] of keys.entries()) {
+      const was = before[index];
+      if (was === undefined) lookups.delete(key);
+      else lookups.set(key, was);
+    }
+  };
 }
 
 /**
@@ -359,6 +420,11 @@ export interface Git {
    * it. Throws, with git's message, when git cannot read either commit.
    */
   isAncestor: (repo: string, ancestor: string, commit: string) => boolean;
+  /**
+   * Points `ref` at `tip`, as `squash` does first, so the run's last commit stays reachable once its worktree is removed:
+   * for a green run that is not squashed and will not be. `repo` is any directory of the repository.
+   */
+  keepIterations: (repo: string, ref: string, tip: string) => void;
   /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
   deleteBranch: (root: string, branch: string, at: string) => void;
   /**
@@ -1303,6 +1369,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       outputOf(args, result);
       return true;
     },
+    keepIterations: (root, ref, tip) => {
+      write(root, hooksOff(root, env), "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
+    },
     deleteBranch,
     removeWorktree: (root, path) => {
       // Only a worktree of this repository named by a run id is removed: a path from a state file that names anything
@@ -1779,7 +1848,8 @@ export const GIT_VERSION_TIMEOUT_MS = 30_000;
 
 /**
  * Why the driver refuses the git whose `git --version` gave `read`, as `spawnSync` returns it, or null when it does
- * not. What git printed is shown escaped, and at most 100 characters of it. `limit` is the milliseconds it had.
+ * not. What git printed is shown escaped, and at most 100 characters of it. `limit` is the milliseconds it had. `advice`
+ * follows a version that is too old; null leaves it out, for a caller that says what to do itself.
  */
 export function gitVersionRefusal(
   read: {
@@ -1790,6 +1860,7 @@ export function gitVersionRefusal(
     stderr?: string;
   },
   limit: number = GIT_VERSION_TIMEOUT_MS,
+  advice: string | null = "install a newer git",
 ): string | null {
   const unreadable = `cannot read git's version: "git --version"`;
   if (read.error !== undefined) {
@@ -1805,7 +1876,8 @@ export function gitVersionRefusal(
   const version = gitVersionOf(read.stdout);
   if (version === null) return `${unreadable} printed ${shown(firstLine(read.stdout).slice(0, 100))}`;
   if (isNewer(GIT_MIN_VERSION, version)) {
-    return `git ${version} is older than ${GIT_MIN_VERSION}, the oldest git this pharn-loop runs: install a newer git`;
+    const then = advice === null ? "" : `: ${advice}`;
+    return `git ${version} is older than ${GIT_MIN_VERSION}, the oldest git this pharn-loop runs${then}`;
   }
   return null;
 }
@@ -1823,10 +1895,29 @@ function gitMissing(env: NodeJS.ProcessEnv): string | null {
 
 /**
  * Why the driver refuses the git on the PATH of `env`, or null when it does not. It is killed after `limit` ms. Every
- * later call of this process runs the git read here (gitProgram).
+ * later call of this process runs the git read here (gitProgram), unless the git a run's state names is put in its
+ * place (useRecordedGit), whose version is then read the same way.
  */
 export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VERSION_TIMEOUT_MS): string | null {
   const missing = gitMissing(env);
   if (missing !== null) return missing;
   return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judgeEnv(env), timeout: limit }), limit);
+}
+
+/**
+ * Why the driver refuses `git`, the git a run's state names, by its version, as `gitVersionProblem` reads it in `env`
+ * with that git in place, with or without a PATH; null when it does not. A version that is too old comes with no advice:
+ * the caller says what to do. The lookup is as it was afterwards.
+ */
+export function recordedGitVersionProblem(
+  git: string,
+  env: NodeJS.ProcessEnv,
+  limit: number = GIT_VERSION_TIMEOUT_MS,
+): string | null {
+  const restore = useRecordedGit(env, git);
+  try {
+    return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judgeEnv(env), timeout: limit }), limit, null);
+  } finally {
+    restore();
+  }
 }

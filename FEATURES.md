@@ -59,6 +59,7 @@
 | A turn that moves, adds or empties a submodule and leaves it not checked out is red before the gate | built ([test](./test/driver/submodules.test.ts)) |
 | A turn whose commit does not descend from the commit the step before it left stops the run, and a check whose HEAD does not descend from its base is not judged | built ([test](./test/driver/worktree.test.ts), [test](./test/fixtures/pharn-guard.test.ts)) |
 | A protected path stops the run for a person                               | planned |
+| The git that judges a run is the one `run` finds outside any run's worktree, kept in the run's state; `resume`, `answer` and `clean`'s squash run it once the git of their own `PATH` has found the repository (not yet: the repository found without that git, [CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) | built ([test](./test/fixtures/git-program.test.ts), [cheat set](./test/driver/cheat-set.test.ts)) |
 | A cheat fixture set that runs in CI                                       | built ([test](./test/driver/cheat-set.test.ts)) |
 | End-to-end tests and screenshots as a gate for UI changes                 | planned |
 

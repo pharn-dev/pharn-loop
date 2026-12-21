@@ -8,8 +8,9 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 22 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
-  [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): a run that an earlier version started cannot
+- The run state is version 23 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+  [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
+  [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate round after an agent turn now starts from the turn's commit alone, and runs the setup command
@@ -85,9 +86,18 @@ All notable changes to pharn-loop are recorded here. The format follows
   pharn-guard: both ended green. So did a `git` or an `sh` put in an earlier absolute directory,
   such as the checkout's `node_modules/.bin`, while the run went on. `run`, `resume`, `answer` and
   `clean` now find git once, in the absolute directories of the `PATH` outside a run's worktree, and
-  every git call that judges the run starts that file, the one whose version was read; `resume` and
-  `answer` look it up again, a known gap
-  ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)). All four, `status` and `init` refuse
+  every git call that judges the run starts that file, the one whose version was read. The run's state
+  keeps its path, and `resume` and `answer` run that git too
+  ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)), once the git of their own `PATH` has
+  found the repository: a `git` a turn puts earlier on the `PATH` before it asks a question no longer
+  answers for the run. They run it in a process with no `PATH` too. When the run's git is gone, is
+  in a run's worktree, or is older than 2.36.0, they refuse, change nothing and say what puts it
+  right, and `pharn-loop clean <id>` removes the run; a git updated at the same path, as Homebrew
+  updates it, goes on. A run started with no `PATH` keeps no git, and goes on only in a process with
+  no `PATH`. `clean` squashes a green run that is not squashed with the run's git as well, and when
+  that git can no longer judge the run, keeps its iterations, not squashed, under the run's ref and
+  on its branch. A `git` put there that writes its own path into the run's state still answers
+  for it ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)). All four, `status` and `init` refuse
   to start when only a relative or an empty entry leads to a git. A clean or smudge filter the
   driver's git starts is no longer looked up through such an entry: without its program, git commits
   the raw file, and its error is not shown; with `filter.<name>.required` set to `true`, the command

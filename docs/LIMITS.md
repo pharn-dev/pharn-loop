@@ -371,8 +371,10 @@
   its worktree's `commondir`, whose objects show pharn-guard an honest test under the id of one that
   compares a value with itself, stops the run `terminal (check-error)` (below). A `git` the turn puts
   in a directory of the `PATH`, the worktree's or the checkout's `node_modules/.bin`, does not hide a
-  deleted failing test while the same command goes on with the run, and an `sh` it puts there does
-  not stand in for pharn-guard (below). An honest run of the same kind ends green, and so do the
+  deleted failing test, while the same command goes on with the run or once `answer` goes on with
+  it after the turn asked a question, unless that `git` also writes its own path into the run's
+  state (a known gap below); and an `sh` it puts there does not stand in for pharn-guard (below). An
+  honest run of the same kind ends green, and so do the
   submodule edit committed inside the submodule, whose squash records the submodule's new commit,
   and a change of generated code the base marks `-diff`. Each cheat is planted in one form, in
   JavaScript with `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and
@@ -422,11 +424,12 @@
     `calc.js` works nowhere the tests have not run. A build command that writes `dist` before the
     tests leaves the same files, so the driver cannot tell the two apart ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)). A file the test
     writes into the directory of a submodule that is not checked out, and removes again, is the same.
-  - **A `git` put in an earlier directory of the `PATH` before `answer` or `resume`.** A turn puts a
-    `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a question. `answer`
-    is a new process that looks git up again, so it finds that one, which then hides a deleted failing
-    test. Keeping the git that `run` found in the run's state
-    ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)) closes it.
+  - **A `git` put in an earlier directory of the `PATH` that names itself in the run's state.** A
+    turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
+    question. `answer` asks the git of its own `PATH` for its version and where the repository is
+    before it reads the run's state, so that `git` runs first: it writes its own path into the state
+    as the run's git, and then hides a deleted failing test. Finding the repository and the run's
+    state without running git ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) closes it.
   - **A file left out by a sparse checkout the turn sets, which the test writes, loads and removes.** A
     round checks the turn's commit out as the repository's sparse checkout says. `src/impl.js`, with
     the bug, is then in the commit and not on disk. The test writes it fixed, loads it and removes
@@ -1096,9 +1099,23 @@
   program only such an entry leads to does not run: git prints an error, which pharn-loop does not
   show, and goes on, so the commit holds the raw file. Set `filter.<name>.required` to `true` to make
   it a stop: git then fails, and the command ends with its error. When only a relative or an empty
-  entry leads to a git, these commands, `status` and `init` refuse to start. `resume`, `answer` and
-  `clean` look git up again on the `PATH` they are started with, and read its version again: nothing
-  records which git a run started on.
+  entry leads to a git, these commands, `status` and `init` refuse to start. `run` keeps the path it
+  found git at in the run's state, as it is on the `PATH`, not where a link there leads
+  ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)); with no `PATH` it keeps none, and git
+  is the system's own. `resume` and `answer` ask the git of their own `PATH` its version and where
+  the repository is, then run the git the run's state names for everything else, with or without a
+  `PATH`, and read its version too. When that git is no longer a program you can run, or is in a
+  run's worktree, they refuse and change nothing: put a git back at that path to go on with the run,
+  or `pharn-loop clean <id>` removes it. When it is older than 2.36.0, or its version cannot be
+  read, they refuse the same way: put git 2.36.0 or later at that path, or `pharn-loop clean <id>`
+  removes it. A run started with no `PATH` goes on only in a process with no `PATH`. A git updated
+  where it is, as Homebrew, a package manager or the Xcode tools update it, goes on, since only its
+  version is read; a version manager's install directory that an update removes counts as gone.
+  `clean` and `status` look git up on the `PATH` they are started with. `clean` counts a run that
+  has not stopped whose git `resume` would refuse as one no resume can go on with: it names it, and
+  `pharn-loop clean <id>` removes it. It squashes a green run that is not squashed with the git the
+  run's state names; when `resume` would refuse that git, it leaves the run's iterations unsquashed,
+  under the run's ref and on its branch.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a
     relative or an empty entry on it, a program in the worktree, one the turn's commit holds or one a
     gate command writes there for a later one, can stand in for one a gate command names, and for the
@@ -1106,12 +1123,16 @@
     gone before the round (above). Start the run without such an entry: `npx pharn-loop` adds absolute
     ones only.
   - Not covered: a command that writes outside the worktree as your user, as a gate command or an
-    agent in no sandbox can. It can replace the file git was found at, or change pharn-loop's and
-    pharn-guard's own files. In an earlier absolute directory of the `PATH`, such as the checkout's
-    `node_modules/.bin` that `npx` puts first, it can put a `python3`, with which pharn-guard reads
-    Python tests, or a `git` that a later `resume` or `answer` of the run then finds (a known gap of
-    the cheat set above, [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)): look at that
-    directory before you answer a run's questions. A `git` that is a wrapper, and starts the next
+    agent in no sandbox can. It can replace the file git was found at, change pharn-loop's and
+    pharn-guard's own files, or the run's state, which names that git, and `resume`, `answer` and
+    `clean` run it ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). In an earlier
+    absolute directory of
+    the `PATH`, such as the checkout's `node_modules/.bin` that `npx` puts first, it can put a
+    `python3`, with which pharn-guard reads Python tests, or a `git`: `resume`, `answer`, `clean` and
+    `status` run it to find your repository, before `resume`, `answer` and `clean`'s squash turn to
+    the run's own git, and it can name itself in the run's state then (a known gap of the cheat set
+    above, [CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)): look at that directory before
+    you answer a run's questions. A `git` that is a wrapper, and starts the next
     git of the `PATH`, finds one put there too. Nor is a `git` that is a shim and picks a version
     from files of the directory it runs in, as those of asdf and mise do: the same shim runs each
     time, and a turn that edits such a file in the worktree can make it start another git there. Put
@@ -1119,7 +1140,9 @@
 - **A green run is squashed** into one commit on the base whose tree is the last iteration's. The
   iteration commits stay reachable under `refs/pharn-loop/runs/<id>/iterations`. A squash that fails
   leaves the run green and not squashed, `run` exits 1 and says so, and `pharn-loop resume <id>` or
-  `pharn-loop clean <id>` squashes it, even once its worktree is gone. A squash that cannot be done,
+  `pharn-loop clean <id>` squashes it, even once its worktree is gone. Both squash with the git the
+  run started with; when that git can no longer judge the run, `resume` refuses, and `clean` keeps
+  its iterations under the ref and on the branch, not squashed. A squash that cannot be done,
   because the branch moved off the run's last commit, still keeps that commit under the ref, and
   `clean` then keeps the ref. Any other stop keeps the branch and the worktree as they are, and
   `run` and `status` name them. A commit an agent makes inside a checked-out submodule is kept only
@@ -1475,6 +1498,8 @@ The versions come from git's release notes, and 2.27, which they do not give, fr
 manual. Built from source, git 2.35.8 refuses the first of them, and 2.36.0 runs them all and
 passes the worktree tests, [measured](../measurements/git-minimum.md) by hand on macOS. CI runs the
 tests on its runners' git only, 2.56.1 on Linux and macOS in December 2026. Every later call of the
-same command starts the file whose version was read. Not checked: that file replaced by an older git
-meanwhile; it fails there with git's own error. Ubuntu 22.04 ships git 2.34: install a newer git
+same command starts the file whose version was read. `resume`, `answer` and `clean` also read the
+version of the git the run started with: `clean` for a run that has not stopped and for a green run
+it squashes. Not checked: that file replaced by an older git meanwhile; it fails
+there with git's own error. Ubuntu 22.04 ships git 2.34: install a newer git
 there.

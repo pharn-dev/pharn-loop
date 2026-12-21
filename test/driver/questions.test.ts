@@ -2,7 +2,8 @@
 // real driver. `claude` and `codex` are played by test/support/fake-agent.mjs with `rawMessage`, so the agent's final
 // message is what the stub agent prints, as it is. How a reply is read is in test/unit/reply.test.ts, E13 and A1 in
 // test/unit/machine.test.ts.
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -29,6 +30,7 @@ import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import {
   type Scenario,
+  shellQuote,
   stubAgentCommand,
   type Turn,
   turnsPlayed,
@@ -368,6 +370,39 @@ describe("answer refuses", () => {
     const answered = await runCli(["answer", id, ANSWERS], repo, fake.env);
     expect(answered.code).toBe(EXIT_OK);
     expect(readRunState(repo, id)).toMatchObject({ answers: { text: ANSWERS }, stop: { stop: "green" } });
+    expect(fake.calls()).toHaveLength(2);
+  });
+
+  // A process finds git once for each PATH: the same directories by another name stand for a later process (CORE-1356).
+  test("the git the run started with is gone: nothing changes, and the answers are taken once it is back", async () => {
+    const repo = newRepo();
+    const fake = agents(repo, scenario({ turns: [ASK, BUILD] }));
+    const dir = join(repo.stateHome, "git-bin");
+    mkdirSync(dir);
+    const git = join(dir, "git");
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    writeFileSync(git, `#!/bin/sh\nexec ${shellQuote(real)} "$@"\n`, { mode: 0o755 });
+    const { id } = await start(repo, { ...fake.env, PATH: `${dir}:${fake.env.PATH}` });
+    expect(readRunState(repo, id).git).toBe(git);
+    renameSync(git, `${git}.away`);
+    const before = stateText(repo, id);
+    const later = { ...fake.env, PATH: `${dir}/:${fake.env.PATH}` };
+
+    const refused = await runCli(["answer", id, ANSWERS], repo, later);
+    expect(refused).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        `pharn-loop: cannot answer run ${id}: the git it started with, ${JSON.stringify(git)}, is no longer a program ` +
+        `this user can run: put a git back at that path to go on with the run, or pharn-loop clean ${id} removes it\n`,
+    });
+    expect(stateText(repo, id)).toBe(before);
+    expect(fake.calls()).toHaveLength(1);
+
+    renameSync(`${git}.away`, git);
+    const answered = await runCli(["answer", id, ANSWERS], repo, later);
+    expect(answered.code).toBe(EXIT_OK);
+    expect(readRunState(repo, id)).toMatchObject({ git, answers: { text: ANSWERS }, stop: { stop: "green" } });
     expect(fake.calls()).toHaveLength(2);
   });
 
