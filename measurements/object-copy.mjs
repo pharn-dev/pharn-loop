@@ -20,7 +20,8 @@
 //     `git cat-file blob <id>`, `git cat-file --batch` asked that id first, `git cat-file --batch` asked the pack's
 //     other object first, and `git cat-file --batch` asked a loose object first. It uses the `git` of the PATH, so run
 //     it once per version.
-// It never writes to <repo>. No GIT_ variable of the environment reaches git.
+// It never writes to <repo>: its reads there run with no lazy fetch and no transport allowed, as the copy's do. No GIT_
+// variable of the environment reaches git.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -176,7 +177,13 @@ if (repoArg === undefined || base === undefined || head === undefined) {
 }
 const repo = resolve(repoArg);
 const { copyRepositoryObjects } = await import("../dist/objects.js");
-const common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").trim();
+const { NO_FETCH } = await import("../dist/git.js");
+/** The environment of every read of <repo>: a partial clone fetches nothing for an object it lacks. */
+const reads = { ...env, ...NO_FETCH };
+/** git's output for `args` in <repo>, with nothing fetched. */
+const source = (...args) => execFileSync("git", args, { cwd: repo, env: reads, encoding: "utf8", maxBuffer: 1 << 30 });
+const common = source("rev-parse", "--path-format=absolute", "--git-common-dir").trim();
+const format = source("rev-parse", "--show-object-format").trim() === "sha256" ? "sha256" : "sha1";
 
 /** The fastest and the slowest of three runs of `measured`, which may be async, in seconds. */
 async function timed(measured) {
@@ -193,16 +200,16 @@ async function timed(measured) {
 
 /** The ids `rev-list` lists for `args`, without a missing one. */
 function listed(...args) {
-  return git(repo, "rev-list", "--objects", "--no-object-names", "--missing=print", ...args)
+  return source("rev-list", "--objects", "--no-object-names", "--missing=print", ...args)
     .split("\n")
     .filter((line) => line !== "" && !line.startsWith("?"));
 }
 
 /** Re-hashes `ids` as `git cat-file --batch` gives them, where they are, and returns how many did not match. */
 function rehash(ids) {
-  const format = git(repo, "rev-parse", "--show-object-format").trim() === "sha256" ? "sha256" : "sha1";
+  if (ids.length === 0) return Promise.resolve(0);
   return new Promise((done, failed) => {
-    const child = spawn("git", ["cat-file", "--batch"], { cwd: repo, env, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn("git", ["cat-file", "--batch"], { cwd: repo, env: reads, stdio: ["pipe", "pipe", "inherit"] });
     let header = Buffer.alloc(0);
     let hash = null;
     let id = "";
@@ -246,30 +253,31 @@ function rehash(ids) {
     });
     child.on("error", failed);
     child.on("close", (code) => (code === 0 ? done(bad) : failed(new Error(`git cat-file exited ${code}`))));
-    child.stdin.end(`${ids.join("\n")}\n`);
+    child.stdin.end(ids.map((id) => `${id}\n`).join(""));
   });
 }
 
 /**
  * Copies `ids` with the same two commands and options as the copy, for a list that is not whole trees, into a new bare
- * repository in the temporary directory.
+ * repository of <repo>'s object format in the temporary directory. An empty list copies nothing.
  */
 async function copyIds(ids) {
+  if (ids.length === 0) return;
   const to = mkdtempSync(join(tmpdir(), "object-copy-"));
-  git(to, "init", "--quiet", "--bare", to);
+  git(to, "init", "--quiet", "--bare", `--object-format=${format}`, to);
   try {
     const pack = spawn("git", ["pack-objects", "--stdout", "--delta-base-offset", "-q"], {
       cwd: repo,
-      env,
+      env: reads,
       stdio: ["pipe", "pipe", "inherit"],
     });
     const index = spawn("git", ["index-pack", "--stdin"], {
       cwd: to,
-      env: { ...env, GIT_DIR: to },
+      env: { ...reads, GIT_DIR: to },
       stdio: ["pipe", "ignore", "inherit"],
     });
     pack.stdout.pipe(index.stdin);
-    pack.stdin.end(`${ids.join("\n")}\n`);
+    pack.stdin.end(ids.map((id) => `${id}\n`).join(""));
     const codes = await Promise.all([pack, index].map((child) => new Promise((done) => child.on("close", done))));
     if (codes.some((code) => code !== 0))
       throw new Error(`git pack-objects | git index-pack exited ${codes.join(", ")}`);
@@ -278,25 +286,27 @@ async function copyIds(ids) {
   }
 }
 
-const both = [...listed("--no-walk", base, head), ...git(repo, "rev-list", `${base}..${head}`).split("\n")].filter(
+const both = [...listed("--no-walk", base, head), ...source("rev-list", `${base}..${head}`).split("\n")].filter(
   Boolean,
 );
-const sizes = git(repo, "ls-tree", "-r", "-l", "--full-tree", head)
+const sizes = source("ls-tree", "-r", "-l", "--full-tree", head)
   .split("\n")
   .filter(Boolean)
   .map((line) => Number(line.split(/\s+/)[3]) || 0);
 const files = sizes.length;
 const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-const packed = Number(/size-pack: (\d+)/.exec(git(repo, "count-objects", "-v"))?.[1] ?? 0) * 1024;
+const packed = Number(/size-pack: (\d+)/.exec(source("count-objects", "-v"))?.[1] ?? 0) * 1024;
 
 const copy = await timed(async () => {
   const made = await copyRepositoryObjects(
     env,
     common,
-    [base, head].map((name) => git(repo, "rev-parse", name).trim()),
+    [base, head].map((name) => source("rev-parse", name).trim()),
   );
   made.remove();
   if (made.mismatched.length > 0) throw new Error(`the copy names ${made.mismatched.length} objects`);
+  // A copy that lacks objects the repository does not hold, as a partial clone may, is not the copy measured.
+  if (made.missing.length > 0) throw new Error(`the repository lacks ${made.missing.length} objects of the trees`);
 });
 const inPlace = await timed(async () => {
   if ((await rehash(both)) > 0) throw new Error("an object does not hash to its id");
@@ -310,7 +320,7 @@ if (values.round !== undefined) {
   try {
     git(work, "clone", "--quiet", "--no-checkout", "--shared", repo, "repo");
     const root = join(work, "worktree");
-    git(join(work, "repo"), "worktree", "add", "--quiet", "--detach", root, git(repo, "rev-parse", head).trim());
+    git(join(work, "repo"), "worktree", "add", "--quiet", "--detach", root, source("rev-parse", head).trim());
     round = await timed(() => {
       for (const name of readdirSync(root))
         if (name !== ".git") rmSync(join(root, name), { recursive: true, force: true });
@@ -334,16 +344,20 @@ console.log(`| ${cells.join(" | ")} |`.replace("|  |", "| |"));
 
 // The objects new since the base only: what a copy kept from one round to the next would add.
 const fresh = listed(`${base}..${head}`);
-const freshSize = spawnSync("git", ["cat-file", "--batch-check=%(objectsize)"], {
-  cwd: repo,
-  env,
-  input: `${fresh.join("\n")}\n`,
-  encoding: "utf8",
-  maxBuffer: 1 << 30,
-})
-  .stdout.split("\n")
-  .filter(Boolean)
-  .reduce((sum, size) => sum + Number(size), 0);
+// Nothing asked, for an empty range: git answers a blank line as a missing object.
+const freshSize =
+  fresh.length === 0
+    ? 0
+    : spawnSync("git", ["cat-file", "--batch-check=%(objectsize)"], {
+        cwd: repo,
+        env: reads,
+        input: fresh.map((id) => `${id}\n`).join(""),
+        encoding: "utf8",
+        maxBuffer: 1 << 30,
+      })
+        .stdout.split("\n")
+        .filter(Boolean)
+        .reduce((sum, size) => sum + Number(size), 0);
 const freshCopy = await timed(() => copyIds(fresh));
 const freshRehash = await timed(async () => {
   if ((await rehash(fresh)) > 0) throw new Error("an object does not hash to its id");
@@ -353,13 +367,13 @@ console.log(
 );
 
 if (values.alternatives) {
-  const fsck = await timed(() => git(repo, "fsck", "--no-dangling", "--no-progress"));
-  const verify = await timed(() => git(repo, "rev-list", "--objects", "--verify-objects", "--no-walk", base, head));
-  const commits = git(repo, "rev-list", head).split("\n").filter(Boolean);
+  const fsck = await timed(() => source("fsck", "--no-dangling", "--no-progress"));
+  const verify = await timed(() => source("rev-list", "--objects", "--verify-objects", "--no-walk", base, head));
+  const commits = source("rev-list", head).split("\n").filter(Boolean);
   const everyCommit = await timed(async () => {
     if ((await rehash(commits)) > 0) throw new Error("a commit does not hash to its id");
   });
-  const mergeBase = await timed(() => git(repo, "merge-base", base, head));
+  const mergeBase = await timed(() => source("merge-base", base, head));
   console.log(`git fsck: ${fsck}`);
   console.log(`git rev-list --objects --verify-objects, both trees: ${verify}`);
   console.log(
