@@ -1,6 +1,7 @@
 // The check port with the real pinned pharn-guard, in a fixture repository: the version it answers, and the three exit
 // codes the driver decides from. Driver tests use a fake pharn-guard (test/support/fake-pharn-guard.mjs); this file proves
 // the fake answers as the real one does.
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -15,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { RED_FIXES_BYTES } from "../../src/driver/prompt.js";
 import { clearJunit, readJunit } from "../../src/gate/junit.js";
@@ -33,6 +35,8 @@ import {
 } from "../../src/gate/pharn-guard.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+
+const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
 
 /** A directory outside any repository, removed after the test: where a run would keep the report. */
 function scratchDir(): string {
@@ -352,6 +356,35 @@ describe("the pinned pharn-guard", () => {
     const { result } = await check(repo, base, fake.argv);
     expect(result).toMatchObject({ exitCode: 0, timedOut: false });
     expect(fake.calls()).toHaveLength(1);
+  });
+
+  test("a check whose objects do not hold what their ids name is not judged, and pharn-guard does not start", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    // Stored after the commit, as a gate command can: HEAD's src.js shows the base's README.md.
+    const id = repo.git("rev-parse", "HEAD:src.js").trim();
+    execFileSync("node", [FORGE_OBJECT, join(repo.dir, ".git", "objects"), id], { input: "r\n" });
+    const { result, output } = await check(repo, base, fake.argv);
+    const why = `git's objects ${id} do not hold what their ids name`;
+    expect(result).toMatchObject({ spawnError: why, report: null, coverageMissing: false, coverageStale: false });
+    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(fake.calls()).toEqual([]);
+  });
+
+  test("nor is a check whose objects git cannot copy, and it says why", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    const id = repo.git("rev-parse", "HEAD:src.js").trim();
+    const file = join(repo.dir, ".git", "objects", id.slice(0, 2), id.slice(2));
+    chmodSync(file, 0o644);
+    writeFileSync(file, "not an object");
+    const { result, output } = await check(repo, base, fake.argv);
+    const why = "spawnError" in result ? result.spawnError : "";
+    expect(why).toMatch(/^cannot copy the objects the check reads: git pack-objects: \S/);
+    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(fake.calls()).toEqual([]);
   });
 
   test("a git directory that cannot be removed does not cost the check its result", async () => {

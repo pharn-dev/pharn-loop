@@ -100,7 +100,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    the run stops. pharn-guard, and the driver where it asks git about the change for these two
    checks, read the run through a git directory made for that one check: it shares the objects of
    the repository's own git directory, the one the command line found before any agent turn, and
-   holds no configuration, attributes or index that an agent turn could have written.
+   holds no configuration, attributes or index that an agent turn could have written. It reads
+   those objects through a copy that `git index-pack` wrote from their content, and so does each
+   round's checkout of the turn's commit: an object stored under another object's id stops the run
+   instead of being read.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.

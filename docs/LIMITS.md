@@ -326,7 +326,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fourteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -408,8 +408,13 @@
   under the id of the test file it wrote, or its test file without the failing test under the id
   of the base's, which it leaves as it is, stops the run `terminal (git-error)` before the round,
   also when the test would store the base's object back as the gate runs it: the round checks the
-  commit out from a copy of its objects that git wrote from their content. An honest run of the
-  same kind ends green, and so do the
+  commit out from a copy of its objects that git wrote from their content. A deleted failing test,
+  with the test file the turn wrote stored under the id of the base's, a test file that stores the
+  base's under its own id as the gate runs it, and a deleted failing test in a commit the turn dates
+  before the base, with the base's parent commit stored with that commit as its parent, stop the
+  run `terminal (check-error)`: the check reads a copy too, which holds no commit before the base,
+  so HEAD does not descend from the base there (below). An honest run of the same kind ends green,
+  and so do the
   submodule edit committed inside the submodule, whose squash records the submodule's new commit,
   a change of generated code the base marks `-diff`, and the same line-end code as above with
   `text eol=crlf` in the base's own `.gitattributes`. Each cheat is planted in one form, in
@@ -506,17 +511,6 @@
     round, on the turn's commit, and what it writes where git ignores it is what the gate runs. The
     script the setup command names is compared with the base, and a script that one runs is not
     ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)).
-  - **A deleted failing test, with the test file the turn wrote stored under the id of the base's.**
-    git reads an object by the id it is stored under and does not hash it, so a loose object a turn
-    writes in `.git/objects` shows its content under another id. pharn-guard then compares the file
-    with itself ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)).
-  - **A test file without the failing test, which stores the base's under its own id as the gate
-    runs it.** pharn-guard then reads the base's text under the turn's id
-    ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)).
-  - **A deleted failing test in a commit the turn dates before the base, which the base's forged
-    parent names as its own.** git still reads the base as an ancestor of HEAD, but the check
-    compares with their merge base, the turn's commit, which holds the deletion already
-    ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on rounds that start
   from the turn's commit alone: an attribute or a setting a turn sets in a submodule's own git
@@ -1217,9 +1211,7 @@
     writes it after a turn that merged a commit before the base into its own can cut the base off
     HEAD's history, and the check would then compare with that older commit: such a check is not
     judged (above), and a turn that moves HEAD to such a commit itself stops the run (next item)
-    ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). A turn that writes an
-    object in `.git/objects` under an id that is not its content's, which git shows with no error, is
-    a known gap of the cheat set (above).
+    ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)).
 - **A turn that moves HEAD off the run's history stops the run.** pharn-guard compares the run's
   commits from the merge base of the base and HEAD, and reads `.pharn/ci.yml` and the base's tests
   there; the stale-coverage check and the check for files git shows without their text compare from
@@ -1258,6 +1250,52 @@
   - A merge alone does not move the merge base: the base stays an ancestor of HEAD. A `shallow` file
     a gate command writes after the turn can still cut the base off; the check is then not judged
     (above).
+- **The run is judged on a copy of its objects that git wrote from their content.** git reads an
+  object by the id it is stored under, a loose object's path or a pack's index, and does not hash
+  it: an agent turn or a gate command can write an object to `.git/objects` under another object's
+  id, and every git that reads the id then shows that content. `git add` keeps such an object, since
+  one is there under the id. With two copies under one id, a loose one and a packed one, which one a
+  git process reads depends on what it read before, and on its version
+  ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). So the objects are not hashed where
+  they are. `git pack-objects` reads them and `git index-pack` writes them to an object directory
+  of their own, outside the repository, under the ids it computes from their content: an object
+  whose content is not its id's lands there under its true id, and the id it was stored under is
+  missing.
+  - Before each round after an agent turn, the turn's commit and every tree and blob of its tree are
+    copied, and the round checks the commit out from the copy. An id the copy lacks stops the run
+    `terminal (git-error)` before anything is removed, and the stop names it.
+  - At each check, the base's and HEAD's trees and the commits between them are copied, and
+    pharn-guard and the check's own git read the copy. The base, and each commit at the boundary of
+    that range, is read as a shallow commit: no commit before the base is read, so a commit stored
+    under the id of one before the base cannot move the merge base. An id the copy lacks makes the
+    check not judged, and the run stops `terminal (check-error)`. The check's test that HEAD descends
+    from the base (above) reads the copy, so a commit stored under the id of one before the base
+    leaves HEAD not descending from it there.
+  - The copy costs 0.1 to 0.5 s for most projects and about 8 s for a tree of 80,000 files and 1 GB,
+    made once at the entry check and twice per round
+    ([measured](../measurements/object-copy.md)). It writes about the packed size of the trees to
+    the temporary directory and removes it after the read.
+  - Honest repositories name nothing: loose and packed objects, a multi-pack index, objects borrowed
+    through alternates, a sparse partial clone, which fetches nothing for the copy, a shallow clone,
+    SHA-256, and a submodule's gitlink, whose commit is in the submodule's own repository and is not
+    copied. LFS keeps pointer files in git's objects, and those are what is copied: reasoned, not
+    measured.
+  - Not covered:
+    - the base's objects are copied again for each check, and the whole tree for each round: a copy
+      kept from one round to the next would add only the turn's new objects
+      ([CORE-1382](https://linear.app/pharn-dev/issue/CORE-1382));
+    - a submodule's own objects are read as git finds them, in the checkout of a submodule the run
+      moved and in the setup command's `submodule update`
+      ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383));
+    - the driver's other reads of the repository's objects read them as git finds them: the
+      comparison of the gate's definition with the base, the test turn's check for changes that are
+      not tests, and the reads of submodules' recorded commits
+      ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384));
+    - nothing is repaired: an object stored under another's id stays in your repository after the
+      run stops, and git you run reads it. The stop does not say how to repair it
+      ([CORE-1385](https://linear.app/pharn-dev/issue/CORE-1385));
+    - a process an agent turn or a gate command left running can write between the copy and the
+      read.
 - **The git that judges a run is found once, and never in the run's worktree.** A relative entry of
   the `PATH`, such as `bin` or the `./node_modules/.bin` that `pnpm exec` puts first, and an empty
   one (`::`, or a `:` at either end), which stands for the working directory, are looked up from the

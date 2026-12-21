@@ -4,12 +4,14 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { type GitDir, makeGitDir } from "../../src/gate/git-dir.js";
+import { type GitDir, makeGitDir, readThroughCopy } from "../../src/gate/git-dir.js";
 import { createGit } from "../../src/git.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 
 const CALC = "add();\nsub();\n";
+const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
 
 /** A repository whose HEAD commit changes calc.js of its base, with a blank line between what it keeps and adds. */
 function changed(): { repo: FixtureRepo; base: string } {
@@ -348,4 +350,108 @@ test("reads the objects of the repository it is given, by whatever path names it
 
   expect(git.env.GIT_OBJECT_DIRECTORY).toBe(join(link, "objects"));
   expect(read(git.env, repo.dir, base)).toEqual(before);
+});
+
+/** The check's git directory of the work tree at `cwd`, read through a copy of the objects of `base` and HEAD. */
+async function throughCopy(env: NodeJS.ProcessEnv, cwd: string, base: string): Promise<GitDir> {
+  const read = await readThroughCopy(made(env, cwd), cwd, base);
+  if ("mismatched" in read) throw new Error(`the copy names ${read.mismatched.join(", ")}`);
+  return read.git;
+}
+
+describe("the check reads the run through a copy of its objects (CORE-1344)", () => {
+  const same = async (repo: FixtureRepo, cwd: string, base: string): Promise<void> => {
+    const git = await throughCopy(repo.env, cwd, base);
+    expect(git.env.GIT_OBJECT_DIRECTORY).toBe(join(git.dir, "objects"));
+    expect(read(git.env, cwd, base)).toEqual(read(repo.env, cwd, base));
+  };
+
+  test("pharn-guard's own reads give what they gave, in every kind of repository a run works in", async () => {
+    const { repo, base } = changed();
+    await same(repo, repo.dir, base);
+    const path = join(repo.stateHome, "linked");
+    repo.git("worktree", "add", "--quiet", "--detach", path);
+    await same(repo, path, base);
+    repo.git("commit", "--quiet", "--allow-empty", "--message", "one more");
+    const shallow = join(repo.stateHome, "shallow");
+    repo.git("clone", "--quiet", "--depth", "3", `file://${repo.dir}`, shallow);
+    await same(repo, shallow, base);
+    const tip = repo.git("rev-parse", "HEAD").trim();
+    const cut = join(repo.stateHome, "cut");
+    repo.git("clone", "--quiet", "--depth", "1", `file://${repo.dir}`, cut);
+    await same(repo, cut, tip);
+    const shared = join(repo.stateHome, "shared");
+    repo.git("clone", "--quiet", "--shared", repo.dir, shared);
+    await same(repo, shared, base);
+    const dir = join(repo.stateHome, "sha256");
+    repo.git("init", "--quiet", "--object-format=sha256", dir);
+    const inDir = (...args: string[]): string =>
+      execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@a.invalid", ...args], {
+        cwd: dir,
+        env: repo.env,
+        encoding: "utf8",
+      });
+    inDir("commit", "--quiet", "--allow-empty", "--message", "base");
+    const first = inDir("rev-parse", "HEAD").trim();
+    writeFileSync(join(dir, "a.js"), "a();\n");
+    inDir("add", "--all");
+    inDir("commit", "--quiet", "--message", "change");
+    await same(repo, dir, first);
+  });
+
+  test("a sparse partial clone, and nothing is fetched for the files it lacks", async () => {
+    const { repo } = changed();
+    mkdirSync(join(repo.dir, "docs"));
+    writeFileSync(join(repo.dir, "docs", "a.md"), "a\n");
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "--message", "docs");
+    repo.git("config", "uploadpack.allowFilter", "true");
+    const clone = join(repo.stateHome, "partial");
+    repo.git("clone", "--quiet", "--filter=blob:none", "--sparse", `file://${repo.dir}`, clone);
+    const inClone = (...args: string[]): string =>
+      execFileSync("git", args, { cwd: clone, env: repo.env, encoding: "utf8" });
+    inClone("sparse-checkout", "set", "src");
+    const missing = (): string => inClone("rev-list", "--objects", "--missing=print", "HEAD", "--", "docs");
+    const lacked = missing();
+    expect(lacked).toMatch(/^\?/m);
+    const base = inClone("rev-parse", "HEAD").trim();
+    writeFileSync(join(clone, "src", "calc.js"), "more();\n");
+    inClone("-c", "user.name=a", "-c", "user.email=a@a.invalid", "commit", "--quiet", "--all", "--message", "change");
+
+    const [, , , diff = "", files = ""] = read((await throughCopy(repo.env, clone, base)).env, clone, base);
+    expect(diff).toContain("+more();");
+    expect(files.split("\0")).toContain("docs/a.md");
+    expect(missing()).toBe(lacked);
+  });
+
+  test("names a blob of the base stored under another id", async () => {
+    const { repo, base } = changed();
+    const id = repo.git("rev-parse", `${base}:src/calc.js`).trim();
+    const objects = join(repo.dir, ".git", "objects");
+    execFileSync("node", [FORGE_OBJECT, objects, id], { input: repo.git("show", "HEAD:src/calc.js") });
+    expect(await readThroughCopy(made(repo.env, repo.dir), repo.dir, base)).toEqual({ mismatched: [id] });
+  });
+
+  test("reads no commit before the base", async () => {
+    const repo = createFixtureRepo({ "src/calc.js": CALC });
+    onTestFinished(repo.cleanup);
+    const root = repo.git("rev-parse", "HEAD").trim();
+    repo.git("commit", "--quiet", "--allow-empty", "--message", "base");
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "src/calc.js"), `${CALC}mul();\n`);
+    repo.git("commit", "--quiet", "--all", "--message", "change");
+    const head = repo.git("rev-parse", "HEAD").trim();
+    const { env } = await throughCopy(repo.env, repo.dir, base);
+    const inCopy = (...args: string[]): string =>
+      execFileSync("git", args, { cwd: repo.dir, env, encoding: "utf8", stdio: "pipe" });
+    expect(inCopy("rev-list", "HEAD").split("\n").filter(Boolean)).toEqual([head, base]);
+    expect(inCopy("merge-base", base, "HEAD").trim()).toBe(base);
+    expect(() => inCopy("cat-file", "-e", root)).toThrow();
+  });
+
+  test("passes over a base that names no commit, which the check then says itself", async () => {
+    const { repo } = changed();
+    const git = made(repo.env, repo.dir);
+    expect(await readThroughCopy(git, repo.dir, "0".repeat(40))).toEqual({ git });
+  });
 });

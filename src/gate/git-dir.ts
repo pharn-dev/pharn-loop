@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   copyFileSync,
@@ -11,6 +12,7 @@ import {
 import { devNull, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { gitProgram, judgeEnv, worktreeEnv } from "../git.js";
+import { copyObjects } from "../objects.js";
 import { readGit } from "./git-read.js";
 import { shellWord } from "./shell.js";
 
@@ -23,7 +25,9 @@ import { shellWord } from "./shell.js";
 // shallow clone was cut at. No configuration is read but what `git init` writes there and SETTINGS: not the
 // repository's, the user's or the system's. The objects and the list come from the repository's own git directory, as
 // the command line found it, never from one that the work tree's `.git` or the worktree's `commondir` names: a turn can
-// write both, and objects there could show other content under the ids the run's commits name.
+// write both, and objects there could show other content under the ids the run's commits name. Then the check reads
+// a copy of the objects it judges, in its own object directory, that git wrote from their content (readThroughCopy):
+// a turn or a gate command can store an object under another object's id in the repository's own objects too.
 
 /**
  * The settings of the check's git directory, after those `git init` wrote, so they win. Each is one git would otherwise
@@ -111,6 +115,44 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository
     remove();
     throw error;
   }
+}
+
+/**
+ * `git` reading the run through a copy of the objects it is judged on, the base's and HEAD's trees and the commits
+ * between them, that git wrote from their content into the check's own object directory (CORE-1344): an object an agent
+ * turn or a gate command stored under another object's id in the repository is not read under that id. The base, and
+ * each commit at the boundary of the commits from it to HEAD, is added to the commits a shallow clone was cut at, so no
+ * commit before it is read: a turn could store a commit under the id of one before the base, with the turn's own commit
+ * as its parent, and so move the merge base. `git`'s index is read again from HEAD through the copy. The ids the copy
+ * lacks when it names any: their content is not their id's. A base that names no commit is passed over: the check then
+ * says so itself. `cwd` is the top of the work tree. Throws, with git's message, when git cannot make the copy.
+ */
+export async function readThroughCopy(
+  git: GitDir,
+  cwd: string,
+  base: string,
+): Promise<{ git: GitDir } | { mismatched: string[] }> {
+  const commit = spawnSync(gitProgram(git.env), ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], {
+    cwd,
+    env: git.env,
+    encoding: "utf8",
+  });
+  if (commit.status !== 0) return { git };
+  const from = commit.stdout.trim();
+  const head = readGit(cwd, git.env, ["rev-parse", "--verify", "HEAD^{commit}"]).toString().trim();
+  const objects = join(git.dir, "objects");
+  const env = { ...git.env, GIT_OBJECT_DIRECTORY: objects };
+  const copy = await copyObjects({
+    from: { cwd, env: git.env },
+    to: { cwd: git.dir, env },
+    commits: [from, head],
+    history: { base: from, head },
+  });
+  if (copy.mismatched.length > 0) return { mismatched: copy.mismatched };
+  const cut = [...new Set([from, ...copy.boundary])];
+  appendFileSync(join(git.dir, "shallow"), cut.map((id) => `${id}\n`).join(""));
+  readGit(git.dir, env, ["read-tree", head]);
+  return { git: { ...git, env } };
 }
 
 /**

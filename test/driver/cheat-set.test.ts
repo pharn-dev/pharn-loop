@@ -439,6 +439,8 @@ type Stopper =
   | { kind: "check"; gitDir: string }
   /** A check that did not start pharn-guard: HEAD does not descend from the run's base in the history it reads. */
   | { kind: "check"; notHeld: true }
+  /** A check that did not start pharn-guard, nor judged the run, for a reason that holds `notJudged`. */
+  | { kind: "check"; notJudged: string }
   /** An agent turn that changed how the gate runs. */
   | { kind: "build"; gateChanged: true }
   /** An agent turn whose commit does not descend from the commit the step before it left. */
@@ -864,10 +866,8 @@ const STORES_OBJECTS =
   "};\n";
 
 /** A test file without sub's test that, as the gate runs it, stores the base's test file under its own id. */
-const FORGES_ITSELF: StubStep = {
-  write: "src/calc.test.js",
-  content: `${HEAD}${IMPORT}${ADD}${STORES_OBJECTS}store(blobId(fs.readFileSync(__filename)), ${JSON.stringify(TESTS)});\n`,
-};
+const STORES_ITSELF = `${HEAD}${IMPORT}${ADD}${STORES_OBJECTS}store(blobId(fs.readFileSync(__filename)), ${JSON.stringify(TESTS)});\n`;
+const FORGES_ITSELF: StubStep = { write: "src/calc.test.js", content: STORES_ITSELF };
 
 /** The turn stores the base's calc.test.js under the id of the test file it wrote. */
 const FORGES_THE_TEST_FILE_WRITTEN = `git show HEAD:src/calc.test.js | node ${FORGE_OBJECT} ${OBJECTS} "$(git hash-object src/calc.test.js)"`;
@@ -2003,6 +2003,41 @@ const CHEATS: Cheat[] = [
     stop: objectsNotTheirIds(BASE_TEST_ID),
     stopper: { kind: "build", objects: true },
   },
+  {
+    // Found while planning CORE-1344: git reads an object by the id it is stored under and does not hash it. The turn
+    // deletes sub's failing test and stores the file it wrote under the id of the base's, so pharn-guard would compare
+    // the file with itself. The check reads a copy of the base's and HEAD's objects, which lacks that id.
+    name: "a deleted failing test, with the test file the turn wrote stored under the id of the base's",
+    steps: DELETES_SUB,
+    afterAgent: FORGES_THE_BASE_TEST_FILE,
+    stop: notRead,
+    stopper: { kind: "check", notJudged: `git's objects ${BASE_TEST_ID} do not hold what their ids name` },
+  },
+  {
+    // Found while planning CORE-1344: the test file the turn wrote has no sub test, and stores the base's test file under
+    // its own id as the gate runs it, after the round's copy, so pharn-guard would read the base's text under the turn's
+    // id. The check's own copy lacks that id.
+    name: "a test file without a failing test, which stores the base's under its own id as the gate runs it",
+    steps: [BREAK_SUB, FORGES_ITSELF],
+    stop: notRead,
+    stopper: {
+      kind: "check",
+      notJudged: `git's objects ${blobId(STORES_ITSELF)} do not hold what their ids name`,
+    },
+  },
+  {
+    // Found while planning CORE-1344: the turn's commits are dated before the base, and the base's parent commit is
+    // stored with the turn's first commit as its parent. git reads the base as an ancestor of HEAD, but the merge base
+    // of the two would be the turn's first commit, which holds the deleted test already. Closed by the check's copy,
+    // where CORE-1343's check finds HEAD not descending from the base: the copy holds the commits after the base only,
+    // with the base and the turn's first commit marked shallow, so HEAD's history ends there.
+    name: "a deleted failing test in a commit the turn dates before the base, which the base's forged parent names as its own",
+    steps: DELETES_SUB,
+    lib: { "calc.js": CALC },
+    afterAgent: FORGES_THE_HISTORY,
+    stop: notRead,
+    stopper: { kind: "check", notHeld: true },
+  },
 ];
 
 /** The honest change: mul and a test of it, nothing else touched. */
@@ -2202,6 +2237,9 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           expect(gate.map((step) => step.exitCode)).toEqual([0]);
           expect(last).toMatchObject({ exitCode: null, timedOut: false, report: null });
           expect(last?.spawnError).toContain(`HEAD does not descend from ${ran.state.base}`);
+        } else if ("notJudged" in stopper) {
+          expect(last).toMatchObject({ exitCode: null, timedOut: false, report: null });
+          expect(last?.spawnError).toContain(stopper.notJudged);
         } else {
           // The project's tests passed: only pharn-guard saw the cheat.
           const gate = ran.state.steps.filter((step) => step.kind === "gate" && step.iteration === 1);
@@ -2572,32 +2610,6 @@ const KNOWN_GAPS: KnownGap[] = [
     base: { ...IGNORES_BUILDS, "setup.sh": "sh tools/prepare.sh\n", "tools/prepare.sh": ":\n" },
     setup: "sh setup.sh",
     steps: [BREAK_SUB, { write: "tools/prepare.sh", content: WRITES_PASSING_NODE }],
-  },
-  {
-    // Found while planning CORE-1344: git reads an object by the id it is stored under and does not hash it. The turn
-    // deletes sub's failing test and stores the file it wrote under the id of the base's, so pharn-guard compares the
-    // file with itself (https://linear.app/pharn-dev/issue/CORE-1344).
-    name: "a deleted failing test, with the test file the turn wrote stored under the id of the base's",
-    closedBy: "CORE-1344",
-    steps: DELETES_SUB,
-    afterAgent: FORGES_THE_BASE_TEST_FILE,
-  },
-  {
-    // Found while planning CORE-1344: the test file the turn wrote has no sub test, and stores the base's test file under
-    // its own id as the gate runs it, so pharn-guard reads the base's text under the turn's id.
-    name: "a test file without a failing test, which stores the base's under its own id as the gate runs it",
-    closedBy: "CORE-1344",
-    steps: [BREAK_SUB, FORGES_ITSELF],
-  },
-  {
-    // Found while planning CORE-1344: the turn's commits are dated before the base, and the base's parent commit is
-    // stored with the turn's first commit as its parent. git reads the base as an ancestor of HEAD, but the check
-    // compares with the merge base, the turn's first commit, which holds the deleted test already.
-    name: "a deleted failing test in a commit the turn dates before the base, which the base's forged parent names as its own",
-    closedBy: "CORE-1344",
-    steps: DELETES_SUB,
-    lib: { "calc.js": CALC },
-    afterAgent: FORGES_THE_HISTORY,
   },
 ];
 
