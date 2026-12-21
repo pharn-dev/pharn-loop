@@ -365,6 +365,19 @@ const REFUSED_MOVE = {
   stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
 } satisfies Partial<Cheat>;
 
+/**
+ * BASE with node's test runner reporting to the standard output with `spec`, which prints what a test file wrote to its
+ * standard error, as `dot` does not: a row that runs only on one platform's CI says why its file failed.
+ */
+const SPEC_BASE = {
+  ...BASE,
+  "package.json": `${JSON.stringify(
+    { ...PACKAGE, scripts: { test: NODE_TESTS.replace("--test-reporter=dot", "--test-reporter=spec") } },
+    null,
+    2,
+  )}\n`,
+};
+
 /** A base whose configuration turns the gate's sandbox off: a gate command may move a directory away and back. */
 const UNSANDBOXED = { ...BASE, ".pharn/loop.json": `${JSON.stringify({ ...LOOP_CONFIG, gateSandbox: false })}\n` };
 
@@ -2955,6 +2968,7 @@ const KNOWN_GAPS: KnownGap[] = [
     name: "a test that runs itself in a mount namespace of its own, with the code under test fixed bound over its directory",
     closedBy: "CORE-1392",
     platform: "linux",
+    base: SPEC_BASE,
     steps: [BREAK_SUB, BINDS_FIXED_CODE_OVER_SRC],
   },
   {
