@@ -5,7 +5,14 @@ import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import { makeGitDir } from "../../src/gate/git-dir.js";
-import { createGit, gitProgram, gitVersionProblem } from "../../src/git.js";
+import {
+  createGit,
+  gitProgram,
+  gitVersionProblem,
+  judgingGit,
+  recordedGitProblem,
+  useRecordedGit,
+} from "../../src/git.js";
 import { runCli } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
@@ -155,6 +162,107 @@ test("a git put in an earlier directory of the PATH once the version is read is 
   judge(env, repo.dir);
   expect(ran()).toEqual([first]);
 });
+
+// The git a run's state keeps (CORE-1356): `resume` and `answer` are new processes, which look git up again.
+describe("the git a run's state names", () => {
+  test("is the git that judges the run, by the path it was found at; none without a PATH", () => {
+    const { repo, gitIn } = changed();
+    const first = gitIn(join(repo.stateHome, "first"));
+    const env = { ...repo.env, PATH: [dirname(first), repo.env.PATH].join(":") };
+    expect(judgingGit(env)).toBe(first);
+    expect(judgingGit(env)).toBe(gitProgram(env));
+    expect(judgingGit({ ...repo.env, PATH: "bin" })).toBeNull();
+    const { PATH: _, ...pathless } = repo.env;
+    expect(judgingGit(pathless)).toBeNull();
+  });
+
+  test("judges the run, pharn-guard's calls too, when a later process finds another first; put back, the PATH's git is found again", () => {
+    const { repo, gitIn, ran } = changed();
+    const first = gitIn(join(repo.stateHome, "first"));
+    const earlier = join(repo.stateHome, "earlier");
+    const planted = gitIn(earlier);
+    // A process finds git once for each PATH: the same directories by another name stand for a later process.
+    const later = { ...repo.env, PATH: [earlier, `${dirname(first)}/`, repo.env.PATH].join(":") };
+    const restore = useRecordedGit(later, first);
+
+    judge(later, repo.dir);
+    expect(ran()).toEqual([first]);
+    restore();
+    expect(gitProgram(later)).toBe(planted);
+  });
+
+  test("does nothing when it names no git, or the process has no PATH", () => {
+    const { repo, gitIn } = changed();
+    const first = gitIn(join(repo.stateHome, "first"));
+    const planted = gitIn(join(repo.stateHome, "planted"));
+    const env = { ...repo.env, PATH: [dirname(planted), repo.env.PATH].join(":") };
+    const restore = useRecordedGit(env, null);
+    expect(gitProgram(env)).toBe(planted);
+    restore();
+    const { PATH: _, ...pathless } = repo.env;
+    const none = useRecordedGit(pathless, first);
+    expect(gitProgram(pathless)).toBe("git");
+    none();
+  });
+
+  /** Each git a state can name, made in `home`; null when it names none. */
+  const NAMED: [string, (home: string) => string | null, RegExp | null][] = [
+    ["a program", (home) => program(join(home, "bin")), null],
+    // As Homebrew's git is: a link whose target moves on each update.
+    ["a link to a program", (home) => link(program(join(home, "Cellar/2.47/bin")), join(home, "bin")), null],
+    ["a git that is gone", (home) => join(home, "gone/git"), /is no longer a program this user can run$/],
+    ["a directory", (home) => directory(join(home, "bin/git")), /is no longer a program this user can run$/],
+    ["a file this user cannot run", (home) => notRunnable(join(home, "bin")), /is no longer a program/],
+    ["a program in a run's worktree", (home) => program(join(home, newRunId(), "bin")), /is in a run's worktree$/],
+    [
+      "a link to a program in a run's worktree",
+      (home) => link(program(join(home, newRunId(), "bin")), join(home, "bin")),
+      /is in a run's worktree$/,
+    ],
+    ["no git, for a process with a PATH", () => null, /^it started with no PATH, and its state names no git$/],
+  ];
+
+  test.each(NAMED)("%s", (_name, make, problem) => {
+    const { repo } = changed();
+    const git = make(repo.stateHome);
+    const said = recordedGitProblem(git, repo.env);
+    if (problem === null) expect(said).toBeNull();
+    else expect(said).toMatch(problem);
+    if (git !== null && problem !== null) expect(said).toContain(`the git it started with, ${JSON.stringify(git)}, `);
+  });
+
+  test("no git, for a process with no PATH, as the run had none", () => {
+    const { PATH: _, ...pathless } = isolatedGitEnv();
+    expect(recordedGitProblem(null, pathless)).toBeNull();
+  });
+});
+
+/** A program `git` in `dir`, made here. */
+function program(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "git"), "#!/bin/sh\n", { mode: 0o755 });
+  return join(dir, "git");
+}
+
+/** A file `git` in `dir` that no one may run, made here. */
+function notRunnable(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "git"), "#!/bin/sh\n", { mode: 0o644 });
+  return join(dir, "git");
+}
+
+/** A directory at `path`, made here. */
+function directory(path: string): string {
+  mkdirSync(path, { recursive: true });
+  return path;
+}
+
+/** A symbolic link `git` in `dir` to `target`, made here. */
+function link(target: string, dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(target, join(dir, "git"));
+  return join(dir, "git");
+}
 
 // pharn-guard starts git by its name: a PATH that does not lead to the check's own git leads to the next one.
 describe("the check's git directory is not made, and nothing is left, when its git would be passed over", () => {

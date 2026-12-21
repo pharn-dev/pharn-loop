@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 22;
+export const STATE_VERSION = 23;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -407,6 +407,12 @@ export interface RunState {
    * flaky section. None when the run names none.
    */
   junit: string[];
+  /**
+   * The git that judges the run, by the absolute path `run` found it at on its PATH: not where a link there leads, so a
+   * git updated where it is goes on. Null when `run` had no PATH, so git was the system's own, by its name. `resume` and
+   * `answer` run it too (CORE-1356); the driver never reads it.
+   */
+  git: string | null;
   checker: Checker;
   /** The time limit of each gate command at entry, before any duration is measured. */
   entryTimeoutMs: number;
@@ -612,6 +618,7 @@ export function validateState(value: unknown): RunState {
   text(checker.version, "checker.version");
   text(checker.command, "checker.command");
   textOrNull(checker.policy, "checker.policy");
+  if (state.git !== null && !absoluteWithoutNul(state.git)) throw new StateError("git is not null or an absolute path");
   if (typeof checker.policy === "string" && !relativeInside(checker.policy)) {
     throw new StateError("checker.policy is not a path inside the worktree");
   }
@@ -916,6 +923,11 @@ function stop(value: unknown): void {
     throw new StateError(`stop.cause ${reason.cause} belongs to the stop ${CAUSES[reason.cause]}, not ${reason.stop}`);
   }
   text(reason.step, "stop.step");
+}
+
+/** True for an absolute path with no NUL: a file a process can be started from. */
+function absoluteWithoutNul(value: unknown): boolean {
+  return typeof value === "string" && isAbsolute(value) && [...value].every((char) => char !== "\0");
 }
 
 /** True for a relative path with no empty, `.` or `..` part: one that stays inside the directory it is relative to. */

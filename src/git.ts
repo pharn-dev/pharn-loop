@@ -141,7 +141,8 @@ const lookups = new Map<string, Lookup>();
  * which stands for that directory: for a call in the run's worktree, both name a directory an agent turn can write
  * (CORE-1282). `pnpm exec` puts one first. Those, and the entries in a run's worktree, are left out. The git is found
  * once in this process for each PATH, by the version check before a run's first step, so a git that an agent turn or a
- * gate command puts in a directory of the PATH is not the one that runs.
+ * gate command puts in a directory of the PATH is not the one that runs. `resume` and `answer` are new processes: once
+ * they have found the repository, they put the git the run's state names in place of the one found (useRecordedGit).
  */
 function lookupOf(path: string): Lookup {
   const known = lookups.get(path);
@@ -186,6 +187,49 @@ function isProgram(path: string): boolean {
  */
 export function gitProgram(env: NodeJS.ProcessEnv): string {
   return (env.PATH === undefined ? null : lookupOf(env.PATH).git) ?? "git";
+}
+
+/**
+ * The git that judges a run in `env`, by the absolute path it was found at on the PATH, for the run's state to keep; null
+ * when `env` has no PATH. Not where a link there leads: a package manager moves that on each update.
+ */
+export function judgingGit(env: NodeJS.ProcessEnv): string | null {
+  return env.PATH === undefined ? null : lookupOf(env.PATH).git;
+}
+
+/**
+ * Why `git`, the git a run's state names, cannot judge it in `env` any more, or null when it can: it is still a program
+ * this user can run, outside every run's worktree. Its version is not read here. Null names no git, which is right only
+ * when `env` has no PATH either.
+ */
+export function recordedGitProblem(git: string | null, env: NodeJS.ProcessEnv): string | null {
+  if (git === null) return env.PATH === undefined ? null : "it started with no PATH, and its state names no git";
+  if (!isAbsolute(git) || !isProgram(git)) {
+    return `the git it started with, ${JSON.stringify(git)}, is no longer a program this user can run`;
+  }
+  if (!isOutsideRuns(git)) return `the git it started with, ${JSON.stringify(git)}, is in a run's worktree`;
+  return null;
+}
+
+/**
+ * Has every later call of this process with the PATH of `env` run `git`, the git a run's state names, in place of the
+ * one found there (CORE-1356): the driver's calls, the check's and pharn-guard's. The entries of the PATH that are kept
+ * stay as they are. Returns what puts the earlier lookup back. Does nothing when `env` has no PATH or `git` is null.
+ */
+export function useRecordedGit(env: NodeJS.ProcessEnv, git: string | null): () => void {
+  if (env.PATH === undefined || git === null) return () => {};
+  const found = lookupOf(env.PATH);
+  const keys = [env.PATH, found.path];
+  const before = keys.map((key) => lookups.get(key));
+  const pinned = { path: found.path, git };
+  for (const key of keys) lookups.set(key, pinned);
+  return () => {
+    for (const [index, key] of keys.entries()) {
+      const was = before[index];
+      if (was === undefined) lookups.delete(key);
+      else lookups.set(key, was);
+    }
+  };
 }
 
 /**
@@ -1823,7 +1867,8 @@ function gitMissing(env: NodeJS.ProcessEnv): string | null {
 
 /**
  * Why the driver refuses the git on the PATH of `env`, or null when it does not. It is killed after `limit` ms. Every
- * later call of this process runs the git read here (gitProgram).
+ * later call of this process runs the git read here (gitProgram), unless the git a run's state names is put in its
+ * place (useRecordedGit), whose version is then read the same way.
  */
 export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VERSION_TIMEOUT_MS): string | null {
   const missing = gitMissing(env);

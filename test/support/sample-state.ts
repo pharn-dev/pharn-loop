@@ -21,6 +21,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     where: "ci",
     unattended: true,
     hostAccepted: false,
+    git: "/usr/bin/git",
     gates: ["lint", "test"],
     gatePath: [],
     coverage: "coverage/lcov.info",

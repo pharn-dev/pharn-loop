@@ -308,7 +308,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but twelve, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -422,11 +422,6 @@
     `calc.js` works nowhere the tests have not run. A build command that writes `dist` before the
     tests leaves the same files, so the driver cannot tell the two apart ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)). A file the test
     writes into the directory of a submodule that is not checked out, and removes again, is the same.
-  - **A `git` put in an earlier directory of the `PATH` before `answer` or `resume`.** A turn puts a
-    `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a question. `answer`
-    is a new process that looks git up again, so it finds that one, which then hides a deleted failing
-    test. Keeping the git that `run` found in the run's state
-    ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)) closes it.
   - **A `git` put in an earlier directory of the `PATH` that names itself in the run's state.** The
     same `git`, put there before the turn asks a question, also writes its own path into the run's
     state when it is asked its version. `answer` asks the git of its own `PATH` for its version and

@@ -24,7 +24,7 @@ import {
 } from "../../src/gate/pharn-guard.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
-import { createGit } from "../../src/git.js";
+import { createGit, judgingGit } from "../../src/git.js";
 import { isTestFile } from "../../src/test-files.js";
 import { markIdle, touchedSince } from "../../src/work-tree-files.js";
 import { worktreePath } from "../../src/worktree-path.js";
@@ -235,6 +235,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     where: "ci",
     unattended: true,
     hostAccepted: false,
+    git: judgingGit(repo.env),
     gates: ["true"],
     gatePath: [],
     coverage: TEST_COVERAGE,
