@@ -538,6 +538,24 @@ describe("the check port", () => {
         mkdirSync(kept);
       },
     ],
+    // Read as it is, a FIFO would hold the driver until something wrote to it: the check would never end.
+    [
+      "made a FIFO",
+      (kept: string) => {
+        rmSync(kept);
+        execFileSync("mkfifo", [kept]);
+      },
+    ],
+    // Even one that leads to the same bytes: the check at entry kept a file, not a link.
+    [
+      "made a symbolic link to its own bytes",
+      (kept: string) => {
+        const elsewhere = `${kept}.elsewhere`;
+        writeFileSync(elsewhere, readFileSync(kept));
+        rmSync(kept);
+        symlinkSync(elsewhere, kept);
+      },
+    ],
   ])("after a round does not judge a run whose kept base report was %s, and says so (CORE-1367)", async (_, change) => {
     const fake = fakePharnGuard();
     onTestFinished(fake.cleanup);

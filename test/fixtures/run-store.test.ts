@@ -13,6 +13,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -330,7 +331,9 @@ describe("the store", () => {
     const { store: runs, dir } = store();
     runs.create(sampleState());
     mkdirSync(join(dir, "output-5.txt"));
-    expect(() => runs.outputTail(sampleState().id, 5, 100)).toThrow(/EISDIR/);
+    expect(() => runs.outputTail(sampleState().id, 5, 100)).toThrow(
+      `${join(dir, "output-5.txt")} is not a regular file`,
+    );
   });
 
   test("appends one log line per step and counts them", () => {
@@ -367,7 +370,7 @@ describe("the store", () => {
     runs.create(sampleState());
     expect(runs.repairLog(sampleState().id)).toBe(0);
     mkdirSync(join(dir, "log.jsonl"));
-    expect(() => runs.repairLog(sampleState().id)).toThrow(/EISDIR/);
+    expect(() => runs.repairLog(sampleState().id)).toThrow(`${join(dir, "log.jsonl")} is not a regular file`);
   });
 
   test("keeps the previous state, and no temporary file, when a new state cannot be written", () => {
@@ -456,6 +459,24 @@ describe("the seal of a run's state (CORE-1367)", () => {
     writeFileSync(statePath, weakened);
     expect(() => runs.read(id)).toThrow("something else rewrote");
     expect(readFileSync(statePath, "utf8")).toBe(weakened);
+  });
+
+  test("refuses a state or a log that is a FIFO or a symbolic link, and does not wait on a FIFO", () => {
+    const { runs, statePath } = sealed();
+    const written = readFileSync(statePath);
+    // Read as it is, a FIFO holds the reader until something writes to it: status, resume and clean would never end.
+    rmSync(statePath);
+    execFileSync("mkfifo", [statePath]);
+    expect(() => runs.read(id)).toThrow(`${statePath} is not a regular file`);
+    // A link that leads to the very bytes the seal holds is not the state pharn-loop wrote either.
+    rmSync(statePath);
+    const elsewhere = `${statePath}.elsewhere`;
+    writeFileSync(elsewhere, written);
+    symlinkSync(elsewhere, statePath);
+    expect(() => runs.read(id)).toThrow(`${statePath} is a symbolic link, not a file`);
+    const log = join(dirname(statePath), "log.jsonl");
+    execFileSync("mkfifo", [log]);
+    expect(() => runs.repairLog(id)).toThrow(`${log} is not a regular file`);
   });
 
   test("refuses a state whose seal is gone", () => {

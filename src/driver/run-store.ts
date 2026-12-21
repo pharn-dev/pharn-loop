@@ -2,7 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -199,7 +201,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
       const path = statePath(id);
       for (let attempt = 1; ; attempt++) {
         // Read once: the bytes that are parsed are the bytes the seal is checked against.
-        const bytes = readFileSync(path);
+        const bytes = readRegularFile(path);
         const state = parseState(bytes.toString("utf8"));
         if (state.id !== id) throw new StateError(`the state at ${path} is that of run ${state.id}`);
         const digests = sealOf(id);
@@ -305,12 +307,34 @@ function replaceFile(path: string, text: string, durable: boolean): void {
   }
 }
 
-/** The bytes of the file at `path`, or null when there is none. Any other failure to read it throws. */
+/** The bytes of the regular file at `path`, or null when there is none. Any other failure to read it throws. */
 function readIfThere(path: string): Buffer | null {
   try {
-    return readFileSync(path);
+    return readRegularFile(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
+  }
+}
+
+/**
+ * The bytes of the regular file at `path`. The run's directory is under the git directory, which a process an agent turn
+ * left running can write (CORE-1367), so a symbolic link at `path` itself is not followed, and the file is opened
+ * without blocking: a FIFO, or a device, put in its place throws instead of holding the reader. Throws as `openSync`
+ * does when there is nothing at `path`.
+ */
+export function readRegularFile(path: string): Buffer {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new Error(`${path} is a symbolic link, not a file`);
+    throw error;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${path} is not a regular file`);
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
   }
 }

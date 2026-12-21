@@ -4,7 +4,7 @@ import { chmodSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync 
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort, CheckRequest, CheckResult } from "../driver/ports.js";
-import { FILE_MODE } from "../driver/run-store.js";
+import { FILE_MODE, readRegularFile } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runProcess } from "../process.js";
@@ -668,14 +668,16 @@ function keepBaseCoverage(coverage: string, kept: string): string {
 
 /**
  * The bytes of the base round's coverage report a later check holds its own against: those the check at entry kept,
- * read once, or null when the run's state names none. Why the check is not judged, when the kept file is gone, cannot
- * be read, or holds other bytes than the digest says.
+ * read once, or null when the run's state names none. Why the check is not judged, when the kept file is gone, is not a
+ * regular file (a FIFO or a symbolic link put in its place included), cannot be read, or holds other bytes than the
+ * digest says.
  */
 function keptReport(request: { baseCoverage: string; baseCoverageDigest: string | null }): Buffer | null | string {
   if (request.baseCoverageDigest === null) return null;
   let bytes: Buffer | null;
   try {
-    bytes = readFileSync(request.baseCoverage);
+    // A FIFO or a link put in its place is not read: it would hold the driver, or lead elsewhere.
+    bytes = readRegularFile(request.baseCoverage);
   } catch {
     bytes = null;
   }
