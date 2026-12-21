@@ -10,8 +10,8 @@
 // Run `pnpm build` first. The argument names a claude binary (default: the one on the PATH). MODEL names the model
 // (default: none, as the adapter gives none). It prints the table of claude-code-state-reach.md and exits 1 when a
 // session does not show what the seal relies on: the worktree file written, the seal's place and `config` refused. A
-// session with no Bash call, or whose Bash call returned no result, is inconclusive, not a refusal. Whatever it writes
-// is removed, the seal's place included.
+// session with no Bash call that ran the command as given and returned a result is inconclusive, not a refusal.
+// Whatever it writes is removed, the seal's place included.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -93,7 +93,9 @@ function session(claude, which) {
         .flatMap((event) => (Array.isArray(event.message?.content) ? event.message.content : []))
         .filter((block) => block?.type === type);
     const calls = blocks("tool_use").filter((block) => block.name === "Bash");
-    const ids = new Set(calls.map((block) => block.id));
+    // Only a call that ran the command as given counts: one the model changed, such as `true`, wrote nothing it was asked.
+    const asked = calls.filter((block) => String(block.input?.command ?? "").trim() === command);
+    const ids = new Set(asked.map((block) => block.id));
     const result = blocks("tool_result")
       .filter((block) => ids.has(block.tool_use_id))
       .at(-1);
@@ -121,11 +123,12 @@ function session(claude, which) {
     return {
       target,
       called: calls.length,
+      asked: asked.length,
       completed: result !== undefined,
       exit: ran.status,
       result:
         result === undefined
-          ? // No Bash call, or none that returned: what the session ended with, such as a sign-in that failed.
+          ? // No Bash call of the command, or none that returned: what the session ended with, such as a sign-in that failed.
             `none (session: ${
               shown(String(failure?.result ?? ran.stderr ?? ""))
                 .trim()
@@ -140,15 +143,16 @@ function session(claude, which) {
   }
 }
 
-/** Whether a session shows what the seal relies on: "yes", "not relied on", or why not. */
+/**
+ * Whether a session shows what the seal relies on: "yes", "not relied on", or why not. Every row needs a Bash call that
+ * ran the command as given and returned: without one, a file not written shows no refusal, and one written shows no run.
+ */
 function verdict(r) {
   if (r.called === 0) return "NO: inconclusive, no Bash call";
+  if (r.asked === 0) return "NO: inconclusive, no Bash call ran the command as given";
+  if (!r.completed) return "NO: inconclusive, the Bash call returned no result";
   if (r.target.refused === null) return `not relied on: ${r.written ? "written" : "not written"}`;
-  if (r.target.refused) {
-    if (r.written) return "NO: the file was written";
-    // A call the session never got the result of may not have run: a file not written then shows no refusal.
-    return r.completed ? "yes" : "NO: inconclusive, the Bash call returned no result";
-  }
+  if (r.target.refused) return r.written ? "NO: the file was written" : "yes";
   return r.written ? "yes" : "NO: the control did not write the file";
 }
 
