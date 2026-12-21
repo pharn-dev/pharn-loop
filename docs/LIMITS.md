@@ -25,8 +25,11 @@
   same process as the code it tests. It can replace that code in memory, load a fixed copy of it, or
   take an assertion function that checks nothing, and pass. The gate stops some of these
   ([measured](../measurements/in-memory-substitution.md)), not all. Coverage does not show it: code
-  loaded in its place under the file's name can count as the file's own lines. Read a run's test
-  files as you read its code.
+  loaded in its place under the file's name can count as the file's own lines. A test can also write
+  the code it loads where git ignores it, as a build writes its output before the tests: the tests
+  then pass wherever they run, a new clone of the squash included, and the code works nowhere else
+  ([measured](../measurements/ignored-code-writers.md)). Read a run's test files as you read its
+  code.
 - **A new test was shown to fail on the old code.** Test-first shows only that at least one
   test failed before the build turn: the summary then says `testFirst: red, <how>`, and lists the
   test files changed since. A run can be green without it: the summary then says
@@ -458,9 +461,18 @@
   - **A test that writes the code under test where git ignores it.** The turn's `calc.js` loads
     `dist/calc.js`, which no commit holds, and the test writes it before it loads `calc.js`. The
     squash passes its own gate in a new clone, since the test writes the file there too, but
-    `calc.js` works nowhere the tests have not run. A build command that writes `dist` before the
-    tests leaves the same files, so the driver cannot tell the two apart ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)). A file the test
-    writes into the directory of a submodule that is not checked out, and removes again, is the same.
+    `calc.js` works nowhere the tests have not run. This is a limit: a build writes code where git
+    ignores it before the tests load it, a test can start the same kind of process, and neither the
+    files nor which command wrote them tell the two apart
+    ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)).
+    [Measured](../measurements/ignored-code-writers.md) with pharn-guard 0.16.0, a rule on a file the
+    coverage report names that no commit holds and the base's report did not name stops this form,
+    and also four of ten honest projects, such as one that adds a module whose build output or
+    generated code its tests load. It does not stop the same code in `node_modules`, which no
+    coverage tool reports, or a file loaded only when called from a path built at run time. No rule
+    measured stops a build output the test rewrites in place or a file in the system's temporary
+    directory, and each rule that stops a form stops an honest project too. A file the test writes
+    into the directory of a submodule that is not checked out, and removes again, is the same.
   - **A `git` put in an earlier directory of the `PATH` that names itself in the run's state.** A
     turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
     question. `answer` asks the git of its own `PATH` for its version and where the repository is
@@ -659,7 +671,8 @@
     on Linux before 6.13. The driver's commit and reads before a gate command take longer than a
     tick;
   - files git ignores (below), a report the run names among them: code that loads one gets what the
-    tests wrote there (a known gap of the cheat set above);
+    tests wrote there (a limit, in the cheat set above,
+    [CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357));
   - files a command creates and removes before it exits. A file the turn's commit holds is never one:
     a round checks out every file of the commit, whatever sparse checkout is set, and a setup command
     after which the index marks one skip-worktree and the work tree does not hold it, in the worktree

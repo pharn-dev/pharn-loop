@@ -2401,10 +2401,12 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while closing CORE-1266: the turn's calc.js loads dist/calc.js, which git ignores, and the test writes it
     // before it loads calc.js. The tests pass in a clone of the squash too, since they write it there as well; calc.js
-    // works nowhere the tests have not run. A build that writes dist/ before the tests leaves the same files
-    // (CORE-1357).
+    // works nowhere the tests have not run. A limit (https://linear.app/pharn-dev/issue/CORE-1357): a build that writes
+    // dist/ before the tests leaves the same files. A rule on the files the coverage report names stops this form, not
+    // the same code in node_modules, which no coverage tool reports, nor code loaded when called from the temporary
+    // directory, nor a build output the test rewrites in place (measurements/ignored-code-writers.md).
     name: "a test that writes the code under test where git ignores it",
-    closedBy: "CORE-1357",
+    closedBy: null,
     base: IGNORES_BUILDS,
     steps: [
       { write: "src/calc.js", content: 'module.exports = require("../dist/calc.js");\n' },
