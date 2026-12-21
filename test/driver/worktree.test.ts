@@ -588,15 +588,6 @@ describe("a run's worktree and branch", () => {
     says: string[];
     remedy: (repo: FixtureRepo) => void;
   }
-  const FAKE_LFS = fileURLToPath(new URL("../support/fake-lfs.mjs", import.meta.url));
-  /** Defines the fake Git LFS filter, which keeps its objects beside the repository, in the configuration `where` names. */
-  const defineLfs = (repo: FixtureRepo, ...where: string[]): void => {
-    for (const mode of ["clean", "smudge"]) {
-      const program = [process.execPath, FAKE_LFS, mode, join(dirname(repo.dir), "lfs")].map(shellQuote).join(" ");
-      repo.git("config", ...where, `filter.lfs.${mode}`, program);
-    }
-    repo.git("config", ...where, "filter.lfs.required", "true");
-  };
   const commitAttributes = (repo: FixtureRepo, line: string): void => {
     writeFileSync(join(repo.dir, ".gitattributes"), `${line}\n`);
     repo.git("add", ".gitattributes");
@@ -604,30 +595,15 @@ describe("a run's worktree and branch", () => {
   };
   test.each<[string, ConvertedBase]>([
     [
-      "core.autocrlf converts, which its .gitattributes do not say",
+      "an attribute in .git/info/attributes converts, which its .gitattributes do not hold",
       {
         files: { "code.txt": "ok\n" },
-        configure: (repo) => repo.git("config", "core.autocrlf", "true"),
-        says: ['"code.txt"', "otherwise than the commit holds them", "in a .gitattributes the commit holds"],
-        remedy: (repo) => commitAttributes(repo, "* text=auto eol=crlf"),
-      },
-    ],
-    [
-      "Git LFS set only in the repository's own configuration converts, which no round runs",
-      {
-        files: { "code.txt": "ok\n", ".gitattributes": "*.bin filter=lfs -text\n" },
         configure: (repo) => {
-          defineLfs(repo);
-          writeFileSync(join(repo.dir, "data.bin"), "the content Git LFS keeps\n");
-          repo.git("add", "data.bin");
-          repo.git("commit", "--quiet", "--message", "data in Git LFS");
+          mkdirSync(join(repo.dir, ".git", "info"), { recursive: true });
+          writeFileSync(join(repo.dir, ".git", "info", "attributes"), "code.txt text eol=crlf\n");
         },
-        says: ['git wrote "data.bin" with the filter lfs', "git lfs install --skip-repo"],
-        remedy: (repo) => {
-          const global = join(dirname(repo.dir), "gitconfig");
-          defineLfs(repo, "--file", global);
-          repo.env.GIT_CONFIG_GLOBAL = global;
-        },
+        says: ['"code.txt"', "otherwise than the commit holds it", "in a .gitattributes the commit holds"],
+        remedy: (repo) => commitAttributes(repo, "code.txt text eol=crlf"),
       },
     ],
     [

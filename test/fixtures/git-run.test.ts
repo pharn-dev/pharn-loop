@@ -16,11 +16,11 @@ import {
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { fakeLfsSettings } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 
@@ -336,7 +336,6 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     /** Git LFS as test/support/fake-lfs.mjs, with its objects beside the repository. */
     lfs: Record<string, string>;
   }
-  const FAKE_LFS = fileURLToPath(new URL("../support/fake-lfs.mjs", import.meta.url));
   const ROT = { "filter.rot.clean": "tr a-z b-za", "filter.rot.smudge": "tr b-za a-z", "filter.rot.required": "true" };
   const STRIP = { "filter.strip.clean": "sed 's/ out//'" };
   const POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/;
@@ -347,8 +346,6 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     const global = join(dirname(repo.dir), "gitconfig");
     writeFileSync(global, "");
     repo.env.GIT_CONFIG_GLOBAL = global;
-    const program = (mode: string): string =>
-      [process.execPath, FAKE_LFS, mode, join(dirname(repo.dir), "lfs")].map((part) => `'${part}'`).join(" ");
     return {
       repo,
       set: (scope, settings) => {
@@ -365,11 +362,7 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         mkdirSync(join(repo.dir, ".git", "info"), { recursive: true });
         writeFileSync(join(repo.dir, ".git", "info", "attributes"), `${line}\n`);
       },
-      lfs: {
-        "filter.lfs.clean": program("clean"),
-        "filter.lfs.smudge": program("smudge"),
-        "filter.lfs.required": "true",
-      },
+      lfs: fakeLfsSettings(repo),
     };
   }
 
@@ -391,7 +384,8 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expect(existsSync(path)).toBe(false);
   }
 
-  const OWN_FILTER = /^git wrote "s\.key" with the filter rot, which the repository's own configuration sets: /;
+  const UNKNOWN_FILTER =
+    /^git wrote "s\.key" with the filter rot: a run takes only what Git LFS and git-crypt convert, /;
   const NOT_AS_COMMITTED =
     /^git wrote "\S+" otherwise than the commit holds it: .* goes in a \.gitattributes the commit holds: /;
   const RECORDED = /^git would record "a\.t" otherwise than the base holds it once checked out: /;
@@ -406,21 +400,12 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
       },
     ],
     [
-      "a filter of git's global configuration that is not Git LFS",
+      "a filter of the repository's own configuration that only .git/info/attributes names",
       NOT_AS_COMMITTED,
-      ({ set, commit }) => {
-        set("global", ROT);
-        commit({ ".gitattributes": "s.key filter=rot\n" });
+      ({ set, commit, info }) => {
         commit({ "s.key": "secret\n" });
-      },
-    ],
-    [
-      "a filter of the repository's own configuration that is not Git LFS",
-      OWN_FILTER,
-      ({ set, commit }) => {
         set("local", ROT);
-        commit({ ".gitattributes": "s.key filter=rot\n" });
-        commit({ "s.key": "secret\n" });
+        info("s.key filter=rot");
       },
     ],
     [
@@ -432,22 +417,21 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         set("global", STRIP);
       },
     ],
+    ...(["global", "local"] as const).map((scope): [string, RegExp, (base: Base) => void] => [
+      `a filter of the ${scope} configuration that is not Git LFS or git-crypt, which the base's own .gitattributes name`,
+      UNKNOWN_FILTER,
+      ({ set, commit }) => {
+        set(scope, ROT);
+        commit({ ".gitattributes": "s.key filter=rot\n" });
+        commit({ "s.key": "secret\n" });
+      },
+    ]),
   ])("refuses, naming the file, and leaves no branch and no worktree: %s", (_, says, build) => {
     const base = newBase();
     build(base);
     const { said, path } = add(base);
     expect(said).toMatch(says);
     expectNothingLeft(base, path);
-  });
-
-  test("does not send a filter that is not Git LFS to git's global configuration, which is refused too", () => {
-    const base = newBase();
-    base.set("local", ROT);
-    base.commit({ ".gitattributes": "s.key filter=rot\n" });
-    base.commit({ "s.key": "secret\n" });
-    const { said } = add(base);
-    expect(said).toContain("a run cannot start from a base that needs this filter");
-    expect(said).not.toContain("global");
   });
 
   test("names a file git would record otherwise though its stat in the worktree's index says it is unchanged", () => {
@@ -556,6 +540,25 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
       },
       "a.t",
       "a\n",
+    ],
+    [
+      "Git LFS only in the repository's own configuration",
+      ({ set, commit, lfs }) => {
+        set("local", lfs);
+        commit({ ".gitattributes": "*.bin filter=lfs -text\n" });
+        commit({ "d.bin": "content\n" });
+      },
+      "d.bin",
+      "content\n",
+    ],
+    [
+      "core.autocrlf=true, with the line ends the commit holds",
+      ({ set, commit }) => {
+        commit({ "a.txt": "a\nb\n" });
+        set("local", { "core.autocrlf": "true" });
+      },
+      "a.txt",
+      "a\nb\n",
     ],
     [
       "a clean filter alone of the repository's own configuration, over a file committed without it",

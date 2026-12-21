@@ -372,14 +372,17 @@
   or with the commit the turn moved a submodule to and checked out itself, and so is code a clean filter
   the turn sets alone rewrites in the commit, since the round checks out what the commit holds. So is
   code that works only once a filter the turn sets in the repository's configuration runs at the round,
-  since none does there (below): a clean and smudge filter pair, a smudge filter alone, the pair as one
+  since none but Git LFS and git-crypt, as recorded, does there (below): a clean and smudge filter pair, a smudge filter alone, the pair as one
   `process` filter, a clean filter that writes the code fixed when the driver reads the round's tree, a
   smudge filter on the turn's own test that removes a committed test, and the turn's own Git LFS for a
-  file it takes out of Git LFS in its commit while `.git/info/attributes` keeps it there. `ident`,
+  file it takes out of Git LFS in its commit while `.git/info/attributes` keeps it there. So is code that
+  works only once the turn's rewrite of a filter the base names runs, or of a script that filter runs.
+  `ident`,
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
   the commit holds code with a bug and the round's checkout code that works, stop the run
   `terminal (git-error)` before the gate: the checkout wrote a file otherwise than the commit holds
-  it (below). A setup script the turn edits, an install script it adds that `npm ci` as the
+  it (below). So do a file the base keeps encrypted that the turn commits in plaintext, and one it
+  encrypts with another key. A setup script the turn edits, an install script it adds that `npm ci` as the
   setup command runs, a script either runs in turn, an install script it adds to a workspace package
   or to a `file:` dependency in the repository, a `.pnpmfile.cjs` or a `pnpm-workspace.yaml` naming a
   hooks file it adds, a `pnpm:devPreinstall` script it adds, a setup script inside a submodule it
@@ -596,7 +599,7 @@
   - The driver's own git calls still read your repository's configuration and attributes: the
     driver's commit of a turn holds what its filters, attributes and settings make of the files. A
     round's checkout and the tree ids the driver reads run no filter the repository's own
-    configuration defines, and a checkout that writes a file otherwise than the commit holds it stops
+    configuration defines but Git LFS and git-crypt, as recorded before the first step, and a checkout that writes a file otherwise than the commit holds it stops
     the run (the item on rounds that start from the turn's commit alone, below,
     [CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)), so the gate runs what the commit
     holds.
@@ -804,23 +807,33 @@
     in the repository's configuration, `config.worktree`, `.git/info/attributes` or a `.gitattributes`
     git ignores. The commit would then hold code with a bug, and the gate run code that works
     ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). Three checks keep the gate on what the commit holds:
-    1. **No filter the repository's own configuration defines runs in a round.** Each filter that
-       `.git/config`, `config.worktree` or a file they include defines is turned off by its name at the
-       round's checkout, at that of a moved submodule, and whenever the driver reads a tree id: each of
-       its keys those files set is pinned to the value your global or system configuration, or a `-c`
-       of the run's own environment, gives it, or emptied where none does. So Git LFS of your global
-       configuration still runs, though a turn redefines it in the repository, and a filter only the
-       repository defines runs nothing: the round checks out the bytes the commit holds. A `process`
-       the turn adds where your configuration defines none turns a required Git LFS off, so its
-       checkout fails and the run stops `terminal (git-error)`. The driver's commit of a turn still
-       runs them, so `git lfs install --local` still commits pointers.
+    1. **Of the filters the repository's own configuration defines, a round runs only Git LFS and git-crypt,
+       as they were before the run's first step.** Before any step, `run` records the settings of these two
+       that the base's own `.gitattributes` name, when each is as `git lfs install` or `git-crypt unlock`
+       writes it and its program is found by its name or outside the repository. The round's checkout,
+       each tree id the driver reads and its commit of a turn run them as recorded, whatever a turn
+       rewrites or unsets ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)). So Git LFS installed
+       with `git lfs install --local`, as actions/checkout does with `lfs: true`, and git-crypt convert
+       each round's files as they do the entry round's. Any other filter that `.git/config`,
+       `config.worktree` or a file they include defines is turned off by its name at the round's
+       checkout, at that of a moved submodule, and whenever the driver reads a tree id, since what it
+       runs may be a file a turn can write, such as a script of the repository or of its git
+       directory: each of its keys is pinned to the value your global or system configuration, or a
+       `-c` of the run's own environment, gives it, or emptied where none does. It then runs nothing:
+       the round checks out the bytes the commit holds. A `process` the turn adds where the record
+       has none turns a required filter off, so its checkout fails and the run stops
+       `terminal (git-error)`. The driver's commit of a turn still runs the filters a turn defines.
     2. **Every file of the commit is read back after the checkout**: its bytes, a symbolic link's
        target, its type and its executable bit. One that differs stops the run `terminal (git-error)`
-       before the setup command, and the output names it, unless git writes it so from the commit and
-       its own `.gitattributes` alone, with no configuration (such as `*.bat text eol=crlf`, `ident` or
-       `working-tree-encoding` committed), or both the base's and the commit's `.gitattributes` keep
-       it in Git LFS (`filter=lfs`) and it holds the content its pointer names, a pointer of the v1
-       spec with no extension. Each file is read once per round. The read-back fetches nothing a
+       before the setup command, and the output names it, unless one of these holds:
+       - git writes it so from the commit and its own `.gitattributes` alone, with no configuration,
+         such as `*.bat text eol=crlf`, `ident` or `working-tree-encoding` committed;
+       - both the base's and the commit's `.gitattributes` keep it in Git LFS (`filter=lfs`) and it
+         holds the content its pointer names, a pointer of the v1 spec with no extension;
+       - a filter recorded under 1 converts it, and it is as the base's checkout wrote it: `run` records the path, the blob, and the SHA-256 and size of the bytes, and the
+         commit must hold the same blob there under the same filter.
+
+       Each file is read once per round, one a filter converts twice. The read-back fetches nothing a
        partial clone lacks. The checkout leaves no file of the commit out, whatever sparse checkout is
        set ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)): a file the read-back does not
        find, which it passes over, was removed after the checkout, and the next check names it.
@@ -829,40 +842,61 @@
        configuration, or a directory replaced by a symbolic link, stops the run the same way, naming
        the files.
 
-    **A base no round would take is refused at `run`** ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)).
-    Right after it checks the base out, with your repository's filters on, `run` refuses the base, naming the files
-    and what to do, before the setup command and any agent turn, and leaves no worktree and no branch:
-    1. when a filter the repository's own configuration sets wrote a file otherwise than a round's checkout would:
-       Git LFS installed with `git lfs install --local`, as actions/checkout does with `lfs: true` (run
-       `git lfs install --skip-repo`), or git-crypt after `git-crypt unlock`, which cannot run yet
-       ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)). A filter that changes nothing at a checkout is not refused;
-    2. when git wrote a file otherwise than the commit holds it, as in the list below: commit the attribute in
-       `.gitattributes`, or turn the setting off;
-    3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a `text`
-       attribute: commit the output of `git add --renormalize .`. Every file is hashed again for this, also one a
-       round would pass over because its stat did not change, so a base that some runs got through is refused now.
+    **A file the run changes in Git LFS or under git-crypt** is judged only where the driver can show that
+    the gate ran what the commit holds. In Git LFS the pointer names the content. For git-crypt the
+    commit must hold the file encrypted, the key must be the one the run started with (its SHA-256 is
+    recorded, never the key), and git must write the same bytes from the commit with that key and the
+    recorded filter alone. Otherwise the run stops `terminal (git-error)`, naming the file.
 
-    With Git LFS, this runs its `clean` filter over every file it keeps once per run, which is not measured.
-    What a turn commits is still judged at its round, and stops it there, though honest: a filter of
-    your global or system configuration other than Git LFS that
-    converts a file; `core.autocrlf` or `core.eol` in the repository's, your global or the system's
-    configuration, or in `GIT_CONFIG_*`; an attribute in `.git/info/attributes` or in your own
-    attributes file; a Git LFS pointer with an extension; a file a run moves into Git LFS under a
-    pattern the base lacks; two paths that differ in letter case only and hold other contents, on a
-    file system that does not tell them apart, also where your sparse checkout kept them out
-    ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)); a repository on a file system without symbolic links or executable bits; and a
-    committed file git would record otherwise after a new checkout, such as one with CRLF line ends
-    under a `text` attribute. Commit an attribute in `.gitattributes`.
-    Not covered: what a filter program of your global or system configuration does, which a turn can
-    change only by writing outside the worktree, such as in your home directory ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); the
+    **git-crypt finds its key in a run's worktree**: it looks under `git rev-parse --git-dir`, which in a
+    linked worktree is another directory
+    ([git-crypt#105](https://github.com/AGWA/git-crypt/issues/105)), so `run` links the repository's
+    `git-crypt` directory there. `clean` removes the link and keeps the key.
+
+    **Line ends are those of a clone.** The worktree's checkout and each round's run with
+    `core.autocrlf=false` and `core.eol=native`, whatever your configuration sets: a project that needs
+    CRLF in a file says so in `.gitattributes`.
+
+    **A base no round would take is refused at `run`** ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)).
+    Right after it checks the base out, `run` refuses the base, naming the files and what to do, before
+    the setup command and any agent turn, and leaves no worktree and no branch:
+    1. when a filter other than Git LFS and git-crypt, or one of these two set up another way, such as
+       git-crypt with `--key-file`, converts a file. Such a project, one that uses transcrypt for
+       example, cannot run. A filter that only cleans, such as nbstripout's, converts nothing at a
+       checkout and is not refused;
+    2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
+       through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
+       attribute in `.gitattributes`. So are two paths that differ in letter case only and hold other
+       contents, on a file system that does not tell them apart, also where your sparse checkout kept
+       them out ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)), and a repository on a file
+       system without symbolic links or executable bits;
+    3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a
+       `text` attribute: commit the output of
+       `git add --renormalize .`. Every file is hashed again for this, also one a round would pass over
+       because its stat did not change, so a base that some runs got through is refused now.
+
+    This reads every file of the base twice, once per run, and runs the `clean` filter over every file one
+    keeps, which is not measured for a large Git LFS project. What a turn commits is still judged at its
+    round, and stops it there, though honest: a file a run moves into Git LFS under a pattern the base lacks,
+    and what this list names when a turn brings it.
+
+    Not covered: what git-lfs, git-crypt and a filter of your global or system configuration do, which a
+    turn can change by writing outside the worktree, such as in your home directory
+    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)). A filter of your global or system
+    configuration whose command names a file of the repository, or loads one, such as
+    `sh tools/clean.sh`, a turn can change by editing that file: it can then write the work tree after
+    the read-back, and the gate runs other code than the commit holds. Not covered either: the
     programs Git LFS itself reads from the repository's configuration, such as `lfs.extension.*` and a
-    custom transfer agent ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)); a fetch a partial clone makes when the driver reads the
+    custom transfer agent ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), now also when Git LFS
+    is installed with `--local`; a fetch a partial clone makes when the driver reads the
     work tree after the round's checkout, through a transport the repository's configuration names
     ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)): the checkout and the read-back fetch
     nothing ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)); a process a turn or its
     filter left running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); the
     files of a submodule, the one the run moved and the one the setup command checks out, whose git
-    directory a turn can write too ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)); and a setup command that checks files out again.
+    directory a turn can write too, and in which no filter of its own configuration runs
+    ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)); and a setup command that checks files out
+    again. How each kind of project ends is [measured](../measurements/checkout-conversions.md).
   - **The gate files git ignores stay**, since each is held against a record taken before the first
     agent turn (below).
   - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
@@ -1303,8 +1337,8 @@
   with a status that writes nothing to its index, so no hook its own configuration names runs. Your
   configuration and hook files are not changed: git run by you, or by the setup, agent and gate
   commands, runs them as before. A clean or smudge filter still runs when the driver commits a turn,
-  when git finds its program (below); one that only the repository's own configuration defines does
-  not run in a round, and what a round's checkout writes is compared with the commit (the item on
+  when git finds its program (below); one that only the repository's own configuration defines runs
+  in a round only when it is Git LFS or git-crypt, as it was before the first step, and what a round's checkout writes is compared with the commit (the item on
   rounds that start from the turn's commit alone, above). The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
   commits or switches branch in the worktree is not detected; one after which the turn's commit does
@@ -1526,7 +1560,7 @@
 - **A driver killed while it creates the worktree** can leave a worktree named by the run id, and its
   branch, with no state. `git worktree remove` and `git branch -D` remove them. A run that fails
   with an error before its state is written removes them itself, and no other worktree's record.
-  So does a run whose worktree git cannot create, for example because the checkout fails on a file
+  So does a run whose base a round could not judge (above), and one whose worktree git cannot create, for example because the checkout fails on a file
   name the file system refuses or on a required smudge filter: the run removes the worktree and
   deletes the branch git created for it. A branch of that name that was already
   there is kept, and so is the run's when git still records a worktree on it or cannot delete it;

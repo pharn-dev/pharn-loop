@@ -47,6 +47,8 @@ and reads `status`.
   out and the check reads into an object directory of their own, as git writes them from their
   content, and names an object whose content is not its id's or that the repository does not hold,
   reading the repository through a git directory of its own and fetching nothing,
+  `conversions.ts` says which filters a base's `.gitattributes` name and which of them a run may record and
+  run in its rounds, those Git LFS and git-crypt set up themselves,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,

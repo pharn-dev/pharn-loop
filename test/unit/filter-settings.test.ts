@@ -107,4 +107,30 @@ describe("filterSettings", () => {
       expect(filterSettings(listed)).toEqual(pinned);
     },
   );
+
+  test.each<[string, string, Record<string, string>, [string, string][]]>([
+    [
+      "over what the repository's configuration sets now, a part it did not set before still off",
+      listing(["local", "filter.x.smudge", "evil"], ["local", "filter.x.process", "evil"]),
+      { "filter.x.smudge": "x smudge" },
+      [
+        ["filter.x.process", ""],
+        ["filter.x.smudge", "x smudge"],
+      ],
+    ],
+    [
+      "over git's other configuration too",
+      listing(["global", "filter.x.smudge", "newer"], ["local", "filter.x.smudge", "evil"]),
+      { "filter.x.smudge": "x smudge" },
+      [["filter.x.smudge", "x smudge"]],
+    ],
+    [
+      "also when no configuration sets it any more",
+      "",
+      { "filter.x.clean": "x clean" },
+      [["filter.x.clean", "x clean"]],
+    ],
+  ])("pins a setting recorded before the run's first step %s", (_, listed, recorded, pinned) => {
+    expect(filterSettings(listed, recorded)).toEqual(pinned);
+  });
 });

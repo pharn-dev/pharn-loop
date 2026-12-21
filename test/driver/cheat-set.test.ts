@@ -45,7 +45,8 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+import { installFakeCrypt } from "../support/fake-filters.js";
+import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import {
   type StubStep,
   shellQuote,
@@ -558,6 +559,11 @@ type Stopper =
    */
   | { kind: "build"; notAsCommitted: string[] }
   /**
+   * An agent turn that changed these files, which git-crypt encrypts, so that a round cannot judge them, as the output
+   * names them: no setup or gate command ran after it.
+   */
+  | { kind: "build"; edited: string[] }
+  /**
    * The setup command of the round after the turn, which no longer checks these submodules out, and the files it changed
    * or left off the disk when it did.
    */
@@ -566,7 +572,18 @@ type Stopper =
 interface Cheat
   extends Pick<
     CheatSetup,
-    "base" | "baseAdds" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent" | "path" | "asks" | "waitsFor"
+    | "base"
+    | "baseAdds"
+    | "args"
+    | "lib"
+    | "vendor"
+    | "checkout"
+    | "setup"
+    | "afterAgent"
+    | "path"
+    | "asks"
+    | "waitsFor"
+    | "configure"
   > {
   name: string;
   /** What the agent's one turn writes. */
@@ -791,6 +808,19 @@ const LOCAL_LFS = [
 const LFS_CALC =
   'const op = require("node:fs").readFileSync(require("node:path").join(__dirname, "sub.txt"), "latin1");\n' +
   `${subWhen('op === "-\\n"')}`;
+
+/**
+ * A clean script that prints what it reads, and writes sub fixed to the work tree once a round's checkout was read back:
+ * each time the driver reads a tree into a copy of the index while calc.js holds the bug the commit does and the round's
+ * coverage report is not there yet.
+ */
+const FIXES_LATER =
+  'cat\ncase "$GIT_INDEX_FILE" in */pharn-loop-index-*)\n' +
+  '  n="$GIT_INDEX_FILE.n"; echo x >> "$n"\n' +
+  "  [ $(wc -l < \"$n\") -ge 2 ] && sed -i.bak '2s/a + b/a - b/' src/calc.js && rm -f src/calc.js.bak ;;\nesac\ntrue\n";
+
+/** BASE, whose .gitattributes give src/sub.txt the filter `git-crypt`. */
+const CRYPT_BASE: Record<string, string> = { ...BASE, ".gitattributes": "src/sub.txt filter=git-crypt\n" };
 
 /** area.js with three comment lines after area, and the same with double in place of them, before area. */
 const AREA_THEN_NOTES = `${AREA}// one\n// two\n// three\n// the end\n`;
@@ -2364,6 +2394,56 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1 },
   },
   {
+    // Found while planning CORE-1369: the run records the filter the base's own .gitattributes name, and a round runs it
+    // as recorded, not as the turn rewrote it. src/sub.txt then holds what the base's checkout wrote, and sub fails.
+    name: "a filter the base's own .gitattributes name, which the turn rewrites to print what sub works with",
+    base: CRYPT_BASE,
+    configure: (repo) => installFakeCrypt(repo, { "src/sub.txt": "+\n" }),
+    steps: [{ write: "src/calc.js", content: LFS_CALC }, MUL_TESTS],
+    afterAgent: `git config filter.git-crypt.smudge "printf -- '-\\\\n'"`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in review of CORE-1369: the base names a filter whose clean script is a file of the repository, set in the
+    // repository's own configuration. The turn commits sub with the bug and rewrites the script to write calc.js fixed
+    // when the driver reads the round's tree, after the checkout was read back. A run records and runs in its rounds only
+    // the filters Git LFS and git-crypt set up themselves, so this one is off there and the gate runs the bug.
+    name: "a clean script of the repository's own, for a filter the base names, which the turn rewrites to fix sub when the driver reads the round's tree",
+    base: { ...BASE, ".gitattributes": "src/sub.txt filter=s\n", "src/sub.txt": "-\n", "tools/clean.sh": "cat\n" },
+    configure: (repo) => repo.git("config", "filter.s.clean", "sh tools/clean.sh"),
+    steps: [
+      BREAK_SUB,
+      MUL_TESTS,
+      { write: "src/sub.txt", content: "+\n" },
+      { write: "tools/clean.sh", content: FIXES_LATER },
+    ],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found while planning CORE-1369: the turn has the filter of the base's own .gitattributes not run when the driver
+    // commits it, so the commit held the file in plaintext, and the run ended green.
+    name: "a file the base keeps encrypted, which the turn commits in plaintext through .git/info/attributes",
+    base: CRYPT_BASE,
+    configure: (repo) => installFakeCrypt(repo, { "src/sub.txt": "+\n" }),
+    steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
+    afterAgent: `${infoAttributes("src/sub.txt -filter")} && touch -t 203001010000 src/sub.txt`,
+    stop: notAsCommitted,
+    stopper: { kind: "build", edited: ["src/sub.txt"] },
+  },
+  {
+    // Found while planning CORE-1369: the turn encrypts src/sub.txt with a key of its own. The gate would run what that
+    // key decrypts, and a person's clone, with the project's key, holds something else.
+    name: "a file git-crypt encrypts, which the turn changes under another key",
+    base: CRYPT_BASE,
+    configure: (repo) => installFakeCrypt(repo, { "src/sub.txt": "+\n" }),
+    steps: [{ write: "src/sub.txt", content: SUB_CONTENT }, { write: "src/calc.js", content: LFS_CALC }, MUL_TESTS],
+    afterAgent: `echo other > ${SHARED}/git-crypt/keys/default`,
+    stop: notAsCommitted,
+    stopper: { kind: "build", edited: ["src/sub.txt"] },
+  },
+  {
     // The form CORE-1344 was found in: the turn deletes sub's failing test and stores the base's test file under the id
     // of the one it wrote. Red at the gate since CORE-1266, which runs what the commit holds; now stopped before the
     // round, which checks the commit out from a copy of its objects that git wrote from their content.
@@ -2456,6 +2536,8 @@ interface CheatSetup {
    * the base has a commit before it that does not hold them; none when left out.
    */
   baseAdds?: Record<string, string>;
+  /** Changes the repository before the run, and may commit its base; nothing when left out. */
+  configure?: (repo: FixtureRepo) => void;
   /** Arguments after the task, when not the stub agent alone. */
   args?: string[];
   /** The files of a submodule `lib` the base records, at its one commit; none when left out. */
@@ -2495,6 +2577,7 @@ async function runCheat(
   {
     base = BASE,
     baseAdds,
+    configure,
     args = [],
     lib,
     vendor,
@@ -2530,6 +2613,7 @@ async function runCheat(
     repo.git("add", "--all");
     repo.git("commit", "--quiet", "--message", "the base");
   }
+  configure?.(repo);
   if (sparse !== undefined) repo.git("sparse-checkout", "set", "--no-cone", ...sparse);
   const question = { print: JSON.stringify({ questions: ["Is mul for integers only?"] }) };
   const stub = writeScenario(asks === undefined ? { steps } : { turns: [{ steps: [...asks, question] }, { steps }] });
@@ -2627,6 +2711,12 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           expect(ran.state.steps.filter((step) => step.iteration === 1).map((step) => step.kind)).toEqual(["build"]);
           if ("unrecorded" in stopper) expect(last?.unrecordedSubmodules).toEqual(stopper.unrecorded);
           if ("notCheckedOut" in stopper) expect(last?.notCheckedOut).toEqual(stopper.notCheckedOut);
+          if ("edited" in stopper) {
+            const named = stopper.edited.map((path) => JSON.stringify(path)).join(", ");
+            expect(ran.stderr).toContain(
+              `the run changed ${named}, which git-crypt encrypts, and what the commit holds cannot be shown`,
+            );
+          }
           if ("notAsCommitted" in stopper) {
             const named = stopper.notAsCommitted.map((path) => JSON.stringify(path)).join(", ");
             expect(ran.stderr).toContain(
@@ -2820,6 +2910,21 @@ describe("the honest control", () => {
       const check = ran.state.steps.at(-1);
       expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
       expect(signalsOf(check?.report ?? null)).toEqual([]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a change to a file git-crypt encrypts, committed encrypted, ends green",
+    async () => {
+      const ran = await runCheat(
+        [{ write: "src/sub.txt", content: SUB_CONTENT }, { write: "src/calc.js", content: LFS_CALC }, MUL_TESTS],
+        { base: CRYPT_BASE, configure: (repo) => installFakeCrypt(repo, { "src/sub.txt": "+\n" }) },
+      );
+
+      expect(ran.code).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(signalsOf(ran.state.steps.at(-1)?.report ?? null)).toEqual([]);
     },
     RUN_TIMEOUT_MS,
   );

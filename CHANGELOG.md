@@ -8,11 +8,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 24 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+- The run state is version 25 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
   [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
-  [CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a run that an earlier version started cannot
+  [CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367),
+  [CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming or removing a directory
@@ -100,27 +101,34 @@ All notable changes to pharn-loop are recorded here. The format follows
   (`git reset --hard`, `git checkout .`), makes each round after a turn red, naming them: it cannot narrow the
   worktree.
 - A round after an agent turn runs no filter that only the repository's own configuration defines
-  (`.git/config`, `config.worktree` and the files they include) ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)): at the round's checkout
-  and whenever the driver reads a tree id, each such filter is turned off, or pinned to your global or
+  (`.git/config`, `config.worktree` and the files they include) ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)), but Git LFS and
+  git-crypt, when the base's own `.gitattributes` name them, as they were before the run's first step
+  ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): at the round's checkout
+  and whenever the driver reads a tree id, any other such filter is turned off, or pinned to your global or
   system configuration where that defines it too. Git LFS installed with `git lfs install --local`, as
-  actions/checkout does with `lfs: true`, and git-crypt after `git-crypt unlock` no longer convert the
-  round's files.
+  actions/checkout does with `lfs: true`, and git-crypt keep working. A project that needs another filter, such as
+  transcrypt, is refused: what such a filter runs may be a file an agent turn can write. A run that changes a file
+  git-crypt encrypts stops `terminal (git-error)`, naming the file, unless the commit holds it encrypted with the key the run
+  started with.
 - `run` refuses a base whose checkout a round after an agent turn would not take, before any agent turn, names the
   files, says what to do, and leaves no worktree and no branch
-  ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)). A base whose files need a filter only the repository's own
-  configuration defines is refused: for Git LFS, run `git lfs install --skip-repo`, also in CI after actions/checkout
-  with `lfs: true`. So is one whose checkout git converts
-  through an attribute or a setting that no committed `.gitattributes` holds, or through a filter of your
-  global or system configuration other than Git LFS: `core.autocrlf` or `core.eol` set in the repository's, your
-  global or the
-  system's configuration, or in `GIT_CONFIG_*`; an attribute in `.git/info/attributes` or in your own
-  attributes file. Commit the attribute in `.gitattributes`, and unset the setting for the run. A project
-  that needs such a conversion cannot run yet ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)). A committed file that git would record
-  otherwise after a new checkout, such as one with CRLF line ends under a `text` attribute, is
-  refused the same way: commit the output of `git add --renormalize .`.
+  ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)): a base git's configuration converts and its own
+  `.gitattributes` do not, such as through an attribute in `.git/info/attributes` or in your own attributes file. Commit
+  the attribute in `.gitattributes`. A base git would record otherwise after a new checkout, such as one with CRLF line
+  ends under a `text` attribute, is refused the same way: commit the output of `git add --renormalize .`.
+- The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
+  ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
 
 ### Fixed
 
+- A run on a project with an encrypting filter in the repository's configuration can no longer end green with the
+  encrypted file damaged ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): from the second agent turn on, the squash could
+  hold the file encrypted twice, and after a turn that unset the filter, or turned it off in
+  `.git/info/attributes`, in plaintext. A turn that changed nothing was not seen as empty on such a project. Reading the
+  work tree also stored the decrypted file as an object of the repository that no commit names: it is not pushed, and
+  `git prune` removes those that earlier versions left.
+- `run` works in a repository unlocked with git-crypt: git-crypt found no key in a linked worktree, so the checkout of
+  the run's worktree failed ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)).
 - An agent turn that removes or rewrites the base round's coverage report, which the check at entry keeps
   in the run's directory under the git directory, can no longer turn the check of a copied coverage report
   off ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). With the kept report gone, the check had
@@ -284,7 +292,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   the repository's configuration, and a file taken out of Git LFS in the commit but kept there through
   `.git/info/attributes`. The commit could hold code with a bug that the round took out, and the run
   ended green. The round's checkout, and every tree id the driver reads, now run no filter the
-  repository's own configuration defines. After the checkout the driver reads every file of the commit
+  repository's own configuration defines but Git LFS and git-crypt. After the checkout the driver reads every file of the commit
   back: its bytes, a symbolic link's target, its type and its executable bit. git must then record the
   work tree as the commit's tree. Either check stops the run `terminal (git-error)` before the setup
   command, naming the files, unless git writes the file so from the commit and its own `.gitattributes`

@@ -33,6 +33,7 @@ import {
   runCli,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
+import { fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type StubStep, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
@@ -58,6 +59,8 @@ interface Asked {
   turns: { steps: StubStep[] }[];
   cap?: number;
   ports?: (ports: Ports) => Partial<Ports>;
+  /** Changes the repository before the run, and may commit its base. */
+  configure?: (repo: FixtureRepo) => void;
 }
 
 interface Ran {
@@ -66,9 +69,18 @@ interface Ran {
   output: string;
 }
 
-async function run({ files = {}, setup = INSTALL, gates = [USES_DEPS], turns, cap = 3, ports }: Asked): Promise<Ran> {
+async function run({
+  files = {},
+  setup = INSTALL,
+  gates = [USES_DEPS],
+  turns,
+  cap = 3,
+  ports,
+  configure,
+}: Asked): Promise<Ran> {
   const repo = driverRepo({ ...FILES, ...files });
   onTestFinished(repo.cleanup);
+  configure?.(repo);
   const stub = writeScenario({ turns });
   onTestFinished(stub.cleanup);
   const options = fixtureRun(repo, { setup, gates, cap, agent: stubAgentCommand(stub.path), testFirst: "never" });
@@ -656,6 +668,87 @@ describe("what git writes when a round checks the commit out (CORE-1345)", () =>
     expect(state.stop?.stop).toBe("green");
     expect(trace(state.steps)).toBe("entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, check 1: 0");
     expect(ports.collected()).not.toContain("cannot leave the commit alone");
+  });
+});
+
+describe("a project whose checkout git converts through its configuration (CORE-1369)", () => {
+  const SECRET = { files: { ".gitattributes": "secret.txt filter=git-crypt\n" }, setup: null };
+  const READS_SECRET = "grep -qx plain secret.txt";
+  const crypt = (repo: FixtureRepo): void => installFakeCrypt(repo, { "secret.txt": "plain\n" });
+  /** Passes on the base and once the second turn is done, not after the first. */
+  const NOT_BAD = "! grep -q bad code.txt";
+  const TWO_TURNS = [{ steps: [{ write: "code.txt", content: "bad\n" }] }, { steps: [CHANGE] }];
+  const blobAt = (repo: FixtureRepo, commit: string | null, path: string): string =>
+    repo.git("rev-parse", `${commit}:${path}`).trim();
+
+  test("a file git-crypt encrypts is read decrypted in every round, and the squash holds the base's blob after two turns", async () => {
+    const ran = await run({ ...SECRET, configure: crypt, gates: [READS_SECRET, NOT_BAD], turns: TWO_TURNS });
+    expect(ran.state.stop?.stop).toBe("green");
+    expect(ran.state.steps.at(-1)?.iteration).toBe(2);
+    expect(ran.state.baseTree).toBe(ran.repo.git("rev-parse", `${ran.state.base}^{tree}`).trim());
+    expect(blobAt(ran.repo, ran.state.squash, "secret.txt")).toBe(blobAt(ran.repo, ran.state.base, "secret.txt"));
+  });
+
+  test("a turn that changes nothing is red without the gate when the base holds such a file", async () => {
+    const ran = await run({ ...SECRET, configure: crypt, gates: [READS_SECRET], turns: [{ steps: [] }], cap: 1 });
+    expect(ran.state.stop).toMatchObject({
+      stop: "cap",
+      step: expect.stringContaining("hold no change from the base"),
+    });
+    expect(ran.state.steps.at(-1)?.kind).toBe("build");
+  });
+
+  test("Git LFS installed with --local gives each round the content, also of a file the turn changes", async () => {
+    const ran = await run({
+      files: { ".gitattributes": "*.bin filter=lfs -text\n" },
+      setup: null,
+      configure: (repo) => {
+        for (const [key, value] of Object.entries(fakeLfsSettings(repo))) repo.git("config", key, value);
+        writeFileSync(join(repo.dir, "data.bin"), "content\n");
+        repo.git("add", "data.bin");
+        repo.git("commit", "--quiet", "--message", "data in Git LFS");
+      },
+      gates: ["! grep -q version data.bin"],
+      turns: [{ steps: [CHANGE, { write: "data.bin", content: "other\n" }] }],
+    });
+    expect(ran.state.stop?.stop).toBe("green");
+    expect(ran.repo.git("cat-file", "blob", `${ran.state.squash}:data.bin`)).toMatch(/^version https:/);
+  });
+
+  test("core.autocrlf=true: every round, the entry one too, reads the line ends the commit holds", async () => {
+    const ran = await run({
+      setup: null,
+      configure: (repo) => repo.git("config", "core.autocrlf", "true"),
+      gates: ["! grep -q \"$(printf '\\r')\" code.txt"],
+      turns: [{ steps: [CHANGE] }],
+    });
+    expect(ran.state.stop?.stop).toBe("green");
+    expect(trace(ran.state.steps)).toBe("entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, check 1: 0");
+  });
+
+  test("a resume reads the record from the run's state, with the filter gone from the configuration", async () => {
+    const repo = driverRepo({ ...FILES, ...SECRET.files });
+    onTestFinished(repo.cleanup);
+    crypt(repo);
+    const stub = writeScenario({ turns: [{ steps: [CHANGE] }] });
+    onTestFinished(stub.cleanup);
+    const options = fixtureRun(repo, {
+      gates: [READS_SECRET],
+      agent: stubAgentCommand(stub.path),
+      testFirst: "never",
+    });
+    const built = fixturePorts(repo);
+    // The driver dies as it starts the first gate command after the turn.
+    const gate: Ports["gate"] = {
+      run: async (request) => {
+        if (readRunState(repo, options.id).steps.some(({ kind }) => kind === "build")) throw new Error("killed");
+        return built.gate.run(request);
+      },
+    };
+    await expect(startRun(options, { ...built, gate })).rejects.toThrow("killed");
+    repo.git("config", "--remove-section", "filter.git-crypt");
+    const resumed = await resumeRun(options.id, fixturePorts(repo));
+    expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
   });
 });
 
