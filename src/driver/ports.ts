@@ -235,6 +235,9 @@ export interface Ports {
    * files `keep` names, relative to `root`, stay as they are, and a checked-out submodule stays checked out, at the
    * commit recorded for it, when `before`, a commit or a tree, records another for it or none. With `setAside` only the files of the commit are removed, and any other is moved to a new directory, whose
    * path is returned; null when there was none. Throws when it cannot, and before it removes anything when `root` is not the run's own worktree.
+   * It throws too when git wrote a file of the commit otherwise than the commit holds it, as a filter, an attribute or a
+   * setting outside the commit's own `.gitattributes` says, a file in Git LFS that holds the content its pointer names
+   * aside: the gate would run other files than a green run delivers (CORE-1345).
    */
   checkOutAlone: (request: {
     root: string;

@@ -59,8 +59,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    every other file from the worktree, those git ignores included, checks out every file of the
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
    that the directory is the run's own worktree, as `clean` does. A submodule the run moved or added
-   stays checked out, at its recorded commit. So green
-   is about the commit the run delivers. A setup command that
+   stays checked out, at its recorded commit. Then it reads every file of the commit back: one git
+   wrote otherwise than the commit holds it, through a filter, an attribute or a setting no committed
+   `.gitattributes` holds, Git LFS aside, stops the run `terminal (git-error)` before the setup
+   command. So green is about the commit the run delivers. A setup command that
    fails there, leaves files the commit does not hold, or leaves one it holds off the disk, marked
    skip-worktree, makes the round red: it passed on the base.
    The project's commands run with timeouts taken from the entry measurement. Then

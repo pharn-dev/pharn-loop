@@ -1,0 +1,48 @@
+// CORE-1345: a file a round's checkout writes otherwise than the commit holds it counts as the commit's when it is in
+// Git LFS and holds what its pointer names. Only a pointer of the v1 spec, with no extension, names anything.
+import { describe, expect, test } from "vitest";
+import { lfsPointer, notAsCommittedMessage } from "../../src/git.js";
+
+const OID = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
+const VALID = `version https://git-lfs.github.com/spec/v1\noid sha256:${OID}\nsize 12345\n`;
+
+describe("lfsPointer", () => {
+  test("reads a Git LFS pointer of the v1 spec, and nothing else", () => {
+    expect(lfsPointer(Buffer.from(VALID))).toEqual({ oid: OID, size: 12345 });
+    expect(lfsPointer(Buffer.from(VALID.replace("size 12345", "size 0")))).toEqual({ oid: OID, size: 0 });
+    const refused = [
+      // An extension, which names a program that turns the content into other bytes.
+      VALID.replace("oid ", "ext-0-foo sha256:0000000000000000000000000000000000000000000000000000000000000000\noid "),
+      VALID.replace("oid ", "OID "),
+      VALID.replace(OID, OID.toUpperCase()),
+      VALID.replaceAll("\n", "\r\n"),
+      VALID.replace("size 12345\n", ""),
+      VALID.replace("size 12345", "size 012345"),
+      VALID.replace("size 12345", "size -1"),
+      VALID.replace("size 12345", "size 99999999999999999999"),
+      VALID.slice(0, -1),
+      `oid sha256:${OID}\nversion https://git-lfs.github.com/spec/v1\nsize 12345\n`,
+      VALID.replace("spec/v1", "spec/v2"),
+      VALID.replace("sha256:", "sha1:"),
+      `${VALID}extra 1\n`,
+      VALID.replace("size 12345", "size 12345 "),
+      "",
+    ];
+    for (const text of refused) expect(lfsPointer(Buffer.from(text)), JSON.stringify(text)).toBeNull();
+    // More than 1024 bytes is never a pointer, whatever it holds.
+    expect(lfsPointer(Buffer.concat([Buffer.from(VALID), Buffer.alloc(1024)]))).toBeNull();
+  });
+});
+
+describe("notAsCommittedMessage", () => {
+  test("names each file, at most ten, and counts the rest", () => {
+    expect(notAsCommittedMessage(["src/calc.js"])).toMatch(
+      /^git wrote "src\/calc.js" otherwise than the commit holds it: /,
+    );
+    const many = Array.from({ length: 12 }, (_, at) => `f${at}`);
+    const said = notAsCommittedMessage(many);
+    expect(said).toMatch(/^git wrote "f0", "f1", .*"f9" and 2 more otherwise than the commit holds them: /);
+    expect(said).not.toContain('"f10"');
+    expect(said).toContain("goes in a .gitattributes the commit holds");
+  });
+});

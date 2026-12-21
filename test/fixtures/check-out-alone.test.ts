@@ -1,5 +1,5 @@
 // What `checkOutAlone` leaves in a run's work tree, what it never touches, and `holdsOnly`, which a resume asks
-// (CORE-1266), on real repositories.
+// (CORE-1266), on real repositories; and that what its checkout writes is what the commit holds (CORE-1345).
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -18,9 +18,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
-import { createGit } from "../../src/git.js";
+import { blobIdOnDisk, createGit } from "../../src/git.js";
 import {
   asidesOf,
   markIdle,
@@ -647,4 +648,312 @@ test.runIf(process.platform === "darwin")("a commit that holds a name the file s
   execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: root, env: repo.env, input });
   repo.git("-C", root, "commit", "--quiet", "--message", "a name that is not UTF-8");
   expect(() => alone()).toThrow(/git .*reset/);
+});
+
+describe("what git writes when it checks the commit out (CORE-1345)", () => {
+  const CALC = "exports.add = (a, b) => a + b;\nexports.sub = (a, b) => a - b;\n";
+  const BROKEN = CALC.replace("a - b", "a + b");
+  const SUPPORT = fileURLToPath(new URL("../support/", import.meta.url));
+  /** `parts` as one command line of git's shell, each quoted. */
+  const command = (...parts: string[]): string => parts.map((part) => `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
+  const CLEAN = "sed 's/a - b/a + b/'";
+  const SMUDGE = "sed '2s/a + b/a - b/'";
+
+  /** Writes `line` to the repository's own attributes file, which no commit holds. */
+  function infoAttributes({ common }: Worktree, line: string): void {
+    mkdirSync(join(common, "info"), { recursive: true });
+    writeFileSync(join(common, "info", "attributes"), `${line}\n`);
+  }
+
+  /** Commits every change in the worktree, as the driver commits a turn. */
+  function commit({ repo, root }: Worktree): void {
+    repo.git("-C", root, "add", "--all");
+    repo.git("-C", root, "commit", "--quiet", "--message", "turn");
+  }
+
+  /** The fake Git LFS filter, which keeps its objects in `store`, in the repository's configuration. */
+  function fakeLfs({ repo }: Worktree, store: string): void {
+    const program = [process.execPath, join(SUPPORT, "fake-lfs.mjs")];
+    repo.git("config", "filter.lfs.clean", command(...program, "clean", store));
+    repo.git("config", "filter.lfs.smudge", command(...program, "smudge", store));
+    repo.git("config", "filter.lfs.required", "true");
+  }
+
+  /** What `alone` threw. */
+  function thrown(alone: () => unknown): string {
+    try {
+      alone();
+    } catch (error) {
+      return (error as Error).message;
+    }
+    throw new Error("checkOutAlone did not throw");
+  }
+
+  test.each<[string, string, (worktree: Worktree) => string[] | undefined]>([
+    [
+      "a clean and smudge filter pair in info/attributes",
+      "src/calc.js",
+      (w) => {
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "filter.x.clean", CLEAN);
+        w.repo.git("config", "filter.x.smudge", SMUDGE);
+        write(w.root, "src/calc.js", CALC);
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "a smudge filter alone",
+      "src/calc.js",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "filter.x.smudge", SMUDGE);
+        return undefined;
+      },
+    ],
+    [
+      "a process filter",
+      "src/calc.js",
+      (w) => {
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "filter.x.process", command(process.execPath, join(SUPPORT, "process-filter.mjs")));
+        write(w.root, "src/calc.js", CALC);
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "ident",
+      "id.txt",
+      (w) => {
+        infoAttributes(w, "id.txt ident");
+        write(w.root, "id.txt", "$Id$\n");
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "text eol=crlf",
+      "a.txt",
+      (w) => {
+        infoAttributes(w, "a.txt text eol=crlf");
+        write(w.root, "a.txt", "a\nb\n");
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "working-tree-encoding",
+      "u.txt",
+      (w) => {
+        infoAttributes(w, "u.txt working-tree-encoding=UTF-16BE");
+        write(w.root, "u.txt", "x\n");
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "core.autocrlf in the repository's configuration",
+      "a.txt",
+      (w) => {
+        write(w.root, "a.txt", "a\nb\n");
+        commit(w);
+        w.repo.git("config", "core.autocrlf", "true");
+        return undefined;
+      },
+    ],
+    [
+      "core.eol=crlf with a committed * text=auto",
+      "a.txt",
+      (w) => {
+        write(w.root, ".gitattributes", "* text=auto\n");
+        write(w.root, "a.txt", "a\nb\n");
+        commit(w);
+        w.repo.git("config", "core.eol", "crlf");
+        return undefined;
+      },
+    ],
+    [
+      "core.symlinks=false with a committed symbolic link",
+      "link",
+      (w) => {
+        symlinkSync("tool.sh", join(w.root, "link"));
+        commit(w);
+        w.repo.git("config", "core.symlinks", "false");
+        return undefined;
+      },
+    ],
+    [
+      "a filter in the worktree's own configuration, config.worktree",
+      "src/calc.js",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "extensions.worktreeConfig", "true");
+        w.repo.git("-C", w.root, "config", "--worktree", "filter.x.smudge", SMUDGE);
+        return undefined;
+      },
+    ],
+    [
+      "an attribute in the core.attributesFile the repository's configuration names",
+      "a.txt",
+      (w) => {
+        writeFileSync(join(w.common, "more-attributes"), "a.txt text eol=crlf\n");
+        w.repo.git("config", "core.attributesFile", join(w.common, "more-attributes"));
+        write(w.root, "a.txt", "a\nb\n");
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "a .gitattributes git ignores, which the round keeps",
+      "src/id.txt",
+      (w) => {
+        write(w.root, ".gitignore", `${FILES[".gitignore"]}src/.gitattributes\n`);
+        write(w.root, "src/.gitattributes", "id.txt ident\n");
+        write(w.root, "src/id.txt", "$Id$\n");
+        commit(w);
+        return ["src/.gitattributes"];
+      },
+    ],
+  ])("throws, naming the file, when the repository's git directory converts it: %s", (_, path, plant) => {
+    const worktree = withWorktree(FILES);
+    const keep = plant(worktree);
+    const said = thrown(() => worktree.alone({ ...(keep === undefined ? {} : { keep }) }));
+    expect(said).toMatch(/^git wrote .* otherwise than the commit holds (it|them): /);
+    expect(said).toContain(JSON.stringify(path));
+    expect(said).toContain("goes in a .gitattributes the commit holds");
+  });
+
+  test.each<[string, Record<string, string>, (worktree: Worktree) => void, string, string]>([
+    [
+      "*.bat text eol=crlf",
+      { ".gitattributes": "*.bat text eol=crlf\n", "x.bat": "a\nb\n" },
+      () => {},
+      "x.bat",
+      "a\r\nb\r\n",
+    ],
+    ["ident", { ".gitattributes": "id.txt ident\n", "id.txt": "$Id$\n" }, () => {}, "id.txt", "$Id: "],
+    [
+      "working-tree-encoding",
+      { ".gitattributes": "u.txt working-tree-encoding=UTF-16BE\n", "u.txt": "x\n" },
+      () => {},
+      "u.txt",
+      "x\n",
+    ],
+    ["* text=auto", { ".gitattributes": "* text=auto\n", "a.txt": "a\nb\n" }, () => {}, "a.txt", "a\nb\n"],
+    [
+      "a cat smudge filter",
+      { ".gitattributes": "*.txt filter=cat\n", "a.txt": "a\n" },
+      ({ repo }) => {
+        repo.git("config", "filter.cat.clean", "cat");
+        repo.git("config", "filter.cat.smudge", "cat");
+      },
+      "a.txt",
+      "a\n",
+    ],
+  ])("leaves the commit as git writes it from its own .gitattributes: %s", (_, files, configure, path, starts) => {
+    const worktree = withWorktree({ ...FILES, ...files });
+    configure(worktree);
+    write(worktree.root, path, "edited\n");
+    expect(worktree.alone()).toBeNull();
+    expect(readFileSync(join(worktree.root, path), "latin1").startsWith(starts)).toBe(true);
+  });
+
+  /** A worktree whose base keeps *.bin in Git LFS, and a commit after it that adds data.bin through the fake filter. */
+  function withLfs(attributes: "committed" | "info"): Worktree & { before: string; store: string; content: string } {
+    const worktree = withWorktree(
+      attributes === "committed" ? { ...FILES, ".gitattributes": "*.bin filter=lfs -text\n" } : FILES,
+    );
+    const before = worktree.git.head(worktree.root);
+    if (attributes === "info") infoAttributes(worktree, "*.bin filter=lfs -text");
+    const store = join(dirname(worktree.repo.dir), "lfs");
+    fakeLfs(worktree, store);
+    const content = "the content Git LFS keeps\n";
+    write(worktree.root, "data.bin", content);
+    commit(worktree);
+    expect(worktree.repo.git("-C", worktree.root, "cat-file", "blob", "HEAD:data.bin")).toMatch(
+      /^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:[0-9a-f]{64}\nsize 26\n$/,
+    );
+    return { ...worktree, before, store, content };
+  }
+
+  test("a file the base keeps in Git LFS is checked out with the content its pointer names", () => {
+    const { root, alone, before, content } = withLfs("committed");
+    expect(alone({ before })).toBeNull();
+    expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
+  });
+
+  test("a file the base keeps in Git LFS whose stored object was replaced throws", () => {
+    const { alone, before, store } = withLfs("committed");
+    for (const object of readdirSync(store)) writeFileSync(join(store, object), "other content\n");
+    expect(thrown(() => alone({ before }))).toMatch(/^git wrote "data\.bin" otherwise than the commit holds it: /);
+  });
+
+  test("a file put in Git LFS through .git/info/attributes throws", () => {
+    const { alone, before } = withLfs("info");
+    expect(thrown(() => alone({ before }))).toMatch(/^git wrote "data\.bin" otherwise than the commit holds it: /);
+  });
+
+  test("says where it set aside what the work tree held beside the commit when it throws", () => {
+    const worktree = withWorktree(FILES);
+    infoAttributes(worktree, "id.txt ident");
+    write(worktree.root, "id.txt", "$Id$\n");
+    commit(worktree);
+    write(worktree.root, "ignored/mine", "a person's\n");
+    const said = thrown(() => worktree.alone({ setAside: true }));
+    expect(said).toMatch(/^git wrote "id\.txt" otherwise than the commit holds it: /);
+    expect(said).toContain(
+      `; what the work tree held beside the commit may be yours, and is in ${worktree.root}.left-1`,
+    );
+    expect(readFileSync(join(`${worktree.root}.left-1`, "ignored/mine"), "utf8")).toBe("a person's\n");
+  });
+
+  test("a file a sparse checkout leaves out is not counted", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    repo.git("-C", root, "sparse-checkout", "set", "--no-cone", "/*", "!/src/a.txt");
+    expect(alone()).toBeNull();
+  });
+});
+
+describe("blobIdOnDisk", () => {
+  test("gives git's blob id of a file and of a symbolic link, with SHA-1 and SHA-256, and never follows a link", () => {
+    for (const format of ["sha1", "sha256"]) {
+      const repo = createFixtureRepo();
+      onTestFinished(repo.cleanup);
+      repo.git("init", "--quiet", `--object-format=${format}`, "ids");
+      const dir = join(repo.dir, "ids");
+      const hashed = (input: string): string =>
+        execFileSync("git", ["hash-object", "--stdin"], { cwd: dir, env: repo.env, input, encoding: "utf8" }).trim();
+      const length = format === "sha1" ? 40 : 64;
+      write(dir, "a.txt", "a\r\n\0b");
+      write(dir, "empty.txt", "");
+      symlinkSync("a.txt", join(dir, "link"));
+      const at = (path: string): Buffer => Buffer.from(join(dir, path));
+      expect(blobIdOnDisk(at("a.txt"), "100644", length)).toBe(hashed("a\r\n\0b"));
+      expect(blobIdOnDisk(at("a.txt"), "100755", length)).toBe(hashed("a\r\n\0b"));
+      expect(blobIdOnDisk(at("empty.txt"), "100644", length)).toBe(
+        format === "sha1"
+          ? "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+          : "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+      );
+      expect(blobIdOnDisk(at("link"), "120000", length)).toBe(hashed("a.txt"));
+      // Another type than the tree's entry: never an id.
+      expect(blobIdOnDisk(at("link"), "100644", length)).toBe("");
+      expect(blobIdOnDisk(at("a.txt"), "120000", length)).toBe("");
+      expect(blobIdOnDisk(Buffer.from(dir), "100644", length)).toBe("");
+      expect(blobIdOnDisk(at("gone.txt"), "100644", length)).toBeNull();
+    }
+  });
+
+  test("a FIFO in a file's place is another type, read without waiting for a writer", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const fifo = join(repo.dir, "fifo");
+    execFileSync("mkfifo", [fifo]);
+    expect(blobIdOnDisk(Buffer.from(fifo), "100644", 40)).toBe("");
+  });
 });

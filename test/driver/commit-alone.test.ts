@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import { answerRun, resumeRun, startRun } from "../../src/driver/driver.js";
@@ -613,4 +614,44 @@ test("a work tree replaced while the run goes on stops the run before anything i
   expect(state.stop).toMatchObject({ stop: "terminal", cause: "git-error" });
   expect(ports.collected()).toContain("is not the worktree git records there: it was replaced");
   expect(readFileSync(join(theirs, "work.txt"), "utf8")).toBe("a person's\n");
+});
+
+describe("what git writes when a round checks the commit out (CORE-1345)", () => {
+  /** Passes on a work tree that holds x.bat with CRLF line ends and the content of data.bin, not its pointer. */
+  const CHECKED_OUT = "printf 'a\\r\\nb\\r\\n' | cmp -s - x.bat && grep -qx 'the content Git LFS keeps' data.bin";
+
+  test("a base with *.bat text eol=crlf and a file kept in Git LFS ends green, and the round checks out CRLF and the LFS content", async () => {
+    const repo = driverRepo({
+      ...FILES,
+      ".gitattributes": "*.bat text eol=crlf\n*.bin filter=lfs -text\n",
+      "x.bat": "a\nb\n",
+    });
+    onTestFinished(repo.cleanup);
+    // The fake Git LFS filter, configured before the base commit that adds data.bin, as `git lfs install` does.
+    const store = join(dirname(repo.dir), "lfs");
+    const program = [process.execPath, fileURLToPath(new URL("../support/fake-lfs.mjs", import.meta.url))];
+    const quoted = (...parts: string[]): string => parts.map((part) => `'${part}'`).join(" ");
+    repo.git("config", "filter.lfs.clean", quoted(...program, "clean", store));
+    repo.git("config", "filter.lfs.smudge", quoted(...program, "smudge", store));
+    repo.git("config", "filter.lfs.required", "true");
+    writeFileSync(join(repo.dir, "data.bin"), "the content Git LFS keeps\n");
+    repo.git("add", "data.bin");
+    repo.git("commit", "--quiet", "--message", "data in Git LFS");
+    expect(repo.git("cat-file", "blob", "HEAD:data.bin")).toMatch(
+      /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/,
+    );
+    const stub = writeScenario({ turns: [{ steps: [CHANGE] }] });
+    onTestFinished(stub.cleanup);
+    const options = fixtureRun(repo, {
+      setup: null,
+      gates: [CHECKED_OUT],
+      agent: stubAgentCommand(stub.path),
+      testFirst: "never",
+    });
+    const ports = fixturePorts(repo);
+    const state = await startRun(options, ports);
+    expect(state.stop?.stop).toBe("green");
+    expect(trace(state.steps)).toBe("entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, check 1: 0");
+    expect(ports.collected()).not.toContain("cannot leave the commit alone");
+  });
 });

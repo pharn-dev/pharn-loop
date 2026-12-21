@@ -52,6 +52,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   files of the commit off the disk, by setting a sparse checkout in the worktree or by checking files out again in one
   (`git reset --hard`, `git checkout .`), makes each round after a turn red, naming them: it cannot narrow the
   worktree.
+- A project whose checkout git converts through a filter, an attribute or a setting that no committed
+  `.gitattributes` holds now stops at the first round after an agent turn, `terminal (git-error)`
+  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)): a filter other than Git LFS, such as
+  git-crypt; `core.autocrlf` or `core.eol` set in the repository's, your global or the system's
+  configuration, or in `GIT_CONFIG_*`; an attribute in `.git/info/attributes` or in your own attributes
+  file. Commit the attribute in `.gitattributes`, and unset the setting for the run. A project that needs
+  such a conversion cannot run yet ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)).
 
 ### Fixed
 
@@ -138,8 +145,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)), a file outside the worktree
   ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), code from the commit that the setup command runs
   and the comparison with the base does not cover, such as a dependency's install script
-  ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), a clean and smudge filter pair the turn sets
-  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)), and the gate files git ignores, which stay for
+  ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), and the gate files git ignores, which stay for
   the round and are held against their record. A gate command that leaves a file in the directory of a
   submodule that is not checked out now stops the run `needs-person (gate-changed-files)`, and a `.git`
   there that names a clone elsewhere no longer hides what a turn left beside it.
@@ -163,6 +169,19 @@ All notable changes to pharn-loop are recorded here. The format follows
   the gate, as one that leaves it not checked out is, and a setup command that leaves such a file out
   again, in the worktree or a checked-out submodule, through a sparse checkout the turn set,
   configuration it set there, or a hook it wrote, makes the round red.
+- A filter, an attribute or a git setting an agent turn writes to the repository's git directory can no
+  longer make the gate run other code than the run's commit holds
+  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). git converts a file when the driver commits
+  a turn and again when a round checks the commit out, as attributes and settings a turn can write say: a
+  clean and smudge filter pair, a smudge filter alone or a `process` filter, `ident`, `text`/`eol` and
+  `working-tree-encoding` in `.git/info/attributes`, and `core.autocrlf`, `core.eol` or `core.symlinks`
+  in the repository's configuration. The commit could hold code with a bug that the round's checkout
+  took out, and the run ended green. After each round's checkout the driver now reads every file of the commit
+  back and stops the run `terminal (git-error)`, naming the files, unless git writes the file so from
+  the commit and its own `.gitattributes` with no configuration, or the base's `.gitattributes` keep it in
+  Git LFS and it holds the content its pointer names. A file a sparse checkout leaves out, and what a
+  submodule holds, are not read
+  ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
 
 ## [0.3.0] - 2026-12-20
 

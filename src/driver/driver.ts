@@ -66,12 +66,14 @@ import { tailText } from "./tail.js";
 // Each round after an agent turn starts from that turn's commit alone (`startsRound`): before its first step the
 // `checkOutAlone` port removes every other file from the work tree, those git ignores included, and writes every file of
 // the commit, whatever sparse checkout is set, so the gate judges what a green run delivers, and the setup command runs
-// again, as it ran before the entry round. Two things stay: the gate
-// files git ignores, each held against the record by the comparison after the turn, and a submodule the run moved or
-// added, which that turn had to check out. A setup command that then fails, leaves files the commit does not hold, leaves
-// one it holds off the disk, marked skip-worktree (the `leftOutFiles` port), or no longer checks a submodule out, also
-// one whose index so leaves a file out, makes the round red (CORE-1342). The first round of a resumed or answered run whose work tree may
-// hold a person's file that git ignores moves what it would remove beside the work tree (`mayHoldOthersFiles`).
+// again, as it ran before the entry round. A checkout that wrote a file of the commit otherwise than the commit holds
+// it, converted by a filter, an attribute or a setting the commit's own `.gitattributes` do not hold, Git LFS aside,
+// stops the run terminal (git-error) before the setup command. Two things stay: the gate files git ignores, each held
+// against the record by the comparison after the turn, and a submodule the run moved or added, which that turn had to
+// check out. A setup command that then fails, leaves files the commit does not hold, leaves one it holds off the disk,
+// marked skip-worktree (the `leftOutFiles` port), or no longer checks a submodule out, also one whose index so leaves a
+// file out, makes the round red (CORE-1342). The first round of a resumed or answered run whose work tree may hold a
+// person's file that git ignores moves what it would remove beside the work tree (`mayHoldOthersFiles`).
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
 // files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
 // directory of one that is not checked out. The gate would run on files the squash does not hold, so a turn that left
