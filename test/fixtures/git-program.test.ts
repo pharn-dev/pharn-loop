@@ -191,18 +191,29 @@ describe("the git a run's state names", () => {
     expect(gitProgram(later)).toBe(planted);
   });
 
-  test("does nothing when it names no git, or the process has no PATH", () => {
+  test("does nothing when it names no git", () => {
     const { repo, gitIn } = changed();
-    const first = gitIn(join(repo.stateHome, "first"));
     const planted = gitIn(join(repo.stateHome, "planted"));
     const env = { ...repo.env, PATH: [dirname(planted), repo.env.PATH].join(":") };
     const restore = useRecordedGit(env, null);
     expect(gitProgram(env)).toBe(planted);
     restore();
+  });
+
+  test("judges the run in a process with no PATH too, pharn-guard's calls included; put back, the system's own git is found again", () => {
+    const { repo, gitIn, ran } = changed();
+    const first = gitIn(join(repo.stateHome, "first"));
     const { PATH: _, ...pathless } = repo.env;
-    const none = useRecordedGit(pathless, first);
+    expect(recordedGitProblem(first, pathless)).toBeNull();
+    const restore = useRecordedGit(pathless, first);
+    try {
+      expect(gitProgram(pathless)).toBe(first);
+      judge(pathless, repo.dir);
+      expect(ran()).toEqual([first]);
+    } finally {
+      restore();
+    }
     expect(gitProgram(pathless)).toBe("git");
-    none();
   });
 
   /** Each git a state can name, made in `home`; null when it names none. */

@@ -137,12 +137,19 @@ interface Lookup {
 const lookups = new Map<string, Lookup>();
 
 /**
+ * The git a run's state names, which every call of this process with no PATH runs while useRecordedGit has set it; null
+ * when none is set, and git is then the one in the system's own directories.
+ */
+let noPathGit: string | null = null;
+
+/**
  * The lookup of `path`. A relative entry is looked up from the directory a process runs in, and so is an empty one,
  * which stands for that directory: for a call in the run's worktree, both name a directory an agent turn can write
  * (CORE-1282). `pnpm exec` puts one first. Those, and the entries in a run's worktree, are left out. The git is found
  * once in this process for each PATH, by the version check before a run's first step, so a git that an agent turn or a
  * gate command puts in a directory of the PATH is not the one that runs. `resume` and `answer` are new processes: once
- * they have found the repository, they put the git the run's state names in place of the one found (useRecordedGit).
+ * they have found the repository, they put the git the run's state names in place of the one found (useRecordedGit),
+ * with no PATH too.
  */
 function lookupOf(path: string): Lookup {
   const known = lookups.get(path);
@@ -183,10 +190,12 @@ function isProgram(path: string): boolean {
 
 /**
  * The git that judges a run in `env`, by its absolute path, as found when this process first judged with that PATH.
- * By its name when there is none, so that starting it fails, or when `env` has no PATH: the system's own directories.
+ * By its name when there is none, so that starting it fails. When `env` has no PATH, the git a run's state names, put
+ * in place by useRecordedGit, or else by its name: the system's own directories.
  */
 export function gitProgram(env: NodeJS.ProcessEnv): string {
-  return (env.PATH === undefined ? null : lookupOf(env.PATH).git) ?? "git";
+  if (env.PATH === undefined) return noPathGit ?? "git";
+  return lookupOf(env.PATH).git ?? "git";
 }
 
 /**
@@ -214,10 +223,18 @@ export function recordedGitProblem(git: string | null, env: NodeJS.ProcessEnv): 
 /**
  * Has every later call of this process with the PATH of `env` run `git`, the git a run's state names, in place of the
  * one found there (CORE-1356): the driver's calls, the check's and pharn-guard's. The entries of the PATH that are kept
- * stay as they are. Returns what puts the earlier lookup back. Does nothing when `env` has no PATH or `git` is null.
+ * stay as they are. When `env` has no PATH, every call of this process with none runs `git` in place of the system's
+ * own. Returns what puts the earlier lookup back; the caller calls it once it is done. Does nothing when `git` is null.
  */
 export function useRecordedGit(env: NodeJS.ProcessEnv, git: string | null): () => void {
-  if (env.PATH === undefined || git === null) return () => {};
+  if (git === null) return () => {};
+  if (env.PATH === undefined) {
+    const was = noPathGit;
+    noPathGit = git;
+    return () => {
+      noPathGit = was;
+    };
+  }
   const found = lookupOf(env.PATH);
   const keys = [env.PATH, found.path];
   const before = keys.map((key) => lookups.get(key));

@@ -729,6 +729,54 @@ describe("the git a run started with (CORE-1356)", () => {
     expect(readFileSync(updated, "utf8").split("\n")[0]).toMatch(/ --version$/);
     expect(readRunState(repo, id).steps.length).toBeGreaterThan(steps.length);
   });
+
+  test("resume with no PATH runs the git the run started with, not the system's own", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const state = await resumableRun(repo, first(repo, own.dir));
+    const before = own.calls().length;
+    const { PATH: _, ...pathless } = repo.env;
+
+    const resumed = await runCli(["resume", state.id], repo, pathless);
+    expect(resumed.stderr).toBe("");
+    const since = own.calls().slice(before);
+    expect(since[0]).toBe("--version");
+    expect(since.some((call) => call.startsWith("commit "))).toBe(true);
+    expect(readRunState(repo, state.id).steps.length).toBeGreaterThan(state.steps.length);
+  });
+
+  test("a run started with no PATH names no git: resume with a PATH says to start it with none, clean agrees, and resume with none goes on", async () => {
+    const repo = newRepo();
+    const { PATH: _, ...pathless } = repo.env;
+    const { id, steps, git } = await resumableRun(repo, pathless);
+    expect(git).toBeNull();
+    const stateBytes = readFileSync(statePath(repo, id));
+
+    expect(await runCli(["resume", id], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr:
+        `pharn-loop: cannot resume run ${id}: it started with no PATH, and its state names no git: ` +
+        `start pharn-loop with no PATH to go on with the run, or pharn-loop clean ${id} removes it\n`,
+    });
+    expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(await runCli(["clean", "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `would keep run ${id}: it has not stopped and cannot be resumed with a PATH: it started with no PATH, and its ` +
+        `state names no git; pharn-loop clean ${id} removes it\nwould remove 0 runs; would keep 1\n`,
+      stderr: "",
+    });
+    expect(await runCli(["clean", "--dry-run"], repo, pathless)).toEqual({
+      code: EXIT_OK,
+      stdout: `would keep run ${id}: it has not stopped: pharn-loop resume ${id} goes on with it\nwould remove 0 runs; would keep 1\n`,
+      stderr: "",
+    });
+
+    expect((await runCli(["resume", id], repo, pathless)).stderr).toBe("");
+    expect(readRunState(repo, id).git).toBeNull();
+    expect(readRunState(repo, id).steps.length).toBeGreaterThan(steps.length);
+  });
 });
 
 describe("a state home inside the repository (CORE-1241)", () => {

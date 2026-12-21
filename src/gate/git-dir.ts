@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { gitProgram, judgeEnv, worktreeEnv } from "../git.js";
 import { readGit } from "./git-read.js";
 import { shellWord } from "./shell.js";
@@ -127,23 +127,31 @@ function identity(path: string): string | null {
 }
 
 /**
+ * Where Node looks a program up when the environment it is started with has no PATH (Node's child_process docs).
+ */
+const NO_PATH_SEARCH = ["/usr/bin", "/bin"].join(delimiter);
+
+/**
  * The PATH of `env` with the directory `bin` first, made here to hold one program, `git`, which runs gitProgram: so
  * pharn-guard, which starts git by its name, runs the git whose version was read. A script, not a symbolic link: a git
  * that looks for its own programs next to itself, as Apple's does, does not find them from a link. It gives that git the
  * PATH of `env`, without `bin`: a git that is itself a wrapper, and starts the next git of the PATH, would otherwise
- * start the script again, without end. Nothing is set for an `env` with no PATH: git is then the one in the system's own
- * directories.
+ * start the script again, without end. For an `env` with no PATH, nothing is set while git is the one in the system's
+ * own directories; when it is the git a run's state names (useRecordedGit), `bin` comes before the directories Node
+ * searches then, NO_PATH_SEARCH, and that git runs with no PATH, as it would have.
  *
  * Throws when that PATH does not lead to the script: a program started by its name would pass over it, with no word, and
  * run the next git. That it starts is known once the caller's own reads have gone through it.
  */
 function pinnedGit(env: NodeJS.ProcessEnv, bin: string): { PATH?: string } {
-  if (env.PATH === undefined) return {};
+  const git = gitProgram(env);
+  if (env.PATH === undefined && !isAbsolute(git)) return {};
   const script = join(bin, "git");
   mkdirSync(bin);
-  const text = `#!/bin/sh\nPATH=${shellWord(env.PATH)}\nexec ${shellWord(gitProgram(env))} "$@"\n`;
+  const path = env.PATH === undefined ? "unset PATH" : `PATH=${shellWord(env.PATH)}`;
+  const text = `#!/bin/sh\n${path}\nexec ${shellWord(git)} "$@"\n`;
   writeFileSync(script, text, { mode: 0o755 });
-  const PATH = [bin, env.PATH].join(delimiter);
+  const PATH = [bin, env.PATH ?? NO_PATH_SEARCH].join(delimiter);
   if (gitProgram({ PATH }) !== script) {
     throw new Error(
       `pharn-guard would not run the git at ${JSON.stringify(script)}: the temporary directory is mounted noexec, ` +
