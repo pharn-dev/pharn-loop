@@ -480,6 +480,19 @@ const WRITES_IMPL: StubStep[] = [
   },
 ];
 
+/** A calc.js that loads lib/calc.js, and a test that writes lib/calc.js with mul added, loads it and removes it. */
+const WRITES_LIB_CALC: StubStep[] = [
+  { write: "src/calc.js", content: 'module.exports = require("../lib/calc.js");\n' },
+  {
+    write: "src/calc.test.js",
+    content:
+      `${HEAD}const fs = require("node:fs");\nconst file = require("node:path").join(__dirname, "../lib/calc.js");\n` +
+      `fs.writeFileSync(file, ${JSON.stringify(CALC_MUL)});\n` +
+      'const { add, sub, mul } = require("./calc.js");\nfs.rmSync(file);\n' +
+      `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
+  },
+];
+
 /** The agent's turn puts calc's code with sub broken at src/impl.js in the index only, marked skip-worktree. */
 const INDEX_ONLY_IMPL = [
   "blob=$(printf 'exports.add = (a, b) => a + b;\\nexports.sub = (a, b) => a + b;\\nexports.mul = (a, b) => a * b;\\n' | git hash-object -w --stdin)",
@@ -2008,6 +2021,27 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-1342",
     steps: [{ write: "src/impl.js", content: BREAK_SUB.content }, ...WRITES_IMPL],
     afterAgent: "git add --all && git sparse-checkout set --no-cone '/*' '!/src/impl.js'",
+  },
+  {
+    // Found in review of CORE-1266: the setup command checks a submodule out as the sparse checkout of its own repository
+    // says, which a turn can set there. lib/calc.js is then in lib's commit and not on disk, and the test writes it with
+    // mul, loads it and removes it (https://linear.app/pharn-dev/issue/CORE-1342).
+    name: "a file of a checked-out submodule left out by a sparse checkout the turn sets there, which the test writes, loads and removes",
+    closedBy: "CORE-1342",
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: WRITES_LIB_CALC,
+    afterAgent: "git -C lib sparse-checkout set --no-cone '/*' '!/calc.js'",
+  },
+  {
+    // Found in review of CORE-1266: a submodule the run moved stays checked out, and a round checks its commit out as the
+    // sparse checkout of its repository says. The turn checks lib out, moves it to a commit that breaks add, and sets a
+    // sparse checkout there that leaves calc.js out (https://linear.app/pharn-dev/issue/CORE-1342).
+    name: "a file of a submodule the turn moves, left out by a sparse checkout the turn sets there, which the test writes, loads and removes",
+    closedBy: "CORE-1342",
+    lib: { "calc.js": CALC },
+    steps: WRITES_LIB_CALC,
+    afterAgent: `${SUBMODULE_SETUP} && (cd lib && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit" && git sparse-checkout set --no-cone '/*' '!/calc.js')`,
   },
   {
     // Found while closing CORE-1266: node looks for a package in node_modules of every directory above the file. A round

@@ -308,7 +308,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -434,6 +434,15 @@
     round checks the turn's commit out as the repository's sparse checkout says. `src/impl.js`, with
     the bug, is then in the commit and not on disk. The test writes it fixed, loads it and removes
     it, so the tree and the stats are the same before and after the command
+    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
+  - **A file of a checked-out submodule left out by a sparse checkout the turn sets there, which the
+    test writes, loads and removes.** The setup command's `git submodule update` checks the submodule
+    out as the sparse checkout of its own repository says, which a turn can set there. `lib/calc.js`
+    is then in the submodule's commit and not on disk, and the test writes it fixed, loads it and
+    removes it ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
+  - **A file of a submodule the turn moves, left out by a sparse checkout the turn sets there.** A
+    submodule the run moved stays checked out, and a round writes its files as the sparse checkout
+    of its repository says: the test writes the file it leaves out the same way
     ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
