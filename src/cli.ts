@@ -748,6 +748,10 @@ function host(rest: readonly string[], io: Io, context: Context): number {
     return usageError(io, "host takes one of accept, revoke, status");
   }
   const git = createGit(context.env);
+  // git's version is read before git is asked anything else: `host` lists the worktrees with `git worktree list
+  // --porcelain -z`, which a git older than the driver needs refuses.
+  const oldGit = gitVersionProblem(context.env);
+  if (oldGit !== null) return refuse(io, oldGit);
   let root: string;
   try {
     root = git.toplevel(context.cwd);

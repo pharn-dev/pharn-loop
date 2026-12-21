@@ -1417,18 +1417,16 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   /** Runs a write with `quiet`, `env` with the configuration's hooks off for the operation it is part of. */
   const write = (cwd: string, quiet: NodeJS.ProcessEnv, ...args: string[]): string =>
     outputOf(args, spawnGit(cwd, args, { env: quiet })).trim();
-  /** The records of `git worktree list --porcelain` output `text`, whose lines end with `separator`, each as its lines. */
-  const recordsOf = (text: string, separator: string): string[][] => {
+  /** The worktrees of the repository at `root`, each as the lines of its `git worktree list --porcelain` record. */
+  const worktreeRecords = (root: string): string[][] => {
     const records: string[][] = [[]];
-    for (const line of text.split(separator)) {
+    // `-z` keeps a path with a newline in it on one line.
+    for (const line of git(root, "worktree", "list", "--porcelain", "-z").split("\0")) {
       if (line === "") records.push([]);
       else records.at(-1)?.push(line);
     }
     return records.filter((lines) => lines.length > 0);
   };
-  /** The worktrees of the repository at `root`, each as the lines of its `git worktree list --porcelain` record. */
-  const worktreeRecords = (root: string): string[][] =>
-    recordsOf(git(root, "worktree", "list", "--porcelain", "-z"), "\0");
   const succeeds = (cwd: string, ...args: string[]): boolean =>
     spawnGit(cwd, args, { env, stdout: "ignore" }).status === 0;
   /** The commit `name` names, or null when it names none. */
@@ -1713,16 +1711,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
     // before 2.31 does not know it and prints it back as a second line.
     commonDir: (cwd) => resolve(cwd, git(cwd, "rev-parse", "--git-common-dir")),
-    worktrees: (root) => {
-      // `-z` keeps a path with a newline in it on one line, but git before 2.36 does not know it and refuses it: there
-      // the records are read from the newline form, where such a path is read as its part before the newline.
-      const nul = spawnGit(root, ["worktree", "list", "--porcelain", "-z"], { env });
-      const records =
-        nul.status === 0 ? recordsOf(nul.stdout, "\0") : recordsOf(git(root, "worktree", "list", "--porcelain"), "\n");
-      return records.flatMap(([first = "", ...rest]) =>
+    worktrees: (root) =>
+      worktreeRecords(root).flatMap(([first = "", ...rest]) =>
         first.startsWith("worktree ") ? [{ path: first.slice("worktree ".length), bare: rest.includes("bare") }] : [],
-      );
-    },
+      ),
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => {
@@ -2422,15 +2414,16 @@ function onlyCopiesOf(
   return found;
 }
 
-// The oldest git the driver runs. `run`, `resume`, `answer` and `clean` read `git --version` before they ask git
-// anything else, and refuse an older git: a run started on one could fail partway, or never be cleaned.
+// The oldest git the driver runs. `run`, `resume`, `answer`, `clean` and `host` read `git --version` before they ask
+// git anything else, and refuse an older git: a run started on one could fail partway, or never be cleaned.
 
 /**
  * The oldest git the driver runs, set by `git worktree list --porcelain -z` (2.36), which is read by `run` to place the
- * run's worktree, and by `clean` and a run that cannot start to find it. The next newest the driver uses: `git add
- * --sparse` (2.34), `git rev-parse --path-format` (2.31), `git diff --no-relative` (2.28), `git init
- * --object-format` (2.27), `git add --pathspec-from-file` (2.25) and `git config --type` (2.18). The versions come from
- * git's Documentation/RelNotes, and 2.27, which they do not give, from Documentation/git-init.txt.
+ * run's worktree, by `host` to place the acceptance, and by `clean` and a run that cannot start to find the worktree.
+ * The next newest the driver uses: `git add --sparse` (2.34), `git rev-parse --path-format` (2.31), `git diff
+ * --no-relative` (2.28), `git init --object-format` (2.27), `git add --pathspec-from-file` (2.25) and `git config
+ * --type` (2.18). The versions come from git's Documentation/RelNotes, and 2.27, which they do not give, from
+ * Documentation/git-init.txt.
  */
 export const GIT_MIN_VERSION = "2.36.0";
 
