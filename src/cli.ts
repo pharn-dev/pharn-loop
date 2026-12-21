@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
@@ -12,7 +12,7 @@ import { stepName } from "./driver/machine.js";
 import { iterationsRef, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
-import { createStore, DIR_MODE, type Store } from "./driver/run-store.js";
+import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
 import {
   type Checker,
   isAgentTurn,
@@ -1376,7 +1376,7 @@ function storeAt(places: RepositoryPlaces, context: Context, make = false): Stor
   if ("why" in place) return escapeControlCharacters(`${none}: ${place.why}`);
   if (make) {
     try {
-      mkdirSync(place.dir, { recursive: true, mode: DIR_MODE });
+      makeDirDurably(place.dir);
     } catch (error) {
       return escapeControlCharacters(`${none}: cannot make ${place.dir}: ${messageOf(error)}; ${SEAL_HOME_ADVICE}`);
     }

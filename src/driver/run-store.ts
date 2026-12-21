@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isRunId } from "./run-id.js";
 import { isDigest, parseState, type RunState, StateError, type StepRecord } from "./state.js";
 import { tailText } from "./tail.js";
@@ -154,7 +154,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
   };
 
   const writeSeal = (id: string, digests: readonly string[], syncDir: boolean): void => {
-    mkdirSync(sealDir, { recursive: true, mode: DIR_MODE });
+    makeDirDurably(sealDir);
     replaceFile(sealPath(id), `${JSON.stringify({ version: SEAL_VERSION, run: id, digests })}\n`, syncDir);
   };
 
@@ -199,9 +199,10 @@ export function createStore(commonDir: string, sealDir: string): Store {
 
   return {
     create: (state) => {
-      mkdirSync(runs, { recursive: true, mode: DIR_MODE });
+      makeDirDurably(runs);
       // Without `recursive`, mkdir fails when the directory exists: two runs never share one.
       mkdirSync(runDir(state.id), { mode: DIR_MODE });
+      syncDirectory(runs);
       write(state);
     },
     read: (id) => {
@@ -340,6 +341,21 @@ function replaceFile(path: string, text: string, syncDir: boolean): void {
     throw error;
   }
   if (syncDir) syncDirectory(dirname(path));
+}
+
+/**
+ * Makes the directory `dir`, private to the user, with those above it that are missing, and makes each name it made
+ * reach the disk, in the directory above too: a file whose rename a later step syncs is never left, after a crash, in a
+ * directory the disk does not hold. Nothing is synced when `dir` was there.
+ */
+export function makeDirDurably(dir: string): void {
+  const first = mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  if (first === undefined) return;
+  const top = dirname(resolve(first));
+  for (let at = resolve(dir); ; at = dirname(at)) {
+    syncDirectory(at);
+    if (at === top || dirname(at) === at) break;
+  }
 }
 
 /** Makes what the directory at `dir` names, a rename in it included, reach the disk. */

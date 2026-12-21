@@ -632,6 +632,53 @@ describe("the seal of a run's state (CORE-1367)", () => {
     ]);
   });
 
+  test("syncs each directory it makes for the seal and the state, and the one above, before the state's rename", () => {
+    // A seal synced into a directory whose own name never reached the disk is gone after a crash, the state not.
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const commonDir = join(repo.dir, ".git");
+    const seals = join(repo.home, "a", "b", "seals");
+    const runs = createStore(commonDir, seals);
+    const opened = vi.mocked(openSync);
+    const synced = vi.mocked(fsyncSync);
+    const renamed = vi.mocked(renameSync);
+    for (const mock of [opened, synced, renamed]) mock.mockClear();
+    runs.create(sampleState());
+    const stateFile = join(runsDir(commonDir), id, "state.json");
+    const events = [
+      ...opened.mock.calls.map((call, index) => ({
+        order: opened.mock.invocationCallOrder[index] ?? 0,
+        open: { fd: opened.mock.results[index]?.value as number, path: String(call[0]) },
+      })),
+      ...synced.mock.calls.map((call, index) => ({
+        order: synced.mock.invocationCallOrder[index] ?? 0,
+        sync: call[0],
+      })),
+      ...renamed.mock.calls.map((call, index) => ({
+        order: renamed.mock.invocationCallOrder[index] ?? 0,
+        rename: String(call[1]),
+      })),
+    ].sort((a, b) => a.order - b.order);
+    const files = new Map<number, string>();
+    const before: string[] = [];
+    for (const event of events) {
+      if ("rename" in event && event.rename === stateFile) break;
+      if ("open" in event) files.set(event.open.fd, event.open.path);
+      else if ("sync" in event) before.push(files.get(event.sync) ?? "");
+    }
+    for (const dir of [
+      repo.home,
+      join(repo.home, "a"),
+      join(repo.home, "a", "b"),
+      seals,
+      commonDir,
+      join(commonDir, "pharn-loop"),
+      runsDir(commonDir),
+    ]) {
+      expect(before, dir).toContain(dir);
+    }
+  });
+
   test("a write killed before it replaced the state leaves the state before it readable", () => {
     const { runs, statePath, sealPath } = sealed();
     const before = digest(readFileSync(statePath));
