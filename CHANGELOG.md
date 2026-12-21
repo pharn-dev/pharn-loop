@@ -37,6 +37,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1361](https://linear.app/pharn-dev/issue/CORE-1361)). It runs again before each round, on the turn's
   commit, and what it left could write after the driver's checks. `resume` kills what the step in flight of a
   killed driver left in its process group.
+- The run's worktree holds every file of the base, and each gate round every file of the turn's commit,
+  whatever sparse checkout your checkout has ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
+  Your own checkout stays sparse. In a partial clone, git fetches the contents of the files your sparse
+  checkout leaves out when `run` makes the worktree, and `run` refuses with git's error when it cannot.
+  A gate command that passes only on the files your sparse checkout keeps can be red at entry. A
+  checked-out submodule whose repository sets a sparse checkout, your global `core.sparseCheckout`
+  included, counts as not checked out: a turn that sets one, or moves one that is sparse, is red before the gate. One
+  the setup command made sparse before the first agent turn, at the same commit, is exempt.
 
 ### Fixed
 
@@ -111,8 +119,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   `node_modules/.bin`, or remove a source file whose build output stayed: the gate passed with that file
   there, and the squash failed the same gate in a new clone. Such a round is now red. Not closed yet, each
   a known gap in [`docs/LIMITS.md`](./docs/LIMITS.md): a file a gate command writes where git ignores it
-  ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)), a file a sparse checkout the turn sets leaves out
-  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), a file outside the worktree
+  ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)), a file outside the worktree
   ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), code from the commit that the setup command runs
   and the comparison with the base does not cover, such as a dependency's install script
   ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), a clean and smudge filter pair the turn sets
@@ -131,6 +138,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   right after it, naming the turn, so a green run keeps every iteration commit under its ref, as git records
   their parents. That also stops
   a turn that amends, resets or rebases a commit an earlier turn made: undo the files, not the commit.
+- A file a sparse checkout leaves out can no longer be written by a test unseen
+  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), a known gap. A turn could set a sparse
+  checkout that left a file it committed out of the next round, in the run's worktree or in a
+  submodule; the test wrote the file fixed, loaded it and removed it, and the run ended green on the
+  broken code. A round now checks out every file of the commit, so such a test stops the run
+  `needs-person (gate-changed-files)`. A turn that sets a sparse checkout in a submodule is red before
+  the gate, as one that leaves it not checked out is.
 
 ## [0.3.0] - 2026-12-20
 

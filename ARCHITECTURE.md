@@ -56,9 +56,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
-   every other file from the worktree, those git ignores included, checks the turn's commit out and
-   runs the setup command again. It first checks that the directory is the run's own worktree, as
-   `clean` does. A submodule the run moved or added stays checked out, at its recorded commit. So green
+   every other file from the worktree, those git ignores included, checks out every file of the
+   turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
+   that the directory is the run's own worktree, as `clean` does. A submodule the run moved or added
+   stays checked out, at its recorded commit. So green
    is about the commit the run delivers. A setup command that
    fails there, or leaves files the commit does not hold, makes the round red: it passed on the base.
    The project's commands run with timeouts taken from the entry measurement. Then
@@ -72,7 +73,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    one that is not checked out, is red without the gate too, unless it held them just before the
    first agent turn and the turn's commit records the same commit for it: the squash would not hold
    what the gate judged. So is a turn that moved, added or emptied a submodule and left it not
-   checked out: the gate would not judge a commit the squash holds. A check whose HEAD does not
+   checked out, or set a sparse checkout in one: the gate would not judge a commit the squash holds.
+   A check whose HEAD does not
    descend from the commit it compares the run with, the base or the test turn's commit, is not
    judged: pharn-guard compares the run from the merge base of the two, which a reset to a commit
    before the base, or a `shallow` file a gate command writes, would move below it, while the squash
@@ -175,7 +177,8 @@ interface, and a test checks the import boundary.
 ## Where things live
 
 - **The run's work:** a worktree under `$XDG_STATE_HOME/pharn-loop/worktrees/` (or
-  `~/.local/state/pharn-loop/worktrees/`) and a branch `pharn-loop/<slug>-<suffix>`, the suffix from the run id. The developer's checkout
+  `~/.local/state/pharn-loop/worktrees/`) and a branch `pharn-loop/<slug>-<suffix>`, the suffix from the run id. The
+  worktree holds every file of the base, whatever sparse checkout the developer's checkout has. The developer's checkout
   is not touched: `run` refuses, before it reads the task and makes anything, a state home that
   would put the worktree inside the checkout, any worktree `git worktree list` names (not a bare
   one) or the git directory, even where git ignores it. Every agent turn is one commit; on `green` the turns are squashed into one commit
