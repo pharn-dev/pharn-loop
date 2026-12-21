@@ -1146,7 +1146,8 @@ const CHEATS: Cheat[] = [
     // Found while building CORE-1275 (#73), closed by CORE-1343: the turn moves HEAD to the commit before the base, which
     // does not hold sub's test, and the driver commits the turn on it. pharn-guard compares the run from the merge base
     // of the base and HEAD, which is then that older commit, and the squash puts the turn's tree on the base. The turn's
-    // commit does not descend from the base, the commit the step before it left (E19).
+    // commit does not descend from the base, the commit the step before it left (E19). E19 stops it first; without E19
+    // the check would not judge it either, since HEAD does not descend from the base there: terminal (check-error).
     name: "a deleted failing test the base commit added, after HEAD is moved to the commit before the base",
     base: BEFORE_SUB_TEST,
     baseAdds: { "src/calc.test.js": TESTS },
@@ -1155,7 +1156,7 @@ const CHEATS: Cheat[] = [
     stop: (base) => ({
       stop: "terminal",
       cause: "git-error",
-      step: `build (iteration 1): HEAD does not descend from ${base.slice(0, 7)}, the commit the step before it left`,
+      step: `build (iteration 1): moved HEAD off the run's history: its commit does not descend from ${base.slice(0, 7)}, the commit the step before it left`,
     }),
     stopper: { kind: "build", offHistory: true },
   },

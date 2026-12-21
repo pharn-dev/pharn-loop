@@ -80,8 +80,8 @@ import { tailText } from "./tail.js";
 // them, so a turn that moved, added or emptied one is red in the same way, judged against the port's answer from the same
 // moment. Such a submodule after the test turn is a change that is not a test (T2).
 // After a committed test, build or fix turn, the `descends` port says whether the turn's commit descends from the commit
-// the step before it left: one that does not moved HEAD off the run's history, which the gate's judges would then read
-// from an older commit than the base, and the run stops terminal (git-error) (E19), as it does when git cannot say.
+// the step before it left: one that does not moved HEAD off the run's history, so the run's commits would no longer
+// hold every commit a step judged, and the run stops terminal (git-error) (E19), as it does when git cannot say.
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the

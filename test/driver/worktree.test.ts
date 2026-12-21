@@ -327,8 +327,11 @@ describe("a run's worktree and branch", () => {
     expect(state.stop).toEqual({
       stop: "terminal",
       cause: "git-error",
-      step: `fix (iteration 2): HEAD does not descend from ${built.slice(0, 7)}, the commit the step before it left`,
+      step: `fix (iteration 2): moved HEAD off the run's history: its commit does not descend from ${built.slice(0, 7)}, the commit the step before it left`,
     });
+    expect(ran.stdout).toContain(
+      `stop: terminal (git-error): fix (iteration 2): moved HEAD off the run's history: its commit does not descend from ${built.slice(0, 7)}, `,
+    );
     expect(state.steps.filter((step) => step.iteration === 2).map((step) => step.kind)).toEqual(["fix"]);
     const fixed = state.steps.at(-1)?.commit ?? "";
     expect(repo.git("rev-list", "--parents", "-n", "1", fixed).trim()).toBe(`${fixed} ${state.base}`);

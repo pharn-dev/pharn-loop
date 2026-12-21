@@ -212,15 +212,20 @@ import { type Cause, stopReason } from "./stops.js";
 // adds, so that a test cannot be red for a missing submodule alone.
 // E19 comes after E11, E6, E7 and E13 and before E14 and every rule after it: a committed test, build or fix turn whose
 // commit does not descend from the commit the step before it left moved HEAD off the run's history, as a reset to an
-// older commit, an amend or a rebase of an earlier turn's commit does. pharn-guard and the check's own git calls compare
-// the run from the merge base of their base and HEAD, which can then be a commit before the base: a test the base commit
-// added is not there to be deleted, and the base's coverage threshold is not read, while the squash puts the turn's tree
-// on the base all the same (CORE-1343). It is a stop, not red: the next turn's step before would be the commit off the
-// history, so a fix turn that only built on it would descend from it, and the run could end green. The driver asks git
-// through the `descends` port, in the repository's own git directory, with each commit's parents as it records them; it
-// decides from its answer alone. A turn that commits on top of the step's commit, or merges another commit into it,
-// descends from it. A `shallow` file a gate command writes after the turn can still cut the base off HEAD's history:
-// the check port holds HEAD to the same rule against its base, and a check that fails it is not judged (C3).
+// older commit, an amend or a rebase of an earlier turn's commit does. The judges do not need it: each compares the run
+// from the merge base of its base and HEAD, which a commit before the base would move below it, hiding what the base
+// commit added (CORE-1343), and the check port does not judge a HEAD that does not descend from the commit it compares
+// the run with, the base or the test turn's commit, whatever moved it there, a turn or a `shallow` file a gate command
+// wrote (C3). A move that keeps those in HEAD's history changes nothing they read: they compare trees from that merge
+// base. What E19 alone holds is the run's record: every commit a step recorded stays in the history of the last one, so
+// a green run keeps every commit a round judged under its iterations ref. Without it, a fix turn that resets to the
+// base ends green, and the build turn's commit, which the first round judged red, is kept by no ref. It is a stop, not
+// red: the next turn would build on the commit off the history, and the run could end green without that commit all the
+// same. It also stops a turn that left the base or the test turn's commit at that turn, naming it, before any gate
+// command runs on what the check would not judge. The driver asks git through the `descends` port, in the repository's
+// own git directory, with each commit's parents as it records them and `shallow` read as it is, which can only make the
+// answer no; it decides from its answer alone. A turn that commits on top of the step's commit, or merges another
+// commit into it, descends from it.
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
@@ -236,7 +241,10 @@ import { type Cause, stopReason } from "./stops.js";
 //
 // Three stops do not come from an exit code. When the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
-// So does a turn whose history git cannot read; one whose commit does not descend from the step before it is E19.
+// So does a turn whose history git cannot read. E19 takes the same cause from a git fact the driver read, not from an
+// error of git: after a turn that moved HEAD off the run's history, the run's commits are no longer the record of the
+// steps judged before it. Its stop says so after the step's name (offHistoryLine); a stop for an error of git names the
+// step alone, and the run's output holds git's message.
 // When the driver cannot remove a coverage or JUnit report before the first command of a round, or before the test
 // command after the test turn, the step does not start, and the driver stops the run terminal (report-error), naming the
 // report and the error code. When the agent port says, before a run's first step, that it does not start the run's agent,
@@ -618,9 +626,12 @@ const WRITTEN_BY_COMMAND = "written by the command";
 /** How many characters of a commit id a stop shows. */
 const SHORT_COMMIT = 7;
 
-/** What a stop on E19 says of `from`, the commit the step before the turn left, which the turn's commit does not descend from. */
+/**
+ * What a stop on E19 says after the step's name: the turn moved HEAD off the run's history, off `from`, the commit the
+ * step before it left.
+ */
 export function offHistoryLine(from: string): string {
-  return `HEAD does not descend from ${from.slice(0, SHORT_COMMIT)}, the commit the step before it left`;
+  return `moved HEAD off the run's history: its commit does not descend from ${from.slice(0, SHORT_COMMIT)}, the commit the step before it left`;
 }
 
 /** True when a gate command changed or wrote a file git does not ignore, or moved HEAD (E17). */

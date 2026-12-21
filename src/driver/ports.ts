@@ -257,8 +257,8 @@ export interface Ports {
   holdsOnly: (request: { root: string; commit: string }) => boolean;
   /**
    * True when `ancestor` is `commit` or in its history, false when it is not, read from the repository's own git
-   * directory, where the squash reads the run's commits, with each commit's parents as it records them. Throws when git
-   * cannot read either commit.
+   * directory, where the squash reads the run's commits, with each commit's parents as it records them and `shallow`
+   * read as it is, which can only take parents away. Throws when git cannot read either commit.
    */
   descends: (request: { ancestor: string; commit: string }) => boolean;
   /**

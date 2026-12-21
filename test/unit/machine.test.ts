@@ -622,7 +622,7 @@ describe("a turn whose commit does not descend from the commit the step before i
       stop: {
         stop: "terminal",
         cause: "git-error",
-        step: `${name}: HEAD does not descend from 0123456, the commit the step before it left`,
+        step: `${name}: moved HEAD off the run's history: its commit does not descend from 0123456, the commit the step before it left`,
       },
     });
   });
