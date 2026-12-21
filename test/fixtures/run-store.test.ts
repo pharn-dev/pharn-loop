@@ -7,6 +7,7 @@ import {
   copyFileSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -390,6 +391,32 @@ describe("the store", () => {
     expect(() => runs.write(sampleState({ phase: "build", cap: 1n as never }))).toThrow(/BigInt/);
     expect(readdirSync(dir)).toEqual(["state.json"]);
     expect(runs.read(sampleState().id)).toEqual(sampleState());
+  });
+
+  test("writes a step's files anew and appends the log to a file only: a link or a FIFO at their path is not followed", () => {
+    // Under the git directory, a process an agent turn left running can put either there (CORE-1367).
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-link-target-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    const target = join(outside, "rc");
+    writeFileSync(target, "kept\n");
+    for (const name of ["prompt-2.txt", "output-2.txt", "fixes-2.jsonl", "log.jsonl"])
+      symlinkSync(target, join(dir, name));
+    expect(readFileSync(runs.writePrompt(id, 2, "the prompt\n"), "utf8")).toBe("the prompt\n");
+    expect(readFileSync(runs.writeOutput(id, 2, "red\n"), "utf8")).toBe("red\n");
+    expect(readFileSync(runs.writeFixes(id, 2, ["fix"]), "utf8")).toBe("fix\n");
+    for (const name of ["prompt-2.txt", "output-2.txt", "fixes-2.jsonl"]) {
+      expect(lstatSync(join(dir, name)).isFile()).toBe(true);
+    }
+    const log = join(dir, "log.jsonl");
+    expect(() => runs.appendLog(id, sampleStep())).toThrow(`${log} is a symbolic link, not a file`);
+    expect(readFileSync(target, "utf8")).toBe("kept\n");
+    // A FIFO with nothing reading it would hold the driver's append until something does.
+    rmSync(log);
+    execFileSync("mkfifo", [log]);
+    expect(() => runs.appendLog(id, sampleStep())).toThrow(`${log} is not a regular file`);
   });
 
   test("writes a prompt file, private to the user", () => {

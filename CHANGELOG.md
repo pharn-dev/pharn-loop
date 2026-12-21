@@ -98,6 +98,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   nothing to hold the round's report against and passed it, and pharn-guard alone passes a copy of the
   base's. The run's state now holds the kept report's digest, and a later check whose kept report is gone or
   another stops the run `terminal (check-error)`, and says why.
+- A process an agent turn leaves running can no longer make the driver write through a symbolic link it
+  puts in the run's directory under the git directory, nor hold the driver with a FIFO there
+  ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). A prompt, which holds the end of what red
+  gate commands printed, written through such a link could land in a file outside the sandbox, such as
+  a shell's startup file. The run's prompts, outputs, fixes, transcripts and reports are now written to
+  new files, its log is appended only to a regular file, and its state, log, reports and locks are read
+  without following a link or waiting on a FIFO: anything else there stops the step with an error.
 - A process an agent turn leaves running can no longer rewrite the run's state for `resume`, `answer`
   or `clean` to go on with ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). The state is
   under the git directory, which Claude Code's sandbox lets a command write, and such a process could

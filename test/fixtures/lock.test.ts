@@ -1,4 +1,5 @@
 // One process at a time for a run: the run's lock under the git common directory.
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -29,6 +30,17 @@ function files(dir: string): Record<string, unknown> {
       .map((name) => [name, JSON.parse(readFileSync(join(lock, name), "utf8"))]),
   );
 }
+
+describe("a FIFO put among a lock's files", () => {
+  // Under the git directory, a process an agent turn left running can put one there (CORE-1367).
+  test("is not waited on: it names no holder, and the lock is refused rather than taken past it", () => {
+    const dir = commonDir();
+    mkdirSync(dir, { recursive: true });
+    execFileSync("mkfifo", [join(dir, "1")]);
+    expect(lockHolder(dir, alive)).toBeNull();
+    expect(() => acquireLock(dir, holder(RUN_A), alive)).toThrow(`cannot take the lock ${dir}`);
+  });
+});
 
 describe("the locks of two runs", () => {
   test("are apart: each run's lock is taken while the other's is held", () => {

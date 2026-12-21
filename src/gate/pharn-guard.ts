@@ -506,7 +506,7 @@ const FINDINGS = [
 export function redFixes(path: string): RedFixes {
   let report: Record<string, unknown> | null;
   try {
-    report = objectOf(JSON.parse(readFileSync(path, "utf8")));
+    report = objectOf(JSON.parse(readRegularFile(path).toString("utf8")));
   } catch {
     return NO_FIXES;
   }
@@ -613,7 +613,7 @@ const FINDING_ID = /^[A-Z]{1,4}[0-9]{1,4}$/;
 export function warnFindings(path: string): string[] {
   let report: Record<string, unknown> | null;
   try {
-    report = objectOf(JSON.parse(readFileSync(path, "utf8")));
+    report = objectOf(JSON.parse(readRegularFile(path).toString("utf8")));
   } catch {
     return [];
   }
@@ -642,7 +642,7 @@ const DIFF_UNAVAILABLE = "DIFF_UNAVAILABLE";
 export function failsForNoChangeOnly(path: string): boolean {
   let report: unknown;
   try {
-    report = JSON.parse(readFileSync(path, "utf8"));
+    report = JSON.parse(readRegularFile(path).toString("utf8"));
   } catch {
     return false;
   }

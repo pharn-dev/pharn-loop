@@ -1,18 +1,17 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
-  appendFileSync,
   closeSync,
   constants,
   existsSync,
   fstatSync,
   fsyncSync,
+  ftruncateSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -223,26 +222,42 @@ export function createStore(commonDir: string, sealDir: string): Store {
       }
     },
     write,
-    appendLog: (id, step) => appendFileSync(logPath(id), `${JSON.stringify(step)}\n`, { mode: FILE_MODE }),
+    appendLog: (id, step) => {
+      const fd = openRegularFile(logPath(id), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+      try {
+        writeFileSync(fd, `${JSON.stringify(step)}\n`);
+      } finally {
+        closeSync(fd);
+      }
+    },
     repairLog: (id) => {
-      const path = logPath(id);
-      const bytes = readIfThere(path);
-      if (bytes === null) return 0;
-      // Counted in bytes: a line ends at a newline byte, whatever the text before it.
-      const complete = bytes.lastIndexOf(0x0a) + 1;
-      if (complete < bytes.length) truncateSync(path, complete);
-      let lines = 0;
-      for (let index = 0; index < complete; index++) if (bytes[index] === 0x0a) lines++;
-      return lines;
+      let fd: number;
+      try {
+        fd = openRegularFile(logPath(id), constants.O_RDWR);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+        throw error;
+      }
+      try {
+        const bytes = readFileSync(fd);
+        // Counted in bytes: a line ends at a newline byte, whatever the text before it.
+        const complete = bytes.lastIndexOf(0x0a) + 1;
+        if (complete < bytes.length) ftruncateSync(fd, complete);
+        let lines = 0;
+        for (let index = 0; index < complete; index++) if (bytes[index] === 0x0a) lines++;
+        return lines;
+      } finally {
+        closeSync(fd);
+      }
     },
     writePrompt: (id, seq, prompt) => {
       const path = join(runDir(id), `prompt-${seq}.txt`);
-      writeFileSync(path, prompt, { mode: FILE_MODE });
+      writeNewFile(path, prompt);
       return path;
     },
     writeOutput: (id, seq, text) => {
       const path = outputPath(id, seq);
-      writeFileSync(path, text, { mode: FILE_MODE });
+      writeNewFile(path, text);
       return path;
     },
     outputTail: (id, seq, maxBytes) => {
@@ -251,7 +266,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
     },
     writeFixes: (id, seq, lines) => {
       const path = fixesPath(id, seq);
-      writeFileSync(path, lines.map((line) => `${line}\n`).join(""), { mode: FILE_MODE });
+      writeNewFile(path, lines.map((line) => `${line}\n`).join(""));
       return path;
     },
     fixes: (id, seq, maxBytes) => {
@@ -338,17 +353,45 @@ function readIfThere(path: string): Buffer | null {
  * does when there is nothing at `path`.
  */
 export function readRegularFile(path: string): Buffer {
-  let fd: number;
+  const fd = openRegularFile(path, constants.O_RDONLY);
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new Error(`${path} is a symbolic link, not a file`);
-    throw error;
-  }
-  try {
-    if (!fstatSync(fd).isFile()) throw new Error(`${path} is not a regular file`);
     return readFileSync(fd);
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * A descriptor of the regular file at `path`, opened with `flags`: a symbolic link at `path` itself is not followed, and
+ * the open does not block, so a FIFO, or a device, put in its place throws instead of holding the caller. Throws as
+ * `openSync` does when there is nothing at `path` and `flags` does not create it.
+ */
+export function openRegularFile(path: string, flags: number): number {
+  let fd: number;
+  try {
+    fd = openSync(path, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, FILE_MODE);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") throw new Error(`${path} is a symbolic link, not a file`);
+    // A FIFO opened to write with nothing reading it, or a directory opened to write.
+    if (code === "ENXIO" || code === "EISDIR") throw new Error(`${path} is not a regular file`);
+    throw error;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${path} is not a regular file`);
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  return fd;
+}
+
+/**
+ * Writes `text` to a new file at `path`, readable by the run's user only, in place of whatever is there. What stood at
+ * `path`, a symbolic link or a FIFO something else put there included, is removed, never followed or opened, and the
+ * file is created only if nothing took the name meanwhile.
+ */
+export function writeNewFile(path: string, text: string): void {
+  rmSync(path, { force: true });
+  writeFileSync(path, text, { mode: FILE_MODE, flag: "wx" });
 }
