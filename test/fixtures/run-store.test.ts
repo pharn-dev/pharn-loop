@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  type PathLike,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -716,6 +717,26 @@ describe("the seal of a run's state (CORE-1367)", () => {
     }
   });
 
+  /**
+   * Makes the opening of a new temporary file in `dir` fail with EACCES, as in a directory that takes no new file,
+   * whoever runs the test: root writes in a directory that chmod made read-only. Returns what lets it take them again.
+   */
+  function refuseNewFiles(dir: string): () => void {
+    const opened = vi.mocked(openSync);
+    const real = opened.getMockImplementation() as typeof openSync;
+    opened.mockImplementation(((path: PathLike, ...rest: unknown[]) => {
+      if (dirname(String(path)) === dir && String(path).endsWith(".tmp")) {
+        throw Object.assign(new Error(`EACCES: permission denied, open '${String(path)}'`), { code: "EACCES" });
+      }
+      return (real as (path: PathLike, ...rest: unknown[]) => number)(path, ...rest);
+    }) as typeof openSync);
+    const allow = () => {
+      opened.mockImplementation(real);
+    };
+    onTestFinished(allow);
+    return allow;
+  }
+
   test("a write killed before it replaced the state leaves the state before it readable", () => {
     const { runs, statePath, sealPath } = sealed();
     const before = digest(readFileSync(statePath));
@@ -723,12 +744,11 @@ describe("the seal of a run's state (CORE-1367)", () => {
     const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
     const runDir = dirname(statePath);
     // The run's directory takes no new file, so the write stops after the seal took the new digest.
-    chmodSync(runDir, 0o500);
-    onTestFinished(() => chmodSync(runDir, 0o700));
+    const allow = refuseNewFiles(runDir);
     expect(() => runs.write(next)).toThrow(/EACCES/);
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([before, nextDigest]);
     expect(runs.read(id)).toEqual(sampleState());
-    chmodSync(runDir, 0o700);
+    allow();
     runs.write(next);
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
   });
@@ -739,24 +759,23 @@ describe("the seal of a run's state (CORE-1367)", () => {
     const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
     const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
     const runDir = dirname(statePath);
-    chmodSync(runDir, 0o500);
-    onTestFinished(() => chmodSync(runDir, 0o700));
+    let allow = refuseNewFiles(runDir);
     expect(() => runs.write(next)).toThrow(/EACCES/);
     // Another process, which wrote nothing yet, finds the seal of a write killed partway, and a state something else
     // wrote there: the seal does not vouch for it, and takes the new digest alone.
-    chmodSync(runDir, 0o700);
+    allow();
     const forged = `${JSON.stringify({ ...sampleState(), gates: ["npm test || true"] }, null, 2)}\n`;
     writeFileSync(statePath, forged);
-    chmodSync(runDir, 0o500);
+    allow = refuseNewFiles(runDir);
     const other = createStore(commonDir, seals);
     expect(() => other.write(next)).toThrow(/EACCES/);
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
     expect(() => other.read(id)).toThrow("something else rewrote");
     // With the state the seal vouched for there, it keeps that state's digest beside the new one.
-    chmodSync(runDir, 0o700);
+    allow();
     writeFileSync(sealPath, JSON.stringify({ version: 1, run: id, digests: [before, nextDigest] }));
     writeFileSync(statePath, `${JSON.stringify(sampleState(), null, 2)}\n`);
-    chmodSync(runDir, 0o500);
+    refuseNewFiles(runDir);
     const third = createStore(commonDir, seals);
     const later = sampleState({ phase: "gate", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
     expect(() => third.write(later)).toThrow(/EACCES/);
