@@ -555,6 +555,18 @@ describe("a submodule", () => {
     expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
   });
 
+  test("the run moved stays checked out at its commit, every file of it, whatever sparse checkout its repository sets", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    moveLib(worktree);
+    const libGit = repo.git("-C", join(root, "lib"), "rev-parse", "--absolute-git-dir").trim();
+    mkdirSync(join(libGit, "info"), { recursive: true });
+    writeFileSync(join(libGit, "info", "sparse-checkout"), "/*\n!/lib.js\n");
+    repo.git("-C", join(root, "lib"), "config", "core.sparseCheckout", "true");
+    alone({ before });
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
+  });
+
   test("the run added with a repository of its own keeps it: the only copy of its commits is not removed", () => {
     const { repo, root, alone } = withWorktree(FILES);
     const before = repo.git("rev-parse", "HEAD").trim();

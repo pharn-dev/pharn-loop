@@ -411,8 +411,9 @@ export interface Git {
    * included, and the commit is checked out into a new index, every file of it whatever sparse checkout is set, so a
    * file the old one held marked skip-worktree, or one a sparse checkout leaves out, is written too. Two things stay.
    * The files `keep` names, relative to `path`, are not touched. And a checked-out submodule whose recorded commit is
-   * another than `before`, a commit or a tree, records for it, at any depth, is left checked out at that commit, with
-   * nothing else in it: the gate has to run on it (CORE-1277). Its repository is only read.
+   * another than `before`, a commit or a tree, records for it, at any depth, is left checked out at that commit, every
+   * file of it whatever sparse checkout its repository sets, with nothing else in it: the gate has to run on it
+   * (CORE-1277). Its repository is only read.
    *
    * Refused before anything is removed, as `removeWorktree` refuses: a path that is not named by a run id, that git does
    * not record as a worktree of this repository, or whose directory is not that worktree any more, a symbolic link or
@@ -1390,7 +1391,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         try {
           const dir = startablePath(join(path, at));
           const reads = { ...hooksOff(dir, inWorktree), GIT_INDEX_FILE: join(scratch, "index") };
-          write(dir, reads, `--git-dir=${repository}`, `--work-tree=${dir}`, "read-tree", "--reset", "-u", commit);
+          // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
+          // such as a file an `include.path` there names, can turn one on (CORE-1342).
+          const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
+          write(dir, reads, ...WHOLE_CHECKOUT, ...place, "read-tree", "--reset", "-u", commit);
         } finally {
           rmSync(scratch, { recursive: true, force: true });
         }

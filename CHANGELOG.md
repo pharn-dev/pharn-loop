@@ -145,8 +145,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), a known gap. A turn could set a sparse
   checkout that left a file it committed out of the next round, in the run's worktree or in a
   submodule; the test wrote the file fixed, loaded it and removed it, and the run ended green on the
-  broken code. A round now checks out every file of the commit, so such a test stops the run
-  `needs-person (gate-changed-files)`. A turn that sets a sparse checkout in a submodule is red before
+  broken code. A round now checks out every file of the commit, and of a submodule the run moved, so
+  such a test stops the run `needs-person (gate-changed-files)`. A turn that sets a sparse checkout in a submodule is red before
   the gate, as one that leaves it not checked out is, and a setup command that leaves such a file out
   again, in the worktree or a checked-out submodule, through a sparse checkout the turn set,
   configuration it set there, or a hook it wrote, makes the round red.

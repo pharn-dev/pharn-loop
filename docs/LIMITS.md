@@ -319,7 +319,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but twelve, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -337,7 +337,8 @@
   command, also when that code is in a directory at the path of a report the run names, when it is
   in a file the turn committed at that path itself, though git ignores it, which the reporter then
   writes over, when it is in a file the turn committed from the index only, or one a sparse checkout
-  the turn sets leaves out, and the test writes and removes, when it is in the directory of a submodule that is not checked out, and when a symbolic link leads the report to it, one the turn made or one an earlier
+  the turn sets leaves out, also in a submodule the turn moved through a file it commits that turns
+  that submodule's sparse checkout on, and the test writes and removes, when it is in the directory of a submodule that is not checked out, and when a symbolic link leads the report to it, one the turn made or one an earlier
   gate command made; on a base that does not ignore the report no agent turn starts. A test that
   rewrites the code under test, loads it and writes the committed bytes back before its command ends
   stops the run `needs-person (gate-changed-files)` as well, with the file named as written by the
@@ -453,11 +454,6 @@
     whatever its sparse checkout leaves out, and the setup command's checkout follows the turn's
     patterns. Recording what it left out before the first turn
     ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)) closes it.
-  - **A file of a submodule the turn moves, left out by a sparse checkout that a file it commits from
-    the index only turns on.** After the turn no sparse checkout is set in `lib`. The round writes the
-    file at the top, and then `lib`'s commit, which leaves `lib/calc.js` out; with no setup command,
-    nothing reads `lib` again before the gate
-    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   - **A script the setup command's own script runs, which the turn edits** to put a `node` in
     `node_modules/.bin` that passes without running a test. The setup command runs again before each
     round, on the turn's commit, and what it writes where git ignores it is what the gate runs. The
@@ -684,7 +680,8 @@
     agent turn (below).
   - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
     with nothing else in it, since the gate has to run on that commit (item on submodules above). The
-    driver writes its files from the repository the turn left there, which a new clone does not have; a
+    driver writes every file of its commit, whatever sparse checkout its repository sets, from the
+    repository the turn left there, which a new clone does not have; a
     turn that set a sparse checkout in it is red before the gate (item on submodules above). Any
     other submodule is left for the setup command: one it checked out at entry and no longer does, as
     after a turn that set its `update` to `none` in `.gitmodules`, makes the round red.

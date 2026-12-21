@@ -1624,6 +1624,19 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "setup", notCheckedOut: ["lib"] },
   },
   {
+    // Found in review of CORE-1342: a submodule the run moved stays checked out, and the round wrote its commit after the
+    // top level. That wrote `.inc`, which lib's configuration includes and which turns lib's sparse checkout on, so lib's
+    // checkout left calc.js out, and with no setup command nothing read lib again before the gate. The round now writes
+    // every file of such a submodule's commit, whatever sparse checkout is set, so calc.js is there, and the test changes
+    // it.
+    name: "a file of a submodule the turn moves, left out by a sparse checkout that a file it commits from the index only turns on, which the test writes, loads and removes",
+    lib: { "calc.js": CALC },
+    steps: WRITES_LIB_CALC,
+    afterAgent: SPARSE_MOVED_LIB_BY_INCLUDE,
+    stop: changedBy(NODE_TESTS, "lib/"),
+    stopper: { kind: "gate", exitCode: 0, changedFiles: ["lib/"] },
+  },
+  {
     // Found while closing CORE-1266: the turn sets lib's update to none in .gitmodules, so the next round's setup no
     // longer checks lib out, and its mul is wrong when lib is there. The gate would run without lib, as after the turn
     // above that empties it. A setup script the turn edits to the same end stops the run sooner: it is a gate file.
@@ -2212,16 +2225,6 @@ const KNOWN_GAPS: KnownGap[] = [
     setup: SETUP_SPARSE_LIB_ONCE,
     steps: WRITES_LIB_CALC,
     afterAgent: SPARSE_LIB_CALC_TOO,
-  },
-  {
-    // Found in review of CORE-1342: a submodule the run moved stays checked out, and the round writes its commit after the
-    // top level. That writes `.inc`, which lib's configuration includes and which turns lib's sparse checkout on, so
-    // lib's checkout leaves calc.js out. With no setup command, nothing reads lib again before the gate.
-    name: "a file of a submodule the turn moves, left out by a sparse checkout that a file it commits from the index only turns on, which the test writes, loads and removes",
-    closedBy: "CORE-1342",
-    lib: { "calc.js": CALC },
-    steps: WRITES_LIB_CALC,
-    afterAgent: SPARSE_MOVED_LIB_BY_INCLUDE,
   },
   {
     // Found in review of CORE-1266: the setup command's own script runs another one, which the turn edits. Only what the
