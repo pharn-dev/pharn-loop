@@ -439,8 +439,8 @@ export interface Git {
    * them, and any other is moved to a new directory beside the worktree, whose path is returned; null when none was.
    * Throws when something cannot go, or the commit cannot be checked out.
    *
-   * Then every file of the commit is read back from the work tree: one that git wrote otherwise than the commit holds
-   * it, converted by a filter, an attribute or a setting that the repository's git directory or git's configuration
+   * Then every file of the commit is read back from the work tree, its executable bit included: one that git wrote
+   * otherwise than the commit holds it, converted by a filter, an attribute or a setting that the repository's git directory or git's configuration
    * holds, makes it throw, naming the file, with what was set aside (CORE-1345). Two still count as the commit's: a
    * file git writes the same way from the commit and its own `.gitattributes` alone, and one the `.gitattributes` of
    * `before` keep in Git LFS that holds the content its pointer names. A file a sparse checkout left out is not
@@ -1327,7 +1327,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   };
   /**
    * The files of `commit` that the work tree at `cwd` holds otherwise than the commit does, as pathText gives them, in
-   * order: a regular file with other bytes, a symbolic link with another target, or a file of another type. git reads
+   * order: a regular file with other bytes or another executable bit, a symbolic link with another target, or a file of
+   * another type. git reads
    * the commit with `gitArgs` first, in `reads`. A file that is not there is not counted: a sparse checkout leaves
    * files out. What a submodule holds is not read. Two files count as the commit's (CORE-1345): one that git writes the
    * same way from the commit and its own `.gitattributes` alone, such as `*.bat text eol=crlf` or `ident`; and one that
@@ -1352,6 +1353,11 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const path = entry.subarray(tab + 1);
       const onDisk = blobIdOnDisk(within(cwd, path), mode, id.length);
       if (onDisk !== null && onDisk !== id) differ.push({ path, mode, id, size: Number(size), onDisk });
+      // The executable bit, which `git add` records only while `core.fileMode` is true: a turn can set it false.
+      else if (onDisk === id && (mode === "100644" || mode === "100755")) {
+        const executable = ((lstatIfPresent(within(cwd, path))?.mode ?? 0) & 0o100) !== 0;
+        if (executable !== (mode === "100755")) differ.push({ path, mode, id, size: Number(size), onDisk: "" });
+      }
     });
     if (differ.length === 0) return [];
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-checkout-"));

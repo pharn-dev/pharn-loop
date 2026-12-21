@@ -299,8 +299,8 @@ export interface Ports {
     ignored: Record<string, string> | null;
   }) => readonly string[];
   /**
-   * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, relative to its
-   * root: added, removed or changed, a report the run names like any other file. When the submodules' part of the ids
+   * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, or a commit for
+   * `from`, relative to its root: added, removed or changed, a report the run names like any other file. When the submodules' part of the ids
    * differs, every submodule either tree records, by its path and a `/`. Empty when the two ids are the same. Throws when
    * git cannot compare them. The driver never reads the entries: it stops the run when there is one, and records them.
    */

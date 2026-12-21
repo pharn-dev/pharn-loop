@@ -68,12 +68,14 @@ import { tailText } from "./tail.js";
 // the commit, whatever sparse checkout is set, so the gate judges what a green run delivers, and the setup command runs
 // again, as it ran before the entry round. A checkout that wrote a file of the commit otherwise than the commit holds
 // it, converted by a filter, an attribute or a setting the commit's own `.gitattributes` do not hold, Git LFS aside,
-// stops the run terminal (git-error) before the setup command. Two things stay: the gate files git ignores, each held
-// against the record by the comparison after the turn, and a submodule the run moved or added, which that turn had to
-// check out. A setup command that then fails, leaves files the commit does not hold, leaves one it holds off the disk,
-// marked skip-worktree (the `leftOutFiles` port), or no longer checks a submodule out, also one whose index so leaves a
-// file out, makes the round red (CORE-1342). The first round of a resumed or answered run whose work tree may hold a
-// person's file that git ignores moves what it would remove beside the work tree (`mayHoldOthersFiles`).
+// stops the run terminal (git-error) before the setup command; then the tree git would record there must be the
+// commit's, or the run stops the same way: something besides git's checkout changed the work tree, such as a program
+// git ran there (CORE-1345). Two things stay: the gate files git ignores, each held against the record by the
+// comparison after the turn, and a submodule the run moved or added, which that turn had to check out. A setup command
+// that then fails, leaves files the commit does not hold, leaves one it holds off the disk, marked skip-worktree (the
+// `leftOutFiles` port), or no longer checks a submodule out, also one whose index so leaves a file out, makes the round
+// red (CORE-1342). The first round of a resumed or answered run whose work tree may hold a person's file that git
+// ignores moves what it would remove beside the work tree (`mayHoldOthersFiles`).
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
 // files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
 // directory of one that is not checked out. The gate would run on files the squash does not hold, so a turn that left
@@ -768,12 +770,30 @@ function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string
   }
 }
 
+/** The paths recordedOtherwise names at most: the rest are counted. */
+const RECORDED_NAMED_AT_MOST = 10;
+
+/** Why a round cannot start when git would record `paths` of the work tree otherwise than the turn's commit holds them. */
+function recordedOtherwise(paths: readonly string[]): string {
+  const named = paths.slice(0, RECORDED_NAMED_AT_MOST).map((path) => JSON.stringify(path));
+  const more = paths.length - named.length;
+  const list = more > 0 ? `${named.join(", ")} and ${more} more` : named.join(", ");
+  const them = paths.length === 1 ? "it" : "them";
+  return (
+    `git would record ${list} otherwise than the commit holds ${them} once checked out: something besides git's ` +
+    `checkout added, removed or changed ${them}, such as a program from git's global or system configuration or one ` +
+    "left running"
+  );
+}
+
 /**
  * Leaves in the work tree the commit of the turn before `step` and nothing else, and returns the id of the tree it then
  * holds. The gate files git ignores stay: the comparison after that turn held each of them against the record taken before
  * the first turn. So do the submodules the run moved or added, which that turn had to check out (E18): the gate runs on
- * them too. With `setAside`, what goes is moved and not removed, and the output says where. Null when the port could not:
- * why is written to the output.
+ * them too. With `setAside`, what goes is moved and not removed, and the output says where. The tree git would then
+ * record must be the commit's, submodules' own files aside: a file added, removed or changed after the checkout read
+ * every file back is not the commit's (CORE-1345). Null when the port could not, or the tree is another: why is written
+ * to the output.
  */
 function leaveCommitAlone(ports: Ports, state: RunState, step: Step, setAside: boolean): string | null {
   try {
@@ -783,7 +803,11 @@ function leaveCommitAlone(ports: Ports, state: RunState, step: Step, setAside: b
     if (aside !== null) {
       ports.output(`pharn-loop: what the work tree held beside the commit may be yours, and is now in ${aside}\n`);
     }
-    return ports.tree(state.root);
+    const tree = ports.tree(state.root);
+    const commit = state.steps.at(-1)?.commit ?? ports.head(state.root);
+    const other = ports.changedFiles({ root: state.root, from: commit, to: committedTree(tree) });
+    if (other.length > 0) throw new Error(recordedOtherwise(other));
+    return tree;
   } catch (error) {
     ports.output(
       `pharn-loop: cannot leave the commit alone in the work tree before ${stepName(step)}: ${message(error)}\n`,

@@ -43,10 +43,18 @@ interface Worktree {
   alone: (request?: { keep?: string[]; before?: string; setAside?: boolean; path?: string }) => string | null;
 }
 
-/** A repository with a linked worktree of it named as a run's, in the fixture's own directory. */
-function withWorktree(files: Record<string, string>): Worktree {
+/**
+ * A repository with a linked worktree of it named as a run's, in the fixture's own directory. `global`, each key with
+ * its value, goes in a global configuration file of the fixture's own, which every git call of the test then reads.
+ */
+function withWorktree(files: Record<string, string>, global: Record<string, string> = {}): Worktree {
   const repo = createFixtureRepo(files);
   onTestFinished(repo.cleanup);
+  if (Object.keys(global).length > 0) {
+    const file = join(dirname(repo.dir), "gitconfig");
+    for (const [key, value] of Object.entries(global)) repo.git("config", "--file", file, key, value);
+    repo.env.GIT_CONFIG_GLOBAL = file;
+  }
   const root = join(dirname(repo.dir), "worktrees", newRunId());
   repo.git("worktree", "add", "--quiet", "--detach", root);
   const git = createGit(repo.env);
@@ -910,6 +918,16 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
       `; what the work tree held beside the commit may be yours, and is in ${worktree.root}.left-1`,
     );
     expect(readFileSync(join(`${worktree.root}.left-1`, "ignored/mine"), "utf8")).toBe("a person's\n");
+  });
+
+  test("throws, naming the file, when a committed file it wrote has another executable bit, whatever core.fileMode says", () => {
+    // A smudge filter of git's global configuration, which zz.txt's own attributes name, runs after tool.sh is written.
+    const { repo, root, alone } = withWorktree(
+      { ...FILES, ".gitattributes": "zz.txt filter=g\n", "zz.txt": "z\n" },
+      { "filter.g.smudge": "chmod +x tool.sh; cat" },
+    );
+    repo.git("-C", root, "config", "core.fileMode", "false");
+    expect(thrown(() => alone())).toMatch(/^git wrote "tool\.sh" otherwise than the commit holds it: /);
   });
 
   test("a file a sparse checkout leaves out is not counted", () => {

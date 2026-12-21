@@ -655,3 +655,96 @@ describe("what git writes when a round checks the commit out (CORE-1345)", () =>
     expect(ports.collected()).not.toContain("cannot leave the commit alone");
   });
 });
+
+describe("what git would record once a round has checked the commit out (CORE-1345)", () => {
+  /**
+   * A run whose turn changes code.txt and commits zz.txt with its own `.gitattributes`, which name the smudge filter `g`
+   * of git's global configuration: `smudge` runs when the round checks zz.txt out, after the files before it. Its
+   * repository is made from `files` and then `configure`d.
+   */
+  async function smudged(
+    smudge: string,
+    { files = {}, configure }: { files?: Record<string, string>; configure?: (repo: FixtureRepo) => void } = {},
+  ): Promise<Ran> {
+    const repo = driverRepo({ ...FILES, ...files });
+    onTestFinished(repo.cleanup);
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "filter.g.smudge", smudge);
+    repo.env.GIT_CONFIG_GLOBAL = global;
+    configure?.(repo);
+    const turn = [
+      CHANGE,
+      { write: ".gitattributes", content: "zz.txt filter=g\n" },
+      { write: "zz.txt", content: "z\n" },
+    ];
+    const stub = writeScenario({ turns: [{ steps: turn }] });
+    onTestFinished(stub.cleanup);
+    const options = fixtureRun(repo, { setup: null, gates: ["true"], agent: stubAgentCommand(stub.path) });
+    const ports = fixturePorts(repo);
+    const state = await startRun({ ...options, testFirst: "never" }, ports);
+    return { repo, state, output: ports.collected() };
+  }
+
+  /** Expects the run stopped before round 1's gate, as `said` names what git would record or wrote. */
+  function expectStopped({ state, output }: Ran, said: string): void {
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'gate "true" (iteration 1)' });
+    expect(state.steps.at(-1)?.kind).toBe("build");
+    expect(output).toContain(
+      `pharn-loop: cannot leave the commit alone in the work tree before gate "true" (iteration 1): ${said}`,
+    );
+  }
+
+  test.each<[string, string, Record<string, string>, string]>([
+    [
+      "removes a committed file",
+      "rm -f code.txt; cat",
+      {},
+      'git would record "code.txt" otherwise than the commit holds it',
+    ],
+    [
+      "writes a file git does not ignore",
+      "echo x > extra.txt; cat",
+      {},
+      'git would record "extra.txt" otherwise than the commit holds it',
+    ],
+    [
+      "puts a symbolic link to a copy outside the worktree in a directory's place",
+      'cp -R src ../src-copy && rm -rf src && ln -s "$PWD/../src-copy" src; cat',
+      { "src/a.js": "a\n" },
+      'git would record "src", "src/a.js" otherwise than the commit holds them',
+    ],
+    ["makes a committed file executable", "chmod +x tool.sh; cat", { "tool.sh": "#!/bin/sh\n" }, 'git wrote "tool.sh"'],
+  ])(
+    "stops the run terminal (git-error) before the gate when a program git runs at the checkout %s",
+    async (_, smudge, files, said) => {
+      expectStopped(await smudged(smudge, { files }), said);
+    },
+  );
+
+  test("makes a committed file executable while the repository's configuration sets core.fileMode false: the read-back names it", async () => {
+    const ran = await smudged("chmod +x tool.sh; cat", {
+      files: { "tool.sh": "#!/bin/sh\n" },
+      configure: (repo) => repo.git("config", "core.fileMode", "false"),
+    });
+    expectStopped(ran, 'git wrote "tool.sh" otherwise than the commit holds it');
+  });
+
+  test("a committed file with CRLF line ends under * text=auto ends green: git records it as the commit holds it", async () => {
+    const repo = driverRepo({ ...FILES, "crlf.txt": "a\r\nb\r\n" });
+    onTestFinished(repo.cleanup);
+    // Committed after the file, which keeps its CRLF: git then leaves a blob with CRLF as it is (safer autocrlf).
+    writeFileSync(join(repo.dir, ".gitattributes"), "* text=auto\n");
+    repo.git("add", ".gitattributes");
+    repo.git("commit", "--quiet", "--message", "text=auto");
+    expect(repo.git("cat-file", "blob", "HEAD:crlf.txt")).toBe("a\r\nb\r\n");
+    const stub = writeScenario({ turns: [{ steps: [CHANGE] }] });
+    onTestFinished(stub.cleanup);
+    const gate = "printf 'a\\r\\nb\\r\\n' | cmp -s - crlf.txt";
+    const options = fixtureRun(repo, { setup: null, gates: [gate], agent: stubAgentCommand(stub.path) });
+    const ports = fixturePorts(repo);
+    const state = await startRun({ ...options, testFirst: "never" }, ports);
+    expect(state.stop?.stop).toBe("green");
+    expect(trace(state.steps)).toBe("entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, check 1: 0");
+    expect(ports.collected()).not.toContain("cannot leave the commit alone");
+  });
+});
