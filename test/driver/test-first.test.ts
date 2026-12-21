@@ -377,6 +377,40 @@ describe("the build turn after a red test turn", () => {
   });
 });
 
+describe("a build turn that moves HEAD back off the red test turn's commit", () => {
+  test("stops the run terminal (git-error) before the gate, naming the test turn's commit", async () => {
+    const repo = newRepo();
+    const path = scenario({ turns: [WRITES_RED_TEST, BUILDS] });
+    // The build turn writes the code, moves HEAD back to the base and deletes the test the test turn wrote.
+    const agent = `${stubAgentCommand(path)} && { [ "$(cat ${shellQuote(`${path}.turn`)})" != 2 ] || { git reset --quiet --soft HEAD~1 && rm test/slug.test.mjs; }; }`;
+    const argv = [
+      "run",
+      TASK,
+      "--agent-command",
+      agent,
+      "--gate",
+      TEST_COMMAND,
+      "--gate",
+      WRITES_COVERAGE,
+      "--junit",
+      JUNIT,
+    ];
+    const ran = await runCli(argv, repo, repo.env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const tested = state.steps.find((step) => step.kind === "test")?.commit ?? "";
+    // Without E19 the check against the test turn's commit would not judge it: terminal (check-error).
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `build (iteration 1): moved HEAD off the run's history: its commit does not descend from ${tested.slice(0, 7)}, the commit the step before it left`,
+    });
+    const order = kinds(state);
+    expect(order.slice(order.indexOf("test"))).toEqual(["test", "test-run", "build"]);
+    const built = state.steps.at(-1)?.commit ?? "";
+    expect(repo.git("rev-list", "--parents", "-n", "1", built).trim()).toBe(`${built} ${state.base}`);
+  });
+});
+
 describe("what the check against the test turn's commit only warned about", () => {
   test("is in the summary: pharn-guard sees a weakened test the test turn wrote only from there", {
     timeout: 60_000,

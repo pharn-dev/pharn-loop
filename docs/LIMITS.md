@@ -356,7 +356,11 @@
   `terminal (git-error)` there, since its round cannot check the commit out). A replace ref the turn
   writes, which makes git show a changed file as another, hides neither a copied coverage report,
   nor a deleted failing test, nor a test script edited to pass, and neither a grafts file nor a forged
-  commit-graph file hides a test deleted in a commit the turn made itself (below). Attributes that
+  commit-graph file hides a test deleted in a commit the turn made itself (below). A turn that moves
+  HEAD to the commit before the base, which does not hold a test the base commit added, and deletes
+  that test, stops the run `terminal (git-error)` (below). A turn that merges that older commit into
+  its own instead, with a test that writes its own commit to the repository's `shallow` file and so
+  cuts the base off HEAD's history, stops it `terminal (check-error)` (below). Attributes that
   match every path, or only what is named like a blob's id, and `diff.interHunkContext` do not hide
   a copied coverage report either. A new test file with an assertion that compares a value with
   itself, marked `-diff` in `.gitattributes` or holding a NUL byte, and a new source file with a
@@ -443,10 +447,9 @@
     when a round checks the commit out: the commit holds what the clean filter printed, and the gate
     runs what the smudge filter printed. A clean filter alone no longer works
     ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
-- **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
-  with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
-  that writes an object under an id that is not its content's. One is in the next item: hidden
-  characters in a Markdown file.
+- **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
+  with the git that judges a run (below): a turn that writes an object under an id that is not its
+  content's. One is in the next item: hidden characters in a Markdown file.
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
@@ -503,6 +506,17 @@
     is the case where it does not: a run that changes or deletes a file the sparse checkout leaves
     out, and whose content the clone lacks, stops `terminal (check-error)`. Add the file to the sparse
     checkout, then run again. A run that stays inside the sparse checkout is not affected.
+  - The check is judged only when HEAD descends from the commit it compares the run with, the base or
+    the test turn's commit, in the history it reads through that directory, your repository's
+    `shallow` file included. A gate command can write that file after the turn, and a commit listed
+    there has no parents for git: after a turn that merged a commit before the base into its own, a
+    test that lists the turn's commit cuts the base off, and pharn-guard would compare the run from
+    that older commit. When HEAD does not descend from it, the check is not judged: the run stops
+    `terminal (check-error)`, and the output says `pharn-loop: HEAD does not descend from <commit>,
+    the commit the check compares the run with, in the history the check reads, so pharn-guard would
+    judge another change than the run's commits make on it`. A merge alone changes nothing, and nor
+    does a shallow clone cut at the base or before it. When git cannot say, pharn-guard runs and
+    fails on its own.
   - Not covered: what the git directory takes from your repository, its objects and `shallow` (below);
     and a process an agent turn or a gate command left running, which runs as your user and can write
     to the temporary directory while the check reads it. The directory is removed as far as it can
@@ -993,8 +1007,11 @@
   configuration and hook files are not changed: git run by you, or by the setup, agent and gate
   commands, runs them as before. A clean or smudge filter still runs, when git finds its program
   (below). The driver's commits are not signed. git needs a name and an email to commit with:
-  without them, the run does not start. An agent that commits, switches branch or resets in the
-  worktree is not detected. A gate command that leaves HEAD at another commit stops the run (above).
+  without them, the run does not start. An agent that commits or switches branch in the worktree is
+  not detected; one after which the turn's commit does not descend from the commit the step before
+  it left, as after a reset to an older commit, an amend or a rebase of an earlier turn's commit,
+  stops the run `terminal (git-error)` (below). A gate command that leaves HEAD at another commit
+  stops the run (above).
 - **The git that judges a run ignores replace refs, the grafts file and the commit-graph file.** An
   agent turn can write to the git directory its worktree shares with your repository. A ref under
   `refs/replace/` makes git show another object in an object's place, and `.git/info/grafts` gives a
@@ -1015,13 +1032,52 @@
     committed, and starts from the recorded commit.
   - Not covered: the git that the setup, agent and gate commands run reads all three, so a gate command
     that asks git about the change can be shown another one. `.git/shallow`, which takes a commit's
-    parents away, is read as it is, since a shallow clone does not hold those parents. A turn that
-    moves HEAD to a commit before the base is not stopped: the check then compares with that older
-    commit, so a test the base commit added can be deleted unseen; a merge and a `shallow` file do
-    the same ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). Nor is a turn stopped that
+    parents away, is read as it is, since a shallow clone does not hold those parents. A test that
+    writes it after a turn that merged a commit before the base into its own can cut the base off
+    HEAD's history, and the check would then compare with that older commit: such a check is not
+    judged (above), and a turn that moves HEAD to such a commit itself stops the run (next item)
+    ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). Nor is a turn stopped that
     writes an object in `.git/objects` under an id that is not its content's: git shows that content
     with no error ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). The check reads such an
     object from your repository's own objects, where the squash reads it too.
+- **A turn that moves HEAD off the run's history stops the run.** pharn-guard compares the run's
+  commits from the merge base of the base and HEAD, and reads `.pharn/ci.yml` and the base's tests
+  there; the stale-coverage check and the check for files git shows without their text compare from
+  it too. The squash puts the last commit's tree on the base, whatever its history. A turn that moves
+  HEAD to the commit before the base, with `git reset --soft HEAD~1`, has the driver commit it on that
+  older commit: the merge base is then that commit, a test the base commit added is not there to be
+  deleted, and a threshold the base commit set is not read, while the squash delivers the change on
+  the base ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). The check is not judged when
+  HEAD does not descend from the commit it compares the run with, the base or the test turn's commit
+  (above), whatever moved HEAD there: the run then stops `terminal (check-error)`. A move that keeps
+  them in HEAD's history changes nothing the check reads: it compares trees from the base.
+  - After each committed test, build or fix turn, the driver also asks git, in your repository's own
+    git directory, with each commit's parents as it records them and the `shallow` file read as it
+    is, which can only take parents away, whether the turn's commit descends from the commit the step
+    before it left: the base for the first turn, the test turn's commit for the build turn after it,
+    the last turn's commit for a fix turn. When it does not, the run stops `terminal (git-error)`
+    right after the turn, before any gate command, even when the base is still in HEAD's history. So
+    every commit a round judged stays in the history of the run's last commit, as git records their
+    parents, and a green run keeps them all under `refs/pharn-loop/runs/<id>/iterations` (below). A
+    `shallow` file a later turn or a gate command writes can still cut an earlier one off that
+    history, so that git no longer reaches it from the ref: a turn that merges the commit the step
+    before it left with the base, then marks that commit shallow, passes both checks. That is not
+    covered. Without the stop, a fix turn that
+    resets to the base could end green with the commit the first round judged kept by no ref. A stop,
+    not a red round: the next turn would build on the commit off the history.
+  - The stop names the turn and the commit: `stop: terminal (git-error): fix (iteration 2): moved
+    HEAD off the run's history: its commit does not descend from <commit>, the commit the step
+    before it left`. A `terminal (git-error)` for git that cannot commit or read names the step
+    alone, and the run's output holds git's message; so does one where git cannot say whether the
+    turn's commit descends (`pharn-loop: cannot tell whether the commit of <step> descends from
+    <commit>: …`).
+  - An honest turn that amends, resets or rebases a commit an earlier turn made, or the driver made
+    for it, stops the run too. Undo the files, not the commit: the driver commits what the turn left.
+    A turn that commits on top, undoes a commit it made itself, merges another commit into the run's
+    or switches to a new branch from its HEAD descends, and goes on as before.
+  - A merge alone does not move the merge base: the base stays an ancestor of HEAD. A `shallow` file
+    a gate command writes after the turn can still cut the base off; the check is then not judged
+    (above).
 - **The git that judges a run is found once, and never in the run's worktree.** A relative entry of
   the `PATH`, such as `bin` or the `./node_modules/.bin` that `pnpm exec` puts first, and an empty
   one (`::`, or a `:` at either end), which stands for the working directory, are looked up from the

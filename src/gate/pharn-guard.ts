@@ -9,6 +9,7 @@ import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.j
 import { runProcess } from "../process.js";
 import { shown } from "../text.js";
 import { type GitDir, makeGitDir } from "./git-dir.js";
+import { isAncestor } from "./git-read.js";
 import { hiddenFiles } from "./hidden-text.js";
 import { shellWord } from "./shell.js";
 import { type StaleFile, staleCoverage } from "./stale-coverage.js";
@@ -51,6 +52,10 @@ import { type StaleFile, staleCoverage } from "./stale-coverage.js";
 // (git-dir.ts): 0.16.0 starts git with no flag against a textconv driver or `core.fsmonitor`, and an agent turn can set
 // either, and more, in the git directory its worktree shares with the repository. Its objects are the repository's own,
 // as the command line found them: the run's worktree can name another git directory, through files a turn can write.
+// Its `shallow` file is the repository's too, as the check starts, which a gate command can have written: so before
+// anything else, at entry too, the port asks git there whether HEAD descends from the base it compares with. When it
+// does not, the merge base pharn-guard compares from is older than the base, and what the base commit added could go
+// unseen: the port does not start pharn-guard, and the check is not judged (CORE-1343).
 
 export const PHARN_GUARD_PACKAGE = "pharn-guard";
 
@@ -170,6 +175,13 @@ export function createCheckPort(
   const env = judgeEnv(inherited);
   /** The check of a round whose coverage report is at `coverage`, every git of it but placePolicy's through `git`. */
   const check = async (request: CheckRequest, coverage: string, git: GitDir): Promise<CheckResult> => {
+    // Every judge compares the run from the merge base of its base and HEAD: one before the base would hide what the
+    // base commit added from it (CORE-1343).
+    const notHeld = whyNotHeld(git, request.cwd, request.base);
+    if (notHeld !== null) {
+      request.output(`pharn-loop: ${notHeld}\n`);
+      return notJudged(notHeld);
+    }
     if (request.entry) {
       keepBaseCoverage(coverage, request.baseCoverage);
     } else {
@@ -289,6 +301,19 @@ export function createCheckPort(
       }
     },
   };
+}
+
+/**
+ * Why the check does not judge the run: in the history it reads through `git`, the repository's `shallow` file read as
+ * it is, HEAD does not descend from `base`. Null when it does, and when git cannot say, so that pharn-guard, which asks
+ * the same git, fails on its own.
+ */
+function whyNotHeld(git: GitDir, cwd: string, base: string): string | null {
+  if (isAncestor(cwd, git.env, base, "HEAD") !== false) return null;
+  return (
+    `HEAD does not descend from ${base}, the commit the check compares the run with, in the history the check reads, ` +
+    "so pharn-guard would judge another change than the run's commits make on it"
+  );
 }
 
 /** Why pharn-guard's pass does not count: git hid the text of files the run changed, or cannot say; null when it does. */

@@ -385,6 +385,74 @@ describe("squash", () => {
   });
 });
 
+describe("isAncestor", () => {
+  /** A worktree with two iteration commits on the base, and the repository's git directory. */
+  function twoCommits(): Setup & { gitDir: string; first: string; second: string } {
+    const setup = withWorktree();
+    writeFileSync(join(setup.path, "a.txt"), "a\n");
+    setup.git.commitAll(setup.path, "pharn-loop: iteration 1 (build)");
+    const first = setup.git.head(setup.path);
+    writeFileSync(join(setup.path, "b.txt"), "b\n");
+    setup.git.commitAll(setup.path, "pharn-loop: iteration 2 (fix)");
+    return { ...setup, gitDir: join(setup.repo.dir, ".git"), first, second: setup.git.head(setup.path) };
+  }
+
+  /** A commit of the base's tree with no parent. */
+  function root(repo: FixtureRepo, base: string): string {
+    return repo.git("commit-tree", `${base}^{tree}`, "-m", "another root").trim();
+  }
+
+  test("true for a commit and one made on it, false for one before it and an unrelated root, from the git directory alone", () => {
+    const { repo, git, base, path, gitDir, first, second } = twoCommits();
+    rmSync(path, { recursive: true, force: true });
+    expect(git.isAncestor(gitDir, base, second)).toBe(true);
+    expect(git.isAncestor(gitDir, first, second)).toBe(true);
+    expect(git.isAncestor(gitDir, second, second)).toBe(true);
+    expect(git.isAncestor(gitDir, second, first)).toBe(false);
+    expect(git.isAncestor(gitDir, first, base)).toBe(false);
+    expect(git.isAncestor(gitDir, base, root(repo, base))).toBe(false);
+  });
+
+  test("reads the parents each commit records: a grafts file and a replace ref give none other", () => {
+    const { repo, git, base, gitDir, first, second } = twoCommits();
+    const other = root(repo, base);
+    // The grafts file gives the other root the base as its parent, and the second commit none.
+    mkdirSync(join(gitDir, "info"), { recursive: true });
+    writeFileSync(join(gitDir, "info", "grafts"), `${other} ${base}\n${second}\n`);
+    expect(repo.git("merge-base", "--is-ancestor", base, other)).toBe("");
+    expect(() => repo.git("merge-base", "--is-ancestor", first, second)).toThrow();
+    expect(git.isAncestor(gitDir, base, other)).toBe(false);
+    expect(git.isAncestor(gitDir, first, second)).toBe(true);
+    rmSync(join(gitDir, "info", "grafts"));
+    repo.git("replace", "--graft", other, base);
+    repo.git("replace", "--graft", second);
+    expect(repo.git("merge-base", "--is-ancestor", base, other)).toBe("");
+    expect(() => repo.git("merge-base", "--is-ancestor", first, second)).toThrow();
+    expect(git.isAncestor(gitDir, base, other)).toBe(false);
+    expect(git.isAncestor(gitDir, first, second)).toBe(true);
+  });
+
+  test("a shallow file that cuts the base off makes it no ancestor; a shallow clone cut at the base keeps it one", () => {
+    const { git, base, gitDir, first, second } = twoCommits();
+    writeFileSync(join(gitDir, "shallow"), `${first}\n`);
+    expect(git.isAncestor(gitDir, base, second)).toBe(false);
+    expect(git.isAncestor(gitDir, first, second)).toBe(true);
+    writeFileSync(join(gitDir, "shallow"), `${base}\n`);
+    expect(git.isAncestor(gitDir, base, second)).toBe(true);
+  });
+
+  test("throws with git's message for a commit the repository does not hold", () => {
+    const { git, base, gitDir } = twoCommits();
+    const missing = "0".repeat(40);
+    expect(() => git.isAncestor(gitDir, missing, base)).toThrow(
+      new RegExp(`^git merge-base --is-ancestor ${missing} ${base} failed: .+`),
+    );
+    expect(() => git.isAncestor(gitDir, base, missing)).toThrow(
+      `git merge-base --is-ancestor ${base} ${missing} failed`,
+    );
+  });
+});
+
 describe("deleteBranch", () => {
   test("deletes a branch that is still at the given commit", () => {
     const { repo, git, base, path } = withWorktree();

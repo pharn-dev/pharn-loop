@@ -56,6 +56,34 @@ function changedRepo(files: Record<string, string>, lcov: string): { repo: Fixtu
   return { repo, base };
 }
 
+/** A repository whose base has a commit before it, and the coverage report untracked: both commits and the repository. */
+function baseAfterOne(): { repo: FixtureRepo; before: string; base: string } {
+  const repo = createFixtureRepo({ "README.md": "r\n" });
+  onTestFinished(repo.cleanup);
+  const before = repo.git("rev-parse", "HEAD").trim();
+  writeFileSync(join(repo.dir, "base.txt"), "b\n");
+  repo.git("add", "base.txt");
+  repo.git("commit", "--quiet", "--message", "the base");
+  const base = repo.git("rev-parse", "HEAD").trim();
+  writeFileSync(join(repo.dir, "lcov.info"), COVERED);
+  return { repo, before, base };
+}
+
+/** Commits src.js on HEAD, and returns the commit. */
+function commitSrc(repo: FixtureRepo): string {
+  writeFileSync(join(repo.dir, "src.js"), "export const x = 1;\n");
+  repo.git("add", "src.js");
+  repo.git("commit", "--quiet", "--message", "add src.js");
+  return repo.git("rev-parse", "HEAD").trim();
+}
+
+/** Moves HEAD to a merge of `commit` and `other`, with the tree of `commit`, and returns the merge. */
+function mergeOf(repo: FixtureRepo, commit: string, other: string): string {
+  const merge = repo.git("commit-tree", `${commit}^{tree}`, "-p", commit, "-p", other, "-m", "merge").trim();
+  repo.git("reset", "--quiet", "--soft", merge);
+  return merge;
+}
+
 async function check(
   repo: FixtureRepo,
   base: string,
@@ -261,6 +289,69 @@ describe("the pinned pharn-guard", () => {
     expect(output).toBe(`pharn-loop: ${why}\n`);
     expect(result).toMatchObject({ report: null, coverageMissing: false, coverageStale: false });
     expect(fake.calls()).toEqual([]);
+  });
+
+  // A turn can move HEAD to a commit before the base, and a gate command can write the repository's `shallow` file: the
+  // merge base pharn-guard compares from would then be older than the base (CORE-1343).
+  test.each([
+    [
+      "after a reset to the commit before the base",
+      (repo: FixtureRepo, before: string): void => {
+        repo.git("reset", "--quiet", "--hard", before);
+        commitSrc(repo);
+      },
+    ],
+    [
+      "when a shallow file cuts the base off a merge with the commit before it",
+      (repo: FixtureRepo, before: string): void => {
+        const own = commitSrc(repo);
+        mergeOf(repo, own, before);
+        writeFileSync(join(repo.dir, ".git", "shallow"), `${own}\n`);
+      },
+    ],
+  ])(
+    "a check whose HEAD does not descend from its base is not judged %s, and pharn-guard does not start",
+    async (_how, plant) => {
+      const fake = fakePharnGuard();
+      onTestFinished(fake.cleanup);
+      const { repo, before, base } = baseAfterOne();
+      plant(repo, before);
+      // The fixture holds: git finds a merge base before the base.
+      expect(repo.git("merge-base", base, "HEAD").trim()).toBe(before);
+      const { result, output } = await check(repo, base, fake.argv);
+      const why = "spawnError" in result ? result.spawnError : "";
+      expect(why).toBe(
+        `HEAD does not descend from ${base}, the commit the check compares the run with, in the history the check reads, ` +
+          "so pharn-guard would judge another change than the run's commits make on it",
+      );
+      expect(output).toBe(`pharn-loop: ${why}\n`);
+      expect(result).toMatchObject({ timedOut: false, report: null, coverageMissing: false, coverageStale: false });
+      expect(fake.calls()).toEqual([]);
+    },
+  );
+
+  test.each([
+    [
+      "a shallow clone cut at the base",
+      (repo: FixtureRepo, _before: string, base: string): void => {
+        commitSrc(repo);
+        writeFileSync(join(repo.dir, ".git", "shallow"), `${base}\n`);
+      },
+    ],
+    [
+      "a merge of the commit before the base into the run's",
+      (repo: FixtureRepo, before: string): void => {
+        mergeOf(repo, commitSrc(repo), before);
+      },
+    ],
+  ])("%s is judged: HEAD descends from the base", async (_how, plant) => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, before, base } = baseAfterOne();
+    plant(repo, before, base);
+    const { result } = await check(repo, base, fake.argv);
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
+    expect(fake.calls()).toHaveLength(1);
   });
 
   test("a git directory that cannot be removed does not cost the check its result", async () => {

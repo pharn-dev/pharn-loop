@@ -109,7 +109,8 @@ export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * (CORE-1275). Any value of GIT_NO_REPLACE_OBJECTS turns the refs off, from git 2.42 whatever `core.useReplaceRefs` says.
  * It leaves the grafts file on, which GIT_GRAFT_FILE names: no file can be under devNull, and git says nothing of one
  * that is not there. `shallow`, which only takes parents away, is read as it is: a shallow clone does not hold those
- * parents.
+ * parents. A gate command can write it to cut the base off HEAD's history, so the check holds HEAD to descend from
+ * the commit it compares with (CORE-1343).
  */
 const AS_RECORDED = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(devNull, "no-grafts") } as const;
 
@@ -351,6 +352,13 @@ export interface Git {
    * worktree.
    */
   squash: (repo: string, request: SquashRequest) => string;
+  /**
+   * True when `ancestor` is `commit` or in its history, false when it is not, read from the repository at `repo`, any
+   * directory of it, its git directory included. Each commit's parents are read as it records them: no replace ref,
+   * grafts file or commit-graph file gives it others. `shallow` is read as it is: a shallow clone holds no parents past
+   * it. Throws, with git's message, when git cannot read either commit.
+   */
+  isAncestor: (repo: string, ancestor: string, commit: string) => boolean;
   /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
   deleteBranch: (root: string, branch: string, at: string) => void;
   /**
@@ -1286,6 +1294,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // with it a detached HEAD that held the commit, is removed.
       write(root, quiet, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
       throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
+    },
+    isAncestor: (repo, ancestor, commit) => {
+      const args = ["merge-base", "--is-ancestor", ancestor, commit];
+      const result = spawnGit(repo, args, { env });
+      // 1, with no error: git read both commits, and the first is not in the history of the second.
+      if (result.status === 1 && result.error === undefined) return false;
+      outputOf(args, result);
+      return true;
     },
     deleteBranch,
     removeWorktree: (root, path) => {

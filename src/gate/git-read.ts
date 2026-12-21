@@ -25,6 +25,18 @@ export function readGit(
   throw new Error(`git ${args[0]}: ${said.split(/\s*\n\s*/).join(" ")}`);
 }
 
+/**
+ * Whether `ancestor` is `commit` or in its history, as git reads them in `cwd` with `env` as it is: true when git exits
+ * 0, false when it exits 1, null when it did not start, a signal ended it, or it exited otherwise, such as for a commit
+ * it cannot read.
+ */
+export function isAncestor(cwd: string, env: NodeJS.ProcessEnv, ancestor: string, commit: string): boolean | null {
+  const args = ["merge-base", "--is-ancestor", ancestor, commit];
+  const result = spawnSync(gitProgram(env), args, { cwd, env, stdio: "ignore" });
+  if (result.error !== undefined) return null;
+  return result.status === 0 ? true : result.status === 1 ? false : null;
+}
+
 /** The fields of a listing git wrote with `-z`, each ended by a NUL. An empty one counts: an attribute can have no value. */
 export function nulFields(listing: Buffer): Buffer[] {
   const fields: Buffer[] = [];

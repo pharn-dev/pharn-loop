@@ -256,6 +256,12 @@ export interface Ports {
    */
   holdsOnly: (request: { root: string; commit: string }) => boolean;
   /**
+   * True when `ancestor` is `commit` or in its history, false when it is not, read from the repository's own git
+   * directory, where the squash reads the run's commits, with each commit's parents as it records them and `shallow`
+   * read as it is, which can only take parents away. Throws when git cannot read either commit.
+   */
+  descends: (request: { ancestor: string; commit: string }) => boolean;
+  /**
    * Replaces the branch's iterations with one commit holding the last iteration's tree, keeps the iterations under
    * `ref`, and returns the new commit. Done again after it was done, it returns the same commit. Throws when it cannot,
    * with the iterations kept under `ref` all the same. It needs the repository only, not the run's worktree.

@@ -177,6 +177,7 @@ export function fixturePorts(
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
+    descends: ({ ancestor, commit }) => git.isAncestor(join(repo.dir, ".git"), ancestor, commit),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
