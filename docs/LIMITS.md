@@ -711,7 +711,12 @@
     dependency's install scripts, a workspace package's scripts, pnpm's `.pnpmfile.cjs` and
     `pnpm:devPreinstall`, a script that a file the setup command names runs in turn, and setup scripts
     inside a submodule ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)); what a gate command writes where git ignores it, which later commands of the round read, as
-    they read a build's output (known gaps above); and the test command after the test turn, which
+    they read a build's output (known gaps above); a hook an agent turn writes in a git directory the
+    setup command's git runs hooks from, such as a submodule's under `.git/worktrees/<id>/modules/`,
+    which `git submodule update` runs after its checkout: it can change what the submodule holds, and
+    what the setup command leaves in a submodule is not compared with its recorded commit
+    ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); one that marks a file skip-worktree
+    and removes it makes the round red (above); and the test command after the test turn, which
     runs in the worktree as that turn left it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
@@ -1027,6 +1032,12 @@
   object the clone lacks, which a turn's commit can name, may fetch it, with no limit (not measured
   yet, [CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)). The gate commands run
   on every file, so one that passes only on the files your sparse checkout keeps can be red at entry.
+  A sparse checkout you use to keep out paths your file system cannot hold, such as two that differ
+  only in letter case on macOS, or a name macOS refuses, no longer keeps them out of the run. A
+  checkout that cannot write such a path makes `run` refuse, or a round stop `terminal (git-error)`.
+  Two paths that differ only in case are written to one file with no error and no warning, which
+  holds the contents of one of them, so a round may judge other code than the run's commits hold
+  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
   An agent's own `git checkout`, `git reset --hard` or `git stash` in the worktree may apply the
   sparse checkout again and remove such files; the next round writes them back. A setup command that
   leaves files of the commit off the disk, by setting a sparse checkout in the worktree or by checking
