@@ -63,6 +63,14 @@ const DRIVER_CONFIG = [
 ];
 
 /**
+ * What a checkout of the driver runs with: it writes every file of the commit into the work tree, whatever sparse
+ * checkout the repository, the worktree's own configuration or a turn sets. A file the commit holds and a sparse
+ * checkout left off the disk could be written by a test, loaded and removed again, and the tree and the stats would be
+ * as they were before the command (CORE-1342).
+ */
+const WHOLE_CHECKOUT = ["-c", "core.sparseCheckout=false"];
+
+/**
  * The variables that point git at a repository, its objects, a work tree or an index: those of `git rev-parse
  * --local-env-vars` that name a place. Set to the developer's checkout, they would make a command run in a run's
  * worktree act on the checkout instead, so nothing that runs there inherits them.
@@ -369,7 +377,9 @@ export interface Git {
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /**
-   * Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created.
+   * Creates branch `branch` at `base` and checks it out in a new worktree at `path`, every file of it, whatever sparse
+   * checkout the checkout at `root` has: in a partial clone, git fetches the contents it lacks. The parent directory is
+   * created.
    * When it throws, the branch it created is gone: deleted only from `base`, and only once no worktree has it checked
    * out. When it cannot be deleted, the error says the branch is kept and why. A branch of that name that was already
    * there is never deleted.
@@ -383,10 +393,11 @@ export interface Git {
   /**
    * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
    * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
-   * included, and the commit is checked out into a new index, so a file the old one held marked skip-worktree is written
-   * too. Two things stay. The files `keep` names, relative to `path`, are not touched. And a checked-out submodule whose
-   * recorded commit is another than `before`, a commit or a tree, records for it, at any depth, is left checked out at
-   * that commit, with nothing else in it: the gate has to run on it (CORE-1277). Its repository is only read.
+   * included, and the commit is checked out into a new index, every file of it whatever sparse checkout is set, so a
+   * file the old one held marked skip-worktree, or one a sparse checkout leaves out, is written too. Two things stay.
+   * The files `keep` names, relative to `path`, are not touched. And a checked-out submodule whose recorded commit is
+   * another than `before`, a commit or a tree, records for it, at any depth, is left checked out at that commit, with
+   * nothing else in it: the gate has to run on it (CORE-1277). Its repository is only read.
    *
    * Refused before anything is removed, as `removeWorktree` refuses: a path that is not named by a run id, that git does
    * not record as a worktree of this repository, or whose directory is not that worktree any more, a symbolic link or
@@ -1250,10 +1261,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         write(root, quiet, "worktree", "add", "--quiet", "--no-checkout", "-b", branch, path, base);
         // The checkout `worktree add` would make, with the hooks off that only the new worktree's configuration names,
         // such as one an `includeIf "onbranch:..."` includes. In the worktree's environment: GIT_DIR or GIT_WORK_TREE
-        // naming the checkout would make the reset act on the checkout.
+        // naming the checkout would make the reset act on the checkout. Every file of the base, though git copies the
+        // checkout's sparse checkout to the new worktree: the entry round judges the files every later round does, and a
+        // partial clone fetches what the sparse checkout left out now, before any agent turn.
         const inWorktree = worktreeEnv(env);
         try {
-          write(path, hooksOff(path, inWorktree), "reset", "--hard", "--quiet", "--no-recurse-submodules");
+          write(
+            path,
+            hooksOff(path, inWorktree),
+            ...WHOLE_CHECKOUT,
+            "reset",
+            "--hard",
+            "--quiet",
+            "--no-recurse-submodules",
+          );
         } catch (error) {
           spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
           throw error;
@@ -1308,9 +1329,11 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // worktree only, and one the run's user cannot open stops it before anything is removed.
       const opened = openDirectories(path, spared);
       const aside = emptyWorkTree(path, spared, committed, opened);
+      // A new index, and a checkout of every file whatever sparse checkout a turn set: no file the commit holds is left
+      // off the disk for a test to write and remove unseen (CORE-1342).
       rmSync(join(gitDir, "index"), { force: true });
       const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
-      write(path, quiet, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
+      write(path, quiet, ...WHOLE_CHECKOUT, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
       for (const { path: at, commit, repository } of moved) {
         // Into an index of its own: the `.git` of a submodule can name any repository, a person's included.
         const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));

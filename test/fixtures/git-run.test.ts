@@ -75,6 +75,76 @@ describe("addWorktree", () => {
     expect(repo.git("status", "--porcelain")).toBe(" M README.md\n");
   });
 
+  test("checks every file of the base out, whatever sparse checkout the checkout has, and leaves the checkout's own as it was", () => {
+    const repo = createFixtureRepo({ "README.md": "# app\n", "docs/a.md": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("sparse-checkout", "set", "--no-cone", "/*", "!/docs/");
+    const git = createGit(repo.env);
+    const path = join(repo.stateHome, "worktrees", RUN);
+
+    git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+
+    expect(readFileSync(join(path, "docs/a.md"), "utf8")).toBe("a\n");
+    expect(repo.git("-C", path, "ls-files", "-v", "docs/a.md")).toBe("H docs/a.md\n");
+    expect(existsSync(join(repo.dir, "docs/a.md"))).toBe(false);
+    expect(repo.git("sparse-checkout", "list")).toBe("/*\n!/docs/\n");
+  });
+
+  test("checks every file of the base out of a checkout in cone mode with a sparse index, and commits an edit outside the cone", () => {
+    const repo = createFixtureRepo({ "README.md": "# app\n", "docs/a.md": "a\n", "src/b.js": "b();\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("sparse-checkout", "set", "--cone", "--sparse-index", "src");
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    const path = join(repo.stateHome, "worktrees", RUN);
+
+    git.addWorktree(repo.dir, path, BRANCH, base);
+
+    expect(readFileSync(join(path, "docs/a.md"), "utf8")).toBe("a\n");
+    const [held] = git.tree(path).split("+");
+    expect(held).toBe(repo.git("rev-parse", `${base}^{tree}`).trim());
+    writeFileSync(join(path, "docs/a.md"), "edited\n");
+    git.commitAll(path, "a turn");
+    expect(repo.git("show", `${BRANCH}:docs/a.md`)).toBe("edited\n");
+  });
+
+  test("checks every file of the base out of a sparse partial clone, fetched from its remote", () => {
+    const origin = createFixtureRepo({ "README.md": "# app\n", "docs/a.md": "a\n", "src/b.js": "b();\n" });
+    onTestFinished(origin.cleanup);
+    origin.git("config", "uploadpack.allowFilter", "true");
+    const clone = join(origin.stateHome, "partial");
+    origin.git("clone", "--quiet", "--filter=blob:none", "--sparse", `file://${origin.dir}`, clone);
+    const inClone = (...args: string[]): string => origin.git("-C", clone, ...args);
+    inClone("sparse-checkout", "set", "src");
+    const missing = (): string => inClone("rev-list", "--objects", "--missing=print", "HEAD");
+    expect(missing()).toMatch(/^\?/m);
+    const git = createGit(origin.env);
+    const path = join(origin.stateHome, "worktrees", RUN);
+
+    git.addWorktree(clone, path, BRANCH, git.head(clone));
+
+    expect(readFileSync(join(path, "docs/a.md"), "utf8")).toBe("a\n");
+    expect(missing()).not.toMatch(/^\?/m);
+  });
+
+  test("leaves no branch and no worktree when a sparse partial clone cannot fetch what the base holds", () => {
+    const origin = createFixtureRepo({ "README.md": "# app\n", "docs/a.md": "a\n", "src/b.js": "b();\n" });
+    onTestFinished(origin.cleanup);
+    origin.git("config", "uploadpack.allowFilter", "true");
+    const clone = join(origin.stateHome, "partial");
+    origin.git("clone", "--quiet", "--filter=blob:none", "--sparse", `file://${origin.dir}`, clone);
+    const inClone = (...args: string[]): string => origin.git("-C", clone, ...args);
+    inClone("sparse-checkout", "set", "src");
+    inClone("remote", "set-url", "origin", `file://${join(origin.stateHome, "gone")}`);
+    const git = createGit(origin.env);
+    const path = join(origin.stateHome, "worktrees", RUN);
+
+    expect(() => git.addWorktree(clone, path, BRANCH, git.head(clone))).toThrow(/reset --hard/);
+    expect(inClone("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(inClone("worktree", "list", "--porcelain")).not.toContain(RUN);
+    expect(existsSync(path)).toBe(false);
+  });
+
   test("runs no hook of the repository", () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);

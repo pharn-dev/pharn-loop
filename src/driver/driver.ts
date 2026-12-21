@@ -64,8 +64,9 @@ import { tailText } from "./tail.js";
 // may be back as they were, and the directories it moved away and back. The coverage and JUnit reports the run names
 // are files like any other there: git must ignore them, and no commit may hold them.
 // Each round after an agent turn starts from that turn's commit alone (`startsRound`): before its first step the
-// `checkOutAlone` port removes every other file from the work tree, those git ignores included, so the gate judges what a
-// green run delivers, and the setup command runs again, as it ran before the entry round. Two things stay: the gate
+// `checkOutAlone` port removes every other file from the work tree, those git ignores included, and writes every file of
+// the commit, whatever sparse checkout is set, so the gate judges what a green run delivers, and the setup command runs
+// again, as it ran before the entry round. Two things stay: the gate
 // files git ignores, each held against the record by the comparison after the turn, and a submodule the run moved or
 // added, which that turn had to check out. A setup command that then fails, leaves files the commit does not hold, or no
 // longer checks a submodule out, makes the round red. The first round of a resumed or answered run whose work tree may

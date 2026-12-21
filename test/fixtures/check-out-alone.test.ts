@@ -96,6 +96,27 @@ test("writes a file the index held marked skip-worktree", () => {
   expect(repo.git("-C", root, "ls-files", "-v", "src/a.txt")).toBe("H src/a.txt\n");
 });
 
+test("writes every file of the commit, whatever sparse checkout the worktree sets", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  repo.git("-C", root, "sparse-checkout", "set", "--no-cone", "/*", "!/src/");
+  expect(existsSync(join(root, "src/a.txt"))).toBe(false);
+  alone();
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+  expect(repo.git("-C", root, "ls-files", "-v", "src/a.txt")).toBe("H src/a.txt\n");
+  expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+});
+
+test("writes every file of the commit, also with a sparse checkout set only in the repository's configuration", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  const gitDir = repo.git("-C", root, "rev-parse", "--absolute-git-dir").trim();
+  mkdirSync(join(gitDir, "info"), { recursive: true });
+  writeFileSync(join(gitDir, "info", "sparse-checkout"), "/*\n!/src/\n");
+  repo.git("config", "core.sparseCheckout", "true");
+  alone();
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+  expect(repo.git("-C", root, "ls-files", "-v", "src/a.txt")).toBe("H src/a.txt\n");
+});
+
 test("does not touch the files it is to keep, and passes over one that is not there", () => {
   const { root, alone } = withWorktree(FILES);
   write(root, "deep/conf.local", "conf\n");

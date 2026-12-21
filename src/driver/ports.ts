@@ -231,9 +231,9 @@ export interface Ports {
   commit: (root: string, message: string) => void;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
-   * git ignores included, is removed. The files `keep` names, relative to `root`, stay as they are, and a checked-out
-   * submodule stays checked out, at the commit recorded for it, when `before`, a commit or a tree, records another for it
-   * or none. With `setAside` only the files of the commit are removed, and any other is moved to a new directory, whose
+   * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
+   * files `keep` names, relative to `root`, stay as they are, and a checked-out submodule stays checked out, at the
+   * commit recorded for it, when `before`, a commit or a tree, records another for it or none. With `setAside` only the files of the commit are removed, and any other is moved to a new directory, whose
    * path is returned; null when there was none. Throws when it cannot, and before it removes anything when `root` is not the run's own worktree.
    */
   checkOutAlone: (request: {
