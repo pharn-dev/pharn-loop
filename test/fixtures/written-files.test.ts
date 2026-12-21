@@ -19,7 +19,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, pathBytes } from "../../src/git.js";
@@ -331,6 +331,11 @@ describe("writtenFiles names a directory the command moved away and back", () =>
     chmodSync(join(src, "deep"), 0o700);
     expect(writtenFiles({ root: repo.dir, before, named: [] })).toEqual(["a.js"]);
     expect(writtenFiles({ root: repo.dir, before: taken, named: [] })).toEqual(["a.js", "src/deep/"]);
+  });
+
+  test("does not see a move of the directory above the root, which leaves the work tree as it was (the cheat set's known gap)", () => {
+    const repo = deepRepo();
+    expect(gateCommand(repo, () => swap(dirname(repo.dir)))).toEqual({ written: [], sameTree: true });
   });
 
   test("does not see one in which the command makes and removes a file after the move (the cheat set's known gap)", () => {
