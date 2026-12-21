@@ -425,6 +425,7 @@ describe("a step that cannot be spawned", () => {
         junit: [],
         watch: { scripts: [], keys: [], files: [] },
         git: null,
+        gateSandbox: null,
         checker: { version: "0.16.0", command: "pharn-guard@0.16.0 check", policy: null },
         entryTimeoutMs: 60_000,
         gateFloorMs: 120_000,

@@ -55,6 +55,16 @@ jobs:
 
       - run: pnpm typecheck
 
+      # The gate's sandbox on Linux is bubblewrap: every run the tests start runs its gate commands in it, and Ubuntu 24.04
+      # restricts the unprivileged user namespaces it needs through AppArmor unless the sysctl below is 0 (CORE-1352).
+      - name: Set up the gate's sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          bwrap --dev-bind / / --bind "$PWD" "$PWD" --cap-drop ALL -- /bin/true
+
       - name: Test (builds first; lcov coverage and JUnit)
         run: pnpm test:coverage
 

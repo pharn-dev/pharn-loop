@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
+import { sandboxed } from "./gate/sandbox.js";
 import { runProcess } from "./process.js";
 import { PS, processTable } from "./process-table.js";
 
@@ -21,19 +22,32 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
     gate: {
       run: async (request) => {
         const tail = createTail(request.tailBytes);
-        const outcome = await runProcess({
-          argv: ["sh", "-c", request.command],
-          cwd: request.cwd,
-          env: withPath(env, request.cwd, request.path),
-          stdin: "ignore",
-          output: (chunk) => {
-            tail.push(chunk);
-            request.output(chunk);
-          },
-          onStart: request.onStart,
-          ownGroup: true,
-          timeoutMs: request.timeoutMs,
-        });
+        // A gate command of a run whose sandbox is on runs in it (src/gate/sandbox.ts): one that cannot be set up does
+        // not start.
+        const shell: [string, ...string[]] = ["sh", "-c", request.command];
+        const wrapped =
+          request.sandbox === undefined || request.sandbox === null
+            ? { argv: shell, remove: () => {} }
+            : sandboxed(request.sandbox.sandbox, { cwd: request.cwd, pinned: request.sandbox.pinned, argv: shell });
+        if ("spawnError" in wrapped) return { spawnError: wrapped.spawnError, timedOut: false, tail: "" };
+        let outcome: Awaited<ReturnType<typeof runProcess>>;
+        try {
+          outcome = await runProcess({
+            argv: wrapped.argv,
+            cwd: request.cwd,
+            env: withPath(env, request.cwd, request.path),
+            stdin: "ignore",
+            output: (chunk) => {
+              tail.push(chunk);
+              request.output(chunk);
+            },
+            onStart: request.onStart,
+            ownGroup: true,
+            timeoutMs: request.timeoutMs,
+          });
+        } finally {
+          wrapped.remove();
+        }
         return "exitCode" in outcome
           ? { exitCode: outcome.exitCode, timedOut: outcome.timedOut, tail: tail.text() }
           : { spawnError: outcome.spawnError, timedOut: false, tail: "" };

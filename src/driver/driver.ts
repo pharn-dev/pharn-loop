@@ -24,6 +24,7 @@ import {
 import { promptFor, RED_OUTPUT_BYTES, type RedFiles } from "./prompt.js";
 import {
   type Checker,
+  type GateSandbox,
   type GateWatch,
   type InFlight,
   isAgentTurn,
@@ -167,6 +168,11 @@ export interface RunOptions {
    * never reads it.
    */
   git: string | null;
+  /**
+   * The sandbox the gate commands run in, as the state keeps it, or null when the base's configuration turned it off.
+   * The driver passes each gate command the stats it took when this is not null, and never reads it otherwise.
+   */
+  gateSandbox: GateSandbox | null;
   checker: Checker;
   /** Whether the run writes and sees its tests red before the build turn, as the base's configuration says. */
   testFirst: TestFirstMode;
@@ -609,7 +615,14 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       // Only a command after entry can send the run to a fix turn, so only its output is worth its end.
       const tailBytes = step.kind === "gate" || laterSetup ? RED_OUTPUT_BYTES : 0;
       const setup = step.kind === "setup";
-      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path, tailBytes, setup });
+      // A gate command runs in the run's sandbox, which keeps it from moving the directories the stats name, the root and
+      // those above it (CORE-1352). Stats that could not be read pin the root and those above it: the run stops after the
+      // command all the same. The setup command takes no stats, and runs as it is.
+      const sandbox =
+        state.gateSandbox === null || stats === null
+          ? null
+          : { sandbox: state.gateSandbox, pinned: stats === "unreadable" ? new Map<string, string>() : stats };
+      result = await ports.gate.run({ ...request, timeoutMs: step.timeoutMs, path, tailBytes, setup, sandbox });
     }
 
     const exitCode = "exitCode" in result ? result.exitCode : null;

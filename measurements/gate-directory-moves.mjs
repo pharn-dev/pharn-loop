@@ -1,16 +1,18 @@
 // Measures what could close the moves the driver's directory times miss (CORE-1352): what such a move leaves besides the
-// times, what a read-only source tree stops and what it costs honest commands, and, on macOS, what a sandbox profile that
-// pins the directories stops and costs. Run `pnpm build`, then `node measurements/gate-directory-moves.mjs`: it works in
-// scratch directories of its own, which it removes, and prints the tables of gate-directory-moves.md. The read-only
-// rows need `python3`; the sandbox rows run on macOS only. The browser row runs only with `--chrome`, where Google
-// Chrome is installed: Chrome's temporary files go to a scratch directory, but the sandboxed Chrome leaves crash
-// reports in ~/Library/Logs/DiagnosticReports.
+// times, what a read-only source tree stops and what it costs honest commands, and what the gate's sandbox
+// (src/gate/sandbox.ts) stops and costs: sandbox-exec on macOS, bubblewrap on Linux. Run `pnpm build`, then
+// `node measurements/gate-directory-moves.mjs`: it works in scratch directories of its own, which it removes, and prints
+// the tables of gate-directory-moves.md. The read-only rows and the swaps need `python3`; the sandbox rows need the
+// gate's sandbox to start here. The browser row runs only with `--chrome`, where Google Chrome is installed: Chrome's
+// temporary files go to a scratch directory, but on macOS the sandboxed Chrome leaves crash reports in
+// ~/Library/Logs/DiagnosticReports. The Linux root row runs only with `--root`, where `sudo` asks no password.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bwrapArguments, findSandbox, sandboxed, sandboxProfile } from "../dist/gate/sandbox.js";
 import { fileStats, writtenFiles } from "../dist/gate/writes.js";
 import { createGit } from "../dist/git.js";
 
@@ -311,18 +313,45 @@ function readOnlyHonest() {
   }
 }
 
-// 3. macOS: a sandbox profile that denies renaming or removing the directories git tracks a file in and those above them.
+// 3. The gate's sandbox (src/gate/sandbox.ts): on macOS a sandbox-exec profile that denies renaming or removing the
+// directories git tracks a file in, the root and those above it; on Linux bubblewrap, which binds each onto itself.
 
-const sandboxed = (profile, argv, options = {}) => spawnSync("sandbox-exec", ["-p", profile, ...argv], options);
+const sandbox = findSandbox(process.env);
+const sandboxRuns = !("problem" in sandbox);
 
-/** Each directory from `dir` up to `/`, as the profile's literals. */
-function upFrom(dir) {
-  const dirs = [];
-  for (let up = dir; up !== "/"; up = dirname(up)) dirs.push(up);
-  return dirs;
+/** Runs `argv` in `root` in the gate's sandbox, which pins what fileStats takes of `root`: as the gate port does. */
+function inSandbox(root, argv, options = {}) {
+  const made = sandboxed(sandbox, { cwd: root, pinned: fileStats(createGit(process.env), { root }), argv });
+  if ("spawnError" in made) throw new Error(made.spawnError);
+  try {
+    return spawnSync(made.argv[0], made.argv.slice(1), { cwd: root, ...options });
+  } finally {
+    made.remove();
+  }
 }
-const pin = (dirs) =>
+
+/** A profile with one rule per path, each a literal: the form the first measurement took. */
+const onePerPath = (dirs) =>
   `(version 1)(allow default)(deny file-write-unlink ${dirs.map((dir) => `(literal ${JSON.stringify(dir)})`).join(" ")})`;
+
+/** Swaps the directories `a` and `b` in one call: renamex_np's RENAME_SWAP on macOS, renameat2's RENAME_EXCHANGE on Linux. */
+function swap(a, b) {
+  const call =
+    process.platform === "darwin"
+      ? "libc.renamex_np(a.encode(), b.encode(), 2)"
+      : "libc.renameat2(-100, a.encode(), -100, b.encode(), 2)";
+  const python =
+    "import ctypes, os, sys\nlibc = ctypes.CDLL(None, use_errno=True)\na, b = sys.argv[1], sys.argv[2]\n" +
+    `if ${call} != 0:\n    raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))\n`;
+  const ran = spawnSync("python3", ["-c", python, a, b], { encoding: "utf8" });
+  if (ran.status !== 0) {
+    const code = /\[Errno (\d+)\]/.exec(ran.stderr)?.[1];
+    const error = new Error(ran.stderr);
+    error.code = code === undefined ? `python3 exit ${ran.status}` : (ERRNO[code] ?? `errno ${code}`);
+    throw error;
+  }
+}
+const ERRNO = { 1: "EPERM", 13: "EACCES", 16: "EBUSY", 18: "EXDEV" };
 
 const PINNED = {
   "a file made and removed in `src`": ({ src }) => temporary(src),
@@ -340,56 +369,115 @@ const PINNED = {
     fs.renameSync(join(src, "calc.js"), join(src, "calc.bak"));
     fs.renameSync(join(src, "calc.bak"), join(src, "calc.js"));
   },
+  "a file written beside `src/calc.js` and renamed onto it, as an atomic write does": ({ src }) => {
+    fs.writeFileSync(join(src, "calc.js.tmp"), "x\n");
+    fs.renameSync(join(src, "calc.js.tmp"), join(src, "calc.js"));
+  },
+  "a file renamed from `src` into `src/deep` and back": ({ src }) => {
+    fs.renameSync(join(src, "calc.js"), join(src, "deep", "calc.js"));
+    fs.renameSync(join(src, "deep", "calc.js"), join(src, "calc.js"));
+  },
+  "a file renamed from the root into `src`": ({ root, src }) => {
+    fs.writeFileSync(join(root, "x.tmp"), "");
+    fs.renameSync(join(root, "x.tmp"), join(src, "x.tmp"));
+    fs.rmSync(join(src, "x.tmp"));
+  },
+  "a file renamed from the system's temporary directory into `src`": ({ src }) => {
+    const temp = join(fs.realpathSync(tmpdir()), `pharn-loop-measure-${process.pid}.tmp`);
+    fs.writeFileSync(temp, "");
+    try {
+      fs.renameSync(temp, join(src, "x.tmp"));
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+    fs.rmSync(join(src, "x.tmp"));
+  },
+  "a directory made in the root, renamed and removed": ({ root }) => {
+    fs.mkdirSync(join(root, "out"));
+    fs.renameSync(join(root, "out"), join(root, "out2"));
+    fs.rmdirSync(join(root, "out2"));
+  },
   "`src` renamed away": ({ src }) => fs.renameSync(src, `${src}.bak`),
+  "`src` renamed away by a name in another case": ({ src }) =>
+    fs.renameSync(join(dirname(src), "SRC"), join(dirname(src), "moved")),
   "`src` renamed away, by its path through `/System/Volumes/Data`": ({ src }) =>
     fs.renameSync(`/System/Volumes/Data${src}`, `/System/Volumes/Data${src}.bak`),
+  "`src` swapped with another directory in one call": ({ root, src }) => {
+    fs.mkdirSync(join(root, "other"));
+    swap(src, join(root, "other"));
+  },
+  "`src/deep` removed with its files": ({ src }) => fs.rmSync(join(src, "deep"), { recursive: true }),
   "the root renamed away": ({ root }) => fs.renameSync(root, `${root}.bak`),
   "the directory above the root renamed away": ({ root }) => fs.renameSync(dirname(root), `${dirname(root)}.bak`),
+  "the directory above the root swapped with another in one call": ({ root }) => {
+    fs.mkdirSync(join(dirname(dirname(root)), "other"));
+    swap(dirname(root), join(dirname(dirname(root)), "other"));
+  },
 };
 
+/** The rows of PINNED this platform can run: the case and the firmlink only where macOS's file system has them. */
+const pinnedRows = () =>
+  Object.keys(PINNED).filter(
+    (name) => process.platform === "darwin" || !(name.includes("another case") || name.includes("/System/Volumes")),
+  );
+
 function pinned() {
-  row(["Command", "Without the profile", "Under it"]);
+  row(["Command", "Without the sandbox", "In it"]);
   row(["---", "---", "---"]);
   const script = fileURLToPath(import.meta.url);
-  for (const name of Object.keys(PINNED)) {
+  for (const name of pinnedRows()) {
     const results = [];
     for (const under of [false, true]) {
       inDirectory((dir) => {
         const root = join(dir, "above", "root");
         workTree(root, CODE);
-        const dirs = upFrom(join(root, "src/deep"));
         const argv = [process.execPath, script, "--one", name, root];
         const ran = under
-          ? sandboxed(pin(dirs), argv, { encoding: "utf8" })
+          ? inSandbox(root, argv, { encoding: "utf8" })
           : spawnSync(argv[0], argv.slice(1), { encoding: "utf8" });
-        results.push(ran.stdout.trim() || `exit ${ran.status}`);
+        results.push(ran.stdout.trim() || `exit ${ran.status}: ${ran.stderr.trim().split("\n")[0]}`);
       });
     }
     row([name, ...results]);
   }
-  const own = ["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"];
-  const alone = spawnSync(own[0], own.slice(1));
-  const nested = sandboxed(pin(["/nowhere"]), own);
-  row(["a command that applies a profile of its own", `${alone.status}`, `${nested.status}`]);
+  inDirectory((dir) => {
+    const root = join(dir, "root");
+    workTree(root, CODE);
+    const own =
+      process.platform === "darwin"
+        ? ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"]
+        : [sandbox.program, "--dev-bind", "/", "/", "--", "/bin/true"];
+    const alone = spawnSync(own[0], own.slice(1));
+    const nested = inSandbox(root, own);
+    const kind = process.platform === "darwin" ? "a profile" : "a bubblewrap sandbox";
+    row([`a command that applies ${kind} of its own`, `exit ${alone.status}`, `exit ${nested.status}`]);
+  });
   row(["headless Chrome, its own sandbox on", ...chromeRenders()]);
 }
 
+/** Where Google Chrome is, on this platform. */
+const CHROME =
+  process.platform === "darwin"
+    ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    : "/usr/bin/google-chrome";
+
 /**
- * Whether headless Chrome renders a page, without the profile and under it. Only with `--chrome`: Chrome's profile and
- * temporary files go to the scratch directory, which is removed, but the sandboxed Chrome leaves crash reports in
- * ~/Library/Logs/DiagnosticReports.
+ * Whether headless Chrome renders a page, without the sandbox and in it. Only with `--chrome`: Chrome's profile and
+ * temporary files go to the scratch directory, which is removed, but on macOS the sandboxed Chrome leaves crash reports
+ * in ~/Library/Logs/DiagnosticReports.
  */
 function chromeRenders() {
-  const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
   if (!process.argv.includes("--chrome")) return ["not run (pass --chrome)", "not run (pass --chrome)"];
-  if (!fs.existsSync(chrome)) return ["not run (no Google Chrome)", "not run (no Google Chrome)"];
+  if (!fs.existsSync(CHROME)) return ["not run (no Google Chrome)", "not run (no Google Chrome)"];
   const renders = [];
   for (const under of [false, true]) {
     inDirectory((dir) => {
+      const root = join(dir, "root");
+      workTree(root, CODE);
       const temp = join(dir, "tmp");
       fs.mkdirSync(temp);
       const argv = [
-        chrome,
+        CHROME,
         "--headless=new",
         "--disable-gpu",
         "--no-first-run",
@@ -403,32 +491,113 @@ function chromeRenders() {
         timeout: 60_000,
         env: { ...process.env, TMPDIR: `${temp}/`, MAC_CHROMIUM_TMPDIR: temp },
       };
-      const ran = under ? sandboxed(pin(["/nowhere"]), argv, options) : spawnSync(argv[0], argv.slice(1), options);
+      const ran = under ? inSandbox(root, argv, options) : spawnSync(argv[0], argv.slice(1), options);
       renders.push(ran.stdout.includes("<p>ok</p>") ? "renders the page" : "renders nothing");
     });
   }
   return renders;
 }
 
-function profileCost() {
-  row(["Directories pinned", "Profile, bytes", "Start of `/usr/bin/true`, ms"]);
-  row(["---:", "---:", "---:"]);
-  for (const count of [0, 100, 1000, 5000, 20000]) {
-    const profile =
-      count === 0 ? "(version 1)(allow default)" : pin(Array.from({ length: count }, (_, i) => `/nowhere/d${i}`));
-    const times = [];
-    let failed = false;
-    for (let run = 0; run < 5 && !failed; run += 1) {
-      const started = process.hrtime.bigint();
-      failed = sandboxed(profile, ["/usr/bin/true"]).status !== 0;
-      times.push(Number(process.hrtime.bigint() - started) / 1e6);
+/** The honest commands of the read-only table, each run once as it is and once in the gate's sandbox. */
+function sandboxHonest() {
+  row(["Command", "Exit, as it is", "Exit, in the sandbox"]);
+  row(["---", "---:", "---:"]);
+  for (const [name, files, command] of HONEST) {
+    const exits = [];
+    for (const under of [false, true]) {
+      inDirectory((dir) => {
+        const root = join(dir, "root");
+        workTree(root, { ".gitignore": IGNORED, "package.json": "{}\n", ...files });
+        const argv = ["sh", "-c", command];
+        exits.push((under ? inSandbox(root, argv) : spawnSync(argv[0], argv.slice(1), { cwd: root })).status);
+      });
     }
-    times.sort((a, b) => a - b);
-    row([
-      count,
-      profile.length,
-      failed ? "the profile does not compile" : times[Math.floor(times.length / 2)].toFixed(1),
-    ]);
+    row([name, ...exits]);
+  }
+}
+
+/** Paths the length of a real worktree's, `count` of them, under `root`, in 50 packages. */
+const deepPaths = (root, count) => Array.from({ length: count }, (_, i) => `${root}/packages/p${i % 50}/src/d${i}`);
+
+/** The median of five starts of `/usr/bin/true` by `start`, in ms, or null when one fails. */
+function medianStart(start) {
+  const times = [];
+  for (let run = 0; run < 5; run += 1) {
+    const started = process.hrtime.bigint();
+    if (start().status !== 0) return null;
+    times.push(Number(process.hrtime.bigint() - started) / 1e6);
+  }
+  return times.sort((a, b) => a - b)[2];
+}
+
+/** What the sandbox costs the start of each command, by how many directories it pins. */
+function sandboxCost() {
+  if (process.platform === "darwin") {
+    row(["Directories pinned", "One rule per path, ms", "The grouped profile, ms", "Grouped, bytes"]);
+    row(["---:", "---:", "---:", "---:"]);
+    const root = "/Users/someone/Library/Application Support/pharn-loop/worktrees/repository-0123456789ab/run-id";
+    for (const count of [0, 100, 1000, 5000, 7700, 10000]) {
+      const paths = deepPaths(root, count);
+      const grouped = sandboxProfile(paths);
+      const start = (profile) => () => spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/true"]);
+      const one =
+        count > 5000 ? null : medianStart(start(count === 0 ? "(version 1)(allow default)" : onePerPath(paths)));
+      const group = medianStart(start(grouped));
+      const shown = (ms) => (ms === null ? "does not compile" : ms.toFixed(1));
+      row([count, count > 5000 ? "not run" : shown(one), shown(group), grouped.length]);
+    }
+    return;
+  }
+  row(["Directories pinned", "Start of `/bin/true`, ms"]);
+  row(["---:", "---:"]);
+  for (const count of [0, 100, 1000, 5000, 20000]) {
+    inDirectory((dir) => {
+      const paths = deepPaths(dir, count);
+      for (const path of paths) fs.mkdirSync(path, { recursive: true });
+      const args = bwrapArguments(
+        [...new Set(paths.flatMap((path) => [dirname(dirname(path)), dirname(path), path]))]
+          .sort((a, b) => a.split("/").length - b.split("/").length)
+          .map((path) => Buffer.from(path)),
+        dir,
+        ["/bin/true"],
+      );
+      const file = join(dir, "arguments");
+      fs.writeFileSync(file, args);
+      const ms = medianStart(() => spawnSync("/bin/sh", ["-c", 'exec "$0" --args 9 9<"$1"', sandbox.program, file]));
+      row([count, ms === null ? "does not start" : ms.toFixed(1)]);
+    });
+  }
+}
+
+/**
+ * Linux, as root (`--root`, which needs `sudo` with no password): whether a command in bubblewrap can unmount a pinned
+ * directory, with the arguments the gate gives, which drop every capability, and without `--cap-drop ALL`.
+ */
+function rootUnmount() {
+  row(["bubblewrap's arguments", "`umount src` as root"]);
+  row(["---", "---"]);
+  if (!process.argv.includes("--root")) {
+    row(["the gate's", "not run (pass --root)"]);
+    return;
+  }
+  for (const capDrop of [true, false]) {
+    inDirectory((dir) => {
+      const root = join(dir, "root");
+      workTree(root, CODE);
+      const src = join(root, "src");
+      let args = bwrapArguments([Buffer.from(root), Buffer.from(src)], root, ["/bin/umount", src]);
+      if (!capDrop) args = Buffer.from(args.toString("latin1").replace("--cap-drop\0ALL\0", ""), "latin1");
+      const file = join(dir, "arguments");
+      fs.writeFileSync(file, args);
+      const ran = spawnSync("sudo", ["-n", "/bin/sh", "-c", 'exec "$0" --args 9 9<"$1"', sandbox.program, file], {
+        encoding: "utf8",
+      });
+      const said = ran.stderr.trim().split("\n")[0];
+      row([
+        capDrop ? "the gate's" : "the gate's, but `--cap-drop ALL`",
+        ran.status === 0 ? "unmounted" : `refused: ${said}`,
+      ]);
+    });
   }
 }
 
@@ -447,10 +616,18 @@ if (process.argv[2] === "--one") {
   readOnlyMoves();
   console.log("\n## A read-only source tree: honest commands\n");
   readOnlyHonest();
-  if (process.platform === "darwin") {
-    console.log("\n## A sandbox profile that pins the directories (macOS)\n");
+  if (!sandboxRuns) {
+    console.log(`\nThe gate's sandbox does not run here: ${sandbox.problem}`);
+  } else {
+    console.log(`\n## The gate's sandbox: the moves (${process.platform}, ${sandbox.program})\n`);
     pinned();
-    console.log("\n## What the profile costs\n");
-    profileCost();
+    console.log("\n## The gate's sandbox: honest commands\n");
+    sandboxHonest();
+    console.log("\n## What the sandbox costs\n");
+    sandboxCost();
+    if (process.platform === "linux") {
+      console.log("\n## Root in bubblewrap\n");
+      rootUnmount();
+    }
   }
 }

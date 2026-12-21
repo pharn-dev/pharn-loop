@@ -29,7 +29,8 @@ import { type Git, pathBytes } from "../git.js";
 // removed next to the code, or a `chmod`, names nothing (measurements/gate-directory-times.md).
 //
 // Not seen: a directory moved away and back in which the command made or removed an entry after the move, or in the
-// same tick, or whose times `touch` then set on Linux, or one above the work tree; code substituted in memory, a write
+// same tick, or whose times `touch` then set on Linux, or one above the work tree, all of which the gate's sandbox
+// refuses to move unless the base turns it off (src/gate/sandbox.ts, CORE-1352); code substituted in memory, a write
 // in the same tick of a coarse clock as the file's last change (whole seconds on HFS+, FAT, or ext4 with 128-byte
 // inodes), mounts, forged times, a process left running that writes and puts back between two commands, and files git
 // ignores. docs/LIMITS.md lists them.
@@ -53,6 +54,14 @@ function keyOf(stat: BigIntStats | null): string {
 
 /** The directory above the work tree, as a key of the stats: held against the root's times, never named. */
 const ABOVE_ROOT = "../";
+
+/**
+ * The directories of the work tree that `stats`, which fileStats took, names: each by its path from the root and a `/`,
+ * `./` for the root itself. The one above the root is left out. The gate's sandbox pins them (CORE-1352).
+ */
+export function directoriesOf(stats: FileStats): string[] {
+  return [...stats.keys()].filter((path) => path.endsWith("/") && path !== ABOVE_ROOT);
+}
 
 /**
  * The modification and change times of the directory `path` of `root`, which ends with `/`, as `<one>:<other>`: "absent"

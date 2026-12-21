@@ -10,9 +10,23 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - The run state is version 23 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
-  [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)): a run that an earlier version started cannot
+  [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
+  [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
+- Each gate command now runs in the gate's sandbox, which keeps it from renaming or removing a directory
+  that holds a file git does not ignore, the root of the run's worktree or any directory above it
+  ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)): a test can no longer move the code's
+  directory away and back with fixed code in its place, nor the directory above the worktree. On macOS it
+  is `sandbox-exec`; on Linux it is bubblewrap, which needs `bwrap` on the `PATH` and unprivileged user
+  namespaces: on a GitHub-hosted Ubuntu runner, `sudo apt-get install -y bubblewrap` and
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` before the run. `run` refuses to start
+  where the sandbox cannot start, inside an agent's own sandbox on macOS too, and a base with more than
+  5,000 directories. On macOS a gate command that applies a sandbox of its own fails in it, headless
+  Chrome with its own sandbox among them: give Chrome `--no-sandbox`. `"gateSandbox": false` in
+  `.pharn/loop.json` at the base turns it off; no option of the command line does
+  ([limits](./docs/LIMITS.md#the-driver-today),
+  [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-moves.md)).
 - Each gate round after an agent turn now starts from the turn's commit alone, and runs the setup command
   again ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): the driver first removes every other file
   from the run's worktree, those git ignores included. `--setup` must be a command that can run again:

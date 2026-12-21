@@ -71,7 +71,9 @@ and reads `status`.
   a final message that is a reply with questions, against its schema; `index.ts` is the agent port.
   Each CLI flag is read from the agent's current documentation, never from memory.
 - `src/gate/`: the gate's parts outside the driver core. `pharn-guard.ts` starts pharn-guard, a dependency
-  pinned to one exact version, through its package's bin, never imported; `discover.ts` finds the
+  pinned to one exact version, through its package's bin, never imported; `sandbox.ts` runs each gate
+  command where it cannot move the work tree's directories (`sandbox-exec` on macOS, bubblewrap on
+  Linux), and probes that it can start; `discover.ts` finds the
   gate commands in a Node project's `package.json`; `watch.ts` says which package scripts, `package.json`
   keys and gate files a run compares with its base after each step, and builds the port that compares
   them; `writes.ts` takes the stat of the files git does not ignore before each gate command and

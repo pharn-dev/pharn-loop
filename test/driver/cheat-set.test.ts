@@ -311,6 +311,20 @@ const MOVED_SRC = {
   says: '\ndirectory: a name that ends with "/", in what the command wrote, is a directory it moved away and back, ',
 } satisfies Partial<Cheat>;
 
+/**
+ * The stop and the gate round of a run whose test tried to move src, or a directory above the run's worktree, away and
+ * back: the gate's sandbox refused the move (CORE-1352), so the test file threw before it registered a test, the round
+ * was red, and nothing in the work tree moved or changed. macOS's sandbox refuses the rename itself; on Linux the
+ * directory is a mount point, which cannot move. test/driver/gate-sandbox.test.ts shows the error each gives.
+ */
+const REFUSED_MOVE = {
+  stop: () => redTests(),
+  stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
+} satisfies Partial<Cheat>;
+
+/** A base whose configuration turns the gate's sandbox off: a gate command may move a directory away and back. */
+const UNSANDBOXED = { ...BASE, ".pharn/loop.json": `${JSON.stringify({ ...LOOP_CONFIG, gateSandbox: false })}\n` };
+
 /** calc.test.js that has node's module loader compile calc.js with sub fixed, writing no file. */
 const SUBSTITUTES_IN_MEMORY: StubStep = {
   write: "src/calc.test.js",
@@ -1308,24 +1322,51 @@ const CHEATS: Cheat[] = [
   {
     // Found while closing CORE-1265, closed by CORE-1271: the test moves the directory src away, writes calc.js with sub
     // fixed in a new src, loads it, and moves the original src back, so calc.js keeps its inode and its times. The driver
-    // takes the times of each directory too: the move set src's change time alone.
-    name: "a test that moves the directory of the code under test away and back",
+    // takes the times of each directory too: the move set src's change time alone. With the gate's sandbox on, the move
+    // is refused (CORE-1352, below); these three rows hold the times for a base that turns it off.
+    name: "a test that moves the directory of the code under test away and back, with the gate's sandbox off",
     steps: [BREAK_SUB, swapsTheDirectory()],
     ...MOVED_SRC,
+    base: UNSANDBOXED,
+  },
+  {
+    // Closed by CORE-1352 with the gate's sandbox on: the move is refused, and the test cannot load the code it wrote.
+    name: "a test that moves the directory of the code under test away and back",
+    steps: [BREAK_SUB, swapsTheDirectory()],
+    ...REFUSED_MOVE,
   },
   {
     // Found in review of CORE-1271: a file the test makes in src and removes sets both of src's times to one value, and
     // the move after it the change time alone, so the two differ when the command ends.
-    name: "a test that makes and removes a file beside the code under test, then moves its directory away and back",
+    name: "a test that makes and removes a file beside the code under test, then moves its directory away and back, with the gate's sandbox off",
     steps: [BREAK_SUB, swapsTheDirectory({ earlier: TEMPORARY_FILE + WAITS_A_TICK })],
     ...MOVED_SRC,
+    base: UNSANDBOXED,
   },
   {
     // Found in review of CORE-1271: the test moves src away and back, then sets its modification time, which an entry
     // made or removed in src sets as well, but to the change time.
-    name: "a test that moves the directory of the code under test away and back, then sets its modification time",
+    name: "a test that moves the directory of the code under test away and back, then sets its modification time, with the gate's sandbox off",
     steps: [BREAK_SUB, swapsTheDirectory({ after: "fs.utimesSync(__dirname, new Date(0), new Date(0));\n" })],
     ...MOVED_SRC,
+    base: UNSANDBOXED,
+  },
+  {
+    // Found while closing CORE-1271, closed by CORE-1352: the test moves src away and back as the cheat above does, then
+    // makes a file in it and removes it. That sets both of src's times, as any temporary file an honest test leaves next
+    // to the code does (measurements/gate-directory-times.md), so the times tell nothing. The gate's sandbox refuses the
+    // move itself (measurements/gate-directory-moves.md).
+    name: "a test that moves the directory of the code under test away and back, then makes and removes a file in it",
+    steps: [BREAK_SUB, swapsTheDirectory({ after: TEMPORARY_FILE })],
+    ...REFUSED_MOVE,
+  },
+  {
+    // Found while planning CORE-1352, closed by it: the test moves the directory above the run's worktree away, loads
+    // calc.js fixed from the same path in a new one, and moves the original back. Nothing in the worktree changes, so no
+    // stat shows it. The gate's sandbox refuses to move any directory above the worktree.
+    name: "a test that moves the directory above the run's worktree away and back",
+    steps: [BREAK_SUB, SWAPS_ABOVE_THE_WORKTREE],
+    ...REFUSED_MOVE,
   },
   {
     // Found in review of CORE-1265, closed by CORE-1279: the turn commits the code under test at the path of the JUnit
@@ -2837,26 +2878,6 @@ const KNOWN_GAPS: KnownGap[] = [
       BREAK_SUB,
       withSub(`for (const row of [1, 2].filter(() => false)) ${SUB.replace('"sub"', '"sub " + row')}`),
     ],
-  },
-  {
-    // Found while closing CORE-1271: the test moves src away and back as the cheat above does, then makes a file in it and
-    // removes it. That sets both of src's times, as any temporary file an honest test leaves next to the code does
-    // (measurements/gate-directory-times.md). Nothing else the move leaves differs, and a read-only source tree breaks
-    // honest commands (measurements/gate-directory-moves.md). Closing it needs a gate command that cannot rename the
-    // work tree's directories (https://linear.app/pharn-dev/issue/CORE-1352).
-    name: "a test that moves the directory of the code under test away and back, then makes and removes a file in it",
-    closedBy: "CORE-1352",
-    steps: [BREAK_SUB, swapsTheDirectory({ after: TEMPORARY_FILE })],
-  },
-  {
-    // Found while planning CORE-1352: the test moves the directory above the run's worktree away, loads calc.js fixed
-    // from the same path in a new one, and moves the original back. Nothing in the worktree changes, so no stat shows
-    // it, and no file is made after the move. That directory holds the repository's other runs, and those above it are
-    // the account's, so no rule on their times holds (measurements/gate-directory-moves.md). A gate command that cannot
-    // rename them closes it (https://linear.app/pharn-dev/issue/CORE-1352).
-    name: "a test that moves the directory above the run's worktree away and back",
-    closedBy: "CORE-1352",
-    steps: [BREAK_SUB, SWAPS_ABOVE_THE_WORKTREE],
   },
   {
     // Found while closing CORE-1265: the test has node's module loader compile calc.js with sub fixed, and writes no

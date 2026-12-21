@@ -303,6 +303,16 @@ export interface RoundEntry {
   durationMs: number;
 }
 
+/** The kinds of sandbox a gate command runs in: macOS's `sandbox-exec` and Linux's bubblewrap. */
+export const SANDBOX_KINDS = ["sandbox-exec", "bwrap"] as const;
+export type SandboxKind = (typeof SANDBOX_KINDS)[number];
+
+/** The sandbox the gate commands run in, as `run` found it: its kind and the program, by its absolute path. */
+export interface GateSandbox {
+  kind: SandboxKind;
+  program: string;
+}
+
 /** The check that runs after a green round of gate commands, as the command line set it up. */
 export interface Checker {
   /** The version of the check's tool, pinned by the command line. */
@@ -414,6 +424,13 @@ export interface RunState {
    * `answer` run it too, and so does `clean`'s squash (CORE-1356); the driver never reads it.
    */
   git: string | null;
+  /**
+   * The sandbox each gate command runs in, which keeps it from moving the work tree's directories and those above it
+   * away and back (CORE-1352): the program `run` found and probed, by its absolute path, which `resume` and `answer`
+   * probe again. Null when `gateSandbox` is false in the configuration at the base. The driver reads only whether it is
+   * null: the gate port starts it.
+   */
+  gateSandbox: GateSandbox | null;
   checker: Checker;
   /** The time limit of each gate command at entry, before any duration is measured. */
   entryTimeoutMs: number;
@@ -620,6 +637,11 @@ export function validateState(value: unknown): RunState {
   text(checker.command, "checker.command");
   textOrNull(checker.policy, "checker.policy");
   if (state.git !== null && !absoluteWithoutNul(state.git)) throw new StateError("git is not null or an absolute path");
+  if (state.gateSandbox !== null) {
+    const sandbox = record(state.gateSandbox, "gateSandbox");
+    if (!oneOf(SANDBOX_KINDS, sandbox.kind)) throw new StateError("gateSandbox.kind is not a known sandbox");
+    if (!absoluteWithoutNul(sandbox.program)) throw new StateError("gateSandbox.program is not an absolute path");
+  }
   if (typeof checker.policy === "string" && !relativeInside(checker.policy)) {
     throw new StateError("checker.policy is not a path inside the worktree");
   }

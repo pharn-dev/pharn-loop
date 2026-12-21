@@ -175,6 +175,8 @@ describe("validate", () => {
     ["an item of the wrong type", { gate: ["ok", { run: "x" }] }, ["gate[1]: is an object, not a string"]],
     ["a list as a string", { coverage: ["a"] }, ["coverage: is a list, not a string"]],
     ["the strict policy turned off", { strictTestIntegrity: false }, []],
+    ["the gate's sandbox turned off", { gateSandbox: false }, []],
+    ["the gate's sandbox as text", { gateSandbox: "no" }, ['gateSandbox: is "no", not true or false']],
     [
       "the strict policy as text",
       { strictTestIntegrity: "false" },
@@ -287,7 +289,7 @@ describe("readConfig", () => {
         "allowed-path": ["src/"],
         "protected-path": [".github/"],
       },
-      fileOnly: { strictTestIntegrity: false },
+      fileOnly: { strictTestIntegrity: false, gateSandbox: false },
     });
     expect(readConfig('{"agent": "codex"}')).toEqual({ values: { agent: "codex" }, fileOnly: {} });
   });
@@ -347,5 +349,6 @@ function everyKey(): Record<string, unknown> {
     allowedPaths: ["src/"],
     protectedPaths: [".github/"],
     strictTestIntegrity: false,
+    gateSandbox: false,
   };
 }

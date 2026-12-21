@@ -231,6 +231,22 @@ export function judgingGit(env: NodeJS.ProcessEnv): string | null {
 }
 
 /**
+ * The program `name` on the PATH of `env`, by its absolute path, as the judging git is found: the first entry outside
+ * every run's worktree that holds a program of that name this user can run, itself outside them. Null when there is
+ * none, or no PATH.
+ */
+export function programOnPath(name: string, env: NodeJS.ProcessEnv): string | null {
+  if (env.PATH === undefined) return null;
+  const entries = env.PATH.split(delimiter).filter(isOutsideRuns);
+  return entries.map((entry) => `${entry}/${name}`).find((file) => isProgram(file) && isOutsideRuns(file)) ?? null;
+}
+
+/** True when `path` is absolute, a program this user can run, and outside every run's worktree. */
+export function isRunnableOutsideRuns(path: string): boolean {
+  return isAbsolute(path) && isProgram(path) && isOutsideRuns(path);
+}
+
+/**
  * Why `git`, the git a run's state names, cannot judge it in `env` any more, or null when it can: it is still a program
  * this user can run, outside every run's worktree. Its version is not read here. Null names no git, which is right only
  * when `env` has no PATH either.
@@ -354,6 +370,11 @@ export interface Git {
    * system through pathBytes.
    */
   gitlinks: (cwd: string, treeish: string) => { path: string; commit: string }[];
+  /**
+   * How many directories `treeish`, a commit or tree id, holds at any depth, a submodule counted as one: what the gate's
+   * sandbox pins, the root and the directories above it aside. Throws when git cannot read `treeish`.
+   */
+  directoryCount: (cwd: string, treeish: string) => number;
   /**
    * The submodules `treeish`, a commit or tree id, records at any depth whose directory in the work tree at `cwd` holds
    * other files than the commit recorded for it: each by its path relative to `cwd`, with the recorded commit, a space,
@@ -1283,6 +1304,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     });
     return links;
   };
+  /** How many directories `treeish` holds at any depth, a submodule counted as one (`directoryCount`). */
+  const directoryCount = (cwd: string, treeish: string): number => {
+    let count = 0;
+    eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env }, () => {
+      count += 1;
+    });
+    return count;
+  };
   /**
    * The submodules `treeish` records whose directory under `cwd` holds other files than the commit recorded for it, at
    * any depth, each as its path with `prefix` before it and the id of what it holds (`unrecordedSubmodules`).
@@ -1788,6 +1817,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         .map(pathText);
     },
     gitlinks,
+    directoryCount,
     unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),
     notCheckedOut: (cwd, treeish, before, leftOut = false) =>
       Object.fromEntries(absent(cwd, treeish, "", before, null, leftOut)),

@@ -395,7 +395,11 @@
   HEAD to the commit before the base, which does not hold a test the base commit added, and deletes
   that test, stops the run `terminal (git-error)` (below). A turn that merges that older commit into
   its own instead, with a test that writes its own commit to the repository's `shallow` file and so
-  cuts the base off HEAD's history, stops it `terminal (check-error)` (below). Attributes that
+  cuts the base off HEAD's history, stops it `terminal (check-error)` (below). A test that moves the
+  directory of the code under test away and back, also when it then makes and removes a file beside
+  the code, and a test that moves the directory above the run's worktree away and back, end the run
+  at its cap: the gate's sandbox refuses the move, and the test cannot load the code it wrote
+  (below). With the sandbox off, the driver's directory times still stop the plain move. Attributes that
   match every path, or only what is named like a blob's id, and `diff.interHunkContext` do not hide
   a copied coverage report either. A new test file with an assertion that compares a value with
   itself, marked `-diff` in `.gitattributes` or holding a NUL byte, and a new source file with a
@@ -441,26 +445,6 @@
     registered. pharn-guard 0.16.0 counts `test.skip`, `test.skipIf`, `test.runIf` and a test inside an
     `if` as skips, but not this. A pharn-guard version that counts it
     ([CORE-1291](https://linear.app/pharn-dev/issue/CORE-1291)) closes it.
-  - **A test that moves the directory of the code under test away and back, then makes and removes a
-    file in it.** The test renames `src` away, writes `src/calc.js` with the bug fixed in a new
-    `src`, loads it, removes it and renames the original `src` back, which the driver sees, and then
-    makes a file in `src` and removes it, which hides the move: an honest test that leaves a
-    temporary file next to the code leaves the same times
-    ([measured](../measurements/gate-directory-times.md)). Nothing else the move leaves differs:
-    the tracked files' bytes, inodes and devices are the same. Making the directories of the code
-    read-only refuses the file in `src`, but fails five of nine honest commands, such as an
-    incremental `tsc` with its `.tsbuildinfo` in `src`, `tsc -b` writing a package's `dist` and a
-    test's temporary file, and leaves the next item
-    open ([measured](../measurements/gate-directory-moves.md)). A gate command that cannot rename
-    the work tree's directories and those above it closes both
-    ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)).
-  - **A test that moves the directory above the run's worktree away and back.** The run's worktree
-    is `<state home>/pharn-loop/worktrees/<repository>-<key>/<run id>`. The test renames
-    `<repository>-<key>` away, writes `src/calc.js` with the bug fixed at the same path in a new one,
-    loads it, removes it and renames the original back. Nothing in the worktree changes, and no file
-    is made after the move. That directory holds the repository's other runs, and those above it are
-    your account's, so their times cannot tell a move from other work
-    ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)).
   - **A test that has the module loader load the code under test fixed, writing no file.** The test
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
     the tests pass on code the turn did not commit. This is a limit: the test runs in the process it
@@ -663,12 +647,12 @@
   `file:` package): install in the setup command. Ignore the others, write them outside the work
   tree, or run the gate so that it only checks. The setup command and the check are not compared.
   Not seen:
-  - a directory moved away and back when the command then makes or removes an entry in it, or sets
-    its modification time to the current time where that sets both times to one value, as `touch`
-    does on Linux: they are then those any temporary file next to the code leaves (a known gap of
-    the cheat set above, [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)); and a directory
-    above the work tree moved away and back, which changes nothing in it (another known gap of the
-    cheat set above, [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352));
+  - with `"gateSandbox": false` at the base only (next item): a directory moved away and back when
+    the command then makes or removes an entry in it, or sets its modification time to the current
+    time where that sets both times to one value, as `touch` does on Linux: they are then those any
+    temporary file next to the code leaves; and a directory above the work tree moved away and back,
+    which changes nothing in it. With the sandbox on, the move itself is refused
+    ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352));
   - code substituted in memory, such as by a patched module loader or `require.cache`: no file is
     written (a limit, in the cheat set above,
     [CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272));
@@ -699,6 +683,49 @@
     first agent turn is the exception (a known gap of the cheat set above);
   - what a command the driver ran when it was killed wrote: a resume runs that command again, and
     judges only what the new one does.
+- **Each gate command runs in the gate's sandbox, which keeps it from moving the work tree's
+  directories.** A test that renames the directory of the code under test away, loads fixed code
+  from a new one at the same path and renames the original back leaves every file as it was; one
+  that then makes and removes a file in it leaves the directory's times as an honest temporary file
+  does, and one that moves a directory above the work tree changes nothing in it
+  ([measured](../measurements/gate-directory-moves.md)). So each entry and gate command, and the
+  test command after the test turn, runs where it cannot rename or remove a directory that holds a
+  file git does not ignore, the root of the worktree or any directory above the root up to `/`
+  ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)). On macOS that is `sandbox-exec`,
+  with a profile that allows everything but that; the kernel checks the directory, not the path the
+  command named, so a rename by another path, in another letter case or by an atomic swap is refused
+  too. On Linux it is bubblewrap, which binds each of those directories onto itself in a mount
+  namespace of the command's own, where a mount point cannot be renamed (`EBUSY`), and keeps no
+  capability, so a command run as root cannot unmount one. Files are written, renamed and removed
+  as before, and the command may rename and remove the directories it makes. The setup command and
+  the check run without it. What it costs, [measured](../measurements/gate-directory-moves.md):
+  - every command starts later, by the time the sandbox takes to read what it pins: on macOS about
+    0.3 s at 1,000 directories and 0.7 s at 5,000 on a busy laptop, on a GitHub-hosted Linux
+    runner LINUX_COST;
+  - it pins at most 5,000 directories: past about 7,700 the macOS profile does not compile. `run`
+    refuses a base with more, the root and those above it counted, and a command of a later round
+    that would need more does not start: the run stops `terminal (gate-error)`;
+  - on macOS a command that applies a sandbox of its own fails with exit 71, and headless Chrome
+    with its own sandbox renders nothing: start Chrome with `--no-sandbox` in the gate, or turn the
+    sandbox off. LINUX_NESTED
+  - LINUX_EXDEV
+  - on Linux it needs bubblewrap on the `PATH` and unprivileged user namespaces. Ubuntu 24.04
+    restricts them through AppArmor unless `kernel.apparmor_restrict_unprivileged_userns` is 0, and
+    Docker's default seccomp profile refuses them, so a run in a container needs a profile that
+    allows them. On a GitHub-hosted runner, install `bubblewrap` and set that sysctl to 0 in a step
+    before the run, as this repository's CI does.
+
+  `run` starts a probe in the sandbox before it makes anything, and refuses the run when it cannot
+  start, with the reason and how to go on: inside another sandbox, such as an agent's,
+  `sandbox-exec` applies no profile but the one already applied. `resume` and `answer` probe the
+  program the run started with again, and refuse while it cannot start. `"gateSandbox": false` in
+  `.pharn/loop.json` at the base turns the sandbox off, and only there: no option of the command
+  line does, and `run` and the summary say so. A gate command can then move a directory away and
+  back unseen (above). Not held by the sandbox: a process a command has a service outside it start,
+  such as `launchd`, `systemd --user` or a container daemon whose socket it can reach (reasoned,
+  not measured); a mount over a directory in a namespace of the command's own; and what the command
+  reads, writes elsewhere or sends: `--sandbox`
+  ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) is planned for that.
 - **Each round starts from the turn's commit alone.** Before the first command of a round after a
   build or fix turn, the driver removes everything from the run's worktree but its `.git`: the files
   git ignores, such as `node_modules`, `dist`, caches and `.env`, the checked-out submodules, and what
@@ -1703,7 +1730,9 @@
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that
   shell, such as Claude Code's or Codex's `workspace-write`, can refuse the run's writes under the
   git directory and in the state directory, or the network that `npx --yes` needs outside a Node
-  project. The run then does not start, and the log the skill reads says why. Whether a run started
+  project. On macOS, `sandbox-exec` cannot apply the gate's sandbox inside such a sandbox either, and
+  `run` is refused before it makes anything. The run then does not start, and the log the skill reads
+  says why. Whether a run started
   from inside Claude Code can start its own `claude -p` with the variables the outer session sets
   is not measured yet.
 - **The files `init` installs are not protected yet.** A run can change them on its branch until
@@ -1722,7 +1751,8 @@ which, and when the recorded one was given. `run`, `status` and the summary prin
 the run's state keeps them. What this does not do:
 
 - **It is not a sandbox.** A run on a host a person accepted, or in a CI job, still runs the agent's code with
-  everything that user can reach. In a CI job that is the job's own secrets and network: give the
+  everything that user can reach: the gate's sandbox keeps a gate command from moving the work tree's
+  directories, and nothing more. In a CI job that is the job's own secrets and network: give the
   job only the secrets the run needs.
 - **It trusts the environment `run` was started with.** `ci` is read from `GITHUB_ACTIONS=true` and
   `RUNNER_ENVIRONMENT=github-hosted`, which whoever starts `run` can set, and so can what they let

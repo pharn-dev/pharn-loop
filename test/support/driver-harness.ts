@@ -11,7 +11,7 @@ import type { RunOptions } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
-import { isAgentTurn, parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
+import { type GateSandbox, isAgentTurn, parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
 import { clearJunit, readJunit } from "../../src/gate/junit.js";
 import {
   checkCommand,
@@ -22,6 +22,7 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "../../src/gate/pharn-guard.js";
+import { findSandbox } from "../../src/gate/sandbox.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
@@ -213,6 +214,13 @@ export function stepTrace(steps: readonly StepRecord[]): string[] {
  * run's branch at HEAD, created here. Fields can be replaced; the agent is the command template `WRITES_FEATURE`, the
  * gate `true` and the entry limit a minute unless given.
  */
+/** The gate's sandbox `run` finds on this host, as the run's state keeps it. Throws when there is none. */
+export function hostSandbox(): GateSandbox {
+  const found = findSandbox(process.env);
+  if ("problem" in found) throw new Error(`the gate's sandbox does not run here: ${found.problem}`);
+  return found;
+}
+
 export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {}): RunOptions {
   const git = createGit(repo.env);
   const id = newRunId();
@@ -239,6 +247,8 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
     unattended: true,
     hostAccepted: false,
     git: judgingGit(repo.env),
+    // As the command line finds it with no configuration: the gate's sandbox of this platform.
+    gateSandbox: hostSandbox(),
     gates: ["true"],
     gatePath: [],
     coverage: TEST_COVERAGE,
@@ -273,7 +283,13 @@ export function whereLines(state: RunState): string {
       lines += `check report: ${last.report}\n`;
     }
   }
-  return lines + testIntegrityLines(state) + configLines(state) + testFirstLines(state);
+  return lines + testIntegrityLines(state) + gateSandboxLine(state) + configLines(state) + testFirstLines(state);
+}
+
+/** The line of a run's summary about the sandbox its gate commands run in, as the command line writes it. */
+export function gateSandboxLine(state: RunState): string {
+  if (state.gateSandbox === null) return `gate sandbox: off: gateSandbox is false in ${CONFIG_PATH} at ${state.base}\n`;
+  return `gate sandbox: ${state.gateSandbox.kind === "bwrap" ? "bubblewrap" : "sandbox-exec"}\n`;
 }
 
 /** The lines of a run's summary about test-first, as the command line writes them. */
