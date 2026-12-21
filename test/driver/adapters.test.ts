@@ -336,7 +336,11 @@ describe("how each agent is started", () => {
     expect(status.stdout).not.toContain("model:");
   });
 
-  test("every adapter gets the same build prompt and the same fix prompt, but a command template is not told to ask", async () => {
+  // Three whole runs of two iterations each: about 14 s alone on a laptop, past the default limit where the machine is
+  // busy, as when every test layer runs at once.
+  test("every adapter gets the same build prompt and the same fix prompt, but a command template is not told to ask", {
+    timeout: 60_000,
+  }, async () => {
     const repo = newRepo();
     const bugThenFix: Scenario = {
       turns: [
