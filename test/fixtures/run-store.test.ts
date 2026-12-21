@@ -17,12 +17,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { createGit } from "../../src/git.js";
 import { sealsDir } from "../../src/run-seal.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
+
+// readFileSync as it is, so that one test can run a driver's write between the store's read of a state and of its seal.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+});
 
 const git = createGit(isolatedGitEnv());
 
@@ -501,6 +507,23 @@ describe("the seal of a run's state (CORE-1367)", () => {
     runs.write(sampleState({ phase: "gate", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }));
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([digest(readFileSync(statePath))]);
     writeFileSync(statePath, next);
+    expect(() => runs.read(id)).toThrow("something else rewrote");
+  });
+
+  test("reads the state again when a driver replaced it between its read of the state and of the seal, as status can", () => {
+    const { commonDir, seals, runs, statePath } = sealed();
+    const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
+    const driver = createStore(commonDir, seals);
+    // The reader takes the state's bytes; the driver, which holds the run's lock, then writes the next state whole: the
+    // seal holds the new digest alone by the time the reader reads it.
+    vi.mocked(readFileSync).mockImplementationOnce(((...args: Parameters<typeof readFileSync>) => {
+      const bytes = readFileSync(...args);
+      driver.write(next);
+      return bytes;
+    }) as typeof readFileSync);
+    expect(runs.read(id)).toEqual(next);
+    // The same pair when nothing changes the state meanwhile: rewritten by something else.
+    writeFileSync(statePath, `${JSON.stringify(sampleState(), null, 2)}\n`);
     expect(() => runs.read(id)).toThrow("something else rewrote");
   });
 

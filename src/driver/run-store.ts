@@ -91,6 +91,9 @@ export const SEAL_VERSION = 1;
 /** The most digests a seal holds: the one written last, and the one before it while a write is under way. */
 const MAX_DIGESTS = 2;
 
+/** How many times a read takes the state and its seal while a driver replaces the state meanwhile. */
+const READ_ATTEMPTS = 3;
+
 /** The hex SHA-256 digest of `bytes`. */
 function digestOf(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -194,21 +197,26 @@ export function createStore(commonDir: string, sealDir: string): Store {
     },
     read: (id) => {
       const path = statePath(id);
-      // Read once: the bytes that are parsed are the bytes the seal is checked against.
-      const bytes = readFileSync(path);
-      const state = parseState(bytes.toString("utf8"));
-      if (state.id !== id) throw new StateError(`the state at ${path} is that of run ${state.id}`);
-      const digests = sealOf(id);
-      if (digests === null) {
-        throw new StateError(
-          `no seal at ${sealPath(id)}: pharn-loop did not write this state, or its seal was removed`,
-        );
-      }
-      const digest = digestOf(bytes);
-      if (!digests.some((one) => one === digest)) {
+      for (let attempt = 1; ; attempt++) {
+        // Read once: the bytes that are parsed are the bytes the seal is checked against.
+        const bytes = readFileSync(path);
+        const state = parseState(bytes.toString("utf8"));
+        if (state.id !== id) throw new StateError(`the state at ${path} is that of run ${state.id}`);
+        const digests = sealOf(id);
+        if (digests === null) {
+          throw new StateError(
+            `no seal at ${sealPath(id)}: pharn-loop did not write this state, or its seal was removed`,
+          );
+        }
+        const digest = digestOf(bytes);
+        if (digests.some((one) => one === digest)) return state;
+        // A reader that holds no lock, such as `status`, can read the state just before a running driver replaces it, and
+        // the seal just after, which then holds the new digest alone: the state there has changed since, so it is read
+        // again. State bytes that stay as they were, with a seal that does not hold them, were rewritten by something else.
+        const now = readIfThere(path);
+        if (attempt < READ_ATTEMPTS && (now === null || digestOf(now) !== digest)) continue;
         throw new StateError(`the run's state is not the one pharn-loop last wrote: something else rewrote ${path}`);
       }
-      return state;
     },
     write,
     appendLog: (id, step) => appendFileSync(logPath(id), `${JSON.stringify(step)}\n`, { mode: FILE_MODE }),
