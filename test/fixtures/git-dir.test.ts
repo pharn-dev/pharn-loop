@@ -472,4 +472,19 @@ describe("the check reads the run through a copy of its objects (CORE-1344)", ()
     const git = made(repo.env, repo.dir);
     expect(await readThroughCopy(git, repo.dir, "0".repeat(40))).toEqual({ git, missing: [] });
   });
+
+  test("throws, and gives back no git directory, when the git that resolves the base does not start or is killed", async () => {
+    const { repo, base } = changed();
+    const git = made(repo.env, repo.dir);
+    const bin = join(repo.stateHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    const none = join(repo.stateHome, "none");
+    mkdirSync(none, { recursive: true });
+    // A git that a signal ends, and a PATH that leads to no git at all.
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nkill -KILL $$\n", { mode: 0o755 });
+    const killed = { ...git, env: { ...git.env, PATH: bin } };
+    await expect(readThroughCopy(killed, repo.dir, base)).rejects.toThrow(/^git rev-parse: ended by SIGKILL$/);
+    const gone = { ...git, env: { ...git.env, PATH: none } };
+    await expect(readThroughCopy(gone, repo.dir, base)).rejects.toThrow(/^git rev-parse: .*ENOENT/);
+  });
 });

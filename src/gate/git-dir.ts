@@ -128,7 +128,8 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository
  * not hold, which the copy lacks and nothing fetched (`missing`), for the caller to refuse once its own reads that
  * name them have said so. A base that names no commit is passed over: the check then says so itself, as pharn-guard
  * resolves `<base>^{commit}` the same way in the same git and exits 2 when it cannot; a check not judged here would
- * change that result. `cwd` is the top of the work tree. Throws, with git's message, when git cannot make the copy.
+ * change that result. `cwd` is the top of the work tree. Throws, with git's message, when git cannot make the copy, and
+ * when the git that resolves the base did not start or a signal ended it.
  */
 export async function readThroughCopy(
   git: GitDir,
@@ -144,6 +145,9 @@ export async function readThroughCopy(
       encoding: "utf8",
     },
   );
+  // A git that did not start, or that a signal ended, has not said the base names no commit: the copy is not made.
+  if (commit.error !== undefined) throw new Error(`git rev-parse: ${commit.error.message}`);
+  if (commit.signal !== null) throw new Error(`git rev-parse: ended by ${commit.signal}`);
   if (commit.status !== 0) return { git, missing: [] };
   const from = commit.stdout.trim();
   const head = readGit(cwd, git.env, ["rev-parse", "--verify", "HEAD^{commit}"]).toString().trim();

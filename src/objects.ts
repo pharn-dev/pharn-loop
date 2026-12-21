@@ -150,6 +150,14 @@ async function pack(
   indexer.on("exit", (code) => {
     if (code !== 0) packer.kill("SIGKILL");
   });
+  // A git that did not start, for want of a file descriptor or a program, has no exit: the other is killed, so that it
+  // is not left running past the copy, and the copy waits for both to close.
+  const stop = (): void => {
+    packer.kill("SIGKILL");
+    indexer.kill("SIGKILL");
+  };
+  packer.on("error", stop);
+  indexer.on("error", stop);
   const killed: { late: string | null } = { late: null };
   const timer = setTimeout(
     () => {
@@ -162,14 +170,11 @@ async function pack(
     Math.max(0, limit.at - Date.now()),
   );
   packer.stdin.end(ids.map((id) => `${id}\n`).join(""));
-  let packed: Ended;
-  let indexed: Ended;
-  try {
-    [packed, indexed] = await Promise.all([ended(packer), ended(indexer)]);
-  } finally {
-    clearTimeout(timer);
-  }
+  const [packed, indexed] = await Promise.all([ended(packer), ended(indexer)]);
+  clearTimeout(timer);
   if (killed.late !== null) throw new Error(killed.late);
+  if (packed.error !== null) throw new Error(`git pack-objects: ${packed.error.message}`);
+  if (indexed.error !== null) throw new Error(`git index-pack: ${indexed.error.message}`);
   // A packer that failed leaves the indexer an incomplete pack, and an indexer that failed may end the packer with a
   // signal: the first that failed with an exit code of its own says why.
   if (packed.code !== 0 && packed.code !== null) throw failure("pack-objects", said.packer, packed);
@@ -177,17 +182,21 @@ async function pack(
   if (packed.code !== 0) throw failure("pack-objects", said.packer, packed);
 }
 
-/** How a process ended: its exit code, or the signal that ended it. */
+/** How a process ended: its exit code, or the signal that ended it, and the error it had when it did not start. */
 interface Ended {
   code: number | null;
   signal: NodeJS.Signals | null;
+  error: Error | null;
 }
 
-/** Resolves once `child` has ended and its output is closed; rejects when it did not start. */
+/** Resolves once `child` has ended and its output is closed, also when it did not start: Node closes it then too. */
 function ended(child: ReturnType<typeof spawn>): Promise<Ended> {
-  return new Promise((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (code, signal) => resolve({ code, signal }));
+  return new Promise((resolve) => {
+    let error: Error | null = null;
+    child.on("error", (failed) => {
+      error ??= failed;
+    });
+    child.on("close", (code, signal) => resolve({ code, signal, error }));
   });
 }
 

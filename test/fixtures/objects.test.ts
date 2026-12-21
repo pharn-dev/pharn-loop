@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { ObjectCopy } from "../../src/driver/ports.js";
+import { gitProgram } from "../../src/git.js";
 import { copyObjects, copyRepositoryObjects, ownGitEnv } from "../../src/objects.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv, largeIndexFiles } from "../support/fixture-repo.js";
 
@@ -367,6 +368,34 @@ test("returns with index-pack's error when index-pack ends before the pack does"
     commits: [head],
   });
   await expect(within10s(copying)).rejects.toThrow(/^git index-pack: /);
+});
+
+test("when index-pack does not start, ends pack-objects before it returns", async () => {
+  const repo = fixture();
+  const head = git(repo, repo.dir, "rev-parse", "HEAD");
+  const bin = join(repo.stateHome, "bin");
+  const none = join(repo.stateHome, "none");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(none, { recursive: true });
+  // A pack-objects that never ends, and git itself for every other command.
+  const real = gitProgram(repo.env);
+  writeFileSync(join(bin, "git"), `#!/bin/sh\n[ "$1" = pack-objects ] && exec sleep 30\nexec '${real}' "$@"\n`, {
+    mode: 0o755,
+  });
+  const to = mkdtempSync(join(tmpdir(), "pharn-loop-objects-test-"));
+  onTestFinished(() => rmSync(to, { recursive: true, force: true }));
+  const own = ownGitEnv(isolatedGitEnv());
+  execFileSync("git", ["init", "--quiet", "--bare", to], { env: own });
+  const running = (): number => process.getActiveResourcesInfo().filter((kind) => kind === "ProcessWrap").length;
+  const before = running();
+  // No git on index-pack's PATH: it fails to start, as it would for want of a file descriptor.
+  const copying = copyObjects({
+    from: { cwd: repo.dir, env: { ...repo.env, PATH: `${bin}:/usr/bin:/bin` } },
+    to: { cwd: to, env: { ...own, GIT_DIR: to, PATH: none } },
+    commits: [head],
+  });
+  await expect(within10s(copying)).rejects.toThrow(/^git index-pack: spawn git ENOENT$/);
+  expect(running()).toBe(before);
 });
 
 test("gives up at its limit on an object git cannot finish reading", async () => {
