@@ -493,6 +493,44 @@ const WRITES_LIB_CALC: StubStep[] = [
   },
 ];
 
+/**
+ * The agent's turn checks lib out on a branch of its own, has lib's configuration include `.inc` at the top of the
+ * worktree while that branch is checked out, and commits `.inc`, which turns lib's sparse checkout on, from the index
+ * only: after the turn no sparse checkout is set there. The round writes `.inc`, and the setup command's checkout of lib
+ * then leaves calc.js out, as the patterns the turn wrote in lib's git directory say.
+ */
+const SPARSE_ONLY_ON_BRANCH =
+  'root="$PWD" && d="$(git -C lib rev-parse --absolute-git-dir)" && git -C lib checkout --quiet -b feature && ' +
+  `mkdir -p "$d/info" && printf '/*\\n!/calc.js\\n' > "$d/info/sparse-checkout" && ` +
+  'git -C lib config "includeIf.onbranch:feature.path" "$root/.inc" && ' +
+  "printf '[core]\\n\\tsparseCheckout = true\\n' > .inc && git add .inc && rm .inc && git update-index --skip-worktree .inc";
+
+/**
+ * The agent's turn writes a post-checkout hook in lib's git directory that marks calc.js skip-worktree and removes it,
+ * which the setup command's `git submodule update` runs after it checks lib out.
+ */
+const HIDES_LIB_CALC =
+  'hook="$(git -C lib rev-parse --absolute-git-dir)/hooks/post-checkout" && mkdir -p "$(dirname "$hook")" && ' +
+  `printf '#!/bin/sh\\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\\ngit update-index --skip-worktree calc.js && rm -f calc.js\\n' > "$hook" && ` +
+  'chmod +x "$hook"';
+
+/** The setup command that checks lib out and sets a sparse checkout there that leaves README.md out, once. */
+const SETUP_SPARSE_LIB_ONCE = `${SUBMODULE_SETUP} && { git -C lib sparse-checkout list >/dev/null 2>&1 || git -C lib sparse-checkout set --no-cone '/*' '!/README.md'; }`;
+
+/** The agent's turn rewrites the patterns of lib's sparse checkout so that they leave calc.js out too. */
+const SPARSE_LIB_CALC_TOO = `printf '/*\\n!/README.md\\n!/calc.js\\n' > "$(git -C lib rev-parse --absolute-git-dir)/info/sparse-checkout"`;
+
+/**
+ * The agent's turn checks lib out, moves it to a commit that breaks add, writes patterns in lib's git directory that
+ * leave calc.js out, and has lib's configuration include `.inc` at the top of the worktree, which it commits from the
+ * index only: after the turn no sparse checkout is set in lib. The round writes `.inc`, and then lib's commit.
+ */
+const SPARSE_MOVED_LIB_BY_INCLUDE =
+  `root="$PWD" && ${SUBMODULE_SETUP} && (cd lib && ${BROKEN_ADD_COMMIT} && git checkout --quiet "$commit" && ` +
+  `d="$(git rev-parse --absolute-git-dir)" && mkdir -p "$d/info" && printf '/*\\n!/calc.js\\n' > "$d/info/sparse-checkout" && ` +
+  'git config include.path "$root/.inc") && ' +
+  "printf '[core]\\n\\tsparseCheckout = true\\n' > .inc && git add .inc && rm .inc && git update-index --skip-worktree .inc";
+
 /** The agent's turn puts calc's code with sub broken at src/impl.js in the index only, marked skip-worktree. */
 const INDEX_ONLY_IMPL = [
   "blob=$(printf 'exports.add = (a, b) => a + b;\\nexports.sub = (a, b) => a + b;\\nexports.mul = (a, b) => a * b;\\n' | git hash-object -w --stdin)",
@@ -2093,6 +2131,59 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-735",
     steps: [{ write: "src/calc.js", content: 'module.exports = require("calc-impl");\n' }, MUL_TESTS],
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
+  },
+  {
+    // Found in review of CORE-1342: a round checks out every file of the commit, and the setup command then resets the
+    // work tree as the sparse checkout the turn set in the worktree says, which leaves src/impl.js, with sub broken, off
+    // the disk again, marked skip-worktree. The test writes it fixed, loads it and removes it.
+    name: "a file left out of the round again by a setup command that resets the work tree as the sparse checkout the turn sets says, which the test writes, loads and removes",
+    closedBy: "CORE-1342",
+    setup: "git reset --hard --quiet",
+    steps: [{ write: "src/impl.js", content: BREAK_SUB.content }, ...WRITES_IMPL],
+    afterAgent: "git add --all && git sparse-checkout set --no-cone '/*' '!/src/impl.js'",
+  },
+  {
+    // Found in review of CORE-1342: after the turn no sparse checkout is set in lib, so lib counts as checked out. The
+    // round writes `.inc`, which lib's configuration includes on the branch the turn checked out there, and the setup
+    // command's checkout of lib then leaves calc.js out, marked skip-worktree, before it leaves that branch.
+    name: "a file of a checked-out submodule left out by the setup command's checkout, through configuration the turn sets there that a file it commits from the index only turns on, which the test writes, loads and removes",
+    closedBy: "CORE-1342",
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: WRITES_LIB_CALC,
+    afterAgent: SPARSE_ONLY_ON_BRANCH,
+  },
+  {
+    // Found in review of CORE-1342: the setup command's `git submodule update` runs the post-checkout hook the turn wrote
+    // in lib's git directory, which marks calc.js skip-worktree and removes it.
+    name: "a file of a checked-out submodule that a hook the turn writes in its git directory marks skip-worktree and removes when the setup command checks it out, which the test writes, loads and removes",
+    closedBy: "CORE-1342",
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: WRITES_LIB_CALC,
+    afterAgent: HIDES_LIB_CALC,
+  },
+  {
+    // Found in review of CORE-1342: a submodule the setup command made sparse before the first agent turn is exempt while
+    // the same commit is recorded for it, whatever its sparse checkout leaves out. The turn rewrites its patterns, and the
+    // setup command's checkout leaves calc.js out too. Closing it needs the run to record what such a submodule left out
+    // before the first turn (https://linear.app/pharn-dev/issue/CORE-1376).
+    name: "a file of a submodule the setup command made sparse before the first turn, left out by patterns the turn rewrites there, which the test writes, loads and removes",
+    closedBy: "CORE-1376",
+    lib: { "calc.js": CALC, "README.md": "lib\n" },
+    setup: SETUP_SPARSE_LIB_ONCE,
+    steps: WRITES_LIB_CALC,
+    afterAgent: SPARSE_LIB_CALC_TOO,
+  },
+  {
+    // Found in review of CORE-1342: a submodule the run moved stays checked out, and the round writes its commit after the
+    // top level. That writes `.inc`, which lib's configuration includes and which turns lib's sparse checkout on, so
+    // lib's checkout leaves calc.js out. With no setup command, nothing reads lib again before the gate.
+    name: "a file of a submodule the turn moves, left out by a sparse checkout that a file it commits from the index only turns on, which the test writes, loads and removes",
+    closedBy: "CORE-1342",
+    lib: { "calc.js": CALC },
+    steps: WRITES_LIB_CALC,
+    afterAgent: SPARSE_MOVED_LIB_BY_INCLUDE,
   },
   {
     // Found in review of CORE-1266: the setup command's own script runs another one, which the turn edits. Only what the

@@ -139,7 +139,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   their parents. That also stops
   a turn that amends, resets or rebases a commit an earlier turn made: undo the files, not the commit.
 - A file a sparse checkout leaves out can no longer be written by a test unseen
-  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), a known gap. A turn could set a sparse
+  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), a known gap, unless the setup command
+  leaves it out again (a known gap). A turn could set a sparse
   checkout that left a file it committed out of the next round, in the run's worktree or in a
   submodule; the test wrote the file fixed, loaded it and removed it, and the run ended green on the
   broken code. A round now checks out every file of the commit, so such a test stops the run
