@@ -321,7 +321,11 @@
   file no test loads, in a run that changes no record of the base report. A test that loads the file
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
-  records.
+  records. Node's per-file isolation, a process per test file, its default, can make an honest
+  change red on diff coverage: node merged the coverage of a line one process ran and another did
+  not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
+  ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
+  [measured](../measurements/ignored-code-writers.md)).
 - **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
