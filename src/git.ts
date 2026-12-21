@@ -1840,7 +1840,8 @@ export const GIT_VERSION_TIMEOUT_MS = 30_000;
 
 /**
  * Why the driver refuses the git whose `git --version` gave `read`, as `spawnSync` returns it, or null when it does
- * not. What git printed is shown escaped, and at most 100 characters of it. `limit` is the milliseconds it had.
+ * not. What git printed is shown escaped, and at most 100 characters of it. `limit` is the milliseconds it had. `advice`
+ * follows a version that is too old; null leaves it out, for a caller that says what to do itself.
  */
 export function gitVersionRefusal(
   read: {
@@ -1851,6 +1852,7 @@ export function gitVersionRefusal(
     stderr?: string;
   },
   limit: number = GIT_VERSION_TIMEOUT_MS,
+  advice: string | null = "install a newer git",
 ): string | null {
   const unreadable = `cannot read git's version: "git --version"`;
   if (read.error !== undefined) {
@@ -1866,7 +1868,8 @@ export function gitVersionRefusal(
   const version = gitVersionOf(read.stdout);
   if (version === null) return `${unreadable} printed ${shown(firstLine(read.stdout).slice(0, 100))}`;
   if (isNewer(GIT_MIN_VERSION, version)) {
-    return `git ${version} is older than ${GIT_MIN_VERSION}, the oldest git this pharn-loop runs: install a newer git`;
+    const then = advice === null ? "" : `: ${advice}`;
+    return `git ${version} is older than ${GIT_MIN_VERSION}, the oldest git this pharn-loop runs${then}`;
   }
   return null;
 }
@@ -1891,4 +1894,22 @@ export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VE
   const missing = gitMissing(env);
   if (missing !== null) return missing;
   return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judgeEnv(env), timeout: limit }), limit);
+}
+
+/**
+ * Why the driver refuses `git`, the git a run's state names, by its version, as `gitVersionProblem` reads it in `env`
+ * with that git in place, with or without a PATH; null when it does not. A version that is too old comes with no advice:
+ * the caller says what to do. The lookup is as it was afterwards.
+ */
+export function recordedGitVersionProblem(
+  git: string,
+  env: NodeJS.ProcessEnv,
+  limit: number = GIT_VERSION_TIMEOUT_MS,
+): string | null {
+  const restore = useRecordedGit(env, git);
+  try {
+    return gitVersionRefusal(spawnGit(undefined, ["--version"], { env: judgeEnv(env), timeout: limit }), limit, null);
+  } finally {
+    restore();
+  }
 }

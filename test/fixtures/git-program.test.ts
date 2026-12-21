@@ -11,6 +11,7 @@ import {
   gitVersionProblem,
   judgingGit,
   recordedGitProblem,
+  recordedGitVersionProblem,
   useRecordedGit,
 } from "../../src/git.js";
 import { runCli } from "../support/driver-harness.js";
@@ -246,6 +247,27 @@ describe("the git a run's state names", () => {
     const { PATH: _, ...pathless } = isolatedGitEnv();
     expect(recordedGitProblem(null, pathless)).toBeNull();
   });
+});
+
+test.each([
+  ["at 2.36.0", "echo 'git version 2.36.0'", null],
+  [
+    "older than 2.36.0",
+    "echo 'git version 2.35.9'",
+    "git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs",
+  ],
+  ["whose version cannot be read", "echo; exit 1", `cannot read git's version: "git --version" exited 1`],
+])("the version of the git a run's state names: a git %s, read with a PATH and with none", (_name, body, problem) => {
+  const { repo } = changed();
+  const git = join(repo.stateHome, "versioned", "git");
+  mkdirSync(dirname(git), { recursive: true });
+  writeFileSync(git, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const { PATH: _, ...pathless } = repo.env;
+  for (const env of [repo.env, pathless]) {
+    const before = gitProgram(env);
+    expect(recordedGitVersionProblem(git, env)).toBe(problem);
+    expect(gitProgram(env)).toBe(before);
+  }
 });
 
 /** A program `git` in `dir`, made here. */

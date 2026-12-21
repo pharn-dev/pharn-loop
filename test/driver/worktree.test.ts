@@ -702,7 +702,7 @@ describe("the git a run started with (CORE-1356)", () => {
     expect(existsSync(root)).toBe(false);
   });
 
-  test("a git updated at the same path: resume refuses it while it is older than 2.36.0, and goes on with it once newer", async () => {
+  test("a git updated at the same path: resume and clean agree it cannot go on while it is older than 2.36.0, and resume goes on with it once newer", async () => {
     const repo = newRepo();
     const own = loggingGit(repo, "own");
     const { id, steps } = await resumableRun(repo, first(repo, own.dir));
@@ -719,9 +719,18 @@ describe("the git a run started with (CORE-1356)", () => {
       stdout: "",
       stderr:
         `pharn-loop: cannot resume run ${id}: the git it started with, ${JSON.stringify(own.git)}: git 2.35.9 is older ` +
-        "than 2.36.0, the oldest git this pharn-loop runs: install a newer git\n",
+        `than 2.36.0, the oldest git this pharn-loop runs: put git 2.36.0 or later at that path, or pharn-loop clean ${id} ` +
+        "removes it\n",
     });
     expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(await runCli(["clean", "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `would keep run ${id}: it has not stopped and cannot be resumed: the git it started with, ` +
+        `${JSON.stringify(own.git)}: git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs; ` +
+        `pharn-loop clean ${id} removes it\nwould remove 0 runs; would keep 1\n`,
+      stderr: "",
+    });
 
     const updated = join(repo.stateHome, "updated.log");
     writeFileSync(own.git, wrapper(repo, updated));

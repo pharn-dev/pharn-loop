@@ -43,12 +43,14 @@ import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats, se
 import { fileStats, writtenFiles } from "./gate/writes.js";
 import {
   createGit,
+  GIT_MIN_VERSION,
   type Git,
   gitVersionProblem,
   judgingGit,
   type OnlyCopy,
   pathBytes,
   recordedGitProblem,
+  recordedGitVersionProblem,
   useRecordedGit,
   worktreeEnv,
 } from "./git.js";
@@ -1324,15 +1326,24 @@ function answerSource(rest: readonly string[], files: readonly string[]): { sour
 
 /**
  * Why `git`, the git run `id`'s state names, cannot judge the run in `env`, and what puts that right, or null when it
- * can: `resume` and `answer` refuse the run then, and `clean` counts it as one no resume can go on with. A run started
- * with no PATH names no git, and goes on only in a process with no PATH.
+ * can: `resume` and `answer` refuse the run then, and `clean` counts it as one no resume can go on with. It is gone, in a
+ * run's worktree, older than GIT_MIN_VERSION, or of a version that cannot be read: its version is read by running it. A
+ * run started with no PATH names no git, and goes on only in a process with no PATH.
  */
 function runsGitProblem(git: string | null, env: NodeJS.ProcessEnv, id: string): { why: string; fix: string } | null {
   const removes = `pharn-loop clean ${id} removes it`;
   const problem = recordedGitProblem(git, env);
-  if (problem === null) return null;
-  if (git === null) return { why: problem, fix: `start pharn-loop with no PATH to go on with the run, or ${removes}` };
-  return { why: problem, fix: `put a git back at that path to go on with the run, or ${removes}` };
+  if (problem !== null) {
+    const goOn = git === null ? "start pharn-loop with no PATH" : "put a git back at that path";
+    return { why: problem, fix: `${goOn} to go on with the run, or ${removes}` };
+  }
+  if (git === null) return null;
+  const old = recordedGitVersionProblem(git, env);
+  if (old === null) return null;
+  return {
+    why: `the git it started with, ${JSON.stringify(git)}: ${old}`,
+    fix: `put git ${GIT_MIN_VERSION} or later at that path, or ${removes}`,
+  };
 }
 
 /**
@@ -1351,13 +1362,7 @@ function theRunsGit(store: Store, id: string, context: Context): { restore: () =
   }
   const problem = runsGitProblem(recorded, context.env, id);
   if (problem !== null) return `${problem.why}: ${problem.fix}`;
-  const restore = useRecordedGit(context.env, recorded);
-  const old = gitVersionProblem(context.env);
-  if (old !== null) {
-    restore();
-    return `the git it started with, ${JSON.stringify(recorded)}: ${old}`;
-  }
-  return { restore };
+  return { restore: useRecordedGit(context.env, recorded) };
 }
 
 /** The check run `id` started with, or null when its state cannot be read: the driver then says why. */

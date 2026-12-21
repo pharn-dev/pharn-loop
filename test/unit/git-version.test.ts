@@ -44,6 +44,12 @@ describe("run refuses a git older than the minimum", () => {
     expect(gitVersionRefusal(printed(`git version ${version}\n`))).toBe(TOO_OLD(found));
   });
 
+  test("a git a run's state names is refused with no advice: what to do is said with it", () => {
+    expect(gitVersionRefusal(printed("git version 2.35.9\n"), GIT_VERSION_TIMEOUT_MS, null)).toBe(
+      "git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs",
+    );
+  });
+
   test.each([["2.36.0"], ["2.36.0.rc2"], ["2.36.1"], ["2.54.0 (Apple Git-157)"], ["3.0.0"], ["10.0.0"]])(
     "%s is not refused",
     (version) => {
