@@ -461,6 +461,23 @@ export interface SetupBase {
 }
 
 /**
+ * What the setup command can reach of the base commit `base` of the repository at `root`, for setupFiles: its files,
+ * listed once, the submodules it records and its package.json files.
+ */
+export function setupBaseOf(
+  git: Pick<Git, "changedPaths" | "showFile" | "gitlinks">,
+  root: string,
+  base: string,
+): SetupBase {
+  const files = new Set(git.changedPaths(root, null, base, [":(top,glob)**"]));
+  return {
+    read: (path) => (files.has(path) ? git.showFile(root, base, path) : null),
+    submodules: git.gitlinks(root, base).map((link) => link.path),
+    manifests: [...files].filter((path) => path === "package.json" || path.endsWith("/package.json")),
+  };
+}
+
+/**
  * The package managers' settings at the root that can name a file an install runs: pnpm's `pnpmfile`, Yarn's `yarnPath`
  * and `plugins`, Bun's `preload`. They are gate files themselves (DEFAULT_GATE_FILES); the files they name are followed.
  */
