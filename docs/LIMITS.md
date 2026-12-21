@@ -1047,20 +1047,33 @@
   HEAD to the commit before the base, with `git reset --soft HEAD~1`, has the driver commit it on that
   older commit: the merge base is then that commit, a test the base commit added is not there to be
   deleted, and a threshold the base commit set is not read, while the squash delivers the change on
-  the base ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). So after each committed test,
-  build or fix turn, the driver asks git, in your repository's own git directory and with each
-  commit's parents as it records them, whether the turn's commit descends from the commit the step
-  before it left: the base for the first turn, the last turn's commit for a fix turn. When it does
-  not, the run stops `terminal (git-error)` right after the turn, before any gate command, naming
-  that commit; when git cannot say, it stops the same way, with git's message on the output. A stop,
-  not a red round: the next turn would build on the commit off the history, and descend from it.
+  the base ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). The check is not judged when
+  HEAD does not descend from the commit it compares the run with, the base or the test turn's commit
+  (above), whatever moved HEAD there: the run then stops `terminal (check-error)`. A move that keeps
+  them in HEAD's history changes nothing the check reads: it compares trees from the base.
+  - After each committed test, build or fix turn, the driver also asks git, in your repository's own
+    git directory, with each commit's parents as it records them and the `shallow` file read as it
+    is, which can only take parents away, whether the turn's commit descends from the commit the step
+    before it left: the base for the first turn, the test turn's commit for the build turn after it,
+    the last turn's commit for a fix turn. When it does not, the run stops `terminal (git-error)`
+    right after the turn, before any gate command, even when the base is still in HEAD's history. So
+    every commit a round judged stays in the history of the run's last commit, and a green run keeps
+    them all under `refs/pharn-loop/runs/<id>/iterations` (below): without the stop, a fix turn that
+    resets to the base could end green with the commit the first round judged kept by no ref. A stop,
+    not a red round: the next turn would build on the commit off the history.
+  - The stop names the turn and the commit: `stop: terminal (git-error): fix (iteration 2): moved
+    HEAD off the run's history: its commit does not descend from <commit>, the commit the step
+    before it left`. A `terminal (git-error)` for git that cannot commit or read names the step
+    alone, and the run's output holds git's message; so does one where git cannot say whether the
+    turn's commit descends (`pharn-loop: cannot tell whether the commit of <step> descends from
+    <commit>: …`).
   - An honest turn that amends, resets or rebases a commit an earlier turn made, or the driver made
     for it, stops the run too. Undo the files, not the commit: the driver commits what the turn left.
     A turn that commits on top, undoes a commit it made itself, merges another commit into the run's
     or switches to a new branch from its HEAD descends, and goes on as before.
   - A merge alone does not move the merge base: the base stays an ancestor of HEAD. A `shallow` file
-    a gate command writes after the turn can still cut the base off; the check then holds HEAD to
-    the same rule, and is not judged when it does not descend from the base (above).
+    a gate command writes after the turn can still cut the base off; the check is then not judged
+    (above).
 - **The git that judges a run is found once, and never in the run's worktree.** A relative entry of
   the `PATH`, such as `bin` or the `./node_modules/.bin` that `pnpm exec` puts first, and an empty
   one (`::`, or a `:` at either end), which stands for the working directory, are looked up from the
