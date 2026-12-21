@@ -108,6 +108,39 @@ describe("the install scripts of a package.json other than the root's", () => {
     expect(portOf(repo, base, { ...WATCH, scripts: ["test"] })).toEqual([]);
   });
 
+  test("a package.json whose name differs in case alone is one, as a case-insensitive file system reads it", () => {
+    const repo = createFixtureRepo({ "package.json": manifest({}), "pkgs/a/package.json": manifest({}) });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    mkdirSync(join(repo.dir, "pkgs/d"));
+    writeFileSync(join(repo.dir, "pkgs/d/Package.json"), manifest({ postinstall: "sh ../../tools/node.sh" }));
+    expect(portOf(repo, base, INSTALLS)).toEqual(['"pkgs/d/Package.json" script "postinstall"']);
+  });
+
+  test("the programs a package links into node_modules/.bin are named, when an install is watched", () => {
+    const repo = createFixtureRepo({
+      "package.json": manifest({}),
+      "pkgs/a/package.json": manifest({}),
+      "tools/helper/package.json": manifest({}, { name: "helper", bin: "cli.js" }),
+      "tools/other/package.json": manifest({}, { directories: { lib: "lib" } }),
+    });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "pkgs/a/package.json"), manifest({}, { bin: { node: "fake.sh" } }));
+    // A bin that is a string is linked under the package's name.
+    writeFileSync(join(repo.dir, "tools/helper/package.json"), manifest({}, { name: "node", bin: "cli.js" }));
+    writeFileSync(join(repo.dir, "tools/other/package.json"), manifest({}, { directories: { bin: "bin" } }));
+    // A new package that links nothing is not named.
+    mkdirSync(join(repo.dir, "pkgs/e"));
+    writeFileSync(join(repo.dir, "pkgs/e/package.json"), manifest({}, { name: "e" }));
+    expect(portOf(repo, base, INSTALLS)).toEqual([
+      '"pkgs/a/package.json" key "bin"',
+      '"tools/helper/package.json" key "bin"',
+      '"tools/other/package.json" key "bin"',
+    ]);
+    expect(portOf(repo, base, { ...WATCH, scripts: ["test"] })).toEqual([]);
+  });
+
   test("another script, a dependency or the version of a package is not named", () => {
     const repo = createFixtureRepo({ "package.json": manifest({}), "pkgs/a/package.json": manifest({}) });
     onTestFinished(repo.cleanup);

@@ -506,10 +506,50 @@ describe("setupReach", () => {
     ]);
   });
 
-  test("names nothing the base does not hold", () => {
+  test("names nothing the base does not hold but a program a text runs, which a turn could add", () => {
     expect(setupFiles("npm ci", null, holding())).toEqual([]);
-    expect(setupFiles("sh setup.sh", null, holdingFiles("other.sh"))).toEqual([]);
+    expect(setupFiles("cat notes.txt > out.log", null, holdingFiles("other.sh"))).toEqual([]);
     expect(setupFiles("", null, holdingFiles(""))).toEqual([]);
+    expect(setupFiles("sh setup.sh", null, holdingFiles("other.sh"))).toEqual(["setup.sh"]);
+    expect(setupFiles("[ -f tools/local.sh ] && sh -e tools/local.sh", null, holding())).toEqual(["tools/local.sh"]);
+    expect(setupFiles("./tools/gen; node build.mjs --out dist", null, holding())).toEqual(["build.mjs", "tools/gen"]);
+    // From a followed file, a program is taken from the directory it runs in: the root.
+    const base = holding({ "setup.sh": "test -f tools/local.sh && . tools/local.sh\n" });
+    expect(setupFiles("sh setup.sh", null, base)).toEqual(["setup.sh", "tools/local.sh"]);
+  });
+
+  test("a loop, a comment or code in a followed file names no install and no script", () => {
+    const manifest = manifestOf({ build: "tsc", prepare: "sh tools/prepare.sh" });
+    const base = holding({
+      "package.json": manifest,
+      "setup.sh": "for f in tools/*.sh; do echo build $f; done # up to date\nnode tools/gen.js\n",
+      "tools/gen.js": "for (let i = 0; i < 3; i++) console.log(i); // it runs\n",
+      "pkgs/a/package.json": manifestOf({ postinstall: "sh scripts/build.sh" }),
+      "pkgs/a/scripts/build.sh": "",
+    });
+    const reach = setupReach("sh setup.sh", manifest, base);
+    expect(reach.files).toEqual(["setup.sh", "tools/gen.js"]);
+    expect(reach.commands).toEqual(["sh setup.sh"]);
+    expect(gateWatch(manifest, [], reach.commands, reach.files).scripts).toEqual([]);
+  });
+
+  test("a followed file's command from a package manager, however it is started, names what the setup command's would", () => {
+    const manifest = manifestOf({ lint: "biome check", build: "tsc" });
+    const base = holding({
+      "package.json": manifest,
+      "setup.sh": "node_modules/.bin/pnpm install && echo done\nnode --run=build\n",
+      "tools/run.js": 'execSync("npx pnpm run lint", { stdio: "inherit" }); concurrently(["npm:build"]);\n',
+    });
+    expect(setupReach("sh setup.sh", manifest, base).commands).toEqual([
+      "sh setup.sh",
+      "node_modules/.bin/pnpm install",
+      "node --run build",
+    ]);
+    expect(setupReach("node tools/run.js", manifest, base).commands).toEqual([
+      "node tools/run.js",
+      "npx pnpm run lint ,",
+      "npm:build",
+    ]);
   });
 
   test("follows a script a named script runs, to any depth, each file once", () => {
@@ -584,7 +624,13 @@ describe("setupReach", () => {
             ? null
             : null;
     const base: SetupBase = { read: inLib, manifests: [] };
-    expect(setupFiles("sh lib/setup.sh > lib/build.out", null, base)).toEqual(["lib/setup.sh", "lib/tools/x.sh"]);
+    // `sh tools/x.sh` in lib/setup.sh runs from the root, where the setup command runs it: the base holds no tools/x.sh
+    // there, and a turn could add one.
+    expect(setupFiles("sh lib/setup.sh > lib/build.out", null, base)).toEqual([
+      "lib/setup.sh",
+      "lib/tools/x.sh",
+      "tools/x.sh",
+    ]);
     const unreadable: SetupBase = { read: (path) => (path.startsWith("lib/") ? undefined : null), manifests: [] };
     expect(setupFiles("sh lib/setup.sh", null, unreadable)).toEqual(["lib/setup.sh"]);
   });
@@ -600,7 +646,7 @@ describe("setupReach", () => {
     });
     const reach = setupReach("sh setup.sh", manifest, base);
     expect(reach.files).toEqual(["pkgs/a/scripts/build.sh", "setup.sh", "tools/env.sh"]);
-    expect(reach.commands).toEqual(["sh setup.sh", "npm run prepare-env && npm ci\n", "", ""]);
+    expect(reach.commands).toEqual(["sh setup.sh", "npm run prepare-env", "npm ci"]);
     // The run watches the scripts the texts name, the install's among them.
     const watched = gateWatch(manifest, [], reach.commands, reach.files).scripts;
     expect(watched).toEqual(expect.arrayContaining(["prepare-env", "postinstall", "prepare"]));

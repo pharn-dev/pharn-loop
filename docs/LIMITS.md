@@ -375,8 +375,9 @@
   it (below). A setup script the turn edits, an install script it adds that `npm ci` as the
   setup command runs, a script either runs in turn, an install script it adds to a workspace package
   or to a `file:` dependency in the repository, a `.pnpmfile.cjs` or a `pnpm-workspace.yaml` naming a
-  hooks file it adds, a `pnpm:devPreinstall` script it adds, and a setup script inside a submodule it
-  moves, each to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the
+  hooks file it adds, a `pnpm:devPreinstall` script it adds, a setup script inside a submodule it
+  moves, a program it adds that the setup command's script runs when it is there, and a `bin` it adds
+  to a workspace package, each to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the
   gate ([measured](../measurements/setup-turn-code.md)). A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
   command red. A file of the commit that the setup command leaves off the disk again, marked
@@ -917,10 +918,18 @@
     `.yarnrc.yml`, `.yarnrc` and `bunfig.toml`: pnpm's `pnpmfile` and what its hooks file loads, Yarn's
     `yarnPath` and `plugins`) and, when the setup command runs an install, in the install scripts of
     every other `package.json` of the base; then one a word of such a file's own text names, and so
-    on, to any depth. A word of such a file names package scripts and installs as the setup command's
-    words do, and those are watched as the setup command's are: `npm ci` in `setup.sh` is an install
-    ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360),
-    [measured](../measurements/setup-turn-code.md)). A word is split as a script's name is, with each
+    on, to any depth. A command of such a file that starts with a package manager (`npm`, `pnpm`,
+    `yarn`, `bun`, `corepack`, `npx`, `pnpx`, `bunx`, by their file name, `node --run` and `deno task`)
+    names package scripts and installs as the setup command's words do, and so does a word with a
+    runner's prefix (`npm:lint`); those are watched as the setup command's are: `npm ci` in `setup.sh`
+    is an install, and `in` in `for f in *` is not `npm in` ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360),
+    [measured](../measurements/setup-turn-code.md)). A program a text runs is one even when the base
+    does not hold it, so that a turn cannot add it: the first word of a command when it holds a `/`
+    (`./tools/local.sh`), and a word with a `/` or a `.` after a shell, `.`, `source`, `exec`, `then`,
+    `do`, `else` or a runtime (`node`, `python`, `python3`, `ruby`, `perl`, `bun`, `deno`, `tsx`,
+    `ts-node`), past its flags, as `tools/local.sh` in
+    `if [ -f tools/local.sh ]; then sh tools/local.sh; fi`; it is read from the directory the text runs
+    in, the root but for a `package.json`'s install scripts, which run in its directory. A word is split as a script's name is, with each
     leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
     below it, from that file's directory too; one that a pattern above would refuse is skipped. A
     bare name matches the file name at any depth, as a `--gate-file` pattern does. A path inside a
@@ -941,8 +950,13 @@
     `package.json` below the root, and of each one in a checked-out submodule against the commit the
     base records for it, by their text, an absent one counting as a value: an install runs a
     workspace package's and a `file:` dependency's own, and one the setup command runs in a submodule
-    runs that submodule's. The words of a submodule's install scripts are not followed. A `package.json` the turn adds with one of
-    them is a change. The stop names it by its path, as `"pkgs/a/package.json" script "postinstall"`.
+    runs that submodule's. The programs each links into `node_modules/.bin` are compared with them:
+    its `bin`, under its `name` when `bin` is a string, and its `directories.bin`, named
+    `"pkgs/a/package.json" key "bin"`, since the gate puts that directory first on the PATH. A
+    `package.json` is found whatever the case of its name (`Package.json`), as a case-insensitive file
+    system gives it to an install. The words of a submodule's install scripts are not followed. A
+    `package.json` the turn adds with one of them is a change. The stop names it by its path, as
+    `"pkgs/a/package.json" script "postinstall"`.
     pnpm's `pnpm:devPreinstall` of the root is watched with the scripts an install runs.
   - **The gate files inside each checked-out submodule**, against the commit the base records for
     it, whether the change is committed in the submodule or not, and every one a submodule the base

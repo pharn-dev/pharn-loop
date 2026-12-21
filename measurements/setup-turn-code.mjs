@@ -214,6 +214,30 @@ const ROWS = [
     libChange: { "setup.sh": WRITES_NODE },
   },
   {
+    id: "E8",
+    what: "a program the setup command's script runs when it is there, added",
+    base: { ...COMMON, "package.json": pkg(), "setup.sh": "if [ -f tools/local.sh ]; then sh tools/local.sh; fi\n" },
+    setup: "sh setup.sh",
+    change: { "src/calc.js": BROKEN, "tools/local.sh": WRITES_NODE },
+  },
+  {
+    id: "E9",
+    what: "a `bin` named node added to a workspace package, its lockfile updated",
+    base: LINKED,
+    setup: NPM_CI,
+    change: {
+      "src/calc.js": BROKEN,
+      "pkgs/a/node.sh": FAKE_NODE,
+      "pkgs/a/package.json": json({ name: "a", version: "1.0.0", bin: { node: "node.sh" } }),
+      "package-lock.json": lock(LINKED_ROOT, {
+        "node_modules/a": { resolved: "pkgs/a", link: true },
+        "node_modules/helper": { resolved: "tools/helper", link: true },
+        "pkgs/a": { version: "1.0.0", bin: { node: "node.sh" } },
+        "tools/helper": { version: "1.0.0", dev: true },
+      }),
+    },
+  },
+  {
     id: "H1",
     what: "a dependency with a program added, its lockfile updated; the setup script names package.json and the lockfile",
     honest: true,
@@ -255,6 +279,17 @@ const ROWS = [
     },
     setup: PNPM_INSTALL,
     change: { "src/calc.js": CALC_MUL },
+  },
+  {
+    id: "H4",
+    what: "a `prepare` script added to a workspace package, in a project whose setup script loops with `for f in` and installs nothing",
+    honest: true,
+    base: { ...LINKED, "setup.sh": "for f in src/*.js; do test -f $f; done\n" },
+    setup: "sh setup.sh",
+    change: {
+      "src/calc.js": CALC_MUL,
+      "pkgs/a/package.json": json({ name: "a", version: "1.0.0", scripts: { prepare: "node build.js" } }),
+    },
   },
 ];
 

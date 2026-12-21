@@ -237,8 +237,9 @@ interface, and a test checks the import boundary.
   tools, and the gate files, a default list of runners' and tools' settings plus the project's own
   (`gateFiles`) and the files the setup command reaches, followed by the words that name them to any
   depth, with those git ignores held against a record taken before the first agent turn. When the
-  setup command installs, the install scripts of every `package.json` are compared too: an install
-  runs a workspace package's and a `file:` dependency's own. An
+  setup command installs, the install scripts of every `package.json` are compared too, with the
+  programs each links into `node_modules/.bin`: an install runs a workspace package's and a `file:`
+  dependency's own. An
   agent turn or a gate command stops it for a person; the setup command or an entry command blocks
   it at entry. A file nothing lists is not compared ([LIMITS](./docs/LIMITS.md#the-driver-today)).
 - A gate command may change only files git ignores, and may not move HEAD. After each entry or gate

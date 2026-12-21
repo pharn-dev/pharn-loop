@@ -121,7 +121,7 @@ package script a gate command or the setup command runs, a script one of those c
 runners', build tools', linters' and type checkers' settings and ignore files plus the patterns of
 `gateFiles` (`--gate-file`) and the files the setup command reaches (those its text, its scripts and
 the package managers' settings name, to any depth), in the repository or a checked-out submodule,
-the install scripts of every `package.json` when the setup command installs, and from the run's first agent turn
+the install scripts and `bin` of every `package.json` when the setup command installs, and from the run's first agent turn
 on also one git ignores. An agent turn, or the setup command or a gate command after one, that does
 stops the run `needs-person (gate-command-changed)`; the setup command or an entry command before any
 turn, which run on the base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. A file

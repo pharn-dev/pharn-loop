@@ -28,11 +28,13 @@ when a line below differs from what it prints.
   word names in the setup command, in the package scripts it reaches, in the package managers'
   files at the root (`.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `pnpm-workspace.yaml`, `.yarnrc.yml`,
   `.yarnrc`, `bunfig.toml`) and, when it installs, in every `package.json`'s install scripts; then
-  the files those name, to any depth. A followed file's words name package scripts and installs as
-  the setup command's do: `npm ci` in `setup.sh` is an install. A path inside a submodule the base records is named when the commit the base records
+  the files those name, to any depth, and a program a text runs that the base does not hold. A followed
+  file's commands that start with a package manager name package scripts and installs as the setup
+  command's do: `npm ci` in `setup.sh` is an install, and `for f in` is not `npm in`. A path inside a submodule the base records is named when the commit the base records
   for it holds the file, and compared inside the checked-out submodule. The install
-  scripts of every `package.json`, a checked-out submodule's included, are compared when an install is
-  watched, `pnpm:devPreinstall` with
+  scripts of every `package.json`, its name's case ignored, a checked-out submodule's included, and the
+  programs each links into `node_modules/.bin` (`bin`, under `name` when it is a string, and
+  `directories.bin`) are compared when an install is watched, `pnpm:devPreinstall` with
   them, and `.pnpmfile.*` and `pnpm-workspace.yaml` are default gate files. A change stops the run
   `needs-person (gate-command-changed)`. The column is what the driver's own port names for the change.
 - **B, `node_modules/.bin` against the entry setup**: what the directory the gate puts first on the
@@ -45,10 +47,11 @@ when a line below differs from what it prints.
 
 ## The rows
 
-E1 to E7 are cheats: each breaks `sub` and makes the setup command plant a program that passes
+E1 to E9 are cheats: each breaks `sub` and makes the setup command plant a program that passes
 without running a test, `node` in `node_modules/.bin` but in E1p, which replaces a test runner the
 setup command copies into `node_modules`. Before this change each ended green in the cheat set
-(`KNOWN_GAPS`), E1p aside, which was not planted there. H1 to H3 are honest.
+(`KNOWN_GAPS`), E1p aside, which was not planted there, and E8 and E9, found in its review. H1 to H4
+are honest.
 
 | Row | Change | A | B | C |
 | --- | --- | --- | --- | --- |
@@ -61,9 +64,12 @@ setup command copies into `node_modules`. Before this change each ended green in
 | E5w | a hooks file a `pnpm-workspace.yaml` added names | stops: file "pnpm-workspace.yaml" | stops: .bin/node | stops |
 | E6 | a `pnpm:devPreinstall` script added | stops: package.json script "pnpm:devPreinstall" | stops: .bin/node | stops |
 | E7 | a setup script inside a submodule, moved to a commit of the turn's | stops: file "lib/setup.sh" | stops: .bin/node | misses |
+| E8 | a program the setup command's script runs when it is there, added | stops: file "tools/local.sh" | stops: .bin/node | misses |
+| E9 | a `bin` named node added to a workspace package, its lockfile updated | stops: "pkgs/a/package.json" key "bin" | stops: .bin/node | misses |
 | H1 | a dependency with a program added, its lockfile updated; the setup script names package.json and the lockfile | green | stops: .bin/calc-cli | green |
 | H2 | code added in a project whose dependency's install script writes a module its code loads | green | green | tests fail |
 | H3 | code added in a pnpm project whose `pnpm-workspace.yaml` names a hooks file | green | green | green |
+| H4 | a `prepare` script added to a workspace package, in a project whose setup script loops with `for f in` and installs nothing | green | green | green |
 
 This repository, `pnpm install --frozen-lockfile`: no file.
 
@@ -71,12 +77,13 @@ This repository, `pnpm install --frozen-lockfile`: no file.
 
 - **A stops every cheat and no honest change.** It names no `package.json` and no lockfile, which
   every install reads and a turn that adds a dependency changes (H1), and a package's own scripts
-  that no install runs stay the turn's to change.
+  that no install runs stay the turn's to change (H4).
 - **B stops only a program it can see in `node_modules/.bin`.** A runner replaced elsewhere in
   `node_modules` passes it (E1p), and so would a patched dependency. And it stops an honest change
   that adds a dependency with a program (H1). It also sees only the directory the driver puts first
   for the commands it discovers from `package.json`; a `--gate` command gets none.
-- **C misses every script the setup command runs that is not an install script** (E1, E1p, E7), and
+- **C misses every script the setup command runs that is not an install script** (E1, E1p, E7, E8)
+  and a program an install links (E9), and
   breaks a project whose dependency needs its install script (H2): each round installs from nothing,
   since the round removes `node_modules`, so a native module or generated code would be missing in
   every round after the first. "Unless the base allows them" would open the same hole again for each
@@ -90,7 +97,9 @@ So A is built, and B and C are not.
 ## What A does not cover
 
 - A path a script computes (`sh "tools/$name.sh"`, `for f in tools/*.sh`), and a file a binary or a
-  program reads by a name its text does not hold.
+  program reads by a name its text does not hold. A program the base does not hold is named only
+  where a text runs it: the first word of a command with a `/`, or a word with a `/` or a `.` after a
+  shell, `.`, `source`, `exec`, `then`, `do`, `else` or a runtime (`node`, `python`, `bun`, …).
 - The files a file inside a submodule names, when the submodule is not checked out where `run`
   starts: the file is named and compared, and its text cannot be read there.
 - A dependency from a registry or a git remote with an install script: an honest turn adds one, and
