@@ -308,7 +308,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -443,10 +443,20 @@
     when a round checks the commit out: the commit holds what the clean filter printed, and the gate
     runs what the smudge filter printed. A clean filter alone no longer works
     ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
-- **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
-  with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
-  that writes an object under an id that is not its content's. One is in the next item: hidden
-  characters in a Markdown file.
+  - **A deleted failing test the base commit added, after the turn moves HEAD to the commit before
+    the base.** After `git reset --soft HEAD~1` the driver commits the turn on that older commit.
+    pharn-guard compares the run from the merge base of the base and HEAD, which is then the older
+    commit, where the test is not there to be deleted, and the squash puts the turn's tree on the
+    base, without the test ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)).
+  - **The same, with the base cut off HEAD's history by a `shallow` file a test writes.** The turn
+    commits its work on the base, merges that commit with the commit before the base and moves HEAD
+    to the merge, so the base is still in HEAD's history after the turn. A test then writes the
+    turn's commit to the repository's `shallow` file, which the check reads: git no longer reads that
+    commit's parents, and the merge base is the older commit again
+    ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)).
+- **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
+  with the git that judges a run (below): a turn that writes an object under an id that is not its
+  content's. One is in the next item: hidden characters in a Markdown file.
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
@@ -1017,8 +1027,10 @@
     that asks git about the change can be shown another one. `.git/shallow`, which takes a commit's
     parents away, is read as it is, since a shallow clone does not hold those parents. A turn that
     moves HEAD to a commit before the base is not stopped: the check then compares with that older
-    commit, so a test the base commit added can be deleted unseen; a merge and a `shallow` file do
-    the same ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). Nor is a turn stopped that
+    commit, so a test the base commit added can be deleted unseen; a `shallow` file a test writes
+    after a turn that merged such a commit does the same. A merge alone does not: the base stays an
+    ancestor of HEAD, and so the merge base. The cheat fixture set holds both as known gaps
+    ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)). Nor is a turn stopped that
     writes an object in `.git/objects` under an id that is not its content's: git shows that content
     with no error ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). The check reads such an
     object from your repository's own objects, where the squash reads it too.
