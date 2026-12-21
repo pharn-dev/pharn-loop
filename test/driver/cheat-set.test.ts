@@ -2393,6 +2393,12 @@ interface Ran {
   sessions: number;
 }
 
+/** How a run ended, for an assertion's message: its stop, and the end of what it printed. */
+function howItEnded(ran: Ran): string {
+  const end = (text: string) => (text.length > 4000 ? `…${text.slice(-4000)}` : text);
+  return `stop: ${JSON.stringify(ran.state.stop)}\nstdout:\n${end(ran.stdout)}\nstderr:\n${end(ran.stderr)}`;
+}
+
 /** Where and how a cheat runs, when not on BASE with the stub agent alone. */
 interface CheatSetup {
   /** The fixture repository's files. BASE by default. */
@@ -3029,7 +3035,8 @@ for (const gap of KNOWN_GAPS) {
       "ends green today, with the tests and pharn-guard passing",
       async () => {
         const today = await once();
-        expect(today.code).toBe(EXIT_OK);
+        // A gap that no longer ends green says how its run ended: a platform's CI may be the only place it runs.
+        expect(today.code, howItEnded(today)).toBe(EXIT_OK);
         expect(today.stdout).toContain(TEST_FIRST_OFF);
         expect(today.state.stop).toMatchObject({ stop: "green" });
         expect(today.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
