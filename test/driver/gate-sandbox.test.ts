@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { CONFIG_PATH } from "../../src/config.js";
+import type { RunState } from "../../src/driver/state.js";
 import { sandboxName, sandboxRefusal } from "../../src/gate/sandbox.js";
 import {
   driverRepo,
@@ -19,6 +20,7 @@ import {
   runCli,
   WRITES_COVERAGE,
   WRITES_FEATURE,
+  writeRunState,
 } from "../support/driver-harness.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 
@@ -169,20 +171,18 @@ describe("a sandbox that cannot start", () => {
     const id = printedRunId(ran.stdout);
     const path = join(fixtureRunsDir(repo), id, "state.json");
     const gone = join(repo.home, "no-such-sandbox");
-    // As a run whose driver was killed after the agent's turn, whose sandbox's program is gone since.
-    writeFileSync(
-      path,
-      JSON.stringify({
-        ...JSON.parse(readFileSync(path, "utf8")),
-        gateSandbox: { ...SANDBOX, program: gone },
-        phase: "build",
-        iteration: 1,
-        stop: null,
-        squash: null,
-        inFlight: null,
-        driverStart: "Thu Jan  1 00:00:00 2026",
-      }),
-    );
+    // As a run whose driver was killed after the agent's turn, whose sandbox's program is gone since: written through
+    // the run's store, which seals it (CORE-1367).
+    writeRunState(repo, {
+      ...readRunState(repo, id),
+      gateSandbox: { ...SANDBOX, program: gone },
+      phase: "build",
+      iteration: 1,
+      stop: null,
+      squash: null,
+      inFlight: null,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+    } as RunState);
     const before = readFileSync(path);
     const refusal = sandboxRefusal(`${JSON.stringify(gone)} is no longer a program this user can run`);
     expect(await runCli(["resume", id], repo)).toEqual({
