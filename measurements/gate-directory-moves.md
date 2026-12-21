@@ -150,19 +150,30 @@ The start of `/usr/bin/true` (`/bin/true` on Linux) in the sandbox, the median o
 directories it pins, each a path of about 100 bytes in 50 packages. On macOS, the first measurement's
 profile, one rule per path, against the one `sandboxProfile` writes, which groups the paths into
 regular expressions of at most 1,000 bytes that share their common prefix (`sandbox-exec` reads no
-string past 1,023 bytes):
+string past 1,023 bytes). The paths are named `d0`, `d1`, … in the first three columns, and by 12
+random characters in the last, as real names share less:
 
-| Directories pinned | One rule per path, ms | The grouped profile, ms | Grouped, bytes |
-| ---: | ---: | ---: | ---: |
-| 0 | 9.8 | 10.2 | 28 |
-| 100 | 14.1 | 12.8 | 1386 |
-| 1000 | 428.9 | 51.2 | 12948 |
-| 5000 | 10289.1 | 283.9 | 31508 |
-| 7700 | not run | 619.4 | 45008 |
-| 10000 | not run | does not compile | 73192 |
+| Directories pinned | One rule per path, ms | The grouped profile, ms | Grouped, bytes | Grouped, 12-character names, ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 13.2 | 13.5 | 28 | 13.5 |
+| 100 | 18.6 | 17.4 | 1386 | 15.0 |
+| 1000 | 513.5 | 59.3 | 12948 | 41.0 |
+| 3000 | 4566.5 | 189.8 | 40533 | 144.2 |
+| 3500 | 6547.2 | 223.0 | 47481 | 171.9 |
+| 4000 | 8632.0 | 260.0 | 28467 | does not compile |
+| 5000 | 13656.6 | 387.1 | 31508 | does not compile |
+| 7700 | not run | 844.6 | 45008 | does not compile |
+| 10000 | not run | does not compile | 73192 | does not compile |
 
-At 10,000 `sandbox-exec` says "data object length 84821 exceeds maximum (65535)". The sandbox pins at
-most 5,000 directories on macOS.
+At 10,000 `sandbox-exec` says "data object length 84821 exceeds maximum (65535)", and with
+12-character names it says so from 4,000: what compiles depends on the names, not on the count alone.
+The tracked directories of a real repository, 4,486 of them with paths of 57 bytes on average under the
+same root, compiled at 4,998 and not at 5,508 (measured by hand, not by the script). The sandbox pins
+at most 5,000 directories on macOS, and `run` compiles the profile of the base's own directories
+before it makes anything: a base whose profile does not compile is refused. A command whose profile
+does not compile in a later round, which pins the directories the turns added, does not start: the
+first process in the sandbox marks that it started, so the run stops `terminal (gate-error)` instead of
+taking sandbox-exec's exit for the command's.
 
 On Linux, bubblewrap reads its options from a file, and the command from its command line:
 
@@ -191,14 +202,16 @@ such a runner.
 | inodes and device numbers | nothing: a directory moved back is the same inode | every move | none |
 | a file watcher held during the command | a move, when its event arrives | a move whose event comes late or not at all ([measured](./gate-directory-times.md): 9 of 15 named when the command exited on macOS, 10 of 15 on Linux a second later) | one that only reads, right after the directory was made |
 | the driver's rule on directory times, applied to the directory above the root (reasoned, not measured) | a move of it on its own | an entry made or removed in it after the move, as for `src`: another run of the repository that starts or ends then hides the move | a `chmod`, or an attribute or time set, on the directory above the root, when the one above it also changed ([the rule's cost](./gate-directory-times.md#the-decision)) |
-| **the gate's sandbox: a gate command that cannot rename the directories** | every move above, by any path, case or swap tried | a command started outside the sandbox through a service (`launchd`, `systemd --user`, a container daemon), and a mount in a namespace of the command's own (reasoned) | none of the nine; on macOS every command that applies a sandbox of its own (exit 71), headless Chrome with its own sandbox among them; on Linux a file renamed across pinned directories (`EXDEV`); the start of each command, and a repository with more than 5,000 directories on macOS or 2,900 on Linux |
+| **the gate's sandbox: a gate command that cannot rename the directories** | every move above, by any path, case or swap tried | a command started outside the sandbox through a service (`launchd`, `systemd --user`, a container daemon), and a mount in a namespace of the command's own (reasoned) | none of the nine; on macOS every command that applies a sandbox of its own (exit 71), headless Chrome with its own sandbox among them; on Linux a file renamed across pinned directories (`EXDEV`); the start of each command, and a repository with more than 5,000 directories on macOS, or fewer whose names share little (4,000 of 12 characters), or 2,900 on Linux |
 
 The last is built ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)). It is on by default;
 only `"gateSandbox": false` in `.pharn/loop.json` at the base turns it off, and the driver's directory
 times then still name the plain move. `run` refuses where the sandbox cannot start: bubblewrap missing,
-user namespaces refused (Ubuntu 24.04's AppArmor unless
-`kernel.apparmor_restrict_unprivileged_userns` is 0, Docker's default seccomp profile), inside another
-sandbox on macOS, or too many directories.
+user namespaces refused (Ubuntu 24.04's AppArmor without the `bwrap-userns-restrict` profile or
+`kernel.apparmor_restrict_unprivileged_userns` at 0, Docker's default seccomp profile), inside another
+sandbox on macOS, too many directories, or on macOS a profile of the base's directories that does not
+compile. It does not hold a mount over the work tree's directories
+([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)), which the cheat set holds as a known gap.
 
 ## How to run it again
 

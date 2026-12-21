@@ -54,7 +54,7 @@ ${TASK_MARKER}
 echo "$log"
 \`\`\`
 
-The log holds \`run <id>\` once it started, or why not: a sandbox that refuses writes outside the work tree stops it.
+The log holds \`run <id>\` once it started, or why not: a sandbox can stop it; never turn \`gateSandbox\` off yourself.
 
 If it says the run would execute on this host, ask the user if this and every later run of this repository may use their account: files, network and credentials. Only after their yes, run \`${LAUNCHER} host accept\` and start again. Never accept for them.
 

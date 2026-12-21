@@ -519,6 +519,13 @@ function sandboxHonest() {
 /** Paths the length of a real worktree's, `count` of them, under `root`, in 50 packages. */
 const deepPaths = (root, count) => Array.from({ length: count }, (_, i) => `${root}/packages/p${i % 50}/src/d${i}`);
 
+/** As deepPaths, but each directory named by 12 random characters, as real names share less than `d1`, `d10`, `d100`. */
+const namedPaths = (root, count) =>
+  Array.from(
+    { length: count },
+    (_, i) => `${root}/packages/p${i % 50}/src/${createHash("sha1").update(String(i)).digest("hex").slice(0, 12)}`,
+  );
+
 /** The median of five starts of `/usr/bin/true` by `start`, in ms, or null when one fails. */
 function medianStart(start) {
   const times = [];
@@ -533,18 +540,25 @@ function medianStart(start) {
 /** What the sandbox costs the start of each command, by how many directories it pins. */
 function sandboxCost() {
   if (process.platform === "darwin") {
-    row(["Directories pinned", "One rule per path, ms", "The grouped profile, ms", "Grouped, bytes"]);
-    row(["---:", "---:", "---:", "---:"]);
+    row([
+      "Directories pinned",
+      "One rule per path, ms",
+      "The grouped profile, ms",
+      "Grouped, bytes",
+      "Grouped, 12-character names, ms",
+    ]);
+    row(["---:", "---:", "---:", "---:", "---:"]);
     const root = "/Users/someone/Library/Application Support/pharn-loop/worktrees/repository-0123456789ab/run-id";
-    for (const count of [0, 100, 1000, 5000, 7700, 10000]) {
+    for (const count of [0, 100, 1000, 3000, 3500, 4000, 5000, 7700, 10000]) {
       const paths = deepPaths(root, count);
       const grouped = sandboxProfile(paths);
       const start = (profile) => () => spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/true"]);
       const one =
         count > 5000 ? null : medianStart(start(count === 0 ? "(version 1)(allow default)" : onePerPath(paths)));
       const group = medianStart(start(grouped));
+      const named = medianStart(start(sandboxProfile(namedPaths(root, count))));
       const shown = (ms) => (ms === null ? "does not compile" : ms.toFixed(1));
-      row([count, count > 5000 ? "not run" : shown(one), shown(group), grouped.length]);
+      row([count, count > 5000 ? "not run" : shown(one), shown(group), grouped.length, shown(named)]);
     }
     return;
   }

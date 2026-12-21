@@ -8,6 +8,8 @@ import {
   directoryCountProblem,
   findSandbox,
   MAX_PINNED_DIRECTORIES,
+  markedArgv,
+  pinnedPaths,
   sandboxName,
   sandboxProfile,
   sandboxRefusal,
@@ -99,6 +101,24 @@ describe("bubblewrap's arguments", () => {
   });
 });
 
+describe("the command in the sandbox", () => {
+  test("is started by a shell that first marks that the sandbox started it", () => {
+    expect(markedArgv("/tmp/a/started", ["sh", "-c", "npm test"])).toEqual([
+      "/bin/sh",
+      "-c",
+      ': > "$0" && exec "$@"',
+      "/tmp/a/started",
+      "sh",
+      "-c",
+      "npm test",
+    ]);
+  });
+
+  test("pins the directories above the root, the root and each directory of the work tree, as paths", () => {
+    expect(pinnedPaths("/w/root", ["src", "src/deep"])).toEqual(["/w", "/w/root", "/w/root/src", "/w/root/src/deep"]);
+  });
+});
+
 describe("what the sandbox pins", () => {
   test("the directories the stats name, the root among them, but not the one above the root", () => {
     const stats = new Map([
@@ -144,21 +164,29 @@ describe("finding the sandbox", () => {
 
 describe("the refusal", () => {
   const optOut =
-    'or set "gateSandbox": false in .pharn/loop.json at the base commit, which lets a gate command move the work ' +
-    "tree's directories away and back unseen";
+    'A person, not an agent, may instead set "gateSandbox": false in .pharn/loop.json at the base commit, which lets ' +
+    "a gate command move the work tree's directories away and back unseen";
 
-  test("names the problem, the fix for the platform, and the key that turns the sandbox off", () => {
+  test("names the problem, the fix for the platform, and the key that turns the sandbox off, which is a person's", () => {
     expect(sandboxRefusal("bubblewrap exited 1", "linux")).toBe(
-      "the gate's sandbox cannot start: bubblewrap exited 1. To run, install bubblewrap and allow unprivileged user " +
-        "namespaces (on Ubuntu 24.04: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0); in a " +
-        `container, bubblewrap needs a seccomp profile that allows them; ${optOut}`,
+      "the gate's sandbox cannot start: bubblewrap exited 1. To run, install bubblewrap and let it create " +
+        "unprivileged user namespaces: on Ubuntu 24.04, on a host you keep, load the AppArmor profile " +
+        "bwrap-userns-restrict of the apparmor-profiles package (docs/LIMITS.md), and only on a throwaway CI runner " +
+        "lift the restriction for every program with sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; " +
+        `in a container, bubblewrap needs a seccomp profile that allows them. ${optOut}`,
     );
     expect(sandboxRefusal("sandbox-exec exited 71", "darwin")).toBe(
       "the gate's sandbox cannot start: sandbox-exec exited 71. To run, start pharn-loop outside any other sandbox, " +
-        `such as an agent's; ${optOut}`,
+        `such as an agent's. ${optOut}`,
     );
     expect(sandboxRefusal("none here", "win32")).toBe(
-      `the gate's sandbox cannot start: none here. To run, run it on macOS or Linux; ${optOut}`,
+      `the gate's sandbox cannot start: none here. To run, run it on macOS or Linux. ${optOut}`,
+    );
+  });
+
+  test("with no fix but the opt-out, gives that alone", () => {
+    expect(sandboxRefusal("the profile is too large", "darwin", null)).toBe(
+      `the gate's sandbox cannot start: the profile is too large. ${optOut}`,
     );
   });
 });

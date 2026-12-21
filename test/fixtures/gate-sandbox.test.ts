@@ -1,6 +1,7 @@
 // The gate's sandbox on this platform (CORE-1352): sandbox-exec on macOS, bubblewrap on Linux, set up as the gate port
 // sets it up, around commands run in a real work tree. measurements/gate-directory-moves.md has the whole table.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -8,6 +9,8 @@ import type { FileStats } from "../../src/driver/ports.js";
 import {
   MAX_PINNED_DIRECTORIES,
   pinnedDirectories,
+  pinnedPaths,
+  profileProblem,
   type Sandboxed,
   sandboxed,
   sandboxProblem,
@@ -112,6 +115,38 @@ describe(`the gate's sandbox on ${process.platform}`, () => {
     expect(existsSync(file)).toBe(true);
     made.remove();
     expect(existsSync(dirname(file))).toBe(false);
+  });
+
+  test("marks that it started the command, once the command has ended", () => {
+    const { root, stats } = workTree();
+    const made = sandboxed(sandbox, { cwd: root, pinned: stats, argv: ["true"] });
+    if ("spawnError" in made) throw new Error(made.spawnError);
+    onTestFinished(made.remove);
+    expect(made.started()).toBe(false);
+    const ran = spawnSync(made.argv[0], made.argv.slice(1), { cwd: root });
+    expect(ran.status).toBe(0);
+    expect(made.started()).toBe(true);
+  });
+
+  test("on macOS, a profile sandbox-exec cannot compile is named, which depends on the names, not on the count alone", () => {
+    const { root } = workTree();
+    const real = realpathSync.native(root);
+    expect(profileProblem(sandbox, pinnedPaths(real, ["src", "src/deep"]))).toBeNull();
+    // 4,000 directories with names of 12 random characters: under MAX_PINNED_DIRECTORIES, yet past what compiles.
+    const names = Array.from(
+      { length: 4000 },
+      (_, i) => `packages/p${i % 50}/src/${createHash("sha1").update(String(i)).digest("hex").slice(0, 12)}`,
+    );
+    const problem = profileProblem(sandbox, pinnedPaths(real, names));
+    if (sandbox.kind === "bwrap") {
+      // bubblewrap's limit is the count alone.
+      expect(problem).toBeNull();
+      return;
+    }
+    expect(names.length).toBeLessThan(MAX_PINNED_DIRECTORIES["sandbox-exec"]);
+    expect(problem).toMatch(
+      /^sandbox-exec exited 65 on the profile that pins the \d+ directories of the base, its root and those above it: "sandbox-exec: data object length \d+ exceeds maximum \(65535\)"$/,
+    );
   });
 
   test("a sandbox whose program is gone cannot start", () => {

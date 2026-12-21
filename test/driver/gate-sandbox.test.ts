@@ -2,6 +2,7 @@
 // those above it; the configuration at the base alone turns it off; and a run, resume or answer whose sandbox cannot
 // start is refused before anything changes. The cheat set (cheat-set.test.ts) holds the cheats it stops.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,6 +120,27 @@ describe("a sandbox that cannot start", () => {
       expect(ran.status).toBe(EXIT_STOPPED);
       expectNothingMade(repo);
     },
+  );
+
+  test.runIf(process.platform === "darwin")(
+    "a base whose profile sandbox-exec cannot compile, under the most directories it pins, refuses run before anything is made",
+    async () => {
+      // 4,000 directories with names of 12 random characters (measurements/gate-directory-moves.md).
+      const files: Record<string, string> = {};
+      for (let i = 0; i < 4000; i += 1) {
+        const name = createHash("sha1").update(String(i)).digest("hex").slice(0, 12);
+        files[`packages/p${i % 50}/src/${name}/x.js`] = "x\n";
+      }
+      const repo = newRepo(files);
+      const ran = await run(repo, [WRITES_COVERAGE]);
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stdout).toBe("");
+      expect(ran.stderr).toMatch(
+        /^pharn-loop: the gate's sandbox cannot start: sandbox-exec exited 65 on the profile that pins the \d+ directories of the base, its root and those above it: "sandbox-exec: data object length \d+ exceeds maximum \(65535\)"\. A person, not an agent, may instead set "gateSandbox": false in \.pharn\/loop\.json at the base commit/,
+      );
+      expectNothingMade(repo);
+    },
+    120_000,
   );
 
   test.runIf(process.platform === "linux")(

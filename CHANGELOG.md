@@ -19,10 +19,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)): a test can no longer move the code's
   directory away and back with fixed code in its place, nor the directory above the worktree. On macOS it
   is `sandbox-exec`; on Linux it is bubblewrap, which needs `bwrap` on the `PATH` and unprivileged user
-  namespaces: on a GitHub-hosted Ubuntu runner, `sudo apt-get install -y bubblewrap` and
-  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` before the run. `run` refuses to start
-  where the sandbox cannot start, inside an agent's own sandbox on macOS too, and a base with more than
-  5,000 directories on macOS or 2,900 on Linux. Each gate command starts later: on Linux about 3 s at
+  namespaces: on Ubuntu 24.04, load the AppArmor profile `bwrap-userns-restrict` of the `apparmor-profiles`
+  package on a host you keep ([README](./README.md#what-you-will-need)), and only on a throwaway runner, such as
+  a GitHub-hosted one, `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, which lifts the
+  restriction for every program. `run` refuses to start where the sandbox cannot start, inside an agent's
+  own sandbox on macOS too, a base with more than 5,000 directories on macOS or 2,900 on Linux, and on
+  macOS a base whose profile `sandbox-exec` cannot compile, which with directories of 12-character names
+  happens from 4,000. A command whose sandbox does not start stops the run `terminal (gate-error)`. The
+  refusal says that turning the sandbox off is a person's decision, and the skill `init` installs tells
+  the agent never to do it itself. Each gate command starts later: on Linux about 3 s at
   1,000 directories. On macOS a gate command that applies a sandbox of its own fails in it, headless
   Chrome with its own sandbox among them: give Chrome `--no-sandbox`. On Linux a file renamed from one
   directory git tracks a file in into another, or into one from the system's temporary directory, fails
@@ -30,6 +35,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   `.pharn/loop.json` at the base turns it off; no option of the command line does
   ([limits](./docs/LIMITS.md#the-driver-today),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-moves.md)).
+  The sandbox does not hold a test that mounts the code under test fixed over its directory, by a disk
+  image on macOS or in a mount namespace of its own on Linux: a known gap of the cheat set
+  ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)).
 - Each gate round after an agent turn now starts from the turn's commit alone, and runs the setup command
   again ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): the driver first removes every other file
   from the run's worktree, those git ignores included. `--setup` must be a command that can run again:

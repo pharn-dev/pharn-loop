@@ -371,10 +371,11 @@ export interface Git {
    */
   gitlinks: (cwd: string, treeish: string) => { path: string; commit: string }[];
   /**
-   * How many directories `treeish`, a commit or tree id, holds at any depth, a submodule counted as one: what the gate's
-   * sandbox pins, the root and the directories above it aside. Throws when git cannot read `treeish`.
+   * The directories `treeish`, a commit or tree id, holds at any depth, a submodule counted as one, each by its path as
+   * pathText gives it: what the gate's sandbox pins, the root and the directories above it aside. Throws when git cannot
+   * read `treeish`.
    */
-  directoryCount: (cwd: string, treeish: string) => number;
+  directories: (cwd: string, treeish: string) => string[];
   /**
    * The submodules `treeish`, a commit or tree id, records at any depth whose directory in the work tree at `cwd` holds
    * other files than the commit recorded for it: each by its path relative to `cwd`, with the recorded commit, a space,
@@ -964,7 +965,7 @@ const MAX_LINKS = 40;
  * worktree's path this way, so a run's record is found whether its directory, and the directories above it, are still
  * there or not.
  */
-function placeOf(path: string): string {
+export function placeOf(path: string): string {
   const absolute = resolve(path);
   const below = [basename(absolute)];
   let dir = dirname(absolute);
@@ -1304,13 +1305,15 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     });
     return links;
   };
-  /** How many directories `treeish` holds at any depth, a submodule counted as one (`directoryCount`). */
-  const directoryCount = (cwd: string, treeish: string): number => {
-    let count = 0;
-    eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env }, () => {
-      count += 1;
+  /** The directories `treeish` holds at any depth, a submodule counted as one (`directories`). */
+  const directories = (cwd: string, treeish: string): string[] => {
+    const paths: string[] = [];
+    // Each entry is "<mode> <type> <object>\t<path>", as for gitlinks.
+    eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env }, (entry) => {
+      const tab = entry.indexOf(9);
+      if (tab !== -1) paths.push(pathText(entry.subarray(tab + 1)));
     });
-    return count;
+    return paths;
   };
   /**
    * The submodules `treeish` records whose directory under `cwd` holds other files than the commit recorded for it, at
@@ -1809,7 +1812,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         .map(pathText);
     },
     gitlinks,
-    directoryCount,
+    directories,
     unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),
     notCheckedOut: (cwd, treeish, before, leftOut = false) =>
       Object.fromEntries(absent(cwd, treeish, "", before, null, leftOut)),

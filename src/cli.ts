@@ -43,6 +43,8 @@ import {
   directoriesAbove,
   directoryCountProblem,
   findSandbox,
+  pinnedPaths,
+  profileProblem,
   sandboxName,
   sandboxProblem,
   sandboxRefusal,
@@ -65,6 +67,7 @@ import {
   judgingGit,
   type OnlyCopy,
   pathBytes,
+  placeOf,
   recordedGitProblem,
   recordedGitVersionProblem,
   useRecordedGit,
@@ -1405,7 +1408,8 @@ function theRunsGit(store: Store, id: string, context: Context): { restore: () =
 
 /**
  * The sandbox the gate commands of a run from `base` in the checkout at `root`, whose worktree goes to `path`, run in,
- * or why it cannot start here: none on this system, a probe in it that fails, or more directories than it pins.
+ * or why it cannot start here: none on this system, a probe in it that fails, more directories than it pins, or, on
+ * macOS, a profile of the base's directories that sandbox-exec cannot compile, which depends on their names too.
  */
 function gateSandboxOf(
   env: NodeJS.ProcessEnv,
@@ -1416,10 +1420,12 @@ function gateSandboxOf(
 ): GateSandbox | { refusal: string } {
   const found = findSandbox(env);
   if ("problem" in found) return { refusal: sandboxRefusal(found.problem) };
-  const problem =
-    sandboxProblem(found, root) ??
-    directoryCountProblem(found.kind, git.directoryCount(root, base), directoriesAbove(path));
-  return problem === null ? found : { refusal: sandboxRefusal(problem) };
+  const dirs = git.directories(root, base);
+  const problem = sandboxProblem(found, root) ?? directoryCountProblem(found.kind, dirs.length, directoriesAbove(path));
+  if (problem !== null) return { refusal: sandboxRefusal(problem) };
+  // The worktree is not made yet: its real path is where the directories above it lead.
+  const unapplied = profileProblem(found, pinnedPaths(placeOf(path), dirs));
+  return unapplied === null ? found : { refusal: sandboxRefusal(unapplied, process.platform, null) };
 }
 
 /**

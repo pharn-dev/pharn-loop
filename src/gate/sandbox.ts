@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CONFIG_PATH } from "../config.js";
@@ -38,8 +38,10 @@ export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
 /**
  * The most directories a gate command's sandbox of each kind pins, the root and those above it included
- * (measurements/gate-directory-moves.md). On macOS the profile does not compile past about 7,700 directories of 80-byte
- * paths. bubblewrap takes at most 9,000 arguments, three for each directory, and its start grows with the square of
+ * (measurements/gate-directory-moves.md). On macOS what compiles depends on the names too: the profile of paths that share
+ * long prefixes compiles up to about 7,700 directories, that of directories with 12-character names not at 4,000. So
+ * `run` compiles the base's own profile (profileProblem), and a command whose sandbox does not start stops the run
+ * (`started`). bubblewrap takes at most 9,000 arguments, three for each directory, and its start grows with the square of
  * their number: about 3 s at 1,000 and 10 s at 2,000 on a GitHub-hosted runner.
  */
 export const MAX_PINNED_DIRECTORIES: Readonly<Record<SandboxKind, number>> = { "sandbox-exec": 5000, bwrap: 2900 };
@@ -124,30 +126,93 @@ export function directoriesAbove(dir: string): number {
   return ancestors(resolve(dir)).length;
 }
 
-/** What `run`, `resume` and `answer` say when the gate's sandbox cannot start: the problem, the fix and the opt-out. */
-export function sandboxRefusal(problem: string, platform: NodeJS.Platform = process.platform): string {
-  const fix =
-    platform === "linux"
-      ? "install bubblewrap and allow unprivileged user namespaces (on Ubuntu 24.04: " +
-        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0); in a container, bubblewrap needs a seccomp " +
-        "profile that allows them"
-      : platform === "darwin"
-        ? "start pharn-loop outside any other sandbox, such as an agent's"
-        : "run it on macOS or Linux";
+/**
+ * Why sandbox-exec cannot apply the profile that pins `dirs`, absolute real paths that need not be there yet, or null when
+ * it can; null for bubblewrap, whose limit is the count alone (directoryCountProblem). Whether a profile compiles depends
+ * on the paths, not only on how many there are (MAX_PINNED_DIRECTORIES), so `run` compiles the one of the base's
+ * directories under the run's worktree before it makes anything.
+ */
+export function profileProblem(sandbox: GateSandbox, dirs: readonly string[]): string | null {
+  if (sandbox.kind !== "sandbox-exec") return null;
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-sandbox-"));
+  try {
+    const file = join(dir, "profile.sb");
+    writeFileSync(file, sandboxProfile(dirs), { mode: 0o600 });
+    const probe = spawnSync(sandbox.program, ["-f", file, "/usr/bin/true"], {
+      encoding: "utf8",
+      stdio: ["ignore", "ignore", "pipe"],
+      timeout: PROBE_TIMEOUT_MS,
+    });
+    if (probe.status === 0) return null;
+    const how =
+      probe.error !== undefined
+        ? `could not be started: ${probe.error.message}`
+        : probe.status === null
+          ? `was killed by ${probe.signal}`
+          : `exited ${probe.status}`;
+    const said = (probe.stderr ?? "").trim().split("\n")[0] ?? "";
+    return (
+      `sandbox-exec ${how} on the profile that pins the ${dirs.length} directories of the base, its root and those ` +
+      `above it${said === "" ? "" : `: ${JSON.stringify(said)}`}`
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The paths a gate command in `root`, a real path, pins when the work tree holds `dirs`: those above it, it, and each. */
+export function pinnedPaths(root: string, dirs: readonly string[]): string[] {
+  return [...ancestors(root), root, ...dirs.map((dir) => `${root}/${dir}`)];
+}
+
+/** What `run` advises when the gate's sandbox cannot start on `platform`. */
+function platformFix(platform: NodeJS.Platform): string {
+  if (platform === "linux") {
+    return (
+      "install bubblewrap and let it create unprivileged user namespaces: on Ubuntu 24.04, on a host you keep, load " +
+      "the AppArmor profile bwrap-userns-restrict of the apparmor-profiles package (docs/LIMITS.md), and only on a " +
+      "throwaway CI runner lift the restriction for every program with " +
+      "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; in a container, bubblewrap needs a seccomp profile " +
+      "that allows them"
+    );
+  }
+  return platform === "darwin"
+    ? "start pharn-loop outside any other sandbox, such as an agent's"
+    : "run it on macOS or Linux";
+}
+
+/**
+ * What `run`, `resume` and `answer` say when the gate's sandbox cannot start: the problem, the fix, when there is one
+ * other than the opt-out, and the opt-out, which is a person's to take: it lowers the gate, and the text may reach an
+ * agent that started the run, as the skill `init` installs does.
+ */
+export function sandboxRefusal(
+  problem: string,
+  platform: NodeJS.Platform = process.platform,
+  fix: string | null = platformFix(platform),
+): string {
   return (
-    `the gate's sandbox cannot start: ${problem}. To run, ${fix}; or set "gateSandbox": false in ${CONFIG_PATH} at the ` +
-    "base commit, which lets a gate command move the work tree's directories away and back unseen"
+    `the gate's sandbox cannot start: ${problem}. ${fix === null ? "" : `To run, ${fix}. `}A person, not an agent, ` +
+    `may instead set "gateSandbox": false in ${CONFIG_PATH} at the base commit, which lets a gate command move the ` +
+    "work tree's directories away and back unseen"
   );
 }
 
-/** A command made to run in the gate's sandbox, and what removes the file that tells the sandbox what to pin. */
-export type Sandboxed = { argv: [string, ...string[]]; remove: () => void } | { spawnError: string };
+/**
+ * A command made to run in the gate's sandbox; whether the sandbox started it, which is known once the process has ended;
+ * and what removes the file that tells the sandbox what to pin.
+ */
+export type Sandboxed =
+  | { argv: [string, ...string[]]; started: () => boolean; remove: () => void }
+  | { spawnError: string };
 
 /**
  * `argv`, a command to run in `cwd`, made to run in `sandbox`, which pins the directories `pinned` names, the root and
  * every directory above it. What it pins is written to a file in a new directory of its own, which `remove` deletes once
- * the command has ended. A spawn error when a directory cannot be read, or when there are more than
- * MAX_PINNED_DIRECTORIES of its kind: the command does not start.
+ * the command has ended. The first process in the sandbox makes a file there before it runs the command, so `started`
+ * tells a sandbox that could not start the command, such as a profile sandbox-exec cannot compile or a bind bubblewrap
+ * cannot make, from a command that failed: both exit with a code other than 0. A spawn error when a directory cannot be
+ * read, or when there are more than MAX_PINNED_DIRECTORIES of its kind: the command does not start.
  */
 export function sandboxed(
   sandbox: GateSandbox,
@@ -169,15 +234,18 @@ export function sandboxed(
   }
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-sandbox-"));
   const remove = () => rmSync(dir, { recursive: true, force: true });
+  const marker = join(dir, "started");
+  const started = () => existsSync(marker);
+  const command = markedArgv(marker, request.argv);
   try {
     if (sandbox.kind === "sandbox-exec") {
       const file = join(dir, "profile.sb");
       writeFileSync(file, sandboxProfile(dirs.map((path) => path.toString("utf8"))), { mode: 0o600 });
-      return { argv: [sandbox.program, "-f", file, ...request.argv], remove };
+      return { argv: [sandbox.program, "-f", file, ...command], started, remove };
     }
     const file = join(dir, "arguments");
     writeFileSync(file, bwrapArguments(dirs, realpathSync.native(request.cwd)), { mode: 0o600 });
-    return { argv: [...bwrapArgv(sandbox.program, file), ...request.argv], remove };
+    return { argv: [...bwrapArgv(sandbox.program, file), ...command], started, remove };
   } catch (error) {
     remove();
     return { spawnError: `the gate's sandbox cannot be set up: ${messageOf(error)}` };
@@ -300,6 +368,14 @@ export function bwrapArguments(dirs: readonly Buffer[], cwd: string): Buffer {
  */
 export function bwrapArgv(program: string, file: string): [string, ...string[]] {
   return ["/bin/sh", "-c", 'file=$1; shift; exec "$0" --args 9 -- "$@" 9<"$file"', program, file];
+}
+
+/**
+ * `argv` run by a shell that first makes the empty file `marker`: in the sandbox, it is the first process, so a marker
+ * that is not there once the process has ended means the sandbox never started the command.
+ */
+export function markedArgv(marker: string, argv: readonly [string, ...string[]]): [string, ...string[]] {
+  return ["/bin/sh", "-c", ': > "$0" && exec "$@"', marker, ...argv];
 }
 
 function messageOf(error: unknown): string {
