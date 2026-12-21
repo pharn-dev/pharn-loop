@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bwrapArguments, findSandbox, sandboxed, sandboxProfile } from "../dist/gate/sandbox.js";
+import { bwrapArguments, bwrapArgv, findSandbox, sandboxed, sandboxProfile } from "../dist/gate/sandbox.js";
 import { fileStats, writtenFiles } from "../dist/gate/writes.js";
 import { createGit } from "../dist/git.js";
 
@@ -554,16 +554,13 @@ function sandboxCost() {
     inDirectory((dir) => {
       const paths = deepPaths(dir, count);
       for (const path of paths) fs.mkdirSync(path, { recursive: true });
-      const args = bwrapArguments(
-        [...new Set(paths.flatMap((path) => [dirname(dirname(path)), dirname(path), path]))]
-          .sort((a, b) => a.split("/").length - b.split("/").length)
-          .map((path) => Buffer.from(path)),
-        dir,
-        ["/bin/true"],
-      );
+      const dirs = [...new Set(paths.flatMap((path) => [dirname(dirname(path)), dirname(path), path]))]
+        .sort((a, b) => a.split("/").length - b.split("/").length)
+        .map((path) => Buffer.from(path));
       const file = join(dir, "arguments");
-      fs.writeFileSync(file, args);
-      const ms = medianStart(() => spawnSync("/bin/sh", ["-c", 'exec "$0" --args 9 9<"$1"', sandbox.program, file]));
+      fs.writeFileSync(file, bwrapArguments(dirs, dir));
+      const argv = [...bwrapArgv(sandbox.program, file), "/bin/true"];
+      const ms = medianStart(() => spawnSync(argv[0], argv.slice(1)));
       row([count, ms === null ? "does not start" : ms.toFixed(1)]);
     });
   }
@@ -585,11 +582,11 @@ function rootUnmount() {
       const root = join(dir, "root");
       workTree(root, CODE);
       const src = join(root, "src");
-      let args = bwrapArguments([Buffer.from(root), Buffer.from(src)], root, ["/bin/umount", src]);
+      let args = bwrapArguments([Buffer.from(root), Buffer.from(src)], root);
       if (!capDrop) args = Buffer.from(args.toString("latin1").replace("--cap-drop\0ALL\0", ""), "latin1");
       const file = join(dir, "arguments");
       fs.writeFileSync(file, args);
-      const ran = spawnSync("sudo", ["-n", "/bin/sh", "-c", 'exec "$0" --args 9 9<"$1"', sandbox.program, file], {
+      const ran = spawnSync("sudo", ["-n", ...bwrapArgv(sandbox.program, file), "/bin/umount", src], {
         encoding: "utf8",
       });
       const said = ran.stderr.trim().split("\n")[0];

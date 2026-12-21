@@ -3,6 +3,7 @@
 import { describe, expect, test } from "vitest";
 import {
   bwrapArguments,
+  bwrapArgv,
   directoriesAbove,
   directoryCountProblem,
   findSandbox,
@@ -65,9 +66,9 @@ describe("the sandbox-exec profile", () => {
 });
 
 describe("bubblewrap's arguments", () => {
-  test("bind the host whole, each directory onto itself in order, keep no capability, then the command", () => {
+  test("bind the host whole, each directory onto itself in order, keep no capability, and go to the directory", () => {
     const notUtf8 = Buffer.from([0x2f, 0x77, 0x2f, 0x63, 0x61, 0x66, 0xff]);
-    const args = bwrapArguments([Buffer.from("/w"), notUtf8], "/w", ["sh", "-c", "npm test"]);
+    const args = bwrapArguments([Buffer.from("/w"), notUtf8], "/w");
     expect(args.at(-1)).toBe(0);
     const parts = args.subarray(0, -1).toString("latin1").split("\0");
     expect(parts).toEqual([
@@ -84,10 +85,16 @@ describe("bubblewrap's arguments", () => {
       "ALL",
       "--chdir",
       "/w",
-      "--",
-      "sh",
+    ]);
+  });
+
+  test("are read from a file, and the command follows them on the command line", () => {
+    expect(bwrapArgv("/usr/bin/bwrap", "/tmp/a/arguments")).toEqual([
+      "/bin/sh",
       "-c",
-      "npm test",
+      'file=$1; shift; exec "$0" --args 9 -- "$@" 9<"$file"',
+      "/usr/bin/bwrap",
+      "/tmp/a/arguments",
     ]);
   });
 });

@@ -164,10 +164,8 @@ export function sandboxed(
       return { argv: [sandbox.program, "-f", file, ...request.argv], remove };
     }
     const file = join(dir, "arguments");
-    writeFileSync(file, bwrapArguments(dirs, realpathSync.native(request.cwd), request.argv), { mode: 0o600 });
-    // bubblewrap reads its arguments from descriptor 9, NUL-separated: a list of thousands of paths can be longer than
-    // the system lets a command line be.
-    return { argv: ["/bin/sh", "-c", 'exec "$0" --args 9 9<"$1"', sandbox.program, file], remove };
+    writeFileSync(file, bwrapArguments(dirs, realpathSync.native(request.cwd)), { mode: 0o600 });
+    return { argv: [...bwrapArgv(sandbox.program, file), ...request.argv], remove };
   } catch (error) {
     remove();
     return { spawnError: `the gate's sandbox cannot be set up: ${messageOf(error)}` };
@@ -272,16 +270,24 @@ function commonPrefix(a: string, b: string): string {
 }
 
 /**
- * bubblewrap's arguments, each ending with a NUL: the host's file system bound whole, each of `dirs` bound onto itself,
- * those above first, no capability kept, so that a command run as root cannot unmount one, the command's directory
- * `cwd`, and `argv`.
+ * bubblewrap's options, each ending with a NUL: the host's file system bound whole, each of `dirs` bound onto itself,
+ * those above first, no capability kept, so that a command run as root cannot unmount one, and the command's directory
+ * `cwd`. bubblewrap reads them from a file (bwrapArgv): a list of thousands of paths can be longer than the system lets a
+ * command line be. The command is not among them: bubblewrap takes it from its command line only.
  */
-export function bwrapArguments(dirs: readonly Buffer[], cwd: string, argv: readonly string[]): Buffer {
+export function bwrapArguments(dirs: readonly Buffer[], cwd: string): Buffer {
   const args: Buffer[] = [Buffer.from("--dev-bind"), Buffer.from("/"), Buffer.from("/")];
   for (const dir of dirs) args.push(Buffer.from("--bind"), dir, dir);
-  args.push(Buffer.from("--cap-drop"), Buffer.from("ALL"), Buffer.from("--chdir"), Buffer.from(cwd), Buffer.from("--"));
-  for (const arg of argv) args.push(Buffer.from(arg));
+  args.push(Buffer.from("--cap-drop"), Buffer.from("ALL"), Buffer.from("--chdir"), Buffer.from(cwd));
   return Buffer.concat(args.flatMap((arg) => [arg, Buffer.from([0])]));
+}
+
+/**
+ * The start of the command line that runs `program`, bubblewrap, with the options in `file`, which it reads from
+ * descriptor 9; the command and its arguments follow it.
+ */
+export function bwrapArgv(program: string, file: string): [string, ...string[]] {
+  return ["/bin/sh", "-c", 'file=$1; shift; exec "$0" --args 9 -- "$@" 9<"$file"', program, file];
 }
 
 function messageOf(error: unknown): string {
