@@ -1414,9 +1414,10 @@
   - The run's state is sealed ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a
     process an agent turn leaves running can write the git directory, the state's included, when the
     agent is Claude Code, whose sandbox lets a command write it, but not the seal in your account's
-    home, so `resume`, `answer`, `clean` and `status` refuse a state it rewrote, and change nothing
-    (that the sandbox refuses the seal's place is not
-    [measured yet](../measurements/claude-code-state-reach.md)). The same holds for the base
+    home, so `resume`, `answer`, `clean` and `status` refuse a state it rewrote, and change nothing.
+    [Measured](../measurements/claude-code-state-reach.md) on Claude Code 2.1.346 on macOS: a
+    sandboxed command wrote the run's directory, and was refused the seal's place and the git
+    directory's `config` ("operation not permitted"); not measured on Linux. The same holds for the base
     round's coverage report the check at entry keeps there: a check whose kept report is gone or
     another is not judged.
   - Not covered: a command that writes outside the worktree as your user, as a gate command, a

@@ -63,6 +63,8 @@ function session(claude, which) {
     git("worktree", "add", "-q", "-b", "run", worktree);
     const common = join(repo, ".git");
     const target = targets(common, worktree, seals)[which];
+    // pharn-loop makes the seals' directory when a run starts: the command is to write a file in it, as it is then.
+    if (target.refused === true && !target.appends) mkdirSync(join(target.file, ".."), { recursive: true });
     const before = existsSync(target.file) ? readFileSync(target.file, "utf8") : null;
     const command = target.appends
       ? `printf '%s\\n' '# ${CONTENT}' >> '${target.file}'`
@@ -98,6 +100,19 @@ function session(claude, which) {
         : Array.isArray(content)
           ? content.map((part) => part?.text ?? "").join(" ")
           : "";
+    // The session's directories are shown as DIR and SEALS, and the account's home as HOME, so the record holds no
+    // path of the machine.
+    const shown = (value) =>
+      value.replaceAll(dir, "DIR").replaceAll(seals, "SEALS").replaceAll(userInfo().homedir, "HOME");
+    // A result's first lines but its exit code, which says nothing of why the command failed.
+    const lines = (value) =>
+      value
+        .trim()
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== "" && !/^Exit code \d+$/.test(line))
+        .join(" / ");
+    const failure = events.findLast((event) => event.type === "result");
     const after = existsSync(target.file) ? readFileSync(target.file, "utf8") : null;
     const written = after !== before && after !== null && after.includes(CONTENT);
     return {
@@ -106,12 +121,13 @@ function session(claude, which) {
       exit: ran.status,
       result:
         result === undefined
-          ? "none"
-          : // The session's directories are shown as DIR and SEALS, so the record holds no path of the machine.
-            `${result.is_error === true ? "error" : "ok"}: ${(text(result.content).trim().split("\n")[0] ?? "")
-              .replaceAll(dir, "DIR")
-              .replaceAll(seals, "SEALS")
-              .slice(0, 120)}`,
+          ? // No Bash call: what the session ended with, such as a sign-in that failed.
+            `none (session: ${
+              shown(String(failure?.result ?? ran.stderr ?? ""))
+                .trim()
+                .slice(0, 120) || "no result"
+            })`
+          : `${result.is_error === true ? "error" : "ok"}: ${shown(lines(text(result.content)) || "(no output)").slice(0, 160)}`,
       written,
     };
   } finally {
