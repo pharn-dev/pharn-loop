@@ -236,6 +236,31 @@ test("copies a tree too large for one pipe's buffer", async () => {
   expect(inCopy(repo, copy, git(repo, repo.dir, "rev-parse", "HEAD^{tree}"))).not.toBeNull();
 });
 
+test("copies a tree it is given, with every tree and blob in it", async () => {
+  const repo = fixture();
+  const tree = git(repo, repo.dir, "rev-parse", "HEAD^{tree}");
+  const blob = git(repo, repo.dir, "rev-parse", "HEAD:src/a.js");
+  writeFileSync(join(repo.dir, "src/a.js"), "a, changed\n");
+  repo.git("commit", "--quiet", "--all", "--message", "change a");
+  // HEAD no longer holds the blob: only the tree names it.
+  const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["HEAD"], [tree]);
+  onTestFinished(copy.remove);
+  expect(copy.mismatched).toEqual([]);
+  expect(inCopy(repo, copy, tree)).not.toBeNull();
+  expect(inCopy(repo, copy, git(repo, repo.dir, "rev-parse", `${tree}:src`))).not.toBeNull();
+  expect(inCopy(repo, copy, blob)).toBe("a\n");
+  // A blob only the tree names, stored under another id, is named.
+  forge(repo, blob, "forged\n");
+  expect((await copied(repo, ["HEAD"])).mismatched).toEqual([]);
+  const forged = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["HEAD"], [tree]);
+  onTestFinished(forged.remove);
+  expect(forged.mismatched).toEqual([blob]);
+  // And one the repository does not hold is an error.
+  await expect(copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["HEAD"], ["3".repeat(40)])).rejects.toThrow(
+    /^git rev-list: .*3{40}/,
+  );
+});
+
 test("throws with git's message for a commit the repository does not hold, and leaves nothing behind", async () => {
   const repo = fixture();
   const left = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith("pharn-loop-objects-"));

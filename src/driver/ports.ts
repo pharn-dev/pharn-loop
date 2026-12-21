@@ -248,7 +248,7 @@ export interface Ports {
    * files `keep` names, relative to `root`, stay as they are, and a checked-out submodule stays checked out, at the
    * commit recorded for it, when `before`, a commit or a tree, records another for it or none. With `setAside` only the files of the commit are removed, and any other is moved to a new directory, whose
    * path is returned; null when there was none. With `objects`, an object directory the `copyObjects` port gave, the
-   * commit is checked out from it. Throws when it cannot, and before it removes anything when `root` is not the run's own worktree.
+   * commit is checked out from it, and every file is read back against it. Throws when it cannot, and before it removes anything when `root` is not the run's own worktree.
    * It throws too when git wrote a file of the commit otherwise than the commit holds it, as a filter, an attribute or a
    * setting outside the commit's own `.gitattributes` says, a file that the base's and the commit's `.gitattributes` both
    * keep in Git LFS that holds the content its pointer names
@@ -263,12 +263,12 @@ export interface Ports {
     objects?: string;
   }) => string | null;
   /**
-   * A copy of the objects of `commits`, each commit and every tree and blob of its tree, that git wrote from their
-   * content, read from the repository's own git directory. An object the repository lacks, as a partial clone does, is
-   * not copied, and nothing is fetched for it. Throws, with git's message, when git cannot make the copy, or a commit is
-   * not in the repository.
+   * A copy of the objects of `commits`, each commit and every tree and blob of its tree, and of `trees`, each tree of
+   * `trees` and every tree and blob in it, that git wrote from their content, read from the repository's own git
+   * directory. An object the repository lacks, as a partial clone does, is not copied, and nothing is fetched for it.
+   * Throws, with git's message, when git cannot make the copy, or a commit or a tree is not in the repository.
    */
-  copyObjects: (request: { commits: readonly string[] }) => Promise<ObjectCopy>;
+  copyObjects: (request: { commits: readonly string[]; trees?: readonly string[] }) => Promise<ObjectCopy>;
   /**
    * True when anything in the work tree at `root`, a file git ignores included, was made, changed or moved there after
    * the driver last left it with no step running (`markIdle`), or when that time cannot be read. Throws when the work

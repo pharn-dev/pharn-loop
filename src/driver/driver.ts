@@ -842,15 +842,17 @@ function leaveCommitAlone(
 const MAX_NAMED_OBJECTS = 20;
 
 /**
- * A copy of the objects of the commit the round before `step` starts from, the last step's, that git wrote from their
- * content, or the step a stop names when there is none: the ids of the objects whose content is not their id's, or
+ * A copy of the objects of the commit the round before `step` starts from, the last step's, and of the tree before the
+ * first turn, that git wrote from their content, or the step a stop names when there is none: the ids of the objects whose content is not their id's, or
  * the step alone when the copy could not be made, with why written to the output.
  */
 async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Promise<ObjectCopy | { stop: string }> {
   const commit = state.steps.at(-1)?.commit ?? state.base;
   let copy: ObjectCopy;
   try {
-    copy = await ports.copyObjects({ commits: [commit] });
+    // And the tree before the first turn, whose `.gitattributes` the checkout's read-back reads for the files Git LFS
+    // keeps: every file is read back against the copy.
+    copy = await ports.copyObjects({ commits: [commit], trees: [committedTree(treeBeforeTurns(state))] });
   } catch (error) {
     ports.output(
       `pharn-loop: cannot copy the objects of the turn's commit before ${stepName(step)}: ${message(error)}\n`,

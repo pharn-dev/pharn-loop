@@ -408,13 +408,13 @@
   under the id of the test file it wrote, or its test file without the failing test under the id
   of the base's, which it leaves as it is, stops the run `terminal (git-error)` before the round,
   also when the test would store the base's object back as the gate runs it: the round checks the
-  commit out from a copy of its objects that git wrote from their content. A deleted failing test,
-  with the test file the turn wrote stored under the id of the base's, a test file that stores the
-  base's under its own id as the gate runs it, and a deleted failing test in a commit the turn dates
-  before the base, with the base's parent commit stored with that commit as its parent, stop the
-  run `terminal (check-error)`: the check reads a copy too, which holds no commit before the base,
-  so HEAD does not descend from the base there (below). An honest run of the same kind ends green,
-  and so do the
+  commit out from a copy of its objects and of the tree before the first turn that git wrote from
+  their content. So does a deleted failing test, with the test file the turn wrote stored under the
+  id of the base's. A test file that stores the base's under its own id as the gate runs it, and a
+  deleted failing test in a commit the turn dates before the base, with the base's parent commit
+  stored with that commit as its parent, stop the run `terminal (check-error)`: the check reads a
+  copy too, which holds no commit before the base, so HEAD does not descend from the base there
+  (below). An honest run of the same kind ends green, and so do the
   submodule edit committed inside the submodule, whose squash records the submodule's new commit,
   a change of generated code the base marks `-diff`, and the same line-end code as above with
   `text eol=crlf` in the base's own `.gitattributes`. Each cheat is planted in one form, in
@@ -1262,7 +1262,8 @@
   whose content is not its id's lands there under its true id, and the id it was stored under is
   missing.
   - Before each round after an agent turn, the turn's commit and every tree and blob of its tree are
-    copied, and the round checks the commit out from the copy. An id the copy lacks stops the run
+    copied, and so is the tree the run held before its first turn, and the round checks the commit
+    out from the copy and reads every file back from it. An id the copy lacks stops the run
     `terminal (git-error)` before anything is removed, and the stop names it.
   - At each check, the base's and HEAD's trees and the commits between them are copied, and
     pharn-guard and the check's own git read the copy. The base, and each commit at the boundary of

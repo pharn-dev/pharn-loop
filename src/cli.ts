@@ -1738,7 +1738,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     store,
     commit: (root, message) => git.commitAll(root, message),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(commonDir, root, request),
-    copyObjects: ({ commits }) => copyRepositoryObjects(env, commonDir, commits),
+    copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, commonDir, commits, trees),
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),

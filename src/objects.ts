@@ -30,6 +30,8 @@ export interface CopyRequest {
   to: GitAt;
   /** The commits whose objects are copied: each commit, and every tree and blob of its tree. */
   commits: readonly string[];
+  /** The trees whose objects are copied too: each tree, and every tree and blob in it. */
+  trees?: readonly string[];
   /** Also the commits of `base..head`, without their trees, and those at its boundary, which the range leaves out. */
   history?: { base: string; head: string };
 }
@@ -45,16 +47,17 @@ export interface Copied {
  * Copies the objects `request` names from `from` to `to`, through a pack that `to` indexes from the objects' content. A
  * submodule's commit is not copied: its objects are in the submodule's own repository. An object `from` lacks is
  * passed over, with nothing fetched for it. Throws, with git's message, when git cannot list, pack or index them, and
- * when a commit of `commits` is not in `from`.
+ * when a commit of `commits` or a tree of `trees` is not in `from`.
  */
 export async function copyObjects(request: CopyRequest): Promise<Copied> {
-  const { from, to, commits, history } = request;
+  const { from, to, commits, trees = [], history } = request;
   const reads = { ...from.env, GIT_NO_LAZY_FETCH: "1" };
-  // A commit `from` lacks is an error, not an object to pass over: the listing below prints it as missing.
-  readGit(from.cwd, reads, ["rev-list", "--no-walk", "--end-of-options", ...commits, "--"]);
+  const named = [...commits, ...trees];
+  // A commit or a tree `from` lacks is an error, not an object to pass over: the listing below prints it as missing.
+  readGit(from.cwd, reads, ["rev-list", "--no-walk", "--end-of-options", ...named, "--"]);
   const list = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", "--end-of-options"];
   // A missing object is printed with a "?" before it: not copied, and not named.
-  const listed = lines(readGit(from.cwd, reads, [...list, ...commits, "--"])).filter((line) => !line.startsWith("?"));
+  const listed = lines(readGit(from.cwd, reads, [...list, ...named, "--"])).filter((line) => !line.startsWith("?"));
   const boundary: string[] = [];
   if (history !== undefined) {
     const range = ["rev-list", "--boundary", "--end-of-options", `${history.base}..${history.head}`, "--"];
@@ -143,14 +146,15 @@ export function ownGitEnv(judged: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * A copy of the objects of `commits`, read from the repository whose git directory is `repository`, in an object
- * directory made for it outside the repository. Throws, with git's message, when git cannot make it, and leaves
+ * A copy of the objects of `commits` and `trees`, read from the repository whose git directory is `repository`, in an
+ * object directory made for it outside the repository. Throws, with git's message, when git cannot make it, and leaves
  * nothing behind.
  */
 export async function copyRepositoryObjects(
   inherited: NodeJS.ProcessEnv,
   repository: string,
   commits: readonly string[],
+  trees: readonly string[] = [],
 ): Promise<ObjectCopy> {
   const judged = judgeEnv(worktreeEnv(inherited));
   const from = { cwd: repository, env: { ...judged, GIT_DIR: repository } };
@@ -166,7 +170,8 @@ export async function copyRepositoryObjects(
   try {
     const own = ownGitEnv(judged);
     readGit(dir, own, ["init", "--quiet", "--bare", "--template=", `--object-format=${format}`, dir]);
-    const { mismatched } = await copyObjects({ from, to: { cwd: dir, env: { ...own, GIT_DIR: dir } }, commits });
+    const to = { cwd: dir, env: { ...own, GIT_DIR: dir } };
+    const { mismatched } = await copyObjects({ from, to, commits, trees });
     return { objects: join(dir, "objects"), mismatched, remove };
   } catch (error) {
     remove();

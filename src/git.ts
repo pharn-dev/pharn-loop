@@ -440,7 +440,8 @@ export interface Git {
    * another repository in its place included; and one that another file system is mounted in. No symbolic link in it is
    * followed. With `setAside`, only the files of the commit are removed, which the caller knows to be as the commit holds
    * them, and any other is moved to a new directory beside the worktree, whose path is returned; null when none was.
-   * With `objects`, an object directory, the commit is checked out from the objects there instead of the repository's.
+   * With `objects`, an object directory, the commit is checked out from the objects there instead of the repository's,
+   * and every file is read back against it.
    * Throws when something cannot go, or the commit cannot be checked out.
    *
    * No filter the repository's own configuration defines runs at the checkout, nor at that of a moved submodule: each
@@ -1899,14 +1900,15 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // The checkout converts what the commit holds as git's configuration and attributes say, those an agent turn
       // writes in the git directory the worktree shares included: the gate would run other files than the commit holds
       // (CORE-1345).
-      const reads = { ...inWorktree, ...own };
+      // From the copy too, when there is one: what the checkout wrote is read back against the objects it was written from.
+      const reads = { ...inWorktree, ...own, ...(objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects }) };
       const gitArgs = [`--git-dir=${gitDir}`];
       // Each as its id: the git directory notAsCommitted makes holds no ref.
       const idOf = (name: string): string => {
         const args = ["rev-parse", "--verify", name];
         return outputOf(args, spawnGit(path, [...gitArgs, ...args], { env: reads })).trim();
       };
-      const read = join(commonDir, "objects");
+      const read = objects ?? join(commonDir, "objects");
       const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
       const converted = notAsCommitted(path, gitArgs, { ...ids, reads, objects: read });
       if (converted.length > 0) {

@@ -634,6 +634,26 @@ describe("an agent turn whose history git cannot read", () => {
 describe("a round whose commit git cannot copy from the objects' content", () => {
   const ROUND = `gate ${JSON.stringify("true")} (iteration 1)`;
 
+  test("a round copies the turn's commit and the tree the run held before its first turn", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const requests: { commits: readonly string[]; trees?: readonly string[] }[] = [];
+    const real = fixturePorts(repo);
+    const ports = fixturePorts(repo, {
+      copyObjects: (request) => {
+        requests.push(request);
+        return real.copyObjects(request);
+      },
+    });
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const state = await startRun(run, ports);
+    expect(state.stop).toMatchObject({ stop: "green" });
+    const build = state.steps.find((step) => step.kind === "build");
+    expect(requests).toEqual([
+      { commits: [build?.commit], trees: [repo.git("rev-parse", `${run.base}^{tree}`).trim()] },
+    ]);
+  });
+
   test("a copy that names objects stops the run terminal (git-error) before anything is removed, naming them", async () => {
     const repo = driverRepo();
     onTestFinished(repo.cleanup);

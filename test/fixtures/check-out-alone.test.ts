@@ -119,6 +119,22 @@ test("checks the commit out from the objects directory it is given", async () =>
   expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("forged\n");
 });
 
+test("with an object directory, reads every file back from it: a blob the repository no longer holds does not stop the checkout", async () => {
+  // The commit's own .gitattributes convert src/a.txt, so the read-back checks it out again, from the objects it reads.
+  const { repo, root, common, git } = withWorktree({ ...FILES, ".gitattributes": "*.txt text eol=crlf\n" });
+  const tree = repo.git("rev-parse", "HEAD^{tree}").trim();
+  const copy = await copyRepositoryObjects(repo.env, common, [git.head(root)], [tree]);
+  onTestFinished(copy.remove);
+  const id = repo.git("rev-parse", "HEAD:src/a.txt").trim();
+  rmSync(join(common, "objects", id.slice(0, 2), id.slice(2)), { force: true });
+  // The fixture holds: the repository no longer holds the blob.
+  expect(() => repo.git("cat-file", "-e", id)).toThrow();
+  expect(
+    git.checkOutAlone(common, root, { keep: [], before: tree, setAside: false, objects: copy.objects }),
+  ).toBeNull();
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\r\n");
+});
+
 test("writes a file the index held marked skip-worktree", () => {
   const { repo, root, alone } = withWorktree(FILES);
   repo.git("-C", root, "update-index", "--skip-worktree", "src/a.txt");
