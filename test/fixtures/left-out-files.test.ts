@@ -1,7 +1,7 @@
 // `leftOut` against real repositories (CORE-1342): the files the index marks skip-worktree that the work tree does not
 // hold, which a later round's setup command may leave off the disk again, and a test could write, load and remove unseen.
 import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { createGit } from "../../src/git.js";
@@ -56,6 +56,17 @@ test("does not name a skip-worktree file on disk, a removed file that is not mar
   repo.git("update-index", "--add", "--cacheinfo", `160000,${head},lib`);
   repo.git("update-index", "--skip-worktree", "lib");
   expect(git.leftOut(repo.dir)).toEqual([]);
+});
+
+test("does not name a committed symbolic link marked skip-worktree whose target is missing: the link is on disk", () => {
+  const { repo, git } = withRepo();
+  symlinkSync("missing.js", join(repo.dir, "src/link.js"));
+  repo.git("add", "src/link.js");
+  repo.git("commit", "--quiet", "-m", "link");
+  repo.git("update-index", "--skip-worktree", "src/link.js");
+  expect(git.leftOut(repo.dir)).toEqual([]);
+  rmSync(join(repo.dir, "src/link.js"));
+  expect(git.leftOut(repo.dir)).toEqual(["src/link.js"]);
 });
 
 test("names a path that is not UTF-8 by its bytes", () => {

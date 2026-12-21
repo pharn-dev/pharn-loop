@@ -625,10 +625,13 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // A later setup command that leaves a file of the commit off the disk, marked skip-worktree, changed it too: the tree
     // still holds it, and a test could write it, load it and remove it unseen (CORE-1342).
     const leftOut = laterSetup && compared ? readLeftOutFiles(ports, state, step) : null;
+    // A list read without the files left out is not the list: unreadable, as the record's contract says.
     const changedFiles =
-      changed === null || changed === "unreadable" || leftOut === null || leftOut === "unreadable"
+      changed === null || changed === "unreadable" || leftOut === null
         ? changed
-        : withLeftOut(changed, leftOut);
+        : leftOut === "unreadable"
+          ? "unreadable"
+          : withLeftOut(changed, leftOut);
     // The files the command wrote, but those it changed: compared only for a command that ran. Nothing the driver did
     // since the command exited writes the work tree.
     const writtenFiles =

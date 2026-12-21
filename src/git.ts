@@ -1067,7 +1067,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       if (tab === -1 || !/^[sS]$/.test(String.fromCharCode(entry[0] ?? 0))) return;
       const path = entry.subarray(tab + 1);
       if (entry.subarray(2, tab).toString("latin1").startsWith("160000 ")) return;
-      if (!existsSync(within(cwd, path))) found.push(path);
+      // Not followed: a committed symbolic link whose target is missing is on disk all the same.
+      if (lstatIfPresent(within(cwd, path)) === undefined) found.push(path);
     });
     return found;
   };

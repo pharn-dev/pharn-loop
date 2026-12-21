@@ -1027,7 +1027,10 @@
   password there (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`): a remote that needs one your
   credential helper does not give makes `run` refuse with git's error, and a checkout that takes
   longer than 30 minutes is killed and `run` refuses, saying so. A helper that asks in a window of its
-  own, as `GIT_ASKPASS` or `ssh` can, still asks until then. The driver's later git calls, such as the
+  own, as `GIT_ASKPASS` or `ssh` can, still asks until then. The time limit kills git itself, not the
+  fetch it started: a transport or helper that git ran, such as `ssh`, can keep running after `run`
+  refuses, with no run left for `clean` ([CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)).
+  The driver's later git calls, such as the
   commit of a turn and a round's checkout, run with neither: in a partial clone, one that reads an
   object the clone lacks, which a turn's commit can name, may fetch it, with no limit (not measured
   yet, [CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)). The gate commands run

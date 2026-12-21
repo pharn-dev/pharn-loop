@@ -197,6 +197,8 @@ test("a setup command after which the files the work tree leaves out cannot be r
   });
   expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true" (iteration 1)' });
   expect(state.steps.at(-1)?.kind).toBe("setup");
+  // The files it changed are not known without those it left out: unreadable, recorded as null.
+  expect(state.steps.at(-1)?.changedFiles).toBeNull();
   expect(state.squash).toBeNull();
   expect(output).toContain(
     'pharn-loop: cannot read the files the work tree leaves out after setup "true" (iteration 1): index file corrupt\n',
