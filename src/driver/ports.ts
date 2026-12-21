@@ -214,6 +214,9 @@ export interface ObjectCopy {
   objects: string;
   /** The ids the repository holds an object under whose content is not that id's, which the copy therefore lacks. */
   mismatched: readonly string[];
+  /** The ids of objects the commits and trees name that the repository does not hold, as a partial clone may not: nothing
+   * fetched them, and the copy lacks them. */
+  missing: readonly string[];
   /** Removes the copy. Never throws. */
   remove: () => void;
 }
@@ -265,8 +268,9 @@ export interface Ports {
   /**
    * A copy of the objects of `commits`, each commit and every tree and blob of its tree, and of `trees`, each tree of
    * `trees` and every tree and blob in it, that git wrote from their content, read from the repository's own git
-   * directory. An object the repository lacks, as a partial clone does, is not copied, and nothing is fetched for it.
-   * Throws, with git's message, when git cannot make the copy, or a commit or a tree is not in the repository.
+   * directory. An object the repository lacks, as a partial clone does, is named in `missing`, and nothing is fetched
+   * for it: none of the repository's configuration is read. Throws, with git's message, when git cannot make the copy,
+   * or a commit or a tree is not in the repository.
    */
   copyObjects: (request: { commits: readonly string[]; trees?: readonly string[] }) => Promise<ObjectCopy>;
   /**

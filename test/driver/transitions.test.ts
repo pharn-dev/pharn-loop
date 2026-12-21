@@ -661,7 +661,12 @@ describe("a round whose commit git cannot copy from the objects' content", () =>
     const removed: string[] = [];
     let checkedOut = false;
     const ports = fixturePorts(repo, {
-      copyObjects: async () => ({ objects: "/no/such/copy", mismatched: ids, remove: () => removed.push("copy") }),
+      copyObjects: async () => ({
+        objects: "/no/such/copy",
+        mismatched: ids,
+        missing: [],
+        remove: () => removed.push("copy"),
+      }),
       checkOutAlone: () => {
         checkedOut = true;
         return null;
@@ -678,6 +683,36 @@ describe("a round whose commit git cannot copy from the objects' content", () =>
     expect(checkedOut).toBe(false);
     expect(removed).toEqual(["copy"]);
     expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0 });
+  });
+
+  test("a copy that lacks objects the repository does not hold stops the run terminal (git-error), naming them", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const ids = ["a".repeat(40), "b".repeat(40)];
+    const removed: string[] = [];
+    let checkedOut = false;
+    const ports = fixturePorts(repo, {
+      copyObjects: async () => ({
+        objects: "/no/such/copy",
+        mismatched: [],
+        missing: ids,
+        remove: () => removed.push("copy"),
+      }),
+      checkOutAlone: () => {
+        checkedOut = true;
+        return null;
+      },
+    });
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const state = await startRun(run, ports);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `${ROUND}: the repository does not hold git's objects ${ids.join(", ")} that the round reads, and a round fetches nothing`,
+    });
+    expect(state.inFlight).toBeNull();
+    expect(checkedOut).toBe(false);
+    expect(removed).toEqual(["copy"]);
   });
 
   test("a copy git cannot make stops the run terminal (git-error), and says why on the output", async () => {

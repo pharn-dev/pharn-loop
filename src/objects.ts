@@ -4,7 +4,7 @@ import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ObjectCopy } from "./driver/ports.js";
 import { readGit } from "./gate/git-read.js";
-import { gitProgram, judgeEnv, worktreeEnv } from "./git.js";
+import { gitProgram, judgeEnv, NO_FETCH, worktreeEnv } from "./git.js";
 
 // The objects a run is judged on, copied by git from their content (CORE-1344). git reads an object by the id it is
 // stored under, a loose object's path or a pack's index, and does not hash its content again: an object written under
@@ -15,7 +15,10 @@ import { gitProgram, judgeEnv, worktreeEnv } from "./git.js";
 // `git index-pack` writes them to another object directory under the ids it computes from their content. An object
 // whose content is not its id's lands there under its true id, and the id it was stored under is missing. Whatever
 // copy pack-objects read, the copy holds no other content under an id. Nothing is fetched for an object the repository
-// lacks, as a partial clone does: it is not copied.
+// lacks, as a partial clone does: it is named as missing. A fetch would read the promisor remote, its upload-pack and
+// its transport from configuration an agent turn can write, so the repository's objects are read through a git
+// directory of the copy's own, with none of the repository's configuration, and with no lazy fetch and no transport
+// allowed.
 
 /** Where git runs, and the environment it runs in. */
 export interface GitAt {
@@ -39,6 +42,8 @@ export interface CopyRequest {
 export interface Copied {
   /** The ids listed in `from` that the copy does not hold: their objects' content is not their id's. */
   mismatched: string[];
+  /** The ids of objects `commits` and `trees` name that `from` does not hold, which nothing fetched: not copied. */
+  missing: string[];
   /** The commits at the boundary of `history`: their parents are not copied. Empty without it. */
   boundary: string[];
 }
@@ -46,18 +51,26 @@ export interface Copied {
 /**
  * Copies the objects `request` names from `from` to `to`, through a pack that `to` indexes from the objects' content. A
  * submodule's commit is not copied: its objects are in the submodule's own repository. An object `from` lacks is
- * passed over, with nothing fetched for it. Throws, with git's message, when git cannot list, pack or index them, and
- * when a commit of `commits` or a tree of `trees` is not in `from`.
+ * named in `missing`, with nothing fetched for it: git reads `from` and writes `to` with no lazy fetch and no transport
+ * allowed. Throws, with git's message, when git cannot list, pack or index them, and when a commit of `commits` or a
+ * tree of `trees` is not in `from`.
  */
 export async function copyObjects(request: CopyRequest): Promise<Copied> {
-  const { from, to, commits, trees = [], history } = request;
-  const reads = { ...from.env, GIT_NO_LAZY_FETCH: "1" };
+  const { commits, trees = [], history } = request;
+  const from = { ...request.from, env: { ...request.from.env, ...NO_FETCH } };
+  const to = { ...request.to, env: { ...request.to.env, ...NO_FETCH } };
+  const reads = from.env;
   const named = [...commits, ...trees];
   // A commit or a tree `from` lacks is an error, not an object to pass over: the listing below prints it as missing.
   readGit(from.cwd, reads, ["rev-list", "--no-walk", "--end-of-options", ...named, "--"]);
   const list = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", "--end-of-options"];
-  // A missing object is printed with a "?" before it: not copied, and not named.
-  const listed = lines(readGit(from.cwd, reads, [...list, ...named, "--"])).filter((line) => !line.startsWith("?"));
+  // A missing object is printed with a "?" before it: not copied, and named.
+  const listed: string[] = [];
+  const missing: string[] = [];
+  for (const line of lines(readGit(from.cwd, reads, [...list, ...named, "--"]))) {
+    if (line.startsWith("?")) missing.push(line.slice(1));
+    else listed.push(line);
+  }
   const boundary: string[] = [];
   if (history !== undefined) {
     const range = ["rev-list", "--boundary", "--end-of-options", `${history.base}..${history.head}`, "--"];
@@ -71,7 +84,7 @@ export async function copyObjects(request: CopyRequest): Promise<Copied> {
   const held = new Set(
     lines(readGit(to.cwd, to.env, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])),
   );
-  return { mismatched: ids.filter((id) => !held.has(id)), boundary };
+  return { mismatched: ids.filter((id) => !held.has(id)), missing: [...new Set(missing)], boundary };
 }
 
 /** The lines of what git printed, without the empty one after the last line break. */
@@ -145,10 +158,21 @@ export function ownGitEnv(judged: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   });
 }
 
+/** The hash of object ids `ids`, each a full id in hexadecimal: SHA-1 for 40 digits, SHA-256 for 64. Throws otherwise. */
+function objectFormat(ids: readonly string[]): "sha1" | "sha256" {
+  const lengths = new Set(ids.map((id) => (/^[0-9a-f]+$/.test(id) ? id.length : 0)));
+  const [length] = lengths;
+  if (lengths.size === 1 && length === 40) return "sha1";
+  if (lengths.size === 1 && length === 64) return "sha256";
+  throw new Error(`not object ids of one format: ${ids.join(", ")}`);
+}
+
 /**
- * A copy of the objects of `commits` and `trees`, read from the repository whose git directory is `repository`, in an
- * object directory made for it outside the repository. Throws, with git's message, when git cannot make it, and leaves
- * nothing behind.
+ * A copy of the objects of `commits` and `trees`, each a full object id, read from the repository whose git directory
+ * is `repository`, in an object directory made for it outside the repository. The repository's objects are read
+ * through that directory, so none of the repository's configuration is: not its promisor remote, its `pack.*` settings
+ * or a file an `include.path` names. Its alternates are. The format of the objects comes from the length of the ids.
+ * Throws, with git's message, when git cannot make it, and leaves nothing behind.
  */
 export async function copyRepositoryObjects(
   inherited: NodeJS.ProcessEnv,
@@ -156,9 +180,8 @@ export async function copyRepositoryObjects(
   commits: readonly string[],
   trees: readonly string[] = [],
 ): Promise<ObjectCopy> {
+  const format = objectFormat([...commits, ...trees]);
   const judged = judgeEnv(worktreeEnv(inherited));
-  const from = { cwd: repository, env: { ...judged, GIT_DIR: repository } };
-  const format = readGit(repository, from.env, ["rev-parse", "--show-object-format"]).toString().trim();
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-objects-"));
   const remove = (): void => {
     try {
@@ -168,11 +191,14 @@ export async function copyRepositoryObjects(
     }
   };
   try {
-    const own = ownGitEnv(judged);
+    const own = { ...ownGitEnv(judged), ...NO_FETCH };
     readGit(dir, own, ["init", "--quiet", "--bare", "--template=", `--object-format=${format}`, dir]);
+    // Both through the copy's own git directory: the repository's objects, its alternates included, and none of its
+    // configuration.
+    const from = { cwd: dir, env: { ...own, GIT_DIR: dir, GIT_OBJECT_DIRECTORY: join(repository, "objects") } };
     const to = { cwd: dir, env: { ...own, GIT_DIR: dir } };
-    const { mismatched } = await copyObjects({ from, to, commits, trees });
-    return { objects: join(dir, "objects"), mismatched, remove };
+    const { mismatched, missing } = await copyObjects({ from, to, commits, trees });
+    return { objects: join(dir, "objects"), mismatched, missing, remove };
   } catch (error) {
     remove();
     throw error;

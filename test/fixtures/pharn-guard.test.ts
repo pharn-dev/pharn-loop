@@ -372,6 +372,20 @@ describe("the pinned pharn-guard", () => {
     expect(fake.calls()).toEqual([]);
   });
 
+  test("a check of a repository that does not hold an object it reads is not judged, and pharn-guard does not start", async () => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changedRepo({ "README.md": "r\n" }, COVERED);
+    // A file the run does not change, which no diff of the run reads: only the copy asks for it.
+    const id = repo.git("rev-parse", "HEAD:README.md").trim();
+    rmSync(join(repo.dir, ".git", "objects", id.slice(0, 2), id.slice(2)));
+    const { result, output } = await check(repo, base, fake.argv);
+    const why = `the repository does not hold git's objects ${id} that the check reads, and the check fetches nothing`;
+    expect(result).toMatchObject({ spawnError: why, report: null, coverageMissing: false, coverageStale: false });
+    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(fake.calls()).toEqual([]);
+  });
+
   test("nor is a check whose objects git cannot copy, and it says why", async () => {
     const fake = fakePharnGuard();
     onTestFinished(fake.cleanup);

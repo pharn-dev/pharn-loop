@@ -838,13 +838,21 @@ function leaveCommitAlone(
   }
 }
 
-/** The most ids of objects whose content is not their id's that a stop names; past it, one more entry counts the rest. */
+/** The most ids of objects that a stop names; past it, one more entry counts the rest. */
 const MAX_NAMED_OBJECTS = 20;
+
+/** `ids` as a stop names them: the first MAX_NAMED_OBJECTS, then how many more. */
+function namedObjects(ids: readonly string[]): string {
+  const named = ids.slice(0, MAX_NAMED_OBJECTS);
+  if (ids.length > MAX_NAMED_OBJECTS) named.push(`and ${ids.length - MAX_NAMED_OBJECTS} more`);
+  return named.join(", ");
+}
 
 /**
  * A copy of the objects of the commit the round before `step` starts from, the last step's, and of the tree before the
- * first turn, that git wrote from their content, or the step a stop names when there is none: the ids of the objects whose content is not their id's, or
- * the step alone when the copy could not be made, with why written to the output.
+ * first turn, that git wrote from their content, or the step a stop names when there is none: the ids of the objects
+ * whose content is not their id's, else those the repository does not hold, which a round does not fetch, or the step
+ * alone when the copy could not be made, with why written to the output.
  */
 async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Promise<ObjectCopy | { stop: string }> {
   const commit = state.steps.at(-1)?.commit ?? state.base;
@@ -859,11 +867,20 @@ async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Prom
     );
     return { stop: stepName(step) };
   }
-  if (copy.mismatched.length === 0) return copy;
-  copy.remove();
-  const named = copy.mismatched.slice(0, MAX_NAMED_OBJECTS);
-  if (copy.mismatched.length > MAX_NAMED_OBJECTS) named.push(`and ${copy.mismatched.length - MAX_NAMED_OBJECTS} more`);
-  return { stop: `${stepName(step)}: git's objects ${named.join(", ")} do not hold what their ids name` };
+  if (copy.mismatched.length > 0) {
+    copy.remove();
+    return {
+      stop: `${stepName(step)}: git's objects ${namedObjects(copy.mismatched)} do not hold what their ids name`,
+    };
+  }
+  if (copy.missing.length > 0) {
+    copy.remove();
+    const named = namedObjects(copy.missing);
+    return {
+      stop: `${stepName(step)}: the repository does not hold git's objects ${named} that the round reads, and a round fetches nothing`,
+    };
+  }
+  return copy;
 }
 
 /**

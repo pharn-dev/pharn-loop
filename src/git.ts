@@ -441,7 +441,8 @@ export interface Git {
    * followed. With `setAside`, only the files of the commit are removed, which the caller knows to be as the commit holds
    * them, and any other is moved to a new directory beside the worktree, whose path is returned; null when none was.
    * With `objects`, an object directory, the commit is checked out from the objects there instead of the repository's,
-   * and every file is read back against it.
+   * and every file is read back against it. The checkout fetches nothing: an object neither `objects` nor the repository
+   * holds fails it.
    * Throws when something cannot go, or the commit cannot be checked out.
    *
    * No filter the repository's own configuration defines runs at the checkout, nor at that of a moved submodule: each
@@ -856,7 +857,7 @@ function eachAttribute(
  * writes to the repository. No transport is allowed at all, so a git older than 2.44, which does not know
  * GIT_NO_LAZY_FETCH, cannot fetch either: it then says the object is missing.
  */
-const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } as const;
+export const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } as const;
 
 /** `ids`, each on a line of its own: what `git cat-file --batch` reads. */
 function lines(ids: readonly string[]): Buffer {
@@ -1862,8 +1863,12 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // the run's commits name (CORE-1276).
       const own = { GIT_COMMON_DIR: commonDir };
       // No filter that the repository's own configuration defines runs at the checkout (CORE-1345): an agent turn can
-      // set one, and the gate would run what it writes.
-      const quiet = filtersOff(path, { ...hooksOff(path, inWorktree), ...own }, [`--git-dir=${gitDir}`]);
+      // set one, and the gate would run what it writes. Nor is anything fetched (CORE-1344): a promisor remote, its
+      // upload-pack and its transport are configuration a turn can write too.
+      const quiet = {
+        ...filtersOff(path, { ...hooksOff(path, inWorktree), ...own }, [`--git-dir=${gitDir}`]),
+        ...NO_FETCH,
+      };
       const moved = movedSubmodules(path, "HEAD", before);
       const names = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"];
       const committed = setAside
@@ -1901,7 +1906,12 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // writes in the git directory the worktree shares included: the gate would run other files than the commit holds
       // (CORE-1345).
       // From the copy too, when there is one: what the checkout wrote is read back against the objects it was written from.
-      const reads = { ...inWorktree, ...own, ...(objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects }) };
+      const reads = {
+        ...inWorktree,
+        ...own,
+        ...NO_FETCH,
+        ...(objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects }),
+      };
       const gitArgs = [`--git-dir=${gitDir}`];
       // Each as its id: the git directory notAsCommitted makes holds no ref.
       const idOf = (name: string): string => {

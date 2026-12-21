@@ -176,8 +176,17 @@ export function createCheckPort(
   repository: string,
 ): CheckPort {
   const env = judgeEnv(inherited);
-  /** The check of a round whose coverage report is at `coverage`, every git of it but placePolicy's through `git`. */
-  const check = async (request: CheckRequest, coverage: string, git: GitDir): Promise<CheckResult> => {
+  /**
+   * The check of a round whose coverage report is at `coverage`, every git of it but placePolicy's through `git`, whose
+   * copy lacks the objects `missing` names, which the repository does not hold: pharn-guard does not start then. The
+   * stale-coverage check, which reads the copy too, says so first when it reads one of them.
+   */
+  const check = async (
+    request: CheckRequest,
+    coverage: string,
+    git: GitDir,
+    missing: readonly string[],
+  ): Promise<CheckResult> => {
     // Every judge compares the run from the merge base of its base and HEAD: one before the base would hide what the
     // base commit added from it (CORE-1343).
     const notHeld = whyNotHeld(git, request.cwd, request.base);
@@ -218,6 +227,12 @@ export function createCheckPort(
           warnings: [],
         };
       }
+    }
+    if (missing.length > 0) {
+      const named = namedObjects(missing);
+      const why = `the repository does not hold git's objects ${named} that the check reads, and the check fetches nothing`;
+      request.output(`pharn-loop: ${why}\n`);
+      return notJudged(why);
     }
     const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
     if (notPlaced !== null) return notJudged(notPlaced);
@@ -308,13 +323,11 @@ export function createCheckPort(
           return notJudged(why);
         }
         if ("mismatched" in copied) {
-          const named = copied.mismatched.slice(0, MAX_OBJECTS);
-          if (copied.mismatched.length > MAX_OBJECTS) named.push(`and ${copied.mismatched.length - MAX_OBJECTS} more`);
-          const why = `git's objects ${named.join(", ")} do not hold what their ids name`;
+          const why = `git's objects ${namedObjects(copied.mismatched)} do not hold what their ids name`;
           request.output(`pharn-loop: ${why}\n`);
           return notJudged(why);
         }
-        return await check(request, coverage, copied.git);
+        return await check(request, coverage, copied.git, copied.missing);
       } finally {
         made.remove();
       }
@@ -355,8 +368,15 @@ function whyNotRead(request: { git: GitDir; cwd: string; base: string }): string
 /** The most files a check names that git showed without their text; past it, one more entry counts the rest. */
 const MAX_HIDDEN = 20;
 
-/** The most ids a check names whose objects do not hold what the id names; past it, one more entry counts the rest. */
+/** The most ids of objects a check names; past it, one more entry counts the rest. */
 const MAX_OBJECTS = 20;
+
+/** `ids` as a check names them: the first MAX_OBJECTS, then how many more. */
+function namedObjects(ids: readonly string[]): string {
+  const named = ids.slice(0, MAX_OBJECTS);
+  if (ids.length > MAX_OBJECTS) named.push(`and ${ids.length - MAX_OBJECTS} more`);
+  return named.join(", ");
+}
 
 /** The result of a check that did not run, or whose end is not read, for `spawnError`. */
 function notJudged(spawnError: string): CheckResult {

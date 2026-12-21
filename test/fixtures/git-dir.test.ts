@@ -356,6 +356,7 @@ test("reads the objects of the repository it is given, by whatever path names it
 async function throughCopy(env: NodeJS.ProcessEnv, cwd: string, base: string): Promise<GitDir> {
   const read = await readThroughCopy(made(env, cwd), cwd, base);
   if ("mismatched" in read) throw new Error(`the copy names ${read.mismatched.join(", ")}`);
+  if (read.missing.length > 0) throw new Error(`the copy lacks ${read.missing.join(", ")}`);
   return read.git;
 }
 
@@ -399,7 +400,13 @@ describe("the check reads the run through a copy of its objects (CORE-1344)", ()
     await same(repo, dir, first);
   });
 
-  test("a sparse partial clone, and nothing is fetched for the files it lacks", async () => {
+  /** A sparse partial clone of `changed()` with a commit of its own on HEAD, which lacks the blob of docs/a.md. */
+  const sparseClone = (): {
+    repo: FixtureRepo;
+    clone: string;
+    base: string;
+    inClone: (...args: string[]) => string;
+  } => {
     const { repo } = changed();
     mkdirSync(join(repo.dir, "docs"));
     writeFileSync(join(repo.dir, "docs", "a.md"), "a\n");
@@ -411,17 +418,28 @@ describe("the check reads the run through a copy of its objects (CORE-1344)", ()
     const inClone = (...args: string[]): string =>
       execFileSync("git", args, { cwd: clone, env: repo.env, encoding: "utf8" });
     inClone("sparse-checkout", "set", "src");
-    const missing = (): string => inClone("rev-list", "--objects", "--missing=print", "HEAD", "--", "docs");
-    const lacked = missing();
-    expect(lacked).toMatch(/^\?/m);
     const base = inClone("rev-parse", "HEAD").trim();
     writeFileSync(join(clone, "src", "calc.js"), "more();\n");
     inClone("-c", "user.name=a", "-c", "user.email=a@a.invalid", "commit", "--quiet", "--all", "--message", "change");
+    return { repo, clone, base, inClone };
+  };
 
-    const [, , , diff = "", files = ""] = read((await throughCopy(repo.env, clone, base)).env, clone, base);
-    expect(diff).toContain("+more();");
-    expect(files.split("\0")).toContain("docs/a.md");
+  test("names the objects a sparse partial clone lacks, and fetches nothing for them", async () => {
+    const { repo, clone, base, inClone } = sparseClone();
+    const missing = (): string => inClone("rev-list", "--objects", "--missing=print", "HEAD", "--", "docs");
+    const lacked = missing();
+    expect(lacked).toMatch(/^\?/m);
+    const read = await readThroughCopy(made(repo.env, clone), clone, base);
+    expect("missing" in read && read.missing).toEqual([inClone("rev-parse", "HEAD:docs/a.md").trim()]);
     expect(missing()).toBe(lacked);
+  });
+
+  test("reads a sparse partial clone through the copy once every file is checked out", async () => {
+    const { repo, clone, base, inClone } = sparseClone();
+    // As `run` does: every file of the base, fetched from the clone's remote.
+    inClone("sparse-checkout", "disable");
+    expect(inClone("rev-list", "--objects", "--no-walk", "--missing=print", base, "HEAD")).not.toMatch(/^\?/m);
+    await same(repo, clone, base);
   });
 
   test("names a blob of the base stored under another id", async () => {
@@ -452,6 +470,6 @@ describe("the check reads the run through a copy of its objects (CORE-1344)", ()
   test("passes over a base that names no commit, which the check then says itself", async () => {
     const { repo } = changed();
     const git = made(repo.env, repo.dir);
-    expect(await readThroughCopy(git, repo.dir, "0".repeat(40))).toEqual({ git });
+    expect(await readThroughCopy(git, repo.dir, "0".repeat(40))).toEqual({ git, missing: [] });
   });
 });

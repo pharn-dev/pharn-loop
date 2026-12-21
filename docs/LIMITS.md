@@ -569,7 +569,8 @@
     path only in its own letter case, on a file system that folds case too.
   - A partial clone fetches nothing for the check. The run's worktree holds every file of the base,
     whatever sparse checkout your checkout has (below), so the clone then holds their contents, and the
-    check reads them.
+    check reads them. An object the check reads that the clone does not hold makes the check not
+    judged, naming it (below).
   - The check is judged only when HEAD descends from the commit it compares the run with, the base or
     the test turn's commit, in the history it reads through that directory, your repository's
     `shallow` file included. A gate command can write that file after the turn, and a commit listed
@@ -775,8 +776,10 @@
     Not covered: what a filter program of your global or system configuration does, which a turn can
     change only by writing outside the worktree, such as in your home directory ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); the
     programs Git LFS itself reads from the repository's configuration, such as `lfs.extension.*` and a
-    custom transfer agent ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)); a fetch a partial clone makes at the round's checkout,
-    through a transport the repository's configuration names ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)); a process a turn or its
+    custom transfer agent ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)); a fetch a partial clone makes when the driver reads the
+    work tree after the round's checkout, through a transport the repository's configuration names
+    ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)): the checkout and the read-back fetch
+    nothing ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)); a process a turn or its
     filter left running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); the
     files of a submodule, the one the run moved and the one the setup command checks out, whose git
     directory a turn can write too ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)); and a setup command that checks files out again. A
@@ -1138,9 +1141,10 @@
   fetch it started: a transport or helper that git ran, such as `ssh`, can keep running after `run`
   refuses, with no run left for `clean` ([CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)).
   The driver's later git calls, such as the
-  commit of a turn and a round's checkout, run with neither: in a partial clone, one that reads an
-  object the clone lacks, which a turn's commit can name, may fetch it, with no limit (not measured
-  yet, [CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)). The gate commands run
+  commit of a turn, run with neither: in a partial clone, one that reads an object the clone lacks,
+  which a turn's commit can name, may fetch it, with no limit (not measured yet,
+  [CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)). A round's checkout and the check fetch
+  nothing (below). The gate commands run
   on every file, so one that passes only on the files your sparse checkout keeps can be red at entry.
   A sparse checkout you use to keep out paths your file system cannot hold, such as two that differ
   only in letter case on macOS, or a name macOS refuses, no longer keeps them out of the run. A
@@ -1263,23 +1267,37 @@
   missing.
   - Before each round after an agent turn, the turn's commit and every tree and blob of its tree are
     copied, and so is the tree the run held before its first turn, and the round checks the commit
-    out from the copy and reads every file back from it. An id the copy lacks stops the run
-    `terminal (git-error)` before anything is removed, and the stop names it.
+    out from the copy and reads every file back from it. An id your repository holds under content
+    that is not that id's, or does not hold at all, stops the run `terminal (git-error)` before the
+    work tree is emptied, and the stop names it: `git's objects <ids> do not hold what their ids
+    name`, or `the repository does not hold git's objects <ids> that the round reads, and a round
+    fetches nothing`. A copy git cannot make stops it the same way, and the output says why.
+  - Nothing is fetched: the copy reads your repository's objects through a git directory of its
+    own, with none of your repository's, your own or the system's configuration, and the copy and
+    the round's checkout run with `GIT_NO_LAZY_FETCH=1` and no transport allowed
+    (`GIT_ALLOW_PROTOCOL=`), so a promisor remote or a `pack.*` setting a turn writes is not used.
+    In a partial clone, `run` has fetched every file of the base (above), but a turn whose commit
+    names an object the clone never fetched, as a `git merge` or `git cherry-pick` in a sparse
+    checkout can record, stops the run this way
+    ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389)).
   - At each check, the base's and HEAD's trees and the commits between them are copied, and
     pharn-guard and the check's own git read the copy. The base, and each commit at the boundary of
     that range, is read as a shallow commit: no commit before the base is read, so a commit stored
-    under the id of one before the base cannot move the merge base. An id the copy lacks makes the
-    check not judged, and the run stops `terminal (check-error)`. The check's test that HEAD descends
-    from the base (above) reads the copy, so a commit stored under the id of one before the base
-    leaves HEAD not descending from it there.
+    under the id of one before the base cannot move the merge base. An id your repository holds
+    under content that is not that id's, or does not hold at all, makes the check not judged, naming
+    it, and the run stops `terminal (check-error)`; pharn-guard does not start, and nothing is
+    fetched. When the stale-coverage check (above) reads such an object first, its own error says so. The check's test that HEAD descends from the base (above) reads the copy, so a commit
+    stored under the id of one before the base leaves HEAD not descending from it there.
   - The copy costs 0.1 to 0.5 s for most projects and about 8 s for a tree of 80,000 files and 1 GB,
     made once at the entry check and twice per round
     ([measured](../measurements/object-copy.md)). It writes about the packed size of the trees to
     the temporary directory and removes it after the read.
   - Honest repositories name nothing: loose and packed objects, a multi-pack index, objects borrowed
-    through alternates, a sparse partial clone, which fetches nothing for the copy, a shallow clone,
-    SHA-256, and a submodule's gitlink, whose commit is in the submodule's own repository and is not
-    copied. LFS keeps pointer files in git's objects, and those are what is copied: reasoned, not
+    through alternates, which the copy still reads, a sparse partial clone, once `run` has checked
+    every file of the base out, which fetches what it lacked (above), a shallow clone, SHA-256, and a
+    submodule's gitlink, whose commit is in the submodule's own repository and is not copied. In a
+    partial clone, a turn whose commit names an object the clone never fetched stops the run,
+    naming it ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389)). LFS keeps pointer files in git's objects, and those are what is copied: reasoned, not
     measured.
   - Not covered:
     - the base's objects are copied again for each check, and the whole tree for each round: a copy

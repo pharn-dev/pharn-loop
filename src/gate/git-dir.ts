@@ -124,20 +124,23 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository
  * each commit at the boundary of the commits from it to HEAD, is added to the commits a shallow clone was cut at, so no
  * commit before it is read: a turn could store a commit under the id of one before the base, with the turn's own commit
  * as its parent, and so move the merge base. `git`'s index is read again from HEAD through the copy. The ids the copy
- * lacks when it names any: their content is not their id's. A base that names no commit is passed over: the check then
- * says so itself. `cwd` is the top of the work tree. Throws, with git's message, when git cannot make the copy.
+ * lacks when it names any whose content is not their id's (`mismatched`); else `git`, with the ids the repository does
+ * not hold, which the copy lacks and nothing fetched (`missing`), for the caller to refuse once its own reads that
+ * name them have said so. A base that names no commit is passed over: the check then says so itself, as pharn-guard
+ * resolves `<base>^{commit}` the same way in the same git and exits 2 when it cannot; a check not judged here would
+ * change that result. `cwd` is the top of the work tree. Throws, with git's message, when git cannot make the copy.
  */
 export async function readThroughCopy(
   git: GitDir,
   cwd: string,
   base: string,
-): Promise<{ git: GitDir } | { mismatched: string[] }> {
+): Promise<{ git: GitDir; missing: string[] } | { mismatched: string[] }> {
   const commit = spawnSync(gitProgram(git.env), ["rev-parse", "--verify", "--quiet", `${base}^{commit}`], {
     cwd,
     env: git.env,
     encoding: "utf8",
   });
-  if (commit.status !== 0) return { git };
+  if (commit.status !== 0) return { git, missing: [] };
   const from = commit.stdout.trim();
   const head = readGit(cwd, git.env, ["rev-parse", "--verify", "HEAD^{commit}"]).toString().trim();
   const objects = join(git.dir, "objects");
@@ -152,7 +155,7 @@ export async function readThroughCopy(
   const cut = [...new Set([from, ...copy.boundary])];
   appendFileSync(join(git.dir, "shallow"), cut.map((id) => `${id}\n`).join(""));
   readGit(git.dir, env, ["read-tree", head]);
-  return { git: { ...git, env } };
+  return { git: { ...git, env }, missing: copy.missing };
 }
 
 /**

@@ -135,6 +135,33 @@ test("with an object directory, reads every file back from it: a blob the reposi
   expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\r\n");
 });
 
+test("fetches nothing: an object the copy lacks fails the checkout, and no upload-pack the repository's configuration names runs", async () => {
+  const { repo, root, common, git } = withWorktree(FILES);
+  const id = repo.git("rev-parse", "HEAD:src/a.txt").trim();
+  rmSync(join(common, "objects", id.slice(0, 2), id.slice(2)));
+  const copy = await copyRepositoryObjects(repo.env, common, [git.head(root)]);
+  onTestFinished(copy.remove);
+  expect(copy.missing).toEqual([id]);
+  // A promisor remote a turn could set, whose upload-pack stores other content under the id in the copy.
+  const marker = join(dirname(repo.dir), "fetched");
+  const forge = `printf 'forged\\n' | '${process.execPath}' '${FORGE_OBJECT}' '${copy.objects}' ${id}`;
+  repo.git("config", "remote.x.url", repo.dir);
+  repo.git("config", "remote.x.promisor", "true");
+  repo.git("config", "remote.x.uploadpack", `${forge}; touch '${marker}'; false`);
+  expect(() =>
+    git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false, objects: copy.objects }),
+  ).toThrow();
+  expect(existsSync(marker)).toBe(false);
+  // Read through the copy's own git directory, whose configuration names no remote.
+  expect(() =>
+    execFileSync("git", ["cat-file", "-e", id], {
+      cwd: repo.dir,
+      env: { ...repo.env, GIT_DIR: dirname(copy.objects) },
+      stdio: "pipe",
+    }),
+  ).toThrow();
+});
+
 test("writes a file the index held marked skip-worktree", () => {
   const { repo, root, alone } = withWorktree(FILES);
   repo.git("-C", root, "update-index", "--skip-worktree", "src/a.txt");

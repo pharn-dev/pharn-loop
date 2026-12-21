@@ -1,9 +1,10 @@
 // The copy of a run's objects that git writes from their content (CORE-1344), on real repositories: an honest one, in
 // every form git keeps its objects, names nothing, and an object stored under another object's id is named, never
 // copied under that id.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -30,9 +31,10 @@ function fixture(files: Record<string, string> = FILES): FixtureRepo {
   return repo;
 }
 
-/** A copy of the objects of `commits` in `repo`, removed when the test ends. */
+/** A copy of the objects of `commits`, each a name git resolves in `dir`, in `repo`, removed when the test ends. */
 async function copied(repo: FixtureRepo, commits: string[], dir = repo.dir): Promise<ObjectCopy> {
-  const copy = await copyRepositoryObjects(repo.env, gitDirOf(repo, dir), commits);
+  const ids = commits.map((commit) => git(repo, dir, "rev-parse", "--verify", commit));
+  const copy = await copyRepositoryObjects(repo.env, gitDirOf(repo, dir), ids);
   onTestFinished(copy.remove);
   return copy;
 }
@@ -198,18 +200,71 @@ test("hashes the objects of a SHA-256 repository with SHA-256", async () => {
   expect((await copied(repo, ["HEAD"], dir)).mismatched).toEqual([id]);
 });
 
-test("in a sparse partial clone, names nothing and fetches nothing", async () => {
+/** A sparse partial clone of a repository whose deep/a.js and deep/b.js it lacks, and the fixture that holds both. */
+function sparsePartialClone(): { origin: FixtureRepo; clone: string } {
   const origin = fixture({ "README.md": "# objects\n", "deep/a.js": "a\n", "deep/b.js": "b\n" });
   origin.git("config", "uploadpack.allowFilter", "true");
   const clone = join(origin.dir, "..", "partial");
   const url = `file://${origin.dir}`;
   execFileSync("git", ["clone", "--quiet", "--filter=blob:none", "--sparse", url, clone], { env: origin.env });
+  return { origin, clone };
+}
+
+test("names the objects a sparse partial clone lacks as missing, and fetches nothing", async () => {
+  const { origin, clone } = sparsePartialClone();
   const before = packs(origin, clone);
   expect(git(origin, clone, "rev-list", "--objects", "--missing=print", "HEAD")).toContain("?");
   const copy = await copied(origin, ["HEAD"], clone);
   expect(copy.mismatched).toEqual([]);
+  const lacked = [git(origin, clone, "rev-parse", "HEAD:deep/a.js"), git(origin, clone, "rev-parse", "HEAD:deep/b.js")];
+  expect([...copy.missing].sort()).toEqual(lacked.sort());
   expect(packs(origin, clone)).toEqual(before);
   expect(inCopy(origin, copy, git(origin, clone, "rev-parse", "HEAD:README.md"))).toBe("# objects\n");
+});
+
+test("once every file is checked out, as `run` does, a sparse partial clone names nothing and the copy fetches nothing", async () => {
+  const { origin, clone } = sparsePartialClone();
+  git(origin, clone, "sparse-checkout", "disable");
+  const before = packs(origin, clone);
+  const copy = await copied(origin, ["HEAD"], clone);
+  expect(copy).toMatchObject({ mismatched: [], missing: [] });
+  expect(packs(origin, clone)).toEqual(before);
+  expect(inCopy(origin, copy, git(origin, clone, "rev-parse", "HEAD:deep/a.js"))).toBe("a\n");
+});
+
+test("names an object the repository does not hold as missing, and runs no upload-pack its configuration names", async () => {
+  const repo = fixture();
+  const marker = join(repo.stateHome, "fetched");
+  mkdirSync(repo.stateHome, { recursive: true });
+  repo.git("config", "remote.x.url", repo.dir);
+  repo.git("config", "remote.x.promisor", "true");
+  repo.git("config", "remote.x.uploadpack", `touch '${marker}'; false`);
+  const id = git(repo, repo.dir, "rev-parse", "HEAD:src/a.js");
+  rmSync(join(repo.dir, ".git", "objects", id.slice(0, 2), id.slice(2)));
+  const copy = await copied(repo, ["HEAD"]);
+  expect(copy).toMatchObject({ mismatched: [], missing: [id] });
+  expect(existsSync(marker)).toBe(false);
+  expect(inCopy(repo, copy, id)).toBeNull();
+});
+
+test("reads the repository's objects with none of its configuration: an `include.path` that names a FIFO does not hold it", async () => {
+  const repo = fixture();
+  const head = git(repo, repo.dir, "rev-parse", "HEAD");
+  mkdirSync(repo.stateHome, { recursive: true });
+  const fifo = join(repo.stateHome, "fifo");
+  const opened = join(repo.stateHome, "opened");
+  execFileSync("mkfifo", [fifo]);
+  // A git that read the configuration would wait to open the FIFO until something opens it to write: this does, and
+  // says so, so the test never hangs, and shows whether git opened it.
+  const writer = spawn("sh", ["-c", `exec 3>'${fifo}'; : > '${opened}'`], { stdio: "ignore" });
+  onTestFinished(() => {
+    writer.kill();
+  });
+  appendFileSync(join(repo.dir, ".git", "config"), `[include]\n\tpath = ${fifo}\n`);
+  const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [head]);
+  onTestFinished(copy.remove);
+  expect(copy).toMatchObject({ mismatched: [], missing: [] });
+  expect(existsSync(opened)).toBe(false);
 });
 
 test("in a shallow clone cut at HEAD, names nothing", async () => {
@@ -242,8 +297,9 @@ test("copies a tree it is given, with every tree and blob in it", async () => {
   const blob = git(repo, repo.dir, "rev-parse", "HEAD:src/a.js");
   writeFileSync(join(repo.dir, "src/a.js"), "a, changed\n");
   repo.git("commit", "--quiet", "--all", "--message", "change a");
+  const head = git(repo, repo.dir, "rev-parse", "HEAD");
   // HEAD no longer holds the blob: only the tree names it.
-  const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["HEAD"], [tree]);
+  const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [head], [tree]);
   onTestFinished(copy.remove);
   expect(copy.mismatched).toEqual([]);
   expect(inCopy(repo, copy, tree)).not.toBeNull();
@@ -252,11 +308,11 @@ test("copies a tree it is given, with every tree and blob in it", async () => {
   // A blob only the tree names, stored under another id, is named.
   forge(repo, blob, "forged\n");
   expect((await copied(repo, ["HEAD"])).mismatched).toEqual([]);
-  const forged = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["HEAD"], [tree]);
+  const forged = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [head], [tree]);
   onTestFinished(forged.remove);
   expect(forged.mismatched).toEqual([blob]);
   // And one the repository does not hold is an error.
-  await expect(copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["HEAD"], ["3".repeat(40)])).rejects.toThrow(
+  await expect(copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [head], ["3".repeat(40)])).rejects.toThrow(
     /^git rev-list: .*3{40}/,
   );
 });
@@ -273,7 +329,9 @@ test("throws with git's message for a commit the repository does not hold, and l
 
 test("remove() removes the copy", async () => {
   const repo = fixture();
-  const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), ["HEAD"]);
+  const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [
+    git(repo, repo.dir, "rev-parse", "HEAD"),
+  ]);
   expect(existsSync(copy.objects)).toBe(true);
   copy.remove();
   expect(existsSync(join(copy.objects, ".."))).toBe(false);
@@ -299,7 +357,7 @@ test("with a history, copies the commits of the range without their trees, and n
     commits: [base, "HEAD"],
     history: { base, head: "HEAD" },
   });
-  expect(copy).toEqual({ mismatched: [], boundary: [base] });
+  expect(copy).toEqual({ mismatched: [], missing: [], boundary: [base] });
   const held = (id: string): boolean => {
     try {
       execFileSync("git", ["cat-file", "-e", id], { env: { ...own, GIT_DIR: to }, stdio: "ignore" });

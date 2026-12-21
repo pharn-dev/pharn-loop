@@ -72,8 +72,9 @@ Each names nothing (`test/fixtures/objects.test.ts`):
 
 - loose objects, a packed repository, a multi-pack index, and objects borrowed through alternates
   (`git clone --shared`);
-- a sparse partial clone (`--filter=blob:none --sparse`): the copy, and the checkout from it, fetch
-  nothing, and an object the clone lacks is not copied. Also with git 2.36.0;
+- a sparse partial clone (`--filter=blob:none --sparse`), once every file is checked out, as `run`
+  does: the copy, and the checkout from it, fetch nothing. Before that, the copy names the objects
+  the clone lacks as missing and fetches nothing for them, and the run stops. Also with git 2.36.0;
 - a shallow clone cut at the head (`--depth 1`);
 - a SHA-256 repository, whose objects are hashed with SHA-256;
 - a submodule's gitlink: the commit it names is in the submodule's own repository, and is not copied.
