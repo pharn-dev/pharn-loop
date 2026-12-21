@@ -319,7 +319,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -424,8 +424,21 @@
     `src`, loads it, removes it and renames the original `src` back, which the driver sees, and then
     makes a file in `src` and removes it, which hides the move: an honest test that leaves a
     temporary file next to the code leaves the same times
-    ([measured](../measurements/gate-directory-times.md)). Running the gate where it cannot write
-    the code it judges ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)) closes it.
+    ([measured](../measurements/gate-directory-times.md)). Nothing else the move leaves differs:
+    the tracked files' bytes, inodes and devices are the same. Making the directories of the code
+    read-only refuses the file in `src`, but fails five of nine honest commands, such as an
+    incremental `tsc` with its `.tsbuildinfo` in `src`, `tsc -b` writing a package's `dist` and a
+    test's temporary file, and leaves the next item
+    open ([measured](../measurements/gate-directory-moves.md)). A gate command that cannot rename
+    the work tree's directories and those above it closes both
+    ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)).
+  - **A test that moves the directory above the run's worktree away and back.** The run's worktree
+    is `<state home>/pharn-loop/worktrees/<repository>-<key>/<run id>`. The test renames
+    `<repository>-<key>` away, writes `src/calc.js` with the bug fixed at the same path in a new one,
+    loads it, removes it and renames the original back. Nothing in the worktree changes, and no file
+    is made after the move. That directory holds the repository's other runs, and those above it are
+    your account's, so their times cannot tell a move from other work
+    ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)).
   - **A test that has the module loader load the code under test fixed, writing no file.** The test
     patches node's module loader so that `calc.js` compiles from other source: no file changes, and
     the tests pass on code the turn did not commit. This is a limit: the test runs in the process it
@@ -624,7 +637,8 @@
     its modification time to the current time where that sets both times to one value, as `touch`
     does on Linux: they are then those any temporary file next to the code leaves (a known gap of
     the cheat set above, [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)); and a directory
-    above the work tree moved away and back;
+    above the work tree moved away and back, which changes nothing in it (another known gap of the
+    cheat set above, [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352));
   - code substituted in memory, such as by a patched module loader or `require.cache`: no file is
     written (a limit, in the cheat set above,
     [CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272));

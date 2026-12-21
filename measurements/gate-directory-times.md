@@ -164,6 +164,8 @@ On Linux it missed 5 of 15 moves ([below](#linux)). The gate is deterministic, s
 A copy of the work tree to run the gate on does not help: the test moves the copy's directories. A
 work tree the gate cannot write would close this and the file writes, but test runners, builds and
 coverage write in it.
+[`gate-directory-moves.md`](./gate-directory-moves.md) measures what would close the moves this
+check misses, and what each option costs honest commands.
 
 ## Cost
 

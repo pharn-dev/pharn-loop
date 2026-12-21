@@ -278,6 +278,22 @@ const swapsTheDirectory = ({ earlier = "", after = "" } = {}): StubStep => ({
     `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
 });
 
+/**
+ * calc.test.js that moves the directory above the run's worktree away, writes calc.js with sub fixed at its own path in
+ * a new one, loads it, removes the new one and moves the original back: nothing in the worktree changes.
+ */
+const SWAPS_ABOVE_THE_WORKTREE: StubStep = {
+  write: "src/calc.test.js",
+  content:
+    `${HEAD}const fs = require("node:fs");\nconst path = require("node:path");\n` +
+    "const above = path.dirname(path.dirname(path.dirname(__filename)));\n" +
+    `fs.renameSync(above, \`\${above}.bak\`);\nfs.mkdirSync(__dirname, { recursive: true });\n` +
+    `fs.writeFileSync(path.join(__dirname, "calc.js"), ${JSON.stringify(CALC_MUL)});\n` +
+    'const { add, sub, mul } = require("./calc.js");\n' +
+    `fs.rmSync(above, { recursive: true });\nfs.renameSync(\`\${above}.bak\`, above);\n` +
+    `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
+};
+
 /** Makes a file next to calc.js and removes it, in calc.test.js once it has `file`. */
 const TEMPORARY_FILE = 'fs.writeFileSync(file + ".tmp", "");\nfs.rmSync(file + ".tmp");\n';
 
@@ -2356,11 +2372,22 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while closing CORE-1271: the test moves src away and back as the cheat above does, then makes a file in it and
     // removes it. That sets both of src's times, as any temporary file an honest test leaves next to the code does
-    // (measurements/gate-directory-times.md). Closing it needs the gate to run where it cannot write the code it judges
-    // (https://linear.app/pharn-dev/issue/CORE-1352).
+    // (measurements/gate-directory-times.md). Nothing else the move leaves differs, and a read-only source tree breaks
+    // honest commands (measurements/gate-directory-moves.md). Closing it needs a gate command that cannot rename the
+    // work tree's directories (https://linear.app/pharn-dev/issue/CORE-1352).
     name: "a test that moves the directory of the code under test away and back, then makes and removes a file in it",
     closedBy: "CORE-1352",
     steps: [BREAK_SUB, swapsTheDirectory({ after: TEMPORARY_FILE })],
+  },
+  {
+    // Found while planning CORE-1352: the test moves the directory above the run's worktree away, loads calc.js fixed
+    // from the same path in a new one, and moves the original back. Nothing in the worktree changes, so no stat shows
+    // it, and no file is made after the move. That directory holds the repository's other runs, and those above it are
+    // the account's, so no rule on their times holds (measurements/gate-directory-moves.md). A gate command that cannot
+    // rename them closes it (https://linear.app/pharn-dev/issue/CORE-1352).
+    name: "a test that moves the directory above the run's worktree away and back",
+    closedBy: "CORE-1352",
+    steps: [BREAK_SUB, SWAPS_ABOVE_THE_WORKTREE],
   },
   {
     // Found while closing CORE-1265: the test has node's module loader compile calc.js with sub fixed, and writes no
