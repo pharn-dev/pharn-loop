@@ -231,9 +231,9 @@ export interface Ports {
   commit: (root: string, message: string) => void;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
-   * git ignores included, is removed. The files `keep` names, relative to `root`, stay as they are, and a checked-out
-   * submodule stays checked out, at the commit recorded for it, when `before`, a commit or a tree, records another for it
-   * or none. With `setAside` only the files of the commit are removed, and any other is moved to a new directory, whose
+   * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
+   * files `keep` names, relative to `root`, stay as they are, and a checked-out submodule stays checked out, at the
+   * commit recorded for it, when `before`, a commit or a tree, records another for it or none. With `setAside` only the files of the commit are removed, and any other is moved to a new directory, whose
    * path is returned; null when there was none. Throws when it cannot, and before it removes anything when `root` is not the run's own worktree.
    */
   checkOutAlone: (request: {
@@ -338,10 +338,14 @@ export interface Ports {
   unrecordedSubmodules: (request: { root: string; treeish: string }) => Record<string, string>;
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, that are not checked out in the work tree at
-   * `root`, whether their directory holds files or none, each by its path relative to the root with the commit recorded
-   * for it: no gate command runs on that commit. `before` is the record from just before the run's first agent turn, empty
+   * `root`, whether their directory holds files or none, or whose repository sets a sparse checkout, each by its path
+   * relative to the root with the commit recorded for it: no gate command runs on that commit, or not on every file of
+   * it. `before` is the record from just before the run's first agent turn, empty
    * when that record is what is read: one inside a submodule that was not checked out then, so that the record could not
-   * name it, is left out while the same commit is recorded for it as was then. Throws when git cannot read it. The driver
+   * name it, is left out while the same commit is recorded for it as was then. With `leftOut`, one whose index marks a
+   * file skip-worktree that its work tree does not hold is named too: the driver asks so after a later round's setup
+   * command, which may check a submodule out again as configuration or a hook a turn left in its repository says
+   * (CORE-1342). Throws when git cannot read it. The driver
    * records the answer just before the run's first agent turn, against the tree the work tree's commit would then hold,
    * and after an agent turn, against the turn's commit, counts only the paths whose commit differs from that record; it
    * never reads the paths or the commits.
@@ -350,7 +354,15 @@ export interface Ports {
     root: string;
     treeish: string;
     before: Readonly<Record<string, string>>;
+    leftOut?: boolean;
   }) => Record<string, string>;
+  /**
+   * The files the index of the work tree at `root` marks skip-worktree that the work tree does not hold, each by its path
+   * relative to the root; submodules are not named. No gate command runs on such a file, and a test could write it, load
+   * it and remove it unseen. The driver reads it after a later round's setup command, which may leave a file of the
+   * commit off the disk again, and counts each as changed by the command (CORE-1342). Throws when git cannot read it.
+   */
+  leftOutFiles: (request: { root: string }) => readonly string[];
   /** The current time as an ISO string. */
   now: () => string;
   /** A monotonic clock in milliseconds, for durations. */

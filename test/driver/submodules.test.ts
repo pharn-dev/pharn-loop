@@ -682,6 +682,28 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
   );
 
   test(
+    "a setup command that leaves a file of a checked-out one off the disk, marked skip-worktree, makes the round red, naming it",
+    async () => {
+      const { repo } = withLib();
+      const setup = `${SETUP} && git -C lib update-index --skip-worktree file && rm lib/file`;
+      const run = fixtureRun(repo, { task: TASK, setup, agent: "echo x > code.txt", cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({
+        stop: "cap",
+        cause: "iteration-cap",
+        step: `setup ${JSON.stringify(setup)} (iteration 1): ${missing("lib")}`,
+      });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1"]);
+      // Before the first turn the check is not made: lib counted as checked out then.
+      expect(state.notCheckedOutBeforeTurns).toEqual({});
+      expect(state.steps.at(-1)).toMatchObject({ exitCode: 0, notCheckedOut: ["lib"], changedFiles: [] });
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "is a change that is not a test when the test turn empties it: a test red for that alone stops the run (T2)",
     async () => {
       const { repo } = withLib();

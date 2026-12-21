@@ -96,6 +96,27 @@ test("writes a file the index held marked skip-worktree", () => {
   expect(repo.git("-C", root, "ls-files", "-v", "src/a.txt")).toBe("H src/a.txt\n");
 });
 
+test("writes every file of the commit, whatever sparse checkout the worktree sets", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  repo.git("-C", root, "sparse-checkout", "set", "--no-cone", "/*", "!/src/");
+  expect(existsSync(join(root, "src/a.txt"))).toBe(false);
+  alone();
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+  expect(repo.git("-C", root, "ls-files", "-v", "src/a.txt")).toBe("H src/a.txt\n");
+  expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+});
+
+test("writes every file of the commit, also with a sparse checkout set only in the repository's configuration", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  const gitDir = repo.git("-C", root, "rev-parse", "--absolute-git-dir").trim();
+  mkdirSync(join(gitDir, "info"), { recursive: true });
+  writeFileSync(join(gitDir, "info", "sparse-checkout"), "/*\n!/src/\n");
+  repo.git("config", "core.sparseCheckout", "true");
+  alone();
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+  expect(repo.git("-C", root, "ls-files", "-v", "src/a.txt")).toBe("H src/a.txt\n");
+});
+
 test("does not touch the files it is to keep, and passes over one that is not there", () => {
   const { root, alone } = withWorktree(FILES);
   write(root, "deep/conf.local", "conf\n");
@@ -532,6 +553,18 @@ describe("a submodule", () => {
     expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
     expect(git.unrecordedSubmodules(root, "HEAD")).toEqual({});
     expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+  });
+
+  test("the run moved stays checked out at its commit, every file of it, whatever sparse checkout its repository sets", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    moveLib(worktree);
+    const libGit = repo.git("-C", join(root, "lib"), "rev-parse", "--absolute-git-dir").trim();
+    mkdirSync(join(libGit, "info"), { recursive: true });
+    writeFileSync(join(libGit, "info", "sparse-checkout"), "/*\n!/lib.js\n");
+    repo.git("-C", join(root, "lib"), "config", "core.sparseCheckout", "true");
+    alone({ before });
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
   });
 
   test("the run added with a repository of its own keeps it: the only copy of its commits is not removed", () => {

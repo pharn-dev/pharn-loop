@@ -168,6 +168,43 @@ test("a setup command that leaves a file the commit does not hold is red and nam
   expect(ran.repo.git("show", `${ran.state.squash}:deps.lock`)).toBe("two\n");
 });
 
+test("a setup command that leaves a file of the turn's commit off the disk, marked skip-worktree, makes the round red, naming it", async () => {
+  // As a `git reset --hard` in a worktree whose sparse checkout leaves the file out.
+  const setup = "if [ -f code.txt ]; then git update-index --skip-worktree code.txt && rm code.txt; fi";
+  const ran = await run({ setup, gates: ["true"], turns: [{ steps: [CHANGE] }], cap: 1 });
+  expect(ran.state.stop).toEqual({
+    stop: "cap",
+    cause: "iteration-cap",
+    step: `setup ${JSON.stringify(setup)} (iteration 1): "code.txt" changed by the command`,
+  });
+  expect(trace(ran.state.steps)).toBe("setup 0: 0, entry 0: 0, check 0: 0, build 1: 0, setup 1: 0");
+  expect(ran.state.steps.at(-1)).toMatchObject({ kind: "setup", changedFiles: ["code.txt"] });
+  // The turn's commit holds the change, which the round wrote before the setup command removed it.
+  expect(ran.repo.git("show", `${ran.state.steps.at(-1)?.commit}:code.txt`)).toBe("changed\n");
+});
+
+test("a setup command after which the files the work tree leaves out cannot be read stops the run terminal (git-error)", async () => {
+  const setup = "true";
+  const { state, output } = await run({
+    setup,
+    gates: ["true"],
+    turns: [{ steps: [CHANGE] }],
+    ports: () => ({
+      leftOutFiles: () => {
+        throw new Error("index file corrupt");
+      },
+    }),
+  });
+  expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'setup "true" (iteration 1)' });
+  expect(state.steps.at(-1)?.kind).toBe("setup");
+  // The files it changed are not known without those it left out: unreadable, recorded as null.
+  expect(state.steps.at(-1)?.changedFiles).toBeNull();
+  expect(state.squash).toBeNull();
+  expect(output).toContain(
+    'pharn-loop: cannot read the files the work tree leaves out after setup "true" (iteration 1): index file corrupt\n',
+  );
+});
+
 test("a setup command that writes another gate file after a turn stops the run for a person", async () => {
   const { state } = await run({
     files: { "make.txt": "{}\n" },

@@ -33,7 +33,8 @@ import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
-// string. Nothing here pushes or talks to a remote. A listing of the index, of a tree or of a checkout's status grows
+// string. Nothing here pushes, and only the checkout of a new worktree talks to a remote: in a partial clone it fetches
+// what the clone lacks, asking for no password, within a time limit. A listing of the index, of a tree or of a checkout's status grows
 // with the repository: git writes it to a file, read a record at a time. Any other output is read whole, up to
 // GIT_BUFFER. Every git call goes through spawnGit, and none runs a hook of the repository or of its configuration. A
 // path git gives is read as bytes: the driver gives those bytes back to git and to the file system, and turns them into
@@ -61,6 +62,27 @@ const DRIVER_CONFIG = [
   "-c",
   "core.fsmonitor=",
 ];
+
+/**
+ * What a checkout of the driver runs with: it writes every file of the commit into the work tree, whatever sparse
+ * checkout the repository, the worktree's own configuration or a turn sets. A file the commit holds and a sparse
+ * checkout left off the disk could be written by a test, loaded and removed again, and the tree and the stats would be
+ * as they were before the command (CORE-1342).
+ */
+const WHOLE_CHECKOUT = ["-c", "core.sparseCheckout=false"];
+
+/**
+ * How long the checkout of a new worktree may take: in a partial clone git fetches the files a sparse checkout left out
+ * from the remote, and a fetch that does not end would hold `run` forever. The driver's default limit of a step it has
+ * not measured.
+ */
+export const WORKTREE_CHECKOUT_TIMEOUT_MS = 30 * 60_000;
+
+/**
+ * What that checkout runs with: git and Git Credential Manager ask for no password in the terminal, so a remote that
+ * needs one the credential helper does not give fails at once rather than waiting for an answer nobody gives.
+ */
+const NO_PROMPT = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
 
 /**
  * The variables that point git at a repository, its objects, a work tree or an index: those of `git rev-parse
@@ -349,14 +371,29 @@ export interface Git {
    * The submodules `treeish`, a commit or tree id, records at any depth that are not checked out in the work tree at
    * `cwd`, whether their directory holds files or none, or is absent: each by its path relative to `cwd`, with the commit
    * recorded for it, which nothing that runs in the work tree runs on. One is checked out when its directory holds a
-   * `.git` whose repository has that directory as its work tree. The submodules of a checked-out one are read against the
-   * commit recorded for it, or against its HEAD when its repository lacks that commit. `before` is an earlier answer for
-   * the same work tree, if there is one: it could name none inside a submodule that was not checked out then. Inside one
-   * that is now, one is left out while the commit `before` has for the outer one records it at the same commit, and
-   * named when that commit is not there to read. Each path as pathText gives it. Throws when git cannot read `treeish`,
-   * and on a checked-out submodule whose path is not UTF-8.
+   * `.git` whose repository has that directory as its work tree and sets no sparse checkout (`core.sparseCheckout`, as
+   * git reads it there). The submodules of a checked-out one are read against the commit recorded for it, or against its
+   * HEAD when its repository lacks that commit. `before` is an earlier answer for the same work tree, if there is one: it
+   * could name none inside a submodule that was not checked out then. Inside one that is now, one is left out while the
+   * commit `before` has for the outer one records it at the same commit, and named when that commit is not there to read.
+   * With `leftOut`, one whose index marks a file skip-worktree that its work tree does not hold counts as not checked out
+   * too (`leftOut`): read after a setup command, which may check a submodule out again as configuration or a hook in its
+   * repository says (CORE-1342). Each path as pathText gives it. Throws when git cannot read `treeish`, and on a
+   * checked-out submodule whose path is not UTF-8.
    */
-  notCheckedOut: (cwd: string, treeish: string, before: Readonly<Record<string, string>>) => Record<string, string>;
+  notCheckedOut: (
+    cwd: string,
+    treeish: string,
+    before: Readonly<Record<string, string>>,
+    leftOut?: boolean,
+  ) => Record<string, string>;
+  /**
+   * The files the index of the work tree at `cwd` marks skip-worktree that the work tree does not hold: what `commitAll`
+   * keeps as indexed, and no gate command runs on. A test could write such a file, load it and remove it, and the tree
+   * and the stats would be as before the command (CORE-1342). A submodule is not named: `notCheckedOut` reads those.
+   * Each path as pathText gives it. Throws when git cannot read the index.
+   */
+  leftOut: (cwd: string) => string[];
   /**
    * The paths, relative to the root of the work tree at `cwd`, of its files git does not ignore, tracked or not: what
    * `tree` reads. A checked-out submodule, or a repository nested in the work tree, is not itself listed: its own files
@@ -369,12 +406,15 @@ export interface Git {
   /** True when git has an author and a committer identity for a commit made in `cwd`. */
   canCommit: (cwd: string) => boolean;
   /**
-   * Creates branch `branch` at `base` and checks it out in a new worktree at `path`. The parent directory is created.
+   * Creates branch `branch` at `base` and checks it out in a new worktree at `path`, every file of it, whatever sparse
+   * checkout the checkout at `root` has: in a partial clone, git fetches the contents it lacks, asking for no password,
+   * and the checkout is killed after `limitMs` (WORKTREE_CHECKOUT_TIMEOUT_MS by default). The parent directory is
+   * created.
    * When it throws, the branch it created is gone: deleted only from `base`, and only once no worktree has it checked
    * out. When it cannot be deleted, the error says the branch is kept and why. A branch of that name that was already
    * there is never deleted.
    */
-  addWorktree: (root: string, path: string, branch: string, base: string) => void;
+  addWorktree: (root: string, path: string, branch: string, base: string, limitMs?: number) => void;
   /**
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
    * the tree whose id `tree` gives, before its "+". Nothing is committed inside a submodule.
@@ -383,10 +423,12 @@ export interface Git {
   /**
    * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
    * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
-   * included, and the commit is checked out into a new index, so a file the old one held marked skip-worktree is written
-   * too. Two things stay. The files `keep` names, relative to `path`, are not touched. And a checked-out submodule whose
-   * recorded commit is another than `before`, a commit or a tree, records for it, at any depth, is left checked out at
-   * that commit, with nothing else in it: the gate has to run on it (CORE-1277). Its repository is only read.
+   * included, and the commit is checked out into a new index, every file of it whatever sparse checkout is set, so a
+   * file the old one held marked skip-worktree, or one a sparse checkout leaves out, is written too. Two things stay.
+   * The files `keep` names, relative to `path`, are not touched. And a checked-out submodule whose recorded commit is
+   * another than `before`, a commit or a tree, records for it, at any depth, is left checked out at that commit, every
+   * file of it whatever sparse checkout its repository sets, with nothing else in it: the gate has to run on it
+   * (CORE-1277). Its repository is only read.
    *
    * Refused before anything is removed, as `removeWorktree` refuses: a path that is not named by a run id, that git does
    * not record as a worktree of this repository, or whose directory is not that worktree any more, a symbolic link or
@@ -1001,6 +1043,36 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     return found;
   };
   /**
+   * True when git reads `core.sparseCheckout` as true in the repository checked out at `at`: a checkout there, such as
+   * the setup command's `git submodule update`, leaves out what its sparse checkout says, and a test could write such a
+   * file and remove it unseen (CORE-1342). Throws when git fails to read it.
+   */
+  const setsSparseCheckout = (at: string): boolean => {
+    const args = ["config", "--type=bool", "--get", "core.sparseCheckout"];
+    const read = spawnGit(startablePath(at), args, { env });
+    // 1: not set.
+    if (read.status === 1 && read.stdout === "") return false;
+    return outputOf(args, read).trim() === "true";
+  };
+  /**
+   * The paths, as git's bytes, of the files the index of the work tree at `cwd` marks skip-worktree (`S`, or `s` when
+   * also assume-unchanged) that the work tree does not hold: those `stageAll` keeps as indexed (`leftOut`). A gitlink is
+   * passed over.
+   */
+  const leftOutIn = (cwd: string): Buffer[] => {
+    const found: Buffer[] = [];
+    eachRecord(cwd, ["ls-files", "--stage", "-v", "-z"], { env }, (entry) => {
+      // `<tag> <mode> <object> <stage>\t<path>`.
+      const tab = entry.indexOf(0x09);
+      if (tab === -1 || !/^[sS]$/.test(String.fromCharCode(entry[0] ?? 0))) return;
+      const path = entry.subarray(tab + 1);
+      if (entry.subarray(2, tab).toString("latin1").startsWith("160000 ")) return;
+      // Not followed: a committed symbolic link whose target is missing is on disk all the same.
+      if (lstatIfPresent(within(cwd, path)) === undefined) found.push(path);
+    });
+    return found;
+  };
+  /**
    * The submodules `treeish` records that are not checked out under `cwd`, at any depth, each as its path with `prefix`
    * before it and the commit recorded for it (`notCheckedOut`). `then` is the tree that the commit of `cwd`'s repository
    * recorded for `before` holds, when `cwd` is a submodule that was not checked out for it, else null.
@@ -1011,13 +1083,16 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     prefix: string,
     before: Readonly<Record<string, string>>,
     then: string | null,
+    leftOut: boolean,
   ): [string, string][] => {
     const found: [string, string][] = [];
     const was = new Map(then === null ? [] : gitlinks(cwd, then).map((link) => [link.path, link.commit]));
     for (const { path, commit } of gitlinks(cwd, treeish)) {
       const name = `${prefix}${path}`;
       const at = join(cwd, path);
-      if (!isCheckedOut(at)) {
+      // One whose repository sets a sparse checkout counts as not checked out: the gate would not run on every file of
+      // the commit recorded for it. With `leftOut`, so does one whose index leaves a file off the disk, however it did.
+      if (!isCheckedOut(at) || setsSparseCheckout(at) || (leftOut && leftOutIn(startablePath(at)).length > 0)) {
         if (was.get(path) !== commit) found.push([name, commit]);
         continue;
       }
@@ -1030,7 +1105,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const recorded = treeIn(commit) ?? treeIn("HEAD");
       if (recorded === null) continue;
       const commitThen = was.get(path) ?? (Object.hasOwn(before, name) ? before[name] : undefined);
-      found.push(...absent(dir, recorded, `${name}/`, before, commitThen === undefined ? null : treeIn(commitThen)));
+      const thenTree = commitThen === undefined ? null : treeIn(commitThen);
+      found.push(...absent(dir, recorded, `${name}/`, before, thenTree, leftOut));
     }
     return found;
   };
@@ -1237,10 +1313,12 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     },
     gitlinks,
     unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),
-    notCheckedOut: (cwd, treeish, before) => Object.fromEntries(absent(cwd, treeish, "", before, null)),
+    notCheckedOut: (cwd, treeish, before, leftOut = false) =>
+      Object.fromEntries(absent(cwd, treeish, "", before, null, leftOut)),
+    leftOut: (cwd) => leftOutIn(cwd).map(pathText),
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
-    addWorktree: (root, path, branch, base) => {
+    addWorktree: (root, path, branch, base, limitMs = WORKTREE_CHECKOUT_TIMEOUT_MS) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
       const quiet = hooksOff(root, env);
       const ref = `refs/heads/${branch}`;
@@ -1250,10 +1328,23 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         write(root, quiet, "worktree", "add", "--quiet", "--no-checkout", "-b", branch, path, base);
         // The checkout `worktree add` would make, with the hooks off that only the new worktree's configuration names,
         // such as one an `includeIf "onbranch:..."` includes. In the worktree's environment: GIT_DIR or GIT_WORK_TREE
-        // naming the checkout would make the reset act on the checkout.
+        // naming the checkout would make the reset act on the checkout. Every file of the base, though git copies the
+        // checkout's sparse checkout to the new worktree: the entry round judges the files every later round does, and a
+        // partial clone fetches what the sparse checkout left out now, before any agent turn.
+        // With no password asked for, and a time limit: a partial clone's fetch from a remote that does not answer would
+        // otherwise hold `run` forever.
         const inWorktree = worktreeEnv(env);
         try {
-          write(path, hooksOff(path, inWorktree), "reset", "--hard", "--quiet", "--no-recurse-submodules");
+          const args = [...WHOLE_CHECKOUT, "reset", "--hard", "--quiet", "--no-recurse-submodules"];
+          const call = { env: hooksOff(path, { ...inWorktree, ...NO_PROMPT }), timeout: limitMs };
+          const checkout = spawnGit(path, args, call);
+          if ((checkout.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+            throw new Error(
+              `the checkout of the base was killed at its limit of ${limitMs / 1000}s: in a partial clone git fetches ` +
+                "the files a sparse checkout leaves out from your remote, and the fetch did not end",
+            );
+          }
+          outputOf(args, checkout);
         } catch (error) {
           spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
           throw error;
@@ -1308,16 +1399,21 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // worktree only, and one the run's user cannot open stops it before anything is removed.
       const opened = openDirectories(path, spared);
       const aside = emptyWorkTree(path, spared, committed, opened);
+      // A new index, and a checkout of every file whatever sparse checkout a turn set: no file the commit holds is left
+      // off the disk for a test to write and remove unseen (CORE-1342).
       rmSync(join(gitDir, "index"), { force: true });
       const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
-      write(path, quiet, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
+      write(path, quiet, ...WHOLE_CHECKOUT, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
       for (const { path: at, commit, repository } of moved) {
         // Into an index of its own: the `.git` of a submodule can name any repository, a person's included.
         const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
         try {
           const dir = startablePath(join(path, at));
           const reads = { ...hooksOff(dir, inWorktree), GIT_INDEX_FILE: join(scratch, "index") };
-          write(dir, reads, `--git-dir=${repository}`, `--work-tree=${dir}`, "read-tree", "--reset", "-u", commit);
+          // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
+          // such as a file an `include.path` there names, can turn one on (CORE-1342).
+          const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
+          write(dir, reads, ...WHOLE_CHECKOUT, ...place, "read-tree", "--reset", "-u", commit);
         } finally {
           rmSync(scratch, { recursive: true, force: true });
         }

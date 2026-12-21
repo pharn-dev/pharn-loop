@@ -30,10 +30,11 @@ import { type Cause, stopReason } from "./stops.js";
 //   S7  setup of a later round              not 0, killed at its   fix, iteration + 1, or cap (iteration-cap) at
 //                                           limit, or it changed   the cap: the gate does not run
 //                                           a file git does not
-//                                           ignore, or left a
-//                                           submodule not checked
-//                                           out that was before the
-//                                           first turn
+//                                           ignore, or left one of
+//                                           the commit off the disk,
+//                                           or left a submodule not
+//                                           checked out that was
+//                                           before the first turn
 //   E1  entry or gate, more commands left   any but cannot-start   same phase, next command (not after a kill
 //                                                                  at entry: that ends the entry round)
 //   E2  entry, round done                   all 0                  entry check, gate timeouts measured
@@ -300,8 +301,9 @@ export interface StepOutcome {
   gateChanges: readonly string[];
   /**
    * For an entry or gate command, the test command after the test turn and the setup command of a later round, the files
-   * it changed in the work tree that git does not ignore, as the `changedFiles` port named them; empty for any other step
-   * and when it changed none. Only counted, never read.
+   * it changed in the work tree that git does not ignore, as the `changedFiles` port named them, and for that setup
+   * command also those of the commit it left off the disk, as the `leftOutFiles` port named them; empty for any other
+   * step and when it changed none. Only counted, never read.
    */
   changedFiles: readonly string[];
   /**
@@ -329,8 +331,8 @@ export interface StepOutcome {
   /**
    * For a committed build or fix turn, the submodules its commit records that are not checked out, and were checked out,
    * not there or recorded at another commit just before the run's first agent turn (`newlyUnrecorded`), but those in
-   * `unrecordedSubmodules`, and the same after the setup command of a later round; empty for any other step and when there
-   * is none. Only counted, never read.
+   * `unrecordedSubmodules`, and the same after the setup command of a later round, where one whose index leaves a file
+   * off the disk counts as not checked out; empty for any other step and when there is none. Only counted, never read.
    */
   notCheckedOut: readonly string[];
 }
