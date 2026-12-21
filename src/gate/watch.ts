@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
 import { type Git, pathBytes, startablePath } from "../git.js";
@@ -20,6 +20,9 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 //   package.json defines are followed. A package manager's command that runs scripts no command names, `npm test` or
 //   `npm install` and its `prepare`, names them too (IMPLIED_SCRIPTS), whether the base defines them or not, since
 //   adding one changes what the command runs.
+// - the install scripts of every other package.json in the repository, when the watched scripts hold an install's
+//   (INSTALL_LIFECYCLE): an install runs a workspace package's and a `file:` dependency's own install scripts too, so
+//   adding, changing or removing one changes what the setup command runs (CORE-1360).
 // - the settings test runners, coverage tools, linters and formatters read from the root package.json (MANIFEST_KEYS),
 //   by their JSON value, and each one either side holds when a byte order mark was added at the file's start or
 //   dropped from it: npm, pnpm and `node --run` drop the mark, so the scripts are compared by value alone, but some
@@ -27,16 +30,17 @@ import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 // - a watched script or key that either side writes twice (manifestRepeats): `node --run` reads the first of a key's
 //   values, and JSON.parse, npm and pnpm the last, so a script compared equal can still run differently. The tools'
 //   own readers were not all measured, so a repeat under one of their keys counts too, whichever value each takes.
-// - the gate files: the paths that match DEFAULT_GATE_FILES, the run's own patterns or a file of the base the setup
-//   command names (setupFiles) and were added, removed, changed or renamed in or out, in the tree the work tree holds
-//   after the step, and inside each checked-out submodule, in its own work tree against the commit the base records
-//   for it.
+// - the gate files: the paths that match DEFAULT_GATE_FILES, the run's own patterns or a file the setup command reaches
+//   (setupFiles: one its text, a script it runs or a package manager's settings name, then one such a file names, and
+//   so on) and were added, removed, changed or renamed in or out, in the tree the work tree holds after the step, and
+//   inside each checked-out submodule, in its own work tree against the commit the base records for it.
 // - the gate files git ignores: from the first agent turn on, the files that match the same patterns and that git
 //   ignores, by their content, against what the work tree held before that turn. A directory git ignores as a whole,
 //   node_modules among them, is not read.
-// What is not followed: a file a command executes or reads that no pattern lists, a file inside a directory git ignores
-// as a whole, a workspace's own package.json, a script the base does not define, and configuration from outside the
-// repository. docs/LIMITS.md says so.
+// What is not followed: a file a command executes or reads that no pattern lists and no word names, a path a script
+// computes, a file inside a directory git ignores as a whole, a workspace's own package.json but its install scripts, a
+// script the base does not define, the text of a file inside a submodule, a dependency from a registry or a git
+// remote, and configuration from outside the repository. docs/LIMITS.md says so.
 
 /**
  * The gate files every run watches: test runners' and coverage tools' settings, build and task runners, the package
@@ -67,6 +71,8 @@ export const DEFAULT_GATE_FILES: readonly string[] = [
   "Taskfile.yml",
   "Taskfile.yaml",
   ".npmrc",
+  ".pnpmfile.*",
+  "pnpm-workspace.yaml",
   ".yarnrc",
   ".yarnrc.yml",
   ".pnp.cjs",
@@ -121,9 +127,22 @@ const RUNNER_PREFIXES = ["npm:", "pnpm:", "yarn:", "bun:", "node:", "deno:"] as 
 /**
  * The scripts npm runs around an install of the project's own dependencies, besides their `pre` and `post` scripts:
  * `npm install` and `npm ci` run `preinstall`, `install`, `postinstall`, `prepublish`, `preprepare`, `prepare` and
- * `postprepare`, and `dependencies` after node_modules changed. pnpm, Yarn and Bun run the same scripts, in part.
+ * `postprepare`, and `dependencies` after node_modules changed. pnpm, Yarn and Bun run the same scripts, in part, and
+ * pnpm runs `pnpm:devPreinstall` of the root before it installs.
  */
-const INSTALL_SCRIPTS: readonly string[] = ["install", "prepublish", "prepare", "dependencies"];
+const INSTALL_SCRIPTS: readonly string[] = ["install", "prepublish", "prepare", "dependencies", "pnpm:devPreinstall"];
+
+/**
+ * The scripts an install runs from the package.json of a workspace package or of a dependency the repository holds
+ * (`file:`, `link:`), as from the root's: compared in every package.json of the repository when the watched scripts
+ * hold one of them.
+ */
+const INSTALL_LIFECYCLE: ReadonlySet<string> = new Set(
+  ["install", "prepublish", "prepare"].flatMap((name) => [`pre${name}`, name, `post${name}`]),
+);
+
+/** The pathspec of every package.json in the repository, at any depth, the root's included. */
+const MANIFESTS = ":(top,glob)**/package.json";
 
 /**
  * The commands of npm (and pnpm, Yarn and Bun, which share the words) that run scripts their text does not name, with
@@ -265,13 +284,15 @@ function repeatsOf(manifest: string | null): {
  * is dropped. When one has the mark and the other does not, every key of `keys` that either side holds counts as
  * changed too: a tool that reads the file without dropping the mark finds no JSON and silently drops its key. The
  * scripts are still compared by value, since npm, pnpm and `node --run` all drop the mark. A watched script or key that
- * either side writes twice (manifestRepeats) counts as changed as well.
+ * either side writes twice (manifestRepeats) counts as changed as well. `file` names the package.json in each line: the
+ * root's by default, another by its path in quotes, as `"pkgs/a/package.json" script "<name>"`.
  */
 export function manifestChanges(
   base: string | null,
   head: string | null,
   scripts: readonly string[],
   keys: readonly string[],
+  file = "package.json",
 ): string[] {
   const value = (table: Record<string, unknown>, name: string): string =>
     JSON.stringify(Object.hasOwn(table, name) ? table[name] : null);
@@ -292,9 +313,9 @@ export function manifestChanges(
   return [
     ...scripts
       .filter((name) => differ(beforeScripts, afterScripts, name) || before.script(name) || after.script(name))
-      .map((name) => `package.json script ${JSON.stringify(name)}`),
-    ...(before.scripts || after.scripts ? [SCRIPTS_KEY] : []),
-    ...keys.filter(keyChanged).map((key) => `package.json key ${JSON.stringify(key)}`),
+      .map((name) => `${file} script ${JSON.stringify(name)}`),
+    ...(before.scripts || after.scripts ? [`${file} key "scripts"`] : []),
+    ...keys.filter(keyChanged).map((key) => `${file} key ${JSON.stringify(key)}`),
   ];
 }
 
@@ -390,6 +411,26 @@ export function createGateChangesPort(
     }
     return changes;
   };
+  /**
+   * The install scripts of `scripts` that changed in a package.json other than the root's, between `base` and `id`: an
+   * install runs a workspace package's and a `file:` dependency's own. Only a package.json that changed is read.
+   */
+  const installScripts = (root: string, base: string, id: string, scripts: readonly string[]): string[] => {
+    const lifecycle = scripts.filter((name) => INSTALL_LIFECYCLE.has(name));
+    if (lifecycle.length === 0) return [];
+    return git
+      .changedPaths(root, base, id, [MANIFESTS])
+      .filter((path) => path !== "package.json")
+      .flatMap((path) =>
+        manifestChanges(
+          git.showFile(root, base, path),
+          git.showFile(root, id, path),
+          lifecycle,
+          [],
+          JSON.stringify(path),
+        ),
+      );
+  };
   return ({ root, base, tree, watch, ignored }) => {
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
@@ -401,6 +442,7 @@ export function createGateChangesPort(
         watch.scripts,
         watch.keys,
       ),
+      ...installScripts(root, base, id, watch.scripts),
       ...git.changedPaths(root, base, id, gateFilePathspecs(watch.files)).map((path) => `file ${JSON.stringify(path)}`),
       ...inSubmodules(root, "", base, tree, watch.files),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
@@ -408,26 +450,124 @@ export function createGateChangesPort(
   };
 }
 
+/** What setupFiles reads of the base commit. */
+export interface SetupBase {
+  /** The text of the file the base holds at `path`, relative to the root, or null when it holds no file there. */
+  read: (path: string) => string | null;
+  /** The paths of the submodules the base records. */
+  submodules: readonly string[];
+  /** The paths of the package.json files the base holds, at any depth. */
+  manifests: readonly string[];
+}
+
 /**
- * The files of the base that a word of the setup command's text names, which the run then compares as gate files: the
- * setup command runs again before each round, on the turn's commit, so a script it runs (`setup.sh` in `sh setup.sh`) is
- * part of how the gate runs. A word is split as a script's name is (WORD_SEPARATORS), with each leading `./` dropped.
- * A word that cannot be a gate file pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an
- * empty, `.` or `..` part, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. `holds` says whether the base commit
- * holds a file, not a directory, at a path. Sorted, with no duplicate. A script such a file runs in turn is not named
- * (docs/LIMITS.md).
+ * The package managers' settings at the root that can name a file an install runs: pnpm's `pnpmfile`, Yarn's `yarnPath`
+ * and `plugins`, Bun's `preload`. They are gate files themselves (DEFAULT_GATE_FILES); the files they name are followed.
  */
-export function setupFiles(setup: string, holds: (path: string) => boolean): string[] {
+const PACKAGE_MANAGER_SETTINGS: readonly string[] = [
+  ".npmrc",
+  "pnpm-workspace.yaml",
+  ".yarnrc.yml",
+  ".yarnrc",
+  "bunfig.toml",
+];
+
+/**
+ * The files an install reads whether a word names them or not, which a turn that adds a dependency changes: never named.
+ * A package.json's scripts are compared by name instead.
+ */
+const DEPENDENCY_FILES: ReadonlySet<string> = new Set([
+  "package.json",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+]);
+
+/** The most bytes of a named file whose words are followed: a larger one is named, and the files it names are not. */
+const FOLLOWED_BYTES = 1024 * 1024;
+
+/**
+ * The files the setup command reaches, which the run then compares as gate files: the setup command runs again before
+ * each round, on the turn's commit, so a script it runs is part of how the gate runs. They are the files of the base a
+ * word names in the setup command's text, in the text of each root package.json script the setup command alone reaches
+ * (watchedScripts), in the package managers' settings at the root (PACKAGE_MANAGER_SETTINGS) and, when the setup command
+ * runs an install, in the install scripts of every other package.json of the base; then those a word of a named file's
+ * own text names, and so on, to any depth (CORE-1360). A word is split as a script's name is (WORD_SEPARATORS), with
+ * each leading `./` dropped, and is taken from the root, and, for a text in a directory below it, from that directory
+ * too: an install runs a package's scripts there, and a script names a file beside it. A word that cannot be a gate file
+ * pattern is skipped: an absolute one, one that starts with `:` or `!`, one with an empty, `.` or `..` part from the root
+ * or that leaves the root from its directory, or one that holds `\`, `*`, `?`, `[`, `]`, `{` or `}`. A path inside a
+ * submodule the base records is named, and its text is not read, since the submodule's objects may be missing. A
+ * package.json and a lockfile are never named (DEPENDENCY_FILES), and a file over FOLLOWED_BYTES or with a NUL byte is
+ * named, not followed. Sorted, with no duplicate. A path a script computes is not named (docs/LIMITS.md).
+ */
+export function setupFiles(setup: string, manifest: string | null, base: SetupBase): string[] {
   const named = new Set<string>();
-  for (const word of setup.split(WORD_SEPARATORS)) {
-    let path = word;
-    while (path.startsWith("./")) path = path.slice(2);
-    if (path === "" || path.startsWith("/") || path.startsWith(":") || path.startsWith("!")) continue;
-    if (/[\\*?[\]{}]/u.test(path)) continue;
-    if (path.split("/").some((part) => part === "" || part === "." || part === "..")) continue;
-    if (holds(path)) named.add(path);
+  const followed = new Set<string>();
+  const queue: { text: string; dir: string }[] = [{ text: setup, dir: "" }];
+  const table = scriptsOf(manifest) ?? {};
+  const reached = watchedScripts(manifest, [], [setup]);
+  for (const name of reached) {
+    const text = Object.hasOwn(table, name) ? table[name] : undefined;
+    if (typeof text === "string") queue.push({ text, dir: "" });
+  }
+  for (const path of PACKAGE_MANAGER_SETTINGS) {
+    const text = base.read(path);
+    if (text !== null) queue.push({ text, dir: "" });
+  }
+  if (reached.some((name) => INSTALL_LIFECYCLE.has(name))) {
+    for (const path of base.manifests) {
+      if (path === "package.json") continue;
+      const scripts = scriptsOf(base.read(path)) ?? {};
+      const dir = posix.dirname(path);
+      for (const name of INSTALL_LIFECYCLE) {
+        const text = Object.hasOwn(scripts, name) ? scripts[name] : undefined;
+        if (typeof text === "string") queue.push({ text, dir });
+      }
+    }
+  }
+  const inSubmodule = (path: string): boolean => base.submodules.some((dir) => path.startsWith(`${dir}/`));
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const word of next.text.split(WORD_SEPARATORS)) {
+      for (const path of pathsOf(word, next.dir)) {
+        if (named.has(path) || DEPENDENCY_FILES.has(posix.basename(path))) continue;
+        if (inSubmodule(path)) {
+          named.add(path);
+          continue;
+        }
+        const text = base.read(path);
+        if (text === null) continue;
+        named.add(path);
+        if (followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES || text.includes("\0")) continue;
+        followed.add(path);
+        queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path) });
+      }
+    }
   }
   return [...named].sort();
+}
+
+/**
+ * The paths relative to the root that `word` can name in a text in the directory `dir` ("" for the root): the word
+ * itself from the root, and from `dir` when it is below the root. None when the word cannot be a gate file pattern.
+ */
+function pathsOf(word: string, dir: string): string[] {
+  let path = word;
+  while (path.startsWith("./")) path = path.slice(2);
+  if (path === "" || path.startsWith("/") || path.startsWith(":") || path.startsWith("!")) return [];
+  if (/[\\*?[\]{}]/u.test(path)) return [];
+  const paths: string[] = [];
+  if (!path.split("/").some((part) => part === "" || part === "." || part === "..")) paths.push(path);
+  if (dir !== "") {
+    const joined = posix.normalize(posix.join(dir, path));
+    const parts = joined.split("/");
+    if (!parts.some((part) => part === "" || part === "." || part === "..") && !paths.includes(joined))
+      paths.push(joined);
+  }
+  return paths;
 }
 
 /**

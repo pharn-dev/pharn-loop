@@ -16,6 +16,7 @@ import {
   MANIFEST_KEYS,
   manifestChanges,
   manifestRepeats,
+  type SetupBase,
   setupFiles,
   submodulePathspecs,
   watchedScripts,
@@ -113,7 +114,11 @@ describe("watchedScripts", () => {
     "preprepare",
     "preprepublish",
     "prepublish",
-  ];
+    // pnpm runs the root's pnpm:devPreinstall before it installs; the pre and post names come with every watched name.
+    "pnpm:devPreinstall",
+    "postpnpm:devPreinstall",
+    "prepnpm:devPreinstall",
+  ].sort();
 
   test.each(["install", "i", "ci", "clean-install", "rebuild", "update"])(
     "npm %s names the scripts an install runs, prepare among them, whether the base defines them or not",
@@ -454,41 +459,139 @@ describe("gateFilePathspecs", () => {
 });
 
 describe("setupFiles", () => {
-  /** A base that holds `files`, and nothing else. */
-  const holding =
-    (...files: string[]) =>
-    (path: string): boolean =>
-      files.includes(path);
+  /** A base that holds `files`, by path and text, the submodules `submodules`, and nothing else. */
+  const holding = (files: Record<string, string> = {}, submodules: string[] = []): SetupBase => ({
+    read: (path) => (Object.hasOwn(files, path) ? (files[path] ?? null) : null),
+    submodules,
+    manifests: Object.keys(files).filter((path) => path === "package.json" || path.endsWith("/package.json")),
+  });
+  /** A base that holds each of `paths`, with no word in it. */
+  const holdingFiles = (...paths: string[]): SetupBase => holding(Object.fromEntries(paths.map((path) => [path, ""])));
+  /** A package.json text with `scripts`. */
+  const manifestOf = (scripts: Record<string, string>): string => JSON.stringify({ name: "x", scripts });
 
   test("names each word of the setup command that is a file of the base, with ./ dropped, sorted and once", () => {
-    const base = holding("setup.sh", "tools/prepare.sh", "requirements.txt");
-    expect(setupFiles("sh setup.sh", base)).toEqual(["setup.sh"]);
+    const base = holdingFiles("setup.sh", "tools/prepare.sh", "requirements.txt");
+    expect(setupFiles("sh setup.sh", null, base)).toEqual(["setup.sh"]);
     expect(
-      setupFiles("./tools/prepare.sh && pip install -r requirements.txt; sh ././setup.sh || sh setup.sh", base),
+      setupFiles("./tools/prepare.sh && pip install -r requirements.txt; sh ././setup.sh || sh setup.sh", null, base),
     ).toEqual(["requirements.txt", "setup.sh", "tools/prepare.sh"]);
-    expect(setupFiles('bash -c "./setup.sh"', base)).toEqual(["setup.sh"]);
-    expect(setupFiles("FILE=setup.sh make", base)).toEqual(["setup.sh"]);
+    expect(setupFiles('bash -c "./setup.sh"', null, base)).toEqual(["setup.sh"]);
+    expect(setupFiles("FILE=setup.sh make", null, base)).toEqual(["setup.sh"]);
   });
 
   test("names no word that is absolute, leaves the repository or holds a character a pattern refuses", () => {
     const asked: string[] = [];
-    const base = (path: string): boolean => {
-      asked.push(path);
-      return true;
+    const base: SetupBase = {
+      read: (path) => {
+        asked.push(path);
+        return "";
+      },
+      submodules: [],
+      manifests: [],
     };
     expect(
       setupFiles(
         "sh /etc/setup.sh ../up.sh a/../b.sh a//b.sh ./. :x !x a\\b.sh *.sh s?.sh [s].sh {s}.sh a/./b.sh x/ ok.sh",
+        null,
         base,
       ),
     ).toEqual(["ok.sh", "sh"]);
-    expect(asked).toEqual(["sh", "ok.sh"]);
+    expect(asked.filter((path) => !path.startsWith("."))).toEqual([
+      "pnpm-workspace.yaml",
+      "bunfig.toml",
+      "sh",
+      "ok.sh",
+    ]);
   });
 
   test("names nothing the base does not hold", () => {
-    expect(setupFiles("npm ci", holding())).toEqual([]);
-    expect(setupFiles("sh setup.sh", holding("other.sh"))).toEqual([]);
-    expect(setupFiles("", holding(""))).toEqual([]);
+    expect(setupFiles("npm ci", null, holding())).toEqual([]);
+    expect(setupFiles("sh setup.sh", null, holdingFiles("other.sh"))).toEqual([]);
+    expect(setupFiles("", null, holdingFiles(""))).toEqual([]);
+  });
+
+  test("follows a script a named script runs, to any depth, each file once", () => {
+    const base = holding({
+      "setup.sh": "sh tools/prepare.sh\n",
+      "tools/prepare.sh": ". ./tools/env.sh && node tools/write.js\n",
+      "tools/env.sh": "sh setup.sh # back to the start\n",
+      "tools/write.js": 'require("./lib.js");\n',
+      "tools/lib.js": "",
+    });
+    expect(setupFiles("sh setup.sh", null, base)).toEqual([
+      "setup.sh",
+      "tools/env.sh",
+      "tools/lib.js",
+      "tools/prepare.sh",
+      "tools/write.js",
+    ]);
+  });
+
+  test("follows the scripts the setup command reaches in package.json, and not the gate commands' own", () => {
+    const manifest = manifestOf({
+      postinstall: "sh tools/install.sh",
+      test: "node --test test/calc.test.js",
+      setup: "sh tools/setup.sh",
+    });
+    const base = holdingFiles("tools/install.sh", "tools/setup.sh", "test/calc.test.js");
+    expect(setupFiles("npm ci", manifest, base)).toEqual(["tools/install.sh"]);
+    expect(setupFiles("npm run setup", manifest, base)).toEqual(["tools/setup.sh"]);
+  });
+
+  test("follows what the package managers' settings name, which are gate files themselves", () => {
+    const base = holding({
+      "pnpm-workspace.yaml": "packages:\n  - pkgs/*\npnpmfile: tools/hooks.cjs\n",
+      ".yarnrc.yml": "yarnPath: .yarn/releases/yarn-4.9.1.cjs\nplugins:\n  - path: .yarn/plugins/x.cjs\n",
+      ".npmrc": "script-shell=tools/sh\n",
+      "tools/hooks.cjs": "",
+      ".yarn/releases/yarn-4.9.1.cjs": "",
+      ".yarn/plugins/x.cjs": "",
+      "tools/sh": "",
+    });
+    expect(setupFiles("pnpm install", null, base)).toEqual([
+      ".yarn/plugins/x.cjs",
+      ".yarn/releases/yarn-4.9.1.cjs",
+      "tools/hooks.cjs",
+      "tools/sh",
+    ]);
+  });
+
+  test("follows the install scripts of every other package.json from its directory, when the setup command installs", () => {
+    const base = holding({
+      "package.json": manifestOf({}),
+      "pkgs/a/package.json": manifestOf({ postinstall: "sh scripts/build.sh", test: "sh scripts/test.sh" }),
+      "pkgs/a/scripts/build.sh": "",
+      "pkgs/a/scripts/test.sh": "",
+      "tools/helper/package.json": manifestOf({ prepare: "node ../../tools/prepare.js" }),
+      "tools/prepare.js": "",
+    });
+    expect(setupFiles("npm ci", base.read("package.json"), base)).toEqual([
+      "pkgs/a/scripts/build.sh",
+      "tools/prepare.js",
+    ]);
+    expect(setupFiles("sh -c true", base.read("package.json"), base)).toEqual([]);
+  });
+
+  test("names a path inside a submodule the base records, without reading it", () => {
+    const asked: string[] = [];
+    const base: SetupBase = { ...holding({}, ["lib"]), read: (path) => (asked.push(path), null) };
+    expect(setupFiles("git submodule update --init && sh lib/setup.sh lib", null, base)).toEqual(["lib/setup.sh"]);
+    expect(asked).not.toContain("lib/setup.sh");
+  });
+
+  test("never names a package.json or a lockfile, and does not follow a large or binary file", () => {
+    const base = holding({
+      "setup.sh": "cat package.json package-lock.json pnpm-lock.yaml yarn.lock && sh big.sh bin.sh\n",
+      "package.json": "{}",
+      "package-lock.json": "{}",
+      "pnpm-lock.yaml": "",
+      "yarn.lock": "",
+      "big.sh": `sh hidden.sh${" ".repeat(1024 * 1024)}`,
+      "bin.sh": "\0sh hidden.sh",
+      "hidden.sh": "",
+    });
+    expect(setupFiles("sh setup.sh", null, base)).toEqual(["big.sh", "bin.sh", "setup.sh"]);
   });
 });
 

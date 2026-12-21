@@ -39,7 +39,14 @@ import {
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
 import { shellWord } from "./gate/shell.js";
-import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats, setupFiles } from "./gate/watch.js";
+import {
+  createGateChangesPort,
+  gateWatch,
+  ignoredGateFiles,
+  manifestRepeats,
+  type SetupBase,
+  setupFiles,
+} from "./gate/watch.js";
 import { fileStats, writtenFiles } from "./gate/writes.js";
 import {
   createGit,
@@ -571,8 +578,8 @@ async function run(
   if (misplaced !== null) return refuse(io, misplaced);
   const gateFiles = values["gate-file"] ?? [];
   // The setup command runs again before each round, on the turn's commit (CORE-1266): the scripts it runs and the files
-  // of the base it names are compared as a gate command's are.
-  const named = setup === null ? [] : setupFiles(setup, (file) => git.showFile(root, base, file) !== null);
+  // of the base it reaches are compared as a gate command's are (CORE-1360).
+  const named = setup === null ? [] : setupFiles(setup, manifest, setupBase(git, root, base));
   const watch = gateWatch(manifest, discovered, setup === null ? gates : [...gates, setup], [...gateFiles, ...named]);
   // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
   // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
@@ -713,6 +720,19 @@ async function run(
  * Who accepted that the run executes here. The flag wins, and the record is then not read; nor is it for a run that
  * does not execute on a host.
  */
+/**
+ * What the setup command can reach of the base commit, for setupFiles: its files, read once, the submodules it records
+ * and its package.json files.
+ */
+function setupBase(git: Git, root: string, base: string): SetupBase {
+  const files = new Set(git.changedPaths(root, null, base, [":(top,glob)**"]));
+  return {
+    read: (path) => (files.has(path) ? git.showFile(root, base, path) : null),
+    submodules: git.gitlinks(root, base).map((link) => link.path),
+    manifests: [...files].filter((path) => path === "package.json" || path.endsWith("/package.json")),
+  };
+}
+
 function hostAcceptance(flag: boolean, local: boolean, request: AcceptanceRequest): HostAcceptance {
   if (flag) return { kind: "flag" };
   if (!local) return { kind: "none", why: null };
