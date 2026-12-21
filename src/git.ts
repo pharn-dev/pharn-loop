@@ -658,9 +658,10 @@ const RECORD_BLOCK = 64 * 1024;
 /**
  * Gives each NUL-terminated record of the file open at `fd` to `each`, in order, reading `block` bytes at a time from
  * its start: memory holds a block, the record that crosses it and what `each` keeps. A last record without its NUL is
- * given too. Each record is its own copy of the bytes, never decoded.
+ * given too. Each record is its own copy of the bytes, never decoded. `separator`, a byte, ends a record in place of
+ * the NUL: a line feed for a listing of lines.
  */
-export function readRecords(fd: number, each: (record: Buffer) => void, block = RECORD_BLOCK): void {
+export function readRecords(fd: number, each: (record: Buffer) => void, block = RECORD_BLOCK, separator = 0): void {
   const buffer = Buffer.alloc(block);
   let rest = Buffer.alloc(0);
   for (let position = 0; ; ) {
@@ -669,7 +670,7 @@ export function readRecords(fd: number, each: (record: Buffer) => void, block = 
     position += read;
     const chunk = rest.length > 0 ? Buffer.concat([rest, buffer.subarray(0, read)]) : buffer.subarray(0, read);
     let start = 0;
-    for (let end = chunk.indexOf(0, start); end !== -1; end = chunk.indexOf(0, start)) {
+    for (let end = chunk.indexOf(separator, start); end !== -1; end = chunk.indexOf(separator, start)) {
       // A copy: `buffer` is read into again, and `each` may keep the record.
       each(Buffer.from(chunk.subarray(start, end)));
       start = end + 1;
@@ -680,13 +681,75 @@ export function readRecords(fd: number, each: (record: Buffer) => void, block = 
   if (rest.length > 0) each(rest);
 }
 
+/** An object of `git cat-file --batch` output: its id, and its type and content, or null for both when it is missing. */
+export interface BatchObject {
+  id: string;
+  type: string | null;
+  content: Buffer | null;
+}
+
 /**
- * Runs git with `args` in `cwd` and gives each NUL-terminated record of its standard output to `each`. git writes to a
- * file, not to memory, so no listing is too long to read. The file's name goes before git starts where the file system
+ * Gives each object of the `git cat-file --batch` output in the file open at `fd` to `each`, in order, reading `block`
+ * bytes at a time from its start: a `<id> <type> <size>` line, the content and a line feed, or a `<id> missing` line.
+ * Memory holds a block and the object that crosses it. Throws when the output ends inside an object.
+ */
+export function readObjects(fd: number, each: (object: BatchObject) => void, block = RECORD_BLOCK): void {
+  const buffer = Buffer.alloc(block);
+  let rest = Buffer.alloc(0);
+  let open: { id: string; type: string; size: number } | null = null;
+  for (let position = 0; ; ) {
+    const read = readSync(fd, buffer, 0, block, position);
+    if (read === 0) break;
+    position += read;
+    // A copy: `buffer` is read into again, and `each` may keep the content.
+    rest = Buffer.concat([rest, buffer.subarray(0, read)]);
+    for (;;) {
+      if (open === null) {
+        const line = rest.indexOf(0x0a);
+        if (line === -1) break;
+        const [id = "", type = "", size] = rest.toString("latin1", 0, line).split(" ");
+        rest = rest.subarray(line + 1);
+        if (size === undefined) {
+          each({ id, type: null, content: null });
+          continue;
+        }
+        open = { id, type, size: Number(size) };
+      }
+      if (rest.length < open.size + 1) break;
+      each({ id: open.id, type: open.type, content: rest.subarray(0, open.size) });
+      rest = rest.subarray(open.size + 1);
+      open = null;
+    }
+  }
+  if (open !== null || rest.length > 0) throw new Error("git cat-file --batch ended inside an object");
+}
+
+/**
+ * Gives each path and value of the `git check-attr -z` output in the file open at `fd` to `each`, in order, reading
+ * `block` bytes at a time: `<path>\0<attribute>\0<value>\0` for each, a value never left out.
+ */
+export function readAttributes(fd: number, each: (path: Buffer, value: Buffer) => void, block = RECORD_BLOCK): void {
+  let fields: Buffer[] = [];
+  readRecords(
+    fd,
+    (field) => {
+      fields.push(field);
+      if (fields.length < 3) return;
+      const [path = Buffer.alloc(0), , value = Buffer.alloc(0)] = fields;
+      fields = [];
+      each(path, value);
+    },
+    block,
+  );
+}
+
+/**
+ * Runs git with `args` in `cwd` and gives the file open at `fd` that holds its standard output to `read`. git writes to
+ * a file, not to memory, so no output is too long to read. The file's name goes before git starts where the file system
  * allows it, otherwise once git is done: nothing else can open it, and a driver killed meanwhile leaves nothing behind
  * where the name went first. Throws when git fails, with what it said.
  */
-function eachRecord(cwd: string, args: readonly string[], call: GitCall, each: (record: Buffer) => void): void {
+function eachOutput(cwd: string, args: readonly string[], call: GitCall, read: (fd: number) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-list-"));
   try {
     const fd = openSync(join(dir, "out"), "w+", 0o600);
@@ -699,7 +762,7 @@ function eachRecord(cwd: string, args: readonly string[], call: GitCall, each: (
         // Removed below.
       }
       outputOf(args, spawnGit(cwd, args, { ...call, stdout: fd }));
-      readRecords(fd, each);
+      read(fd);
     } finally {
       closeSync(fd);
     }
@@ -707,6 +770,54 @@ function eachRecord(cwd: string, args: readonly string[], call: GitCall, each: (
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/**
+ * Runs git with `args` in `cwd` and gives each record of its standard output to `each`, through a file (eachOutput):
+ * each ends with a NUL, or with `separator`.
+ */
+function eachRecord(
+  cwd: string,
+  args: readonly string[],
+  call: GitCall,
+  each: (record: Buffer) => void,
+  separator = 0,
+): void {
+  eachOutput(cwd, args, call, (fd) => readRecords(fd, each, RECORD_BLOCK, separator));
+}
+
+/** Runs `git cat-file --batch`, as `args`, in `cwd` and gives each object it prints to `each` (readObjects). */
+function eachObject(cwd: string, args: readonly string[], call: GitCall, each: (object: BatchObject) => void): void {
+  eachOutput(cwd, args, call, (fd) => readObjects(fd, each));
+}
+
+/** Runs `git check-attr -z`, as `args`, in `cwd` and gives each path and value it prints to `each` (readAttributes). */
+function eachAttribute(
+  cwd: string,
+  args: readonly string[],
+  call: GitCall,
+  each: (path: Buffer, value: Buffer) => void,
+): void {
+  eachOutput(cwd, args, call, (fd) => readAttributes(fd, each));
+}
+
+/**
+ * What a read that must fetch nothing runs with. A partial clone fetches an object it lacks from its promisor remote
+ * when a read asks for it: that reaches the network, through a transport the repository's configuration names, and
+ * writes to the repository. No transport is allowed at all, so a git older than 2.44, which does not know
+ * GIT_NO_LAZY_FETCH, cannot fetch either: it then says the object is missing.
+ */
+const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } as const;
+
+/** `ids`, each on a line of its own: what `git cat-file --batch` reads. */
+function lines(ids: readonly string[]): Buffer {
+  return Buffer.from(ids.map((id) => `${id}\n`).join(""));
+}
+
+const LFS = Buffer.from("lfs");
+
+const GITATTRIBUTES = Buffer.from(".gitattributes");
+
+const SLASH_GITATTRIBUTES = Buffer.from("/.gitattributes");
 
 const NUL = Buffer.of(0);
 
@@ -1328,38 +1439,23 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   /**
    * The files of `commit` that the work tree at `cwd` holds otherwise than the commit does, as pathText gives them, in
    * order: a regular file with other bytes or another executable bit, a symbolic link with another target, or a file of
-   * another type. git reads
-   * the commit with `gitArgs` first, in `reads`. A file that is not there is not counted: a sparse checkout leaves
-   * files out. What a submodule holds is not read. Two files count as the commit's (CORE-1345): one that git writes the
-   * same way from the commit and its own `.gitattributes` alone, such as `*.bat text eol=crlf` or `ident`; and one that
-   * the `.gitattributes` of `before`, a commit or a tree, and the commit's own both keep in Git LFS, whose blob is a
-   * pointer and which holds the content the pointer names. Both are told in a git directory made for the call outside the repository, which reads
-   * the objects of `objects`, the repository's object directory, and no configuration but what `git init` writes there:
-   * not the repository's, the user's or the system's, nor an attributes file. Throws when git fails.
+   * another type. git reads the commit with `gitArgs` first, in `reads`, and fetches no object a partial clone lacks. A
+   * file that is not there is not counted: a sparse checkout leaves files out. What a submodule holds is not read. Each
+   * file is read once (CORE-1345): its blob id is hashed, or, for a file that the `.gitattributes` of `before`, a commit
+   * or a tree, and the commit's own both keep in Git LFS and whose blob is a pointer, the SHA-256 the pointer names, when
+   * the file has the size the pointer names. Such a file that holds the content its pointer names counts as the
+   * commit's, and so does one that git writes the same way from the commit and its own `.gitattributes` alone, such as
+   * `*.bat text eol=crlf` or `ident`. Both are told in a git directory made for the call outside the repository, which
+   * reads the objects of `objects`, the repository's object directory, and no configuration but what `git init` writes
+   * there: not the repository's, the user's or the system's, nor an attributes file. Throws when git fails.
    */
   const notAsCommitted = (
     cwd: string,
     gitArgs: readonly string[],
     { commit, before, reads, objects }: { commit: string; before: string; reads: NodeJS.ProcessEnv; objects: string },
   ): string[] => {
-    const differ: { path: Buffer; mode: string; id: string; size: number; onDisk: string }[] = [];
-    // `<mode> <type> <id> <size>\t<path>`, the size padded with spaces.
-    const listing = [...gitArgs, "ls-tree", "-r", "-l", "-z", "--full-tree", commit];
-    eachRecord(cwd, listing, { env: reads }, (entry) => {
-      const tab = entry.indexOf(0x09);
-      const [mode = "", type, id = "", size] = entry.subarray(0, tab).toString("latin1").split(/ +/);
-      // A submodule's commit, whose files are its repository's.
-      if (type !== "blob") return;
-      const path = entry.subarray(tab + 1);
-      const onDisk = blobIdOnDisk(within(cwd, path), mode, id.length);
-      if (onDisk !== null && onDisk !== id) differ.push({ path, mode, id, size: Number(size), onDisk });
-      // The executable bit, which `git add` records only while `core.fileMode` is true: a turn can set it false.
-      else if (onDisk === id && (mode === "100644" || mode === "100755")) {
-        const executable = ((lstatIfPresent(within(cwd, path))?.mode ?? 0) & 0o100) !== 0;
-        if (executable !== (mode === "100755")) differ.push({ path, mode, id, size: Number(size), onDisk: "" });
-      }
-    });
-    if (differ.length === 0) return [];
+    const read = { ...reads, ...NO_FETCH };
+    const listing = [...gitArgs, "ls-tree", "-r", "-z", "--full-tree", commit];
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-checkout-"));
     try {
       const dir = join(scratch, "git");
@@ -1373,81 +1469,156 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         GIT_CONFIG_GLOBAL: devNull,
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_ATTR_NOSYSTEM: "1",
+        ...NO_FETCH,
       });
       const run = (args: readonly string[], call: GitCall): Buffer =>
         outputOf(args, spawnGit(work, args, { ...call, bytes: true }));
-      const format = idHash(differ[0]?.id.length ?? 0);
-      run(["init", "--quiet", "--bare", "--template=", `--object-format=${format}`, dir], { env: own });
-      // `git init` sets `ignoreCase` and `symlinks` for the file system it runs on, as for a new clone. A path such as
-      // `git~1` that the commit holds is on disk already, written by the checkout.
-      appendFileSync(
-        join(dir, "config"),
-        `[core]\n\tattributesFile = ${devNull}\n\tprotectNTFS = false\n\tprotectHFS = false\n`,
-      );
+      let made = false;
+      const indexes = new Map<string, NodeJS.ProcessEnv>();
+      /**
+       * The environment of an index named `name` of `treeish` in the scratch git directory, read the first time it is
+       * asked for, as the directory is made.
+       */
       const indexed = (name: string, treeish: string): NodeJS.ProcessEnv => {
+        const done = indexes.get(name);
+        if (done !== undefined) return done;
+        if (!made) {
+          run(["init", "--quiet", "--bare", "--template=", `--object-format=${idHash(commit.length)}`, dir], {
+            env: own,
+          });
+          // `git init` sets `ignoreCase` and `symlinks` for the file system it runs on, as for a new clone. A path such
+          // as `git~1` that the commit holds is on disk already, written by the checkout.
+          appendFileSync(
+            join(dir, "config"),
+            `[core]\n\tattributesFile = ${devNull}\n\tprotectNTFS = false\n\tprotectHFS = false\n`,
+          );
+          made = true;
+        }
         const at = { ...own, GIT_DIR: dir, GIT_WORK_TREE: work, GIT_OBJECT_DIRECTORY: objects };
         const index = { ...at, GIT_INDEX_FILE: join(scratch, name) };
         run(["read-tree", treeish], { env: index });
+        indexes.set(name, index);
         return index;
       };
-      const committed = indexed("commit", commit);
-      const checkout = ["checkout-index", `--prefix=${out}${sep}`, "-z", "--stdin"];
-      run(checkout, { env: committed, input: records(differ.map(({ path }) => path)) });
-      const left = differ.filter(
-        ({ path, mode, id, onDisk }) => onDisk === "" || blobIdOnDisk(within(out, path), mode, id.length) !== onDisk,
-      );
-      // A file in Git LFS: the base's own attributes and the commit's both say so, its blob is small enough to be a
-      // pointer, and the file holds what the pointer names.
-      const lfs = new Set<string>();
-      if (left.length > 0) {
-        const attributes = ["check-attr", "--cached", "-z", "--stdin", "filter"];
-        const input = records(left.map(({ path }) => path));
-        /** The paths of `left` that the attributes of the index `at` names keep in Git LFS. */
-        const keptBy = (at: NodeJS.ProcessEnv): Set<string> => {
-          const said = run(attributes, { env: at, input });
-          // `<path>\0filter\0<value>\0` for each path: a value may be empty, so no field is left out.
-          const fields: Buffer[] = [];
-          for (let start = 0, end = said.indexOf(0); end !== -1; start = end + 1, end = said.indexOf(0, start)) {
-            fields.push(said.subarray(start, end));
+      /** Each entry of the commit's listing that is a file, by its mode, id and path: `<mode> <type> <id>\t<path>`. */
+      const eachFile = (each: (mode: string, id: string, path: Buffer) => void): void => {
+        eachRecord(cwd, listing, { env: read }, (entry) => {
+          const tab = entry.indexOf(0x09);
+          const [mode = "", type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
+          // A submodule's commit, whose files are its repository's.
+          if (type === "blob") each(mode, id, entry.subarray(tab + 1));
+        });
+      };
+      // Git LFS is read only where a `.gitattributes` of the commit names it.
+      const attributeFiles: string[] = [];
+      eachFile((_, id, path) => {
+        if (path.equals(GITATTRIBUTES) || path.subarray(-GITATTRIBUTES.length - 1).equals(SLASH_GITATTRIBUTES)) {
+          attributeFiles.push(id);
+        }
+      });
+      let namesLfs = false;
+      /** Each object of `ids` as `git cat-file --batch` gives it: a missing one, which nothing fetches, too. */
+      const objectsOf = (ids: readonly string[], each: (object: BatchObject) => void): void => {
+        if (ids.length > 0)
+          eachObject(cwd, [...gitArgs, "cat-file", "--batch"], { env: read, input: lines(ids) }, each);
+      };
+      objectsOf(attributeFiles, (object) => {
+        if (object.content?.includes(LFS) === true) namesLfs = true;
+      });
+      // Each file in Git LFS whose blob is a pointer, by its path as latin1: the blob's size and the pointer.
+      const inLfs = new Map<string, { size: number; pointer: LfsPointer }>();
+      if (namesLfs) {
+        const regular: Buffer[] = [];
+        const ids = new Map<string, string>();
+        eachFile((mode, id, path) => {
+          if ((mode === "100644" || mode === "100755") && lstatIfPresent(within(cwd, path)) !== undefined) {
+            regular.push(path);
+            ids.set(path.toString("latin1"), id);
           }
-          const kept = new Set<string>();
-          for (let at = 0; at + 2 < fields.length; at += 3) {
-            if (fields[at + 2]?.toString("latin1") === "lfs") kept.add(fields[at]?.toString("latin1") ?? "");
-          }
+        });
+        /** The paths of `paths` that the attributes of the index `at` keep in Git LFS. */
+        const keptBy = (at: () => NodeJS.ProcessEnv, paths: readonly Buffer[]): Buffer[] => {
+          const kept: Buffer[] = [];
+          if (paths.length === 0) return kept;
+          const attributes = ["check-attr", "--cached", "-z", "--stdin", "filter"];
+          eachAttribute(work, attributes, { env: at(), input: records(paths) }, (path, value) => {
+            if (value.equals(LFS)) kept.push(path);
+          });
           return kept;
         };
-        const byCommit = keptBy(committed);
-        for (const path of keptBy(indexed("before", before))) if (byCommit.has(path)) lfs.add(path);
-      }
-      const pointed = left.filter(({ path, size }) => lfs.has(path.toString("latin1")) && size <= LFS_POINTER_MAX);
-      const blobs = new Map<string, Buffer>();
-      if (pointed.length > 0) {
-        const ids = [...new Set(pointed.map(({ id }) => id))];
-        const batch = run(["cat-file", "--batch"], {
-          env: committed,
-          input: Buffer.from(ids.map((id) => `${id}\n`).join("")),
+        const candidates = keptBy(
+          () => indexed("before", before),
+          keptBy(() => indexed("commit", commit), regular),
+        );
+        const candidateIds = [...new Set(candidates.map((path) => ids.get(path.toString("latin1")) ?? ""))];
+        const sizes = new Map<string, number>();
+        if (candidateIds.length > 0) {
+          eachRecord(
+            cwd,
+            [...gitArgs, "cat-file", "--batch-check"],
+            { env: read, input: lines(candidateIds) },
+            (line) => {
+              const [id = "", type, size] = line.toString("latin1").split(" ");
+              if (type === "blob") sizes.set(id, Number(size));
+            },
+            0x0a,
+          );
+        }
+        const small = candidateIds.filter((id) => (sizes.get(id) ?? Number.POSITIVE_INFINITY) <= LFS_POINTER_MAX);
+        const pointers = new Map<string, LfsPointer | null>();
+        objectsOf(small, (object) => {
+          if (object.content !== null) pointers.set(object.id, lfsPointer(object.content));
         });
-        // `<id> blob <size>\n<content>\n` for each id, in order.
-        let at = 0;
-        for (const id of ids) {
-          const line = batch.indexOf(0x0a, at);
-          const [, type, size] = batch.toString("latin1", at, line).split(" ");
-          if (line === -1 || type !== "blob") throw new Error(`git cat-file --batch did not give the blob ${id}`);
-          const end = line + 1 + Number(size);
-          blobs.set(id, batch.subarray(line + 1, end));
-          at = end + 1;
+        for (const path of candidates) {
+          const id = ids.get(path.toString("latin1")) ?? "";
+          const size = sizes.get(id);
+          const pointer = pointers.get(id);
+          if (size !== undefined && pointer !== undefined && pointer !== null) {
+            inLfs.set(path.toString("latin1"), { size, pointer });
+          }
         }
       }
-      const inLfs = new Set(
-        pointed
-          .filter(({ path, id }) => {
-            const pointer = lfsPointer(blobs.get(id) ?? Buffer.alloc(0));
-            return pointer !== null && holdsLfsContent(within(cwd, path), pointer);
-          })
-          .map(({ path }) => path.toString("latin1")),
-      );
-      return left
-        .filter(({ path }) => !inLfs.has(path.toString("latin1")))
+      const differ: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
+      eachFile((mode, id, path) => {
+        const at = within(cwd, path);
+        const stat = lstatIfPresent(at);
+        // Not there: a sparse checkout leaves files out.
+        if (stat === undefined) return;
+        const lfs = inLfs.get(path.toString("latin1"));
+        let onDisk: string | null;
+        if (lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size) {
+          // The content the pointer names, or, when the blob has that size too, the blob.
+          onDisk = holdsLfsContent(at, lfs.pointer)
+            ? id
+            : lfs.size === stat.size
+              ? blobIdOnDisk(at, mode, id.length)
+              : "";
+        } else if (lfs !== undefined && stat.isFile() && stat.size !== lfs.size) {
+          // Neither the content the pointer names nor the blob: no checkout writes it.
+          onDisk = "";
+        } else {
+          onDisk = blobIdOnDisk(at, mode, id.length);
+        }
+        if (onDisk === null) return;
+        if (onDisk !== id) {
+          differ.push({ path, mode, id, onDisk: lfs === undefined ? onDisk : "" });
+          return;
+        }
+        // The executable bit, which `git add` records only while `core.fileMode` is true: a turn can set it false.
+        if ((mode === "100644" || mode === "100755") && ((stat.mode & 0o100) !== 0) !== (mode === "100755")) {
+          differ.push({ path, mode, id, onDisk: "" });
+        }
+      });
+      // A file that git writes the same way from the commit and its own `.gitattributes` alone.
+      const written = differ.filter(({ onDisk }) => onDisk !== "");
+      if (written.length > 0) {
+        const checkout = ["checkout-index", `--prefix=${out}${sep}`, "-z", "--stdin"];
+        run(checkout, { env: indexed("commit", commit), input: records(written.map(({ path }) => path)) });
+      }
+      return differ
+        .filter(
+          ({ path, mode, id, onDisk }) => onDisk === "" || blobIdOnDisk(within(out, path), mode, id.length) !== onDisk,
+        )
         .map(({ path }) => pathText(path))
         .sort();
     } finally {

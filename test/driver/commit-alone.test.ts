@@ -1,7 +1,7 @@
 // Each round after an agent turn starts from the turn's commit alone (CORE-1266): nothing the commit does not hold
 // reaches the gate, the setup command runs again first, and what it finds wrong goes back to the agent. Whole runs in the
 // test process, with the stub agent and real setup and gate commands. The cheats this closes are in cheat-set.test.ts.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -749,5 +749,34 @@ describe("what git would record once a round has checked the commit out (CORE-13
     expect(state.stop?.stop).toBe("green");
     expect(trace(state.steps)).toBe("entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, check 1: 0");
     expect(ports.collected()).not.toContain("cannot leave the commit alone");
+  });
+});
+
+describe("what a round's read-back reads (CORE-1345)", () => {
+  test("a blobless partial clone with a sparse checkout ends green, and the round's read-back fetches nothing", async () => {
+    const origin = driverRepo({ ...FILES, "in/a.txt": "a\n", "out/b.txt": "b\n" });
+    onTestFinished(origin.cleanup);
+    origin.git("config", "uploadpack.allowFilter", "true");
+    origin.git("config", "uploadpack.allowAnySHA1InWant", "true");
+    const dir = join(dirname(origin.dir), "clone");
+    origin.git("clone", "--quiet", "--filter=blob:none", "--no-checkout", `file://${origin.dir}`, dir);
+    const env = { ...origin.env };
+    const git = (...args: string[]): string => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" });
+    git("sparse-checkout", "set", "--cone", "in");
+    git("checkout", "--quiet", "main");
+    git("config", "user.name", "pharn-loop fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    const clone: FixtureRepo = { ...origin, dir, env, git };
+    const missing = (): string => git("rev-list", "--objects", "--missing=print", "HEAD", "--", "out");
+    const stub = writeScenario({ turns: [{ steps: [{ write: "in/a.txt", content: "changed\n" }] }] });
+    onTestFinished(stub.cleanup);
+    const options = fixtureRun(clone, { setup: null, gates: ["true"], agent: stubAgentCommand(stub.path) });
+    const lacked = missing();
+    expect(lacked).toMatch(/^\?/m);
+    const ports = fixturePorts(clone);
+    const state = await startRun({ ...options, testFirst: "never" }, ports);
+    expect(ports.collected()).not.toContain("cannot leave the commit alone");
+    expect(state.stop?.stop).toBe("green");
+    expect(missing()).toBe(lacked);
   });
 });
