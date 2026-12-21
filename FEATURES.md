@@ -51,7 +51,7 @@
 | Test integrity in block mode with the strict policy: a deleted, skipped or loosened test is red | built ([test](./test/driver/test-integrity.test.ts)) |
 | Swap check: the run's new tests must fail on the base code                | planned |
 | Test-first: a test turn whose tests the driver sees fail before the build | built ([test](./test/driver/test-first.test.ts)) |
-| A changed gate command, a package script it or the setup command calls, a file the setup command names, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts)) |
+| A changed gate command, a package script it or the setup command calls, a file the setup command reaches, an install script of any `package.json` the setup command's install runs, in a checked-out submodule too, a tool's `package.json` key or a gate file stops the run | built ([test](./test/driver/gate-definition.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | A coverage report counts only when it was written for the files the run changed, not copied from the base | built ([test](./test/driver/coverage-copy.test.ts)) |
 | A gate command that changes or writes a file git does not ignore, a report the run names included, or leaves HEAD moved when it exits, stops the run | built ([test](./test/driver/gate-changes-files.test.ts)) |
 | Each round starts from the turn's commit alone: a file a turn left that its commit does not hold does not reach the gate (not yet: [CORE-735](https://linear.app/pharn-dev/issue/CORE-735), [CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360), ignored gate files kept for the round) | built ([test](./test/driver/commit-alone.test.ts), [measurement](./measurements/clean-rounds.md)) |

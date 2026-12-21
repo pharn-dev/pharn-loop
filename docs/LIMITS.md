@@ -326,7 +326,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -372,8 +372,13 @@
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
   the commit holds code with a bug and the round's checkout code that works, stop the run
   `terminal (git-error)` before the gate: the checkout wrote a file otherwise than the commit holds
-  it (below). A setup script the turn edits, and an install script it adds that `npm ci` as the
-  setup command runs, each to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the gate. A
+  it (below). A setup script the turn edits, an install script it adds that `npm ci` as the
+  setup command runs, a script either runs in turn, an install script it adds to a workspace package
+  or to a `file:` dependency in the repository, a `.pnpmfile.cjs` or a `pnpm-workspace.yaml` naming a
+  hooks file it adds, a `pnpm:devPreinstall` script it adds, a setup script inside a submodule it
+  moves, a program it adds that the setup command's script runs when it is there, and a `bin` it adds
+  to a workspace package, each to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the
+  gate ([measured](../measurements/setup-turn-code.md)). A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
   command red. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
@@ -506,11 +511,6 @@
     whatever its sparse checkout leaves out, and the setup command's checkout follows the turn's
     patterns. Recording what it left out before the first turn
     ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)) closes it.
-  - **A script the setup command's own script runs, which the turn edits** to put a `node` in
-    `node_modules/.bin` that passes without running a test. The setup command runs again before each
-    round, on the turn's commit, and what it writes where git ignores it is what the gate runs. The
-    script the setup command names is compared with the base, and a script that one runs is not
-    ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on rounds that start
   from the turn's commit alone: an attribute or a setting a turn sets in a submodule's own git
@@ -816,11 +816,13 @@
     names it, and you delete it. A file that git does not ignore makes `resume` refuse, as before.
   - Not covered: a file outside the worktree, in the directories above it, the home directory or the
     git directory, and what a process a turn left running writes after the removal, one that a filter
-    of the turn's started when the driver committed the turn among them ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); code of the
-    commit that the setup command runs and the comparison with the base does not cover (below): a
-    dependency's install scripts, a workspace package's scripts, pnpm's `.pnpmfile.cjs` and
-    `pnpm:devPreinstall`, a script that a file the setup command names runs in turn, and setup scripts
-    inside a submodule ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)); what a gate command writes where git ignores it, which later commands of the round read, as
+    of the turn's started when the driver committed the turn among them ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); code the
+    setup command runs that the comparison with the base does not reach (below,
+    [measured](../measurements/setup-turn-code.md)): a file a script names by a path it computes, a
+    file that a file inside a submodule names when that submodule is not checked out where `run` starts, a dependency from a registry or a git remote with an
+    install script, which needs the network, and a process the setup command starts in a session of its
+    own, which writes after the driver's checks ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
+    runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
     they read a build's output (known gaps above); a hook an agent turn writes in a git directory the
     setup command's git runs hooks from, such as a submodule's under `.git/worktrees/<id>/modules/`,
     which `git submodule update` runs after its checkout: it can change what the submodule holds, and
@@ -892,8 +894,9 @@
     `playwright.config.*`, `cypress.config.*`, `karma.conf.*`, `.mocharc*` and `ava.config.*`; the
     coverage tools' `.nycrc*`, `.c8rc*` and `.coveragerc`; Python's `pytest.ini`, `tox.ini` and
     `noxfile.py`; the build and task runners' `Makefile`, `makefile`, `GNUmakefile`, `justfile`,
-    `Taskfile.yml` and `Taskfile.yaml`; the package managers' and runtimes' `.npmrc`, `.yarnrc`,
-    `.yarnrc.yml`, `.pnp.cjs`, `.pnp.loader.mjs`, `bunfig.toml`, `deno.json` and `deno.jsonc`; the
+    `Taskfile.yml` and `Taskfile.yaml`; the package managers' and runtimes' `.npmrc`, `.pnpmfile.*`,
+    `pnpm-workspace.yaml`, `.yarnrc`, `.yarnrc.yml`, `.pnp.cjs`, `.pnp.loader.mjs`, `bunfig.toml`,
+    `deno.json` and `deno.jsonc`; the
     lint, format and type-check tools' `biome.json`, `biome.jsonc`, `eslint.config.*`, `.eslintrc*`,
     `.eslintignore`, `.prettierrc*`, `prettier.config.*`, `.prettierignore`, `.stylelintrc*`,
     `stylelint.config.*`, `.stylelintignore`, `tsconfig*.json`, `jsconfig*.json`, `ruff.toml`,
@@ -906,16 +909,55 @@
     at any depth; one with `/` is relative to the repository root; `*` matches within a name, and
     case is ignored. A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
     `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused.
-  - **The files the setup command names**: each word of the `--setup` command that is a file of the
-    base commit, such as `setup.sh` in `sh setup.sh` or `requirements.txt` in
-    `pip install -r requirements.txt`, is a gate file, since the setup command runs again before each
-    round, on the turn's commit. A word is split as a script's name is, with each leading `./`
-    dropped; one that a pattern above would refuse is skipped. A bare name matches the file name at
-    any depth, as a `--gate-file` pattern does. `run` prints them: `gate files the setup command
-    names:`. A script such a file runs in turn is not compared
-    ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), and a task that must change one,
-    such as a dependency added to `requirements.txt`, stops for a person
-    ([CORE-1362](https://linear.app/pharn-dev/issue/CORE-1362)).
+  - **The files the setup command reaches**: the setup command runs again before each round, on the
+    turn's commit, so every file of the base commit that a word names in its text is a gate file, such
+    as `setup.sh` in `sh setup.sh` or `requirements.txt` in `pip install -r requirements.txt`; so is
+    one a word names in a root `package.json` script the setup command reaches (the scripts above,
+    from the setup command alone, so a test file a test script names is not one), in the package
+    managers' files at the root (`.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `pnpm-workspace.yaml`,
+    `.yarnrc.yml`, `.yarnrc` and `bunfig.toml`: pnpm's `pnpmfile` and what its hooks file loads, Yarn's
+    `yarnPath` and `plugins`) and, when the setup command runs an install, in the install scripts of
+    every other `package.json` of the base; then one a word of such a file's own text names, and so
+    on, to any depth. A command of such a file that starts with a package manager (`npm`, `pnpm`,
+    `yarn`, `bun`, `corepack`, `npx`, `pnpx`, `bunx`, by their file name, `node --run` and `deno task`)
+    names package scripts and installs as the setup command's words do, and so does a word with a
+    runner's prefix (`npm:lint`); those are watched as the setup command's are: `npm ci` in `setup.sh`
+    is an install, and `in` in `for f in *` is not `npm in` ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360),
+    [measured](../measurements/setup-turn-code.md)). A program a text runs is one even when the base
+    does not hold it, so that a turn cannot add it: the first word of a command when it holds a `/`
+    (`./tools/local.sh`), and a word with a `/` or a `.` after a shell, `.`, `source`, `exec`, `then`,
+    `do`, `else` or a runtime (`node`, `python`, `python3`, `ruby`, `perl`, `bun`, `deno`, `tsx`,
+    `ts-node`), past its flags, as `tools/local.sh` in
+    `if [ -f tools/local.sh ]; then sh tools/local.sh; fi`; it is read from the directory the text runs
+    in, the root but for a `package.json`'s install scripts, which run in its directory. A word is split as a script's name is, with each
+    leading `./` dropped, and is read from the repository root and, in a file or a `package.json`
+    below it, from that file's directory too; one that a pattern above would refuse is skipped. A
+    bare name matches the file name at any depth, as a `--gate-file` pattern does. A path inside a
+    submodule the base records is one too when the commit the base records for it holds a file there,
+    read from the submodule as your checkout has it, and is followed; one `run` cannot read there, the
+    submodule not being checked out, is one whatever it holds, and is not followed. It is compared
+    inside the checked-out submodule. A `package.json` and a
+    lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
+    `bun.lockb`) are never one: every install reads them, and a turn that adds a dependency changes
+    them. A file over 1 MiB, with a NUL byte, or that git cannot read whole (over 64 MiB), is one, and the
+    files it names are not followed. A
+    path a script computes (`sh "tools/$name.sh"`) is not one. `run` prints them: `gate files the
+    setup command names:`. A task that must change one, such as a dependency added to
+    `requirements.txt`, stops for a person ([CORE-1362](https://linear.app/pharn-dev/issue/CORE-1362)).
+  - **The install scripts of every other `package.json`**: when the watched scripts hold an
+    install's, as `npm ci`, `pnpm install` and their aliases give them, the `preinstall`, `install`,
+    `postinstall`, `prepublish`, `prepare` scripts and their `pre` and `post` scripts of each
+    `package.json` below the root, and of each one in a checked-out submodule against the commit the
+    base records for it, by their text, an absent one counting as a value: an install runs a
+    workspace package's and a `file:` dependency's own, and one the setup command runs in a submodule
+    runs that submodule's. The programs each links into `node_modules/.bin` are compared with them:
+    its `bin`, under its `name` when `bin` is a string, and its `directories.bin`, named
+    `"pkgs/a/package.json" key "bin"`, since the gate puts that directory first on the PATH. A
+    `package.json` is found whatever the case of its name (`Package.json`), as a case-insensitive file
+    system gives it to an install. The words of a submodule's install scripts are not followed. A
+    `package.json` the turn adds with one of them is a change. The stop names it by its path, as
+    `"pkgs/a/package.json" script "postinstall"`.
+    pnpm's `pnpm:devPreinstall` of the root is watched with the scripts an install runs.
   - **The gate files inside each checked-out submodule**, against the commit the base records for
     it, whether the change is committed in the submodule or not, and every one a submodule the base
     does not record holds. Each is named by its path from the repository root, which a pattern with
@@ -931,7 +973,7 @@
   runs by path (`./scripts/test.sh`) or a runner's config not on the list, unless `gateFiles` or the
   setup command names it; a file inside a directory git ignores as a whole, `node_modules/` among them, or a file git
   ignores inside a submodule, which is not read, but is gone before each round; a workspace's own `package.json` (`pnpm -r test`, `--filter`, `--workspace`),
-  since only the root one is compared; a setting in a key of the root `package.json` not listed
+  since only the root one is compared, but for its install scripts; a setting in a key of the root `package.json` not listed
   above; a key written twice anywhere else in `package.json`, such as a script no gate command
   reaches or `dependencies`, which is not compared, as a change to it is not; a script the base does
   not define, run with `npm run x --if-present`, which a turn can add; and configuration a tool

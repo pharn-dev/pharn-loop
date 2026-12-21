@@ -31,6 +31,20 @@ All notable changes to pharn-loop are recorded here. The format follows
   the setup command put a `node` in `node_modules/.bin` that passed without running a test. A task that must
   change such a file, such as the `requirements.txt` of `pip install -r requirements.txt`, needs a person
   ([CORE-1362](https://linear.app/pharn-dev/issue/CORE-1362)).
+- The comparison now reaches everything the setup command runs from the repository
+  ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360),
+  [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/setup-turn-code.md)): a file a
+  word names in the setup command, in a package script it runs, in the package managers' files at the root
+  (`.npmrc`, `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `.yarnrc.yml`, `.yarnrc`, `bunfig.toml`) and, when it installs,
+  in every `package.json`'s install scripts, then a file such a file names, to any depth, whose commands that start
+  with a package manager name scripts and installs as the setup command's do (`for f in` is not `npm in`); a program a
+  text runs that the base does not hold, so a turn cannot add one; and a path inside a submodule. When the setup command installs, the install
+  scripts of every `package.json`, a checked-out submodule's included, whatever the case of its name, are compared too,
+  since an install runs a workspace package's and a `file:` dependency's own, with the programs each links into
+  `node_modules/.bin` (`bin`), and so is pnpm's `pnpm:devPreinstall`. `.pnpmfile.*` and
+  `pnpm-workspace.yaml` are default gate files. A `package.json` or a lockfile is never named. A turn could have had
+  any of these put a `node` in `node_modules/.bin`; now a task that must change one of these files, such as a workspace
+  added to `pnpm-workspace.yaml`, needs a person.
 - What the setup command leaves running in the background is killed once it exits, at entry too
   ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): a service such as a database it starts is no
   longer there for the gate commands. Start it before the run
