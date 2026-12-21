@@ -25,6 +25,7 @@ import {
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
+import { copyRepositoryObjects } from "../../src/objects.js";
 import { isTestFile } from "../../src/test-files.js";
 import { markIdle, touchedSince } from "../../src/work-tree-files.js";
 import { worktreePath } from "../../src/worktree-path.js";
@@ -174,6 +175,7 @@ export function fixturePorts(
     store: createStore(join(repo.dir, ".git")),
     commit: (root, message) => git.commitAll(root, message),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(join(repo.dir, ".git"), root, request),
+    copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, join(repo.dir, ".git"), commits, trees),
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),

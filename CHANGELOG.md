@@ -72,6 +72,20 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- An object an agent turn or a gate command writes to the repository under another object's id can
+  no longer end a run green ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)). git reads
+  an object by the id it is stored under and does not hash it, so a turn could store the test file it
+  wrote, without a failing test, under the id of the base's, and pharn-guard compared the file with
+  itself; or store a commit under the id of one before the base, so that the check compared with the
+  turn's own commit. The checkout of each round, and pharn-guard and the check's own git, now read a
+  copy of the base's and the turn's objects that `git index-pack` wrote from their content, which
+  holds no commit before the base; an object the copy cannot hold under its id stops the run
+  `terminal (git-error)` before the round or `terminal (check-error)` at the check. It costs 0.1 to
+  0.5 s per copy for most projects and about 8 s for a tree of 80,000 files and 1 GB
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)), and
+  a copy that takes longer than 10 minutes, the check's own limit, is killed and stops the run. An
+  object your repository does not hold stops the run the same way: a round and the check fetch
+  nothing, and copy your repository's objects with none of its configuration.
 - A gate command that moves a directory of files git does not ignore away and back, such as a test
   that renames `src` away, loads a fixed copy from its path and renames the original back, now stops
   the run: `needs-person (gate-changed-files)`, or `blocked-at-entry (gate-changed-files-at-entry)`

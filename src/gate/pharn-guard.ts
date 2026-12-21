@@ -8,7 +8,7 @@ import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runProcess } from "../process.js";
 import { shown } from "../text.js";
-import { type GitDir, makeGitDir } from "./git-dir.js";
+import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
 import { isAncestor } from "./git-read.js";
 import { hiddenFiles } from "./hidden-text.js";
 import { shellWord } from "./shell.js";
@@ -52,6 +52,9 @@ import { type StaleFile, staleCoverage } from "./stale-coverage.js";
 // (git-dir.ts): 0.16.0 starts git with no flag against a textconv driver or `core.fsmonitor`, and an agent turn can set
 // either, and more, in the git directory its worktree shares with the repository. Its objects are the repository's own,
 // as the command line found them: the run's worktree can name another git directory, through files a turn can write.
+// They are read through a copy of the base's and HEAD's objects that git wrote from their content: an object an agent
+// turn or a gate command stored under another object's id there leaves the check not judged, and pharn-guard does not
+// start.
 // Its `shallow` file is the repository's too, as the check starts, which a gate command can have written: so before
 // anything else, at entry too, the port asks git there whether HEAD descends from the base it compares with. When it
 // does not, the merge base pharn-guard compares from is older than the base, and what the base commit added could go
@@ -173,8 +176,17 @@ export function createCheckPort(
   repository: string,
 ): CheckPort {
   const env = judgeEnv(inherited);
-  /** The check of a round whose coverage report is at `coverage`, every git of it but placePolicy's through `git`. */
-  const check = async (request: CheckRequest, coverage: string, git: GitDir): Promise<CheckResult> => {
+  /**
+   * The check of a round whose coverage report is at `coverage`, every git of it but placePolicy's through `git`, whose
+   * copy lacks the objects `missing` names, which the repository does not hold: pharn-guard does not start then. The
+   * stale-coverage check, which reads the copy too, says so first when it reads one of them.
+   */
+  const check = async (
+    request: CheckRequest,
+    coverage: string,
+    git: GitDir,
+    missing: readonly string[],
+  ): Promise<CheckResult> => {
     // Every judge compares the run from the merge base of its base and HEAD: one before the base would hide what the
     // base commit added from it (CORE-1343).
     const notHeld = whyNotHeld(git, request.cwd, request.base);
@@ -215,6 +227,12 @@ export function createCheckPort(
           warnings: [],
         };
       }
+    }
+    if (missing.length > 0) {
+      const named = namedObjects(missing);
+      const why = `the repository does not hold git's objects ${named} that the check reads, and the check fetches nothing`;
+      request.output(`pharn-loop: ${why}\n`);
+      return notJudged(why);
     }
     const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
     if (notPlaced !== null) return notJudged(notPlaced);
@@ -286,18 +304,32 @@ export function createCheckPort(
         };
       }
       // Made for this check alone: what an agent turn or a gate command wrote to the repository's is not read.
-      let git: GitDir;
+      let made: GitDir;
       try {
-        git = makeGitDir(env, request.cwd, repository);
+        made = makeGitDir(env, request.cwd, repository);
       } catch (error) {
         const why = `cannot make the git directory the check reads the run through: ${messageOf(error)}`;
         request.output(`pharn-loop: ${why}\n`);
         return notJudged(why);
       }
       try {
-        return await check(request, coverage, git);
+        // Its objects are a copy that git wrote from their content: one stored under another object's id is not read.
+        let copied: Awaited<ReturnType<typeof readThroughCopy>>;
+        try {
+          copied = await readThroughCopy(made, request.cwd, request.base);
+        } catch (error) {
+          const why = `cannot copy the objects the check reads: ${messageOf(error)}`;
+          request.output(`pharn-loop: ${why}\n`);
+          return notJudged(why);
+        }
+        if ("mismatched" in copied) {
+          const why = `git's objects ${namedObjects(copied.mismatched)} do not hold what their ids name`;
+          request.output(`pharn-loop: ${why}\n`);
+          return notJudged(why);
+        }
+        return await check(request, coverage, copied.git, copied.missing);
       } finally {
-        git.remove();
+        made.remove();
       }
     },
   };
@@ -335,6 +367,16 @@ function whyNotRead(request: { git: GitDir; cwd: string; base: string }): string
 
 /** The most files a check names that git showed without their text; past it, one more entry counts the rest. */
 const MAX_HIDDEN = 20;
+
+/** The most ids of objects a check names; past it, one more entry counts the rest. */
+const MAX_OBJECTS = 20;
+
+/** `ids` as a check names them: the first MAX_OBJECTS, then how many more. */
+function namedObjects(ids: readonly string[]): string {
+  const named = ids.slice(0, MAX_OBJECTS);
+  if (ids.length > MAX_OBJECTS) named.push(`and ${ids.length - MAX_OBJECTS} more`);
+  return named.join(", ");
+}
 
 /** The result of a check that did not run, or whose end is not read, for `spawnError`. */
 function notJudged(spawnError: string): CheckResult {

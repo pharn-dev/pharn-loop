@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import { blobIdOnDisk, createGit } from "../../src/git.js";
+import { copyRepositoryObjects } from "../../src/objects.js";
 import {
   asidesOf,
   markIdle,
@@ -85,6 +86,7 @@ function listing(dir: string): string[] {
     .sort();
 }
 
+const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
 const FILES = { ".gitignore": "ignored/\n*.local\nnode_modules\n", "src/a.txt": "a\n", "tool.sh": "#!/bin/sh\n" };
 const ALLOW = ["-c", "protocol.file.allow=always"];
 /** An identity for a commit in a repository the fixture did not make, which has none of its own. */
@@ -100,6 +102,64 @@ test("leaves the commit and nothing else: ignored, untracked, nested repositorie
   expect(readdirSync(join(root, "src"))).toEqual(["a.txt"]);
   expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
   expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+});
+
+test("checks the commit out from the objects directory it is given", async () => {
+  const { repo, root, common, git } = withWorktree(FILES);
+  const copy = await copyRepositoryObjects(repo.env, common, [git.head(root)]);
+  onTestFinished(copy.remove);
+  // The repository's own objects then show other content under the id of src/a.txt: the copy does not.
+  const id = repo.git("rev-parse", "HEAD:src/a.txt").trim();
+  execFileSync("node", [FORGE_OBJECT, join(common, "objects"), id], { input: "forged\n" });
+  expect(repo.git("cat-file", "blob", id)).toBe("forged\n");
+  rmSync(join(root, "src/a.txt"));
+  git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false, objects: copy.objects });
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+  git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false });
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("forged\n");
+});
+
+test("with an object directory, reads every file back from it: a blob the repository no longer holds does not stop the checkout", async () => {
+  // The commit's own .gitattributes convert src/a.txt, so the read-back checks it out again, from the objects it reads.
+  const { repo, root, common, git } = withWorktree({ ...FILES, ".gitattributes": "*.txt text eol=crlf\n" });
+  const tree = repo.git("rev-parse", "HEAD^{tree}").trim();
+  const copy = await copyRepositoryObjects(repo.env, common, [git.head(root)], [tree]);
+  onTestFinished(copy.remove);
+  const id = repo.git("rev-parse", "HEAD:src/a.txt").trim();
+  rmSync(join(common, "objects", id.slice(0, 2), id.slice(2)), { force: true });
+  // The fixture holds: the repository no longer holds the blob.
+  expect(() => repo.git("cat-file", "-e", id)).toThrow();
+  expect(
+    git.checkOutAlone(common, root, { keep: [], before: tree, setAside: false, objects: copy.objects }),
+  ).toBeNull();
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\r\n");
+});
+
+test("fetches nothing: an object the copy lacks fails the checkout, and no upload-pack the repository's configuration names runs", async () => {
+  const { repo, root, common, git } = withWorktree(FILES);
+  const id = repo.git("rev-parse", "HEAD:src/a.txt").trim();
+  rmSync(join(common, "objects", id.slice(0, 2), id.slice(2)));
+  const copy = await copyRepositoryObjects(repo.env, common, [git.head(root)]);
+  onTestFinished(copy.remove);
+  expect(copy.missing).toEqual([id]);
+  // A promisor remote a turn could set, whose upload-pack stores other content under the id in the copy.
+  const marker = join(dirname(repo.dir), "fetched");
+  const forge = `printf 'forged\\n' | '${process.execPath}' '${FORGE_OBJECT}' '${copy.objects}' ${id}`;
+  repo.git("config", "remote.x.url", repo.dir);
+  repo.git("config", "remote.x.promisor", "true");
+  repo.git("config", "remote.x.uploadpack", `${forge}; touch '${marker}'; false`);
+  expect(() =>
+    git.checkOutAlone(common, root, { keep: [], before: "HEAD", setAside: false, objects: copy.objects }),
+  ).toThrow();
+  expect(existsSync(marker)).toBe(false);
+  // Read through the copy's own git directory, whose configuration names no remote.
+  expect(() =>
+    execFileSync("git", ["cat-file", "-e", id], {
+      cwd: repo.dir,
+      env: { ...repo.env, GIT_DIR: dirname(copy.objects) },
+      stdio: "pipe",
+    }),
+  ).toThrow();
 });
 
 test("writes a file the index held marked skip-worktree", () => {

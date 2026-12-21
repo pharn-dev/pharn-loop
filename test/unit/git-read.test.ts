@@ -43,3 +43,18 @@ test("isAncestor maps git's exit: 0 true, 1 false, any other or none null", () =
   expect(isAncestor(bin, env, "base", "128")).toBeNull();
   expect(isAncestor(join(bin, "gone"), env, "base", "0")).toBeNull();
 });
+
+test("a read past its time limit kills git and throws the limit's message", () => {
+  const bin = mkdtempSync(join(tmpdir(), "pharn-loop-fake-git-"));
+  onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+  // A git that never ends, such as one that opens a FIFO nobody writes.
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  const started = Date.now();
+  expect(() =>
+    readGit(bin, { PATH: `${bin}:/usr/bin:/bin` }, ["rev-list"], undefined, undefined, {
+      ms: 200,
+      message: "git rev-list was killed at its limit",
+    }),
+  ).toThrow(/^git rev-list was killed at its limit$/);
+  expect(Date.now() - started).toBeLessThan(10_000);
+});

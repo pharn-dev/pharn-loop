@@ -77,6 +77,7 @@ import {
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
 import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
+import { copyRepositoryObjects } from "./objects.js";
 import {
   ACTIONS_VARIABLE,
   type HostAcceptance,
@@ -1737,6 +1738,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     store,
     commit: (root, message) => git.commitAll(root, message),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(commonDir, root, request),
+    copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, commonDir, commits, trees),
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
