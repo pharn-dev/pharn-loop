@@ -395,6 +395,10 @@ test("when index-pack does not start, ends pack-objects before it returns", asyn
     commits: [head],
   });
   await expect(within10s(copying)).rejects.toThrow(/^git index-pack: spawn git ENOENT$/);
+  // A process handle is let go of a moment after its process closes. A pack-objects left running holds its own for 30 s.
+  for (let tries = 0; tries < 100 && running() !== before; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   expect(running()).toBe(before);
 });
 
