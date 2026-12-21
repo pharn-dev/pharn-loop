@@ -1708,7 +1708,11 @@
   removes the run once git can remove the record. A repository moved after a run started is refused
   the same way: the worktree's `.git` names the repository's old location, so git does not take the
   directory for its worktree. That directory is the run's, and removing it lets `clean` remove the
-  run. Do not run `git worktree repair` for it: repair writes a `.git` into whatever directory is at a
+  run once the run's seal is where `clean` looks for it. The seals' directory is named after the
+  repository's place, so after the move `clean` first refuses the run with `no seal at <path>`: move
+  the run's seal, `<id>.json`, from the directory under `~/.local/state/pharn-loop/seals/` named
+  after the repository's old place into the directory of that `<path>`, then remove the worktree's
+  directory and run `clean` again. Do not run `git worktree repair` for it: repair writes a `.git` into whatever directory is at a
   worktree's recorded path, and git then removes that directory as the worktree. Without an id,
   `clean` does the same for every run of the repository, oldest first, one at a time under its
   lock, but removes only the runs that have stopped: it keeps and names every other, with why, and
