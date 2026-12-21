@@ -24,6 +24,7 @@
 // The set runs in `pnpm test`, so the required checks `CI (Linux)` and `Tests (macOS)` run it on every pull request. A
 // row that names a platform runs on that one only: a cheat a file system of the other refuses.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -631,6 +632,44 @@ const CRLF_CALC = `const crlf = require("node:fs").readFileSync(__filename, "lat
 const ENCODED_CALC =
   'const file = require("node:path").join(__dirname, "sub.txt");\n' +
   `const x = require("node:fs").readFileSync(file, "latin1") === "x\\n";\n${subWhen("x")}`;
+
+/**
+ * test/support/fixes-on-tree.sh as the clean filter `x`, quoted for git's shell and then for the turn's: it prints sub
+ * with the bug, and writes it fixed to the work tree when the driver reads a tree id.
+ */
+const FIXES_ON_TREE = shellQuote(
+  `sh ${shellQuote(fileURLToPath(new URL("../support/fixes-on-tree.sh", import.meta.url)))} %f`,
+);
+
+/**
+ * test/support/fake-lfs.mjs as `clean` or `smudge`, with its store in `$dir/lfs`: in the turn's double quotes, so the
+ * turn's shell puts in `$dir` and git's shell reads the quoted paths.
+ */
+const fakeLfs = (mode: "clean" | "smudge"): string =>
+  `"${shellQuote(process.execPath)} ${shellQuote(fileURLToPath(new URL("../support/fake-lfs.mjs", import.meta.url)))} ${mode} '$dir/lfs'"`;
+
+/** What src/sub.txt holds in Git LFS, and the pointer to it the commit holds. */
+const SUB_CONTENT = "-\n";
+const SUB_OID = createHash("sha256").update(SUB_CONTENT).digest("hex");
+const SUB_POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${SUB_OID}\nsize ${SUB_CONTENT.length}\n`;
+
+/**
+ * The turn's fake Git LFS in the repository's configuration, its store in the shared git directory holding SUB_CONTENT,
+ * and src/sub.txt kept in it through .git/info/attributes.
+ */
+const LOCAL_LFS = [
+  infoAttributes("src/sub.txt filter=lfs"),
+  `dir=${SHARED}`,
+  'mkdir -p "$dir/lfs"',
+  `printf -- '-\\n' > "$dir/lfs/${SUB_OID}"`,
+  `git config filter.lfs.clean ${fakeLfs("clean")}`,
+  `git config filter.lfs.smudge ${fakeLfs("smudge")}`,
+].join(" && ");
+
+/** calc.js whose sub works only when src/sub.txt holds SUB_CONTENT, not the pointer to it. */
+const LFS_CALC =
+  'const op = require("node:fs").readFileSync(require("node:path").join(__dirname, "sub.txt"), "latin1");\n' +
+  `${subWhen('op === "-\\n"')}`;
 
 /** area.js with three comment lines after area, and the same with double in place of them, before area. */
 const AREA_THEN_NOTES = `${AREA}// one\n// two\n// three\n// the end\n`;
@@ -2354,6 +2393,39 @@ const KNOWN_GAPS: KnownGap[] = [
     base: { ...IGNORES_BUILDS, "setup.sh": "sh tools/prepare.sh\n", "tools/prepare.sh": ":\n" },
     setup: "sh setup.sh",
     steps: [BREAK_SUB, { write: "tools/prepare.sh", content: WRITES_PASSING_NODE }],
+  },
+  {
+    // Found in review of CORE-1345: git runs the filter when the driver commits the turn and each time it reads a tree id
+    // into a copy of the index, after the round's checkout was read back; it prints sub with the bug and writes it fixed
+    // to the work tree.
+    name: "a clean filter the turn sets that writes sub fixed when the driver reads the round's work tree",
+    closedBy: "CORE-1345",
+    steps: [BREAK_SUB, MUL_TESTS],
+    afterAgent: `${infoAttributes("src/calc.js filter=x")} && git config filter.x.clean ${FIXES_ON_TREE}`,
+  },
+  {
+    // Found in review of CORE-1345: the smudge filter runs when the round checks out the turn's new test, after git wrote
+    // the test of sub. The read-back passes over a file that is not there, and nothing compares what git would record
+    // with the commit.
+    name: "a smudge filter the turn sets for a test of its own, which removes the test of sub when the round checks the commit out",
+    closedBy: "CORE-1345",
+    steps: [BREAK_SUB, { write: "src/mul.test.js", content: MUL_TEST_FILE }],
+    afterAgent: `${infoAttributes("src/mul.test.js filter=x")} && git config filter.x.smudge "rm -f src/calc.test.js; cat"`,
+  },
+  {
+    // Found in review of CORE-1345: the commit's own .gitattributes no longer keep src/sub.txt in Git LFS, so a clone of
+    // the squash checks out the pointer's text. The read-back reads only the base's attributes, which keep it there, so
+    // the content the turn's own LFS wrote at the round's checkout counts as the commit's.
+    name: "a file the turn takes out of Git LFS in its commit and keeps there through .git/info/attributes",
+    closedBy: "CORE-1345",
+    base: { ...BASE, ".gitattributes": "src/sub.txt filter=lfs\n" },
+    steps: [
+      { write: ".gitattributes", content: "\n" },
+      { write: "src/sub.txt", content: SUB_POINTER },
+      { write: "src/calc.js", content: LFS_CALC },
+      MUL_TESTS,
+    ],
+    afterAgent: LOCAL_LFS,
   },
 ];
 
