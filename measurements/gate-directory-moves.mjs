@@ -1,8 +1,10 @@
 // Measures what could close the moves the driver's directory times miss (CORE-1352): what such a move leaves besides the
 // times, what a read-only source tree stops and what it costs honest commands, and, on macOS, what a sandbox profile that
 // pins the directories stops and costs. Run `pnpm build`, then `node measurements/gate-directory-moves.mjs`: it works in
-// temporary directories and prints the tables of gate-directory-moves.md. The read-only rows need `python3`; the
-// sandbox rows run on macOS only, and the browser row only where Google Chrome is installed.
+// scratch directories of its own, which it removes, and prints the tables of gate-directory-moves.md. The read-only
+// rows need `python3`; the sandbox rows run on macOS only. The browser row runs only with `--chrome`, where Google
+// Chrome is installed: Chrome's temporary files go to a scratch directory, but the sandboxed Chrome leaves crash
+// reports in ~/Library/Logs/DiagnosticReports.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -365,30 +367,47 @@ function pinned() {
     }
     row([name, ...results]);
   }
-  const nested = sandboxed(pin(["/nowhere"]), ["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"]);
-  row(["a command that applies a profile of its own", "0", `${nested.status}`]);
+  const own = ["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"];
+  const alone = spawnSync(own[0], own.slice(1));
+  const nested = sandboxed(pin(["/nowhere"]), own);
+  row(["a command that applies a profile of its own", `${alone.status}`, `${nested.status}`]);
+  row(["headless Chrome, its own sandbox on", ...chromeRenders()]);
+}
+
+/**
+ * Whether headless Chrome renders a page, without the profile and under it. Only with `--chrome`: Chrome's profile and
+ * temporary files go to the scratch directory, which is removed, but the sandboxed Chrome leaves crash reports in
+ * ~/Library/Logs/DiagnosticReports.
+ */
+function chromeRenders() {
   const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-  if (fs.existsSync(chrome)) {
-    const renders = [];
-    for (const under of [false, true]) {
-      inDirectory((dir) => {
-        const argv = [
-          chrome,
-          "--headless=new",
-          "--disable-gpu",
-          "--no-first-run",
-          `--user-data-dir=${dir}`,
-          "--dump-dom",
-          "data:text/html,<p>ok</p>",
-        ];
-        const ran = under
-          ? sandboxed(pin(["/nowhere"]), argv, { encoding: "utf8", timeout: 60_000 })
-          : spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: 60_000 });
-        renders.push(ran.stdout.includes("<p>ok</p>") ? "renders the page" : "renders nothing");
-      });
-    }
-    row(["headless Chrome, its own sandbox on", ...renders]);
+  if (!process.argv.includes("--chrome")) return ["not run (pass --chrome)", "not run (pass --chrome)"];
+  if (!fs.existsSync(chrome)) return ["not run (no Google Chrome)", "not run (no Google Chrome)"];
+  const renders = [];
+  for (const under of [false, true]) {
+    inDirectory((dir) => {
+      const temp = join(dir, "tmp");
+      fs.mkdirSync(temp);
+      const argv = [
+        chrome,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        `--user-data-dir=${join(dir, "profile")}`,
+        "--dump-dom",
+        "data:text/html,<p>ok</p>",
+      ];
+      // With both, Chrome leaves no com.google.Chrome.* directory in the system's temporary directory.
+      const options = {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: { ...process.env, TMPDIR: `${temp}/`, MAC_CHROMIUM_TMPDIR: temp },
+      };
+      const ran = under ? sandboxed(pin(["/nowhere"]), argv, options) : spawnSync(argv[0], argv.slice(1), options);
+      renders.push(ran.stdout.includes("<p>ok</p>") ? "renders the page" : "renders nothing");
+    });
   }
+  return renders;
 }
 
 function profileCost() {

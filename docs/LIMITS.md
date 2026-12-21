@@ -426,8 +426,9 @@
     temporary file next to the code leaves the same times
     ([measured](../measurements/gate-directory-times.md)). Nothing else the move leaves differs:
     the tracked files' bytes, inodes and devices are the same. Making the directories of the code
-    read-only refuses the file in `src`, but fails an incremental `tsc` with its `.tsbuildinfo` in
-    `src`, `tsc -b` writing a package's `dist` and a test's temporary file, and leaves the next item
+    read-only refuses the file in `src`, but fails five of nine honest commands, such as an
+    incremental `tsc` with its `.tsbuildinfo` in `src`, `tsc -b` writing a package's `dist` and a
+    test's temporary file, and leaves the next item
     open ([measured](../measurements/gate-directory-moves.md)). A gate command that cannot rename
     the work tree's directories and those above it closes both
     ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)).

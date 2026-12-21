@@ -75,7 +75,7 @@ Honest commands, each run once in a writable tree and once in a read-only one:
 | a log in `packages/a/.turbo`, as turbo writes one | 0 | 1 | nothing |
 | a test that makes a temporary file beside the code | 0 | 1 | nothing |
 
-Python exits 0 and silently writes no `__pycache__`. Four of the nine fail. The cheat set's honest
+Python exits 0 and silently writes no `__pycache__`. Five of the nine fail. The cheat set's honest
 controls write only their reports in the root, so they would not show this cost.
 
 ## A sandbox profile that pins the directories (macOS)
@@ -96,7 +96,7 @@ to `/`.
 | the root renamed away | done | refused: EPERM |
 | the directory above the root renamed away | done | refused: EPERM |
 | a command that applies a profile of its own | 0 | 71 |
-| headless Chrome, its own sandbox on | renders the page | renders nothing |
+| headless Chrome, its own sandbox on (needs `--chrome`) | renders the page | renders nothing |
 
 A file renamed away and back is let through: its own stat names it today. What the profile costs is
 the start of each command, and every command that applies a sandbox of its own:
@@ -118,12 +118,12 @@ process outside it (reasoned, not measured).
 | Option | What it stops | What gets round it | Honest commands it stops |
 | --- | --- | --- | --- |
 | the tracked files' bytes after each command | nothing here | every move: the bytes are the commit's again when the command ends | none |
-| a read-only source tree | `src` moved out of its directory, a file made after the move | the root moved, the directories above it, uid 0 | 4 of the 9 above: an incremental `tsc` with its `.tsbuildinfo` in `src`, `tsc` emitting beside its sources, `tsc -b`, a turbo log, a test's temporary file |
+| a read-only source tree | `src` moved out of its directory, a file made after the move | the root moved, the directories above it, uid 0; the owner can still `touch` a `0555` directory, so the Linux `touch` form of the first gap stays open (reasoned) | 5 of the 9 above: an incremental `tsc` with its `.tsbuildinfo` in `src`, `tsc` emitting beside its sources, `tsc -b`, a turbo log, a test's temporary file |
 | each command run on a copy of the work tree | nothing: the squash already takes the commit, not the disk | the test moves the copy's directories the same way | none |
 | inodes and device numbers | nothing: a directory moved back is the same inode | every move | none |
 | a file watcher held during the command | a move, when its event arrives | a move whose event comes late or not at all ([measured](./gate-directory-times.md): 9 of 15 named when the command exited on macOS, 10 of 15 on Linux a second later) | one that only reads, right after the directory was made |
-| the driver's rule on directory times, applied to the directory above the root | a move of it on its own | a temporary entry in it, as for `src`; other runs of the repository change it | every run that starts or ends while another runs |
-| **a gate command that cannot rename the directories (a sandbox profile on macOS)** | every move above, through any path | a command started outside the sandbox (reasoned) | every command that applies a sandbox of its own (exit 71); headless Chrome with its own sandbox renders nothing; past about 1,000 directories its start, and at 20,000 it does not compile |
+| the driver's rule on directory times, applied to the directory above the root (reasoned, not measured) | a move of it on its own | an entry made or removed in it after the move, as for `src`: another run of the repository that starts or ends then hides the move | a `chmod`, or an attribute or time set, on the directory above the root, when the one above it also changed ([the rule's cost](./gate-directory-times.md#the-decision)) |
+| **a gate command that cannot rename the directories (a sandbox profile on macOS)** | every move above, through the direct path and `/System/Volumes/Data` (two paths measured) | a command started outside the sandbox (reasoned) | every command that applies a sandbox of its own (exit 71); headless Chrome with its own sandbox renders nothing; past about 1,000 directories its start, and at 20,000 it does not compile |
 
 Only the last closes both known gaps, and it changes how every gate command runs. It needs an owner's
 decision and an opt-out, and a Linux form ([below](#linux-not-measured)), so it is not part of this
@@ -147,9 +147,13 @@ Reasoned from the kernel's rules, not run:
 
 ```bash
 pnpm build
-node measurements/gate-directory-moves.mjs
+node measurements/gate-directory-moves.mjs            # every row but Chrome's
+node measurements/gate-directory-moves.mjs --chrome   # and the Chrome row
 ```
 
-It works in temporary directories and prints the tables above. The read-only rows
-need `python3` and the TypeScript compiler in `node_modules`; the sandbox rows run on macOS only, and
-the Chrome row only where Google Chrome is installed. The numbers depend on the machine.
+It works in scratch directories of its own, which it removes, and prints the tables above. The
+read-only rows need `python3` and the TypeScript compiler in `node_modules`; the sandbox rows run on
+macOS only. The Chrome row runs only with `--chrome`, where Google Chrome is installed, and prints
+"not run (pass --chrome)" without it. Chrome's profile and temporary files go to a scratch
+directory, but Chrome under the profile leaves crash reports that macOS keeps in
+`~/Library/Logs/DiagnosticReports` (five in one run). The numbers depend on the machine.
