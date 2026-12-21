@@ -30,6 +30,9 @@ import { directoriesOf } from "./writes.js";
 // the command has a service outside the sandbox start (launchd, systemd, a container daemon) is not held. docs/LIMITS.md
 // says what the sandbox costs honest commands and what it needs.
 
+/** Where the system looks for a program when there is no PATH, as `execvp` does. */
+const NO_PATH_SEARCH = "/bin:/usr/bin";
+
 /** Where macOS keeps `sandbox-exec`. */
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
@@ -54,7 +57,7 @@ export function sandboxName(kind: SandboxKind): string {
 
 /**
  * The sandbox the gate commands run in on `platform`, or why there is none: `sandbox-exec` on macOS, bubblewrap (`bwrap`)
- * from the PATH of `env` on Linux, outside every run's worktree.
+ * from the PATH of `env` on Linux, or `/bin` and `/usr/bin` when it has none, outside every run's worktree.
  */
 export function findSandbox(
   env: NodeJS.ProcessEnv,
@@ -66,7 +69,8 @@ export function findSandbox(
       : { problem: `${SANDBOX_EXEC} is not a program this user can run` };
   }
   if (platform === "linux") {
-    const program = programOnPath("bwrap", env);
+    // With no PATH, where the system looks for a program then: a run started with none finds its git there too.
+    const program = programOnPath("bwrap", env.PATH === undefined ? { PATH: NO_PATH_SEARCH } : env);
     return program === null ? { problem: "bubblewrap (bwrap) is not on the PATH" } : { kind: "bwrap", program };
   }
   return { problem: `the gate's sandbox runs on macOS and Linux only, not on ${platform}` };

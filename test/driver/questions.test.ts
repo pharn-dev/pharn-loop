@@ -16,6 +16,7 @@ import {
   configLines,
   driverRepo,
   fixtureRunsDir,
+  gateSandboxLine,
   printedRunId,
   readRunLog,
   readRunState,
@@ -148,6 +149,7 @@ describe("AC2: answer adds a person's answers to the run's state and runs the bu
       expect(answered.stdout).toBe(
         `stop: green (gate-passed): gate (iteration 1)\nbranch: ${state.branch}\nworktree: ${state.root}\n${CI_LINES}squash: ${state.squash}\n` +
           testIntegrityLines(state) +
+          gateSandboxLine(state) +
           configLines(state) +
           testFirstLines(state),
       );

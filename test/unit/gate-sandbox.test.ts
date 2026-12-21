@@ -134,7 +134,6 @@ describe("finding the sandbox", () => {
 
   test("on Linux, none without bubblewrap on the PATH", () => {
     expect(findSandbox({ PATH: "/nowhere" }, "linux")).toEqual({ problem: "bubblewrap (bwrap) is not on the PATH" });
-    expect(findSandbox({}, "linux")).toEqual({ problem: "bubblewrap (bwrap) is not on the PATH" });
   });
 
   test("the names the summary gives", () => {

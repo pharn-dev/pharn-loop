@@ -373,10 +373,11 @@ describe("how each agent is started", () => {
 
   test("an agent that is not installed stops the run terminal as an agent failure", async () => {
     const repo = newRepo();
-    // A PATH that holds git, sh and cp only, so no codex installed on the machine is found.
+    // A PATH that holds git, sh and cp only, and on Linux the gate's sandbox, so no codex installed on the machine is
+    // found.
     const bin = mkdtempSync(join(tmpdir(), "pharn-loop-no-agent-"));
     onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
-    for (const tool of ["git", "sh", "cp"]) {
+    for (const tool of ["git", "sh", "cp", ...(process.platform === "linux" ? ["bwrap"] : [])]) {
       symlinkSync(execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim(), join(bin, tool));
     }
     const path = bin;

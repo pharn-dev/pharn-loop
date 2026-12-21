@@ -105,7 +105,7 @@ capability, and runs the command there.
 | `src` renamed away by a name in another case | done | refused: EPERM | not run | not run |
 | `src` renamed away, by its path through `/System/Volumes/Data` | done | refused: EPERM | not run | not run |
 | `src` swapped with another directory in one call | done | refused: EPERM | done | refused: EBUSY |
-| `src/deep` removed with its files | done | refused: EPERM | done | LINUX_RM |
+| `src/deep` removed with its files | done | refused: EPERM | done | refused: EBUSY |
 | the root renamed away | done | refused: EPERM | done | refused: EBUSY |
 | the directory above the root renamed away | done | refused: EPERM | done | refused: EBUSY |
 | the directory above the root swapped with another in one call | done | refused: EPERM | done | refused: EBUSY |
@@ -113,7 +113,8 @@ capability, and runs the command there.
 | headless Chrome, its own sandbox on (`--chrome`) | renders the page | renders nothing | renders the page | renders the page |
 
 The swaps are `renamex_np` with `RENAME_SWAP` on macOS and `renameat2` with `RENAME_EXCHANGE` on
-Linux. A directory removed with its files loses the files, which their own stat names, and stays. On
+Linux. A directory removed with its files loses the files, which their own stat names, and stays: on
+Linux Node's recursive removal says "Device or resource busy" with no code. On
 Linux each pinned directory is a mount point of its own, so a file renamed from one into another, or
 into one from anywhere else, crosses mount points: `EXDEV`, which `mv` and most copy tools handle by
 copying, and `rename(2)` does not. Inside another sandbox, `sandbox-exec` applies only the profile
