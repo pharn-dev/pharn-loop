@@ -457,6 +457,30 @@ describe("the store", () => {
     expect(readdirSync(join(outside, "runs", id))).toEqual(["state.json"]);
   });
 
+  test("makes no run's directory through a link in place of the runs' directory", () => {
+    const { repo, store: runs, dir } = store();
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-linked-runs-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    const runsPath = dirname(dir);
+    mkdirSync(dirname(runsPath), { recursive: true });
+    symlinkSync(outside, runsPath);
+    expect(() => runs.create(sampleState())).toThrow(`${runsPath} is a symbolic link, not a directory of the run's`);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(join(sealsDir(repo.home, join(repo.dir, ".git")), `${sampleState().id}.json`))).toBe(false);
+  });
+
+  test("changes no seal for a state whose run's directory is gone", () => {
+    const { seals, store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    const seal = readFileSync(join(seals, `${id}.json`), "utf8");
+    rmSync(dir, { recursive: true });
+    expect(() => runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }))).toThrow(
+      `the run's directory ${dir} is not there`,
+    );
+    expect(readFileSync(join(seals, `${id}.json`), "utf8")).toBe(seal);
+  });
+
   test("writes a prompt file, private to the user", () => {
     const { store: runs, dir } = store();
     runs.create(sampleState());

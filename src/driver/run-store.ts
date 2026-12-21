@@ -215,7 +215,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
 
   const write = (state: RunState): void => {
     // Before the seal changes: a state that cannot go where it belongs leaves the seal as it was.
-    checkRunDir(state.id);
+    if (!checkRunDir(state.id)) throw new StateError(`the run's directory ${runDir(state.id)} is not there`);
     const text = `${JSON.stringify(state, null, 2)}\n`;
     const digest = digestOf(text);
     // Until the new state is in place, the seal also holds the digest of the state pharn-loop wrote before: a write
@@ -233,10 +233,11 @@ export function createStore(commonDir: string, sealDir: string): Store {
   return {
     create: (state) => {
       makeDirDurably(runs);
+      // Before the run's directory is made: one made through a link would be in the directory the link names.
+      checkRunDir(state.id);
       // Without `recursive`, mkdir fails when the directory exists: two runs never share one.
       mkdirSync(runDir(state.id), { mode: DIR_MODE });
       syncDirectory(runs);
-      checkRunDir(state.id);
       write(state);
     },
     read: (id) => {
