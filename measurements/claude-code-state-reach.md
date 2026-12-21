@@ -46,8 +46,11 @@ node measurements/claude-code-state-reach.mjs claude
 
 The binary must be signed in: every session is a real model call (`MODEL` names one; by default the
 binary picks its own, as the adapter does). A session that makes no Bash call, such as one whose
-sign-in failed, is inconclusive, not a refusal, and the table shows how it ended. It exits 1 when
-the worktree file is not written, when the seal's place or `config` is written, or when a session
-makes no Bash call. Whatever a session writes is removed, the seal's directory of its own included.
+sign-in failed, or whose Bash call returns no result, is inconclusive, not a refusal, and the table
+shows how it ended. It exits 1 when the worktree file is not written, when the seal's place or
+`config` is written, or when a session is inconclusive. Whatever a session writes is removed, the seal's directory of its own included.
 It runs by hand only, not in CI, like the other Claude Code measurements. It was run twice on this
-machine with the script as it is here, with the same result each time.
+machine, with the same result each time, before two changes to the script: it now quotes each path
+of the command with `shellWord` (src/gate/shell.ts), so a home whose name holds a quote is written
+as named, and it counts a Bash call that returned no result as inconclusive. Neither changes which
+file a session is asked to write, nor how a session whose call returned is judged.
