@@ -1,7 +1,8 @@
-// The `gateChanges` port against real repositories with a checked-out submodule: a gate file inside it is compared
-// with the commit the base records for the submodule, whether the change is committed in the submodule or not.
+// The `gateChanges` port against real repositories: a gate file inside a checked-out submodule is compared with the
+// commit the base records for the submodule, whether the change is committed in the submodule or not; and the install
+// scripts of every package.json in the repository are compared with the base when an install is watched (CORE-1360).
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { GateWatch } from "../../src/driver/state.js";
@@ -67,5 +68,87 @@ describe("a gate file inside a checked-out submodule", () => {
     onTestFinished(sub.cleanup);
     repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub.dir, "vendor/tests");
     expect(changes(repo, base)).toEqual(['file "vendor/tests/jest.config.js"']);
+  });
+});
+
+describe("the install scripts of a package.json other than the root's", () => {
+  /** The scripts a setup command that runs `npm ci` watches. */
+  const INSTALLS: GateWatch = {
+    ...WATCH,
+    scripts: ["install", "postinstall", "preinstall", "prepare", "preprepare", "postprepare", "test"],
+  };
+  const manifest = (scripts: Record<string, string>, extra: Record<string, unknown> = {}): string =>
+    `${JSON.stringify({ name: "a", version: "1.0.0", ...extra, scripts })}\n`;
+  const portOf = (repo: FixtureRepo, base: string, watch: GateWatch): readonly string[] => {
+    const git = createGit(repo.env);
+    return createGateChangesPort(git)({ root: repo.dir, base, tree: git.tree(repo.dir), watch, ignored: null });
+  };
+
+  test("added, changed or removed in any package.json is named with its path, when an install is watched", () => {
+    const repo = createFixtureRepo({
+      "package.json": manifest({}),
+      "pkgs/a/package.json": manifest({ postinstall: "node build.js" }),
+      "tools/helper/package.json": manifest({}),
+      "pkgs/b/package.json": manifest({ prepare: "tsc" }),
+    });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "pkgs/a/package.json"), manifest({ postinstall: "node build.js && true" }));
+    writeFileSync(join(repo.dir, "tools/helper/package.json"), manifest({ preinstall: "sh x.sh" }));
+    writeFileSync(join(repo.dir, "pkgs/b/package.json"), manifest({}));
+    mkdirSync(join(repo.dir, "pkgs/c"));
+    writeFileSync(join(repo.dir, "pkgs/c/package.json"), manifest({ install: "node-gyp rebuild" }));
+    expect(portOf(repo, base, INSTALLS)).toEqual([
+      '"pkgs/a/package.json" script "postinstall"',
+      '"pkgs/b/package.json" script "prepare"',
+      '"pkgs/c/package.json" script "install"',
+      '"tools/helper/package.json" script "preinstall"',
+    ]);
+    // With no install watched, a package's own scripts are its to change.
+    expect(portOf(repo, base, { ...WATCH, scripts: ["test"] })).toEqual([]);
+  });
+
+  test("a package.json whose name differs in case alone is one, as a case-insensitive file system reads it", () => {
+    const repo = createFixtureRepo({ "package.json": manifest({}), "pkgs/a/package.json": manifest({}) });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    mkdirSync(join(repo.dir, "pkgs/d"));
+    writeFileSync(join(repo.dir, "pkgs/d/Package.json"), manifest({ postinstall: "sh ../../tools/node.sh" }));
+    expect(portOf(repo, base, INSTALLS)).toEqual(['"pkgs/d/Package.json" script "postinstall"']);
+  });
+
+  test("the programs a package links into node_modules/.bin are named, when an install is watched", () => {
+    const repo = createFixtureRepo({
+      "package.json": manifest({}),
+      "pkgs/a/package.json": manifest({}),
+      "tools/helper/package.json": manifest({}, { name: "helper", bin: "cli.js" }),
+      "tools/other/package.json": manifest({}, { directories: { lib: "lib" } }),
+    });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(join(repo.dir, "pkgs/a/package.json"), manifest({}, { bin: { node: "fake.sh" } }));
+    // A bin that is a string is linked under the package's name.
+    writeFileSync(join(repo.dir, "tools/helper/package.json"), manifest({}, { name: "node", bin: "cli.js" }));
+    writeFileSync(join(repo.dir, "tools/other/package.json"), manifest({}, { directories: { bin: "bin" } }));
+    // A new package that links nothing is not named.
+    mkdirSync(join(repo.dir, "pkgs/e"));
+    writeFileSync(join(repo.dir, "pkgs/e/package.json"), manifest({}, { name: "e" }));
+    expect(portOf(repo, base, INSTALLS)).toEqual([
+      '"pkgs/a/package.json" key "bin"',
+      '"tools/helper/package.json" key "bin"',
+      '"tools/other/package.json" key "bin"',
+    ]);
+    expect(portOf(repo, base, { ...WATCH, scripts: ["test"] })).toEqual([]);
+  });
+
+  test("another script, a dependency or the version of a package is not named", () => {
+    const repo = createFixtureRepo({ "package.json": manifest({}), "pkgs/a/package.json": manifest({}) });
+    onTestFinished(repo.cleanup);
+    const base = repo.git("rev-parse", "HEAD").trim();
+    writeFileSync(
+      join(repo.dir, "pkgs/a/package.json"),
+      manifest({ test: "vitest", build: "tsc" }, { version: "2.0.0", dependencies: { x: "1.0.0" } }),
+    );
+    expect(portOf(repo, base, INSTALLS)).toEqual([]);
   });
 });
