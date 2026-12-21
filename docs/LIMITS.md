@@ -1365,8 +1365,9 @@
   list of processes that a time limit kills outside a group
   ([CORE-1358](https://linear.app/pharn-dev/issue/CORE-1358)). A `ps` that an agent turn or a gate
   command puts in a directory of the `PATH` is not run: it could have made `resume`, `answer` and
-  `clean` take a driver that still runs for one that has ended, and hidden a process from a time
-  limit. Where neither can be read, the id alone counts, and an id the system
+  `clean` take a driver that still runs for one that has ended, `status` say it had ended, the driver
+  end the process group of a step still running, and hidden a process from a time limit. Where
+  neither can be read, the id alone counts, and an id the system
   has reused for another process makes them refuse wrongly: the message names the id, so you can
   check it.
 - **A run takes at most 16 `--gate` commands**, so the prompt of a build or a
