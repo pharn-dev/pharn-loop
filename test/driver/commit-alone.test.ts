@@ -627,13 +627,16 @@ describe("what git writes when a round checks the commit out (CORE-1345)", () =>
       "x.bat": "a\nb\n",
     });
     onTestFinished(repo.cleanup);
-    // The fake Git LFS filter, configured before the base commit that adds data.bin, as `git lfs install` does.
+    // The fake Git LFS filter, in git's global configuration before the base commit that adds data.bin, as
+    // `git lfs install` puts it.
     const store = join(dirname(repo.dir), "lfs");
     const program = [process.execPath, fileURLToPath(new URL("../support/fake-lfs.mjs", import.meta.url))];
     const quoted = (...parts: string[]): string => parts.map((part) => `'${part}'`).join(" ");
-    repo.git("config", "filter.lfs.clean", quoted(...program, "clean", store));
-    repo.git("config", "filter.lfs.smudge", quoted(...program, "smudge", store));
-    repo.git("config", "filter.lfs.required", "true");
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "filter.lfs.clean", quoted(...program, "clean", store));
+    repo.git("config", "--file", global, "filter.lfs.smudge", quoted(...program, "smudge", store));
+    repo.git("config", "--file", global, "filter.lfs.required", "true");
+    repo.env.GIT_CONFIG_GLOBAL = global;
     writeFileSync(join(repo.dir, "data.bin"), "the content Git LFS keeps\n");
     repo.git("add", "data.bin");
     repo.git("commit", "--quiet", "--message", "data in Git LFS");

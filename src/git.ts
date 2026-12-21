@@ -443,7 +443,7 @@ export interface Git {
    * otherwise than the commit holds it, converted by a filter, an attribute or a setting that the repository's git directory or git's configuration
    * holds, makes it throw, naming the file, with what was set aside (CORE-1345). Two still count as the commit's: a
    * file git writes the same way from the commit and its own `.gitattributes` alone, and one the `.gitattributes` of
-   * `before` keep in Git LFS that holds the content its pointer names. A file a sparse checkout left out is not
+   * `before` and those of the commit both keep in Git LFS that holds the content its pointer names. A file a sparse checkout left out is not
    * counted, nor what a submodule holds.
    */
   checkOutAlone: (
@@ -1332,8 +1332,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
    * the commit with `gitArgs` first, in `reads`. A file that is not there is not counted: a sparse checkout leaves
    * files out. What a submodule holds is not read. Two files count as the commit's (CORE-1345): one that git writes the
    * same way from the commit and its own `.gitattributes` alone, such as `*.bat text eol=crlf` or `ident`; and one that
-   * the `.gitattributes` of `before`, a commit or a tree, keep in Git LFS, whose blob is a pointer and which holds the
-   * content the pointer names. Both are told in a git directory made for the call outside the repository, which reads
+   * the `.gitattributes` of `before`, a commit or a tree, and the commit's own both keep in Git LFS, whose blob is a
+   * pointer and which holds the content the pointer names. Both are told in a git directory made for the call outside the repository, which reads
    * the objects of `objects`, the repository's object directory, and no configuration but what `git init` writes there:
    * not the repository's, the user's or the system's, nor an attributes file. Throws when git fails.
    */
@@ -1396,20 +1396,28 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const left = differ.filter(
         ({ path, mode, id, onDisk }) => onDisk === "" || blobIdOnDisk(within(out, path), mode, id.length) !== onDisk,
       );
-      // A file in Git LFS: the base's own attributes say so, its blob is small enough to be a pointer, and the file
-      // holds what the pointer names.
+      // A file in Git LFS: the base's own attributes and the commit's both say so, its blob is small enough to be a
+      // pointer, and the file holds what the pointer names.
       const lfs = new Set<string>();
       if (left.length > 0) {
         const attributes = ["check-attr", "--cached", "-z", "--stdin", "filter"];
-        const said = run(attributes, { env: indexed("before", before), input: records(left.map(({ path }) => path)) });
-        // `<path>\0filter\0<value>\0` for each path: a value may be empty, so no field is left out.
-        const fields: Buffer[] = [];
-        for (let start = 0, end = said.indexOf(0); end !== -1; start = end + 1, end = said.indexOf(0, start)) {
-          fields.push(said.subarray(start, end));
-        }
-        for (let at = 0; at + 2 < fields.length; at += 3) {
-          if (fields[at + 2]?.toString("latin1") === "lfs") lfs.add(fields[at]?.toString("latin1") ?? "");
-        }
+        const input = records(left.map(({ path }) => path));
+        /** The paths of `left` that the attributes of the index `at` names keep in Git LFS. */
+        const keptBy = (at: NodeJS.ProcessEnv): Set<string> => {
+          const said = run(attributes, { env: at, input });
+          // `<path>\0filter\0<value>\0` for each path: a value may be empty, so no field is left out.
+          const fields: Buffer[] = [];
+          for (let start = 0, end = said.indexOf(0); end !== -1; start = end + 1, end = said.indexOf(0, start)) {
+            fields.push(said.subarray(start, end));
+          }
+          const kept = new Set<string>();
+          for (let at = 0; at + 2 < fields.length; at += 3) {
+            if (fields[at + 2]?.toString("latin1") === "lfs") kept.add(fields[at]?.toString("latin1") ?? "");
+          }
+          return kept;
+        };
+        const byCommit = keptBy(committed);
+        for (const path of keptBy(indexed("before", before))) if (byCommit.has(path)) lfs.add(path);
       }
       const pointed = left.filter(({ path, size }) => lfs.has(path.toString("latin1")) && size <= LFS_POINTER_MAX);
       const blobs = new Map<string, Buffer>();

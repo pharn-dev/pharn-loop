@@ -45,14 +45,19 @@ interface Worktree {
 
 /**
  * A repository with a linked worktree of it named as a run's, in the fixture's own directory. `global`, each key with
- * its value, goes in a global configuration file of the fixture's own, which every git call of the test then reads.
+ * its value, goes in a global configuration file of the fixture's own, which every git call of the test then reads;
+ * given as a function, it gets the fixture's directory, which holds the repository.
  */
-function withWorktree(files: Record<string, string>, global: Record<string, string> = {}): Worktree {
+function withWorktree(
+  files: Record<string, string>,
+  global: Record<string, string> | ((top: string) => Record<string, string>) = {},
+): Worktree {
   const repo = createFixtureRepo(files);
   onTestFinished(repo.cleanup);
-  if (Object.keys(global).length > 0) {
+  const settings = typeof global === "function" ? global(dirname(repo.dir)) : global;
+  if (Object.keys(settings).length > 0) {
     const file = join(dirname(repo.dir), "gitconfig");
-    for (const [key, value] of Object.entries(global)) repo.git("config", "--file", file, key, value);
+    for (const [key, value] of Object.entries(settings)) repo.git("config", "--file", file, key, value);
     repo.env.GIT_CONFIG_GLOBAL = file;
   }
   const root = join(dirname(repo.dir), "worktrees", newRunId());
@@ -679,12 +684,14 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     repo.git("-C", root, "commit", "--quiet", "--message", "turn");
   }
 
-  /** The fake Git LFS filter, which keeps its objects in `store`, in the repository's configuration. */
-  function fakeLfs({ repo }: Worktree, store: string): void {
+  /** The fake Git LFS filter, which keeps its objects in `store`, as git's global configuration defines it. */
+  function fakeLfs(store: string): Record<string, string> {
     const program = [process.execPath, join(SUPPORT, "fake-lfs.mjs")];
-    repo.git("config", "filter.lfs.clean", command(...program, "clean", store));
-    repo.git("config", "filter.lfs.smudge", command(...program, "smudge", store));
-    repo.git("config", "filter.lfs.required", "true");
+    return {
+      "filter.lfs.clean": command(...program, "clean", store),
+      "filter.lfs.smudge": command(...program, "smudge", store),
+      "filter.lfs.required": "true",
+    };
   }
 
   /** What `alone` threw. */
@@ -871,15 +878,18 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     expect(readFileSync(join(worktree.root, path), "latin1").startsWith(starts)).toBe(true);
   });
 
-  /** A worktree whose base keeps *.bin in Git LFS, and a commit after it that adds data.bin through the fake filter. */
+  /**
+   * A worktree whose base keeps *.bin in Git LFS, and a commit after it that adds data.bin through the fake filter of
+   * git's global configuration.
+   */
   function withLfs(attributes: "committed" | "info"): Worktree & { before: string; store: string; content: string } {
     const worktree = withWorktree(
       attributes === "committed" ? { ...FILES, ".gitattributes": "*.bin filter=lfs -text\n" } : FILES,
+      (top) => fakeLfs(join(top, "lfs")),
     );
     const before = worktree.git.head(worktree.root);
     if (attributes === "info") infoAttributes(worktree, "*.bin filter=lfs -text");
     const store = join(dirname(worktree.repo.dir), "lfs");
-    fakeLfs(worktree, store);
     const content = "the content Git LFS keeps\n";
     write(worktree.root, "data.bin", content);
     commit(worktree);
@@ -904,6 +914,27 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
   test("a file put in Git LFS through .git/info/attributes throws", () => {
     const { alone, before } = withLfs("info");
     expect(thrown(() => alone({ before }))).toMatch(/^git wrote "data\.bin" otherwise than the commit holds it: /);
+  });
+
+  test("a file the base keeps in Git LFS throws when the commit's own .gitattributes no longer keep it there, though .git/info/attributes does", () => {
+    const worktree = withLfs("committed");
+    infoAttributes(worktree, "*.bin filter=lfs -text");
+    write(worktree.root, ".gitattributes", "\n");
+    commit(worktree);
+    expect(thrown(() => worktree.alone({ before: worktree.before }))).toMatch(
+      /^git wrote "data\.bin" otherwise than the commit holds it: /,
+    );
+  });
+
+  test("a file the commit's own .gitattributes put in Git LFS, which the base's do not, throws", () => {
+    const worktree = withWorktree(FILES, (top) => fakeLfs(join(top, "lfs")));
+    const before = worktree.git.head(worktree.root);
+    write(worktree.root, ".gitattributes", "*.bin filter=lfs -text\n");
+    write(worktree.root, "data.bin", "the content Git LFS keeps\n");
+    commit(worktree);
+    expect(thrown(() => worktree.alone({ before }))).toMatch(
+      /^git wrote "data\.bin" otherwise than the commit holds it: /,
+    );
   });
 
   test("says where it set aside what the work tree held beside the commit when it throws", () => {

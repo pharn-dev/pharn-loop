@@ -319,7 +319,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but twelve, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -363,7 +363,8 @@
   `terminal (git-error)` before the gate: the checkout wrote a file otherwise than the commit holds
   it (below). A smudge filter the turn sets for a test of its own that removes a committed test
   stops the run `terminal (git-error)` before the gate too: git would record the work tree otherwise
-  than the commit. A setup script the turn edits, and an install script it adds that `npm ci` as the
+  than the commit. A file the turn takes out of Git LFS in its commit while `.git/info/attributes`
+  keeps it there stops the same way as a checkout that wrote a file otherwise. A setup script the turn edits, and an install script it adds that `npm ci` as the
   setup command runs, each to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the gate. A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
   command red. A file of the commit that the setup command leaves off the disk again, marked
@@ -471,10 +472,6 @@
     repository's configuration, git runs it when the driver commits the turn and again when it reads
     the round's tree, after the checkout was read back. The filter prints the bug, so the commit and
     every tree id hold it, and writes the work tree fixed
-    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
-  - **A file the turn takes out of Git LFS in its commit and keeps there through
-    `.git/info/attributes`.** The read-back reads only the base's attributes, so the content the
-    round's checkout wrote counts as the commit's, while a clone of the squash checks out the pointer
     ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   with the git that judges a run (below): a turn that writes an object under an id that is not its
