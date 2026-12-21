@@ -362,10 +362,24 @@ export interface Git {
    * HEAD when its repository lacks that commit. `before` is an earlier answer for the same work tree, if there is one: it
    * could name none inside a submodule that was not checked out then. Inside one that is now, one is left out while the
    * commit `before` has for the outer one records it at the same commit, and named when that commit is not there to read.
-   * Each path as pathText gives it. Throws when git cannot read `treeish`, and on a checked-out submodule whose path is
-   * not UTF-8.
+   * With `leftOut`, one whose index marks a file skip-worktree that its work tree does not hold counts as not checked out
+   * too (`leftOut`): read after a setup command, which may check a submodule out again as configuration or a hook in its
+   * repository says (CORE-1342). Each path as pathText gives it. Throws when git cannot read `treeish`, and on a
+   * checked-out submodule whose path is not UTF-8.
    */
-  notCheckedOut: (cwd: string, treeish: string, before: Readonly<Record<string, string>>) => Record<string, string>;
+  notCheckedOut: (
+    cwd: string,
+    treeish: string,
+    before: Readonly<Record<string, string>>,
+    leftOut?: boolean,
+  ) => Record<string, string>;
+  /**
+   * The files the index of the work tree at `cwd` marks skip-worktree that the work tree does not hold: what `commitAll`
+   * keeps as indexed, and no gate command runs on. A test could write such a file, load it and remove it, and the tree
+   * and the stats would be as before the command (CORE-1342). A submodule is not named: `notCheckedOut` reads those.
+   * Each path as pathText gives it. Throws when git cannot read the index.
+   */
+  leftOut: (cwd: string) => string[];
   /**
    * The paths, relative to the root of the work tree at `cwd`, of its files git does not ignore, tracked or not: what
    * `tree` reads. A checked-out submodule, or a repository nested in the work tree, is not itself listed: its own files
@@ -1025,6 +1039,23 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     return outputOf(args, read).trim() === "true";
   };
   /**
+   * The paths, as git's bytes, of the files the index of the work tree at `cwd` marks skip-worktree (`S`, or `s` when
+   * also assume-unchanged) that the work tree does not hold: those `stageAll` keeps as indexed (`leftOut`). A gitlink is
+   * passed over.
+   */
+  const leftOutIn = (cwd: string): Buffer[] => {
+    const found: Buffer[] = [];
+    eachRecord(cwd, ["ls-files", "--stage", "-v", "-z"], { env }, (entry) => {
+      // `<tag> <mode> <object> <stage>\t<path>`.
+      const tab = entry.indexOf(0x09);
+      if (tab === -1 || !/^[sS]$/.test(String.fromCharCode(entry[0] ?? 0))) return;
+      const path = entry.subarray(tab + 1);
+      if (entry.subarray(2, tab).toString("latin1").startsWith("160000 ")) return;
+      if (!existsSync(within(cwd, path))) found.push(path);
+    });
+    return found;
+  };
+  /**
    * The submodules `treeish` records that are not checked out under `cwd`, at any depth, each as its path with `prefix`
    * before it and the commit recorded for it (`notCheckedOut`). `then` is the tree that the commit of `cwd`'s repository
    * recorded for `before` holds, when `cwd` is a submodule that was not checked out for it, else null.
@@ -1035,6 +1066,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     prefix: string,
     before: Readonly<Record<string, string>>,
     then: string | null,
+    leftOut: boolean,
   ): [string, string][] => {
     const found: [string, string][] = [];
     const was = new Map(then === null ? [] : gitlinks(cwd, then).map((link) => [link.path, link.commit]));
@@ -1042,8 +1074,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const name = `${prefix}${path}`;
       const at = join(cwd, path);
       // One whose repository sets a sparse checkout counts as not checked out: the gate would not run on every file of
-      // the commit recorded for it.
-      if (!isCheckedOut(at) || setsSparseCheckout(at)) {
+      // the commit recorded for it. With `leftOut`, so does one whose index leaves a file off the disk, however it did.
+      if (!isCheckedOut(at) || setsSparseCheckout(at) || (leftOut && leftOutIn(startablePath(at)).length > 0)) {
         if (was.get(path) !== commit) found.push([name, commit]);
         continue;
       }
@@ -1056,7 +1088,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const recorded = treeIn(commit) ?? treeIn("HEAD");
       if (recorded === null) continue;
       const commitThen = was.get(path) ?? (Object.hasOwn(before, name) ? before[name] : undefined);
-      found.push(...absent(dir, recorded, `${name}/`, before, commitThen === undefined ? null : treeIn(commitThen)));
+      const thenTree = commitThen === undefined ? null : treeIn(commitThen);
+      found.push(...absent(dir, recorded, `${name}/`, before, thenTree, leftOut));
     }
     return found;
   };
@@ -1263,7 +1296,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     },
     gitlinks,
     unrecordedSubmodules: (cwd, treeish) => Object.fromEntries(unrecorded(cwd, treeish, "")),
-    notCheckedOut: (cwd, treeish, before) => Object.fromEntries(absent(cwd, treeish, "", before, null)),
+    notCheckedOut: (cwd, treeish, before, leftOut = false) =>
+      Object.fromEntries(absent(cwd, treeish, "", before, null, leftOut)),
+    leftOut: (cwd) => leftOutIn(cwd).map(pathText),
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
     addWorktree: (root, path, branch, base) => {

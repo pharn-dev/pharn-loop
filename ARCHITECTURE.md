@@ -61,7 +61,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    that the directory is the run's own worktree, as `clean` does. A submodule the run moved or added
    stays checked out, at its recorded commit. So green
    is about the commit the run delivers. A setup command that
-   fails there, or leaves files the commit does not hold, makes the round red: it passed on the base.
+   fails there, leaves files the commit does not hold, or leaves one it holds off the disk, marked
+   skip-worktree, makes the round red: it passed on the base.
    The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree, or the tree the run held just before its first agent turn, changed nothing: it

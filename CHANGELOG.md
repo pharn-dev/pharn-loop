@@ -44,7 +44,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   A gate command that passes only on the files your sparse checkout keeps can be red at entry. A
   checked-out submodule whose repository sets a sparse checkout, your global `core.sparseCheckout`
   included, counts as not checked out: a turn that sets one, or moves one that is sparse, is red before the gate. One
-  the setup command made sparse before the first agent turn, at the same commit, is exempt.
+  the setup command made sparse before the first agent turn, at the same commit, is exempt. A setup command that leaves
+  files of the commit off the disk, by setting a sparse checkout in the worktree or by checking files out again in one
+  (`git reset --hard`, `git checkout .`), makes each round after a turn red, naming them: it cannot narrow the
+  worktree.
 
 ### Fixed
 
@@ -139,13 +142,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   their parents. That also stops
   a turn that amends, resets or rebases a commit an earlier turn made: undo the files, not the commit.
 - A file a sparse checkout leaves out can no longer be written by a test unseen
-  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), a known gap, unless the setup command
-  leaves it out again (a known gap). A turn could set a sparse
+  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), a known gap. A turn could set a sparse
   checkout that left a file it committed out of the next round, in the run's worktree or in a
   submodule; the test wrote the file fixed, loaded it and removed it, and the run ended green on the
   broken code. A round now checks out every file of the commit, so such a test stops the run
   `needs-person (gate-changed-files)`. A turn that sets a sparse checkout in a submodule is red before
-  the gate, as one that leaves it not checked out is.
+  the gate, as one that leaves it not checked out is, and a setup command that leaves such a file out
+  again, in the worktree or a checked-out submodule, through a sparse checkout the turn set,
+  configuration it set there, or a hook it wrote, makes the round red.
 
 ## [0.3.0] - 2026-12-20
 

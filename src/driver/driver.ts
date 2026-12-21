@@ -68,8 +68,9 @@ import { tailText } from "./tail.js";
 // the commit, whatever sparse checkout is set, so the gate judges what a green run delivers, and the setup command runs
 // again, as it ran before the entry round. Two things stay: the gate
 // files git ignores, each held against the record by the comparison after the turn, and a submodule the run moved or
-// added, which that turn had to check out. A setup command that then fails, leaves files the commit does not hold, or no
-// longer checks a submodule out, makes the round red. The first round of a resumed or answered run whose work tree may
+// added, which that turn had to check out. A setup command that then fails, leaves files the commit does not hold, leaves
+// one it holds off the disk, marked skip-worktree (the `leftOutFiles` port), or no longer checks a submodule out, also
+// one whose index so leaves a file out, makes the round red (CORE-1342). The first round of a resumed or answered run whose work tree may
 // hold a person's file that git ignores moves what it would remove beside the work tree (`mayHoldOthersFiles`).
 // After a committed build or fix turn, the `unrecordedSubmodules` port names the submodules whose directory holds other
 // files than the turn's commit records for them: an edit not committed inside a checked-out one, or a file in the
@@ -617,10 +618,17 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
     // A later setup command checks out submodules, which the commit records: only the trees a commit holds are compared.
     const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
-    const changedFiles =
+    const changed =
       (gateCommand || laterSetup) && compared && treeAfter !== null
         ? readChangedFiles(ports, state, step, laterSetup ? commitTree : roundTree, treeAfter)
         : null;
+    // A later setup command that leaves a file of the commit off the disk, marked skip-worktree, changed it too: the tree
+    // still holds it, and a test could write it, load it and remove it unseen (CORE-1342).
+    const leftOut = laterSetup && compared ? readLeftOutFiles(ports, state, step) : null;
+    const changedFiles =
+      changed === null || changed === "unreadable" || leftOut === null || leftOut === "unreadable"
+        ? changed
+        : withLeftOut(changed, leftOut);
     // The files the command wrote, but those it changed: compared only for a command that ran. Nothing the driver did
     // since the command exited writes the work tree.
     const writtenFiles =
@@ -703,6 +711,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       gateChanges === "unreadable" ||
       nonTests === "unreadable" ||
       changedFiles === "unreadable" ||
+      leftOut === "unreadable" ||
       submodules === "unreadable" ||
       writtenFiles === "unreadable" ||
       offHistory === "unreadable"
@@ -805,6 +814,29 @@ function readChangedFiles(
     );
     return "unreadable";
   }
+}
+
+/**
+ * The files the index marks skip-worktree that the work tree does not hold after `step`, a later setup command, or
+ * "unreadable" when the port could not say: why is written to the output.
+ */
+function readLeftOutFiles(ports: Ports, state: RunState, step: Step): string[] | "unreadable" {
+  try {
+    return [...ports.leftOutFiles({ root: state.root })];
+  } catch (error) {
+    ports.output(
+      `pharn-loop: cannot read the files the work tree leaves out after ${stepName(step)}: ${message(error)}\n`,
+    );
+    return "unreadable";
+  }
+}
+
+/** `changed` with each of `leftOut` it does not name, in the order of their bytes; `changed` itself when there is none. */
+function withLeftOut(changed: string[], leftOut: readonly string[]): string[] {
+  const named = new Set(changed);
+  const more = leftOut.filter((path) => !named.has(path));
+  if (more.length === 0) return changed;
+  return [...changed, ...more].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
 }
 
 /**
@@ -957,11 +989,12 @@ function readSubmodulesBeforeTurns(
 
 /**
  * The submodules `commit`, a turn's commit, records that are not checked out, and were checked out, not there or recorded
- * at another commit just before the run's first agent turn. Throws when the port does.
+ * at another commit just before the run's first agent turn. With `leftOut`, one whose index leaves a file off the disk
+ * counts as not checked out. Throws when the port does.
  */
-function readNotCheckedOut(ports: Ports, state: RunState, commit: string): string[] {
+function readNotCheckedOut(ports: Ports, state: RunState, commit: string, leftOut = false): string[] {
   const before = state.notCheckedOutBeforeTurns ?? {};
-  return newlyUnrecorded(before, ports.notCheckedOut({ root: state.root, treeish: commit, before }));
+  return newlyUnrecorded(before, ports.notCheckedOut({ root: state.root, treeish: commit, before, leftOut }));
 }
 
 /**
@@ -976,8 +1009,9 @@ function readUnrecorded(
   commit: string,
 ): { unrecorded: string[]; notCheckedOut: string[] } | "unreadable" {
   try {
-    // The setup command may leave what it likes in a submodule, as at entry.
-    if (step.kind === "setup") return { unrecorded: [], notCheckedOut: readNotCheckedOut(ports, state, commit) };
+    // The setup command may leave what it likes in a submodule, as at entry, but a file of its commit off the disk: such
+    // a submodule counts as not checked out (CORE-1342).
+    if (step.kind === "setup") return { unrecorded: [], notCheckedOut: readNotCheckedOut(ports, state, commit, true) };
     const unrecorded = newlyUnrecorded(
       state.submodulesBeforeTurns,
       ports.unrecordedSubmodules({ root: state.root, treeish: commit }),

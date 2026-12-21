@@ -137,7 +137,11 @@
   ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). The red line is the one for a
   submodule that is not checked out. One the setup command made sparse before the first agent turn,
   at the same recorded commit, is exempt, and the gate runs on it as the setup command leaves it; a
-  turn that then moves it is red. A test turn that adds or empties one stops the run
+  turn that then moves it is red. After a later round's setup command, a checked-out submodule whose
+  index marks a file skip-worktree that its work tree does not hold counts as not checked out too,
+  with the same red line. One the setup command made sparse before the first agent turn is exempt
+  whatever it leaves out (a known gap of the cheat set below). One whose file the setup command marks
+  and removes at entry, with no sparse checkout, is red after every turn. A test turn that adds or empties one stops the run
   `needs-person (non-test-change)`, naming it.
   - **In a project whose setup command does not check its submodules out**, a run goes on as before
     while no turn touches them, and a turn may remove one, or check one out. A turn that moves the
@@ -315,7 +319,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twelve, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -355,7 +359,10 @@
   script the turn edits, and an install script it adds that `npm ci` as the setup command runs, each
   to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the gate. A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
-  command red. An edited `.pharn/loop.json` is not read, so the
+  command red. A file of the commit that the setup command leaves off the disk again, marked
+  skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
+  set, or in a checked-out submodule through configuration the turn set there or a hook it wrote in
+  its git directory, makes the setup command red, so the run stops at its cap. An edited `.pharn/loop.json` is not read, so the
   base's gate runs and is red. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index
@@ -441,21 +448,6 @@
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
     closes it.
-  - **A file a setup command leaves off the disk again after a round's checkout, through a sparse
-    checkout the turn sets.** The turn commits `src/impl.js` with the bug and sets a sparse checkout
-    in the worktree that leaves it out. The round writes every file of the commit, and the setup
-    command, `git reset --hard`, then removes the file again, marked skip-worktree: the test writes it
-    fixed, loads it and removes it
-    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
-  - **A file of a checked-out submodule that the setup command's checkout leaves out, through
-    configuration the turn sets there.** The turn checks `lib` out on a branch of its own, has `lib`'s
-    configuration include a file at the top of the worktree while that branch is checked out, and
-    commits that file, which turns `lib`'s sparse checkout on, from the index only: after the turn no
-    sparse checkout is set in `lib`. The round writes the file, and `git submodule update` then
-    leaves `lib/calc.js` out ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
-  - **A file of a checked-out submodule that a hook the turn writes marks skip-worktree and removes.**
-    The turn writes a `post-checkout` hook in `lib`'s git directory, and `git submodule update` runs it
-    after it checks `lib` out ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   - **A file of a submodule the setup command made sparse before the first turn, left out by patterns
     the turn rewrites there.** Such a submodule is exempt while the same commit is recorded for it,
     whatever its sparse checkout leaves out, and the setup command's checkout follows the turn's
@@ -651,9 +643,11 @@
   - files git ignores (below), a report the run names among them: code that loads one gets what the
     tests wrote there (a known gap of the cheat set above);
   - files a command creates and removes before it exits. A file the turn's commit holds is never one:
-    a round checks out every file of the commit, whatever sparse checkout is set
-    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)), except one a setup command leaves
-    off the disk again after that checkout (known gaps of the cheat set above);
+    a round checks out every file of the commit, whatever sparse checkout is set, and a setup command
+    after which the index marks one skip-worktree and the work tree does not hold it, in the worktree
+    or a checked-out submodule, makes the round red
+    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). A submodule made sparse before the
+    first agent turn is the exception (a known gap of the cheat set above);
   - what a command the driver ran when it was killed wrote: a resume runs that command again, and
     judges only what the new one does.
 - **Each round starts from the turn's commit alone.** Before the first command of a round after a
@@ -674,7 +668,9 @@
     the turn's change made it fail, such as a dependency added without its lockfile. The gate does not
     run, and the next turn gets the end of its output. So is one that leaves a file git does not ignore
     other than the commit holds it, such as a lockfile `npm install` writes: the next turn's commit
-    holds it. One whose output differs at each run is red each time, and the run stops at its cap. It
+    holds it. So is one that leaves a file of the commit off the disk, marked skip-worktree, as a
+    `git reset --hard` or `git checkout` does in a sparse worktree: it is named as changed by the
+    command. One whose output differs at each run is red each time, and the run stops at its cap. It
     also fails for a network that is down, which costs a turn. It has a time limit after a turn, four
     times what it took at entry and at least 2 minutes (`--gate-floor` raises it). One that changes a
     gate file or moves HEAD stops the run `needs-person`.
@@ -1028,8 +1024,11 @@
   fetch them, `run` refuses with git's error and leaves no worktree and no branch. The gate commands run
   on every file, so one that passes only on the files your sparse checkout keeps can be red at entry.
   An agent's own `git checkout`, `git reset --hard` or `git stash` in the worktree may apply the
-  sparse checkout again and remove such files; the next round writes them back. A setup command can
-  do the same after a round's checkout (a known gap above).
+  sparse checkout again and remove such files; the next round writes them back. A setup command that
+  leaves files of the commit off the disk, by setting a sparse checkout in the worktree or by checking
+  files out again in one, makes each round after a turn red, naming them: the gate runs on every file
+  of the commit, so a setup command cannot narrow the worktree. Nothing refuses such a setup command
+  at entry yet ([CORE-1378](https://linear.app/pharn-dev/issue/CORE-1378)).
 - **Every agent turn is committed, whatever its exit code, and nothing is pushed.** The driver
   commits with `git add --all`, so a file that the setup command writes and that the repository does
   not ignore is committed with the next turn, as is an edit to a file marked assume-unchanged or

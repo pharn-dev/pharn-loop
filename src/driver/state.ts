@@ -257,8 +257,9 @@ export interface StepRecord extends Step {
   /**
    * For an entry or gate command, and the test command after the test turn, the files it changed in the work tree that
    * git does not ignore, a report the run names included, as the `changedFiles` port named them: empty when it changed
-   * none. Null for any other step, for a command that did not start, and when it could not be read. Data: shown in the
-   * stop, only counted to decide.
+   * none. For the setup command of a later round, the same, with the files of the commit it left off the disk, as the
+   * `leftOutFiles` port named them. Null for any other step, for a command that did not start, and when it could not be
+   * read. Data: shown in the stop, only counted to decide.
    */
   changedFiles: string[] | null;
   /**
@@ -273,8 +274,8 @@ export interface StepRecord extends Step {
    * For a committed build or fix turn, the submodules the turn's commit records that were then not checked out, and were
    * not so at the same recorded commit just before the run's first agent turn, as the `notCheckedOut` port named them:
    * empty when there was none. One that `unrecordedSubmodules` names, for the files in its directory, is left out. For
-   * the setup command of a later round, the same: those it no longer checks out. Null for any other step, and where that
-   * is null for a turn. Data: shown in the stop and the next fix prompt, only counted to decide.
+   * the setup command of a later round, the same: those it no longer checks out, or whose index leaves a file off the
+   * disk. Null for any other step, and where that is null for a turn. Data: shown in the stop and the next fix prompt, only counted to decide.
    */
   notCheckedOut: string[] | null;
   /**
