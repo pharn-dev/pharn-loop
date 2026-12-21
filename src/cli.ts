@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { COMMAND_ADAPTER, createAgentPort, isAdapterName, NAMED_ADAPTERS, readsReplies } from "./agents/index.js";
 import { namesPlaceholder } from "./agents/template.js";
 import { branchName } from "./branch.js";
-import { createCommandPorts, isAlive, processStart } from "./command-ports.js";
+import { createCommandPorts, endGroup, isAlive, processStart } from "./command-ports.js";
 import { CONFIG_KEYS, CONFIG_PATH, type FileOnlyValues, type RunFlag, type RunValues, readConfig } from "./config.js";
 import { answerBlocker, answerRun, resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
@@ -39,7 +39,7 @@ import {
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
 import { shellWord } from "./gate/shell.js";
-import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats } from "./gate/watch.js";
+import { createGateChangesPort, gateWatch, ignoredGateFiles, manifestRepeats, setupFiles } from "./gate/watch.js";
 import { fileStats, writtenFiles } from "./gate/writes.js";
 import { createGit, type Git, gitVersionProblem, type OnlyCopy, pathBytes, worktreeEnv } from "./git.js";
 import {
@@ -77,6 +77,7 @@ import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type T
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
 import { version } from "./version.js";
+import { asidesOf, markIdle, removeStamp, touchedSince } from "./work-tree-files.js";
 import { placeRefusal, type RepositoryPlaces, worktreePath } from "./worktree-path.js";
 
 /** Where the command line writes. The binary passes process.stdout and process.stderr; tests pass collectors. */
@@ -270,10 +271,15 @@ stops the run needs-person. The build turn may edit the tests; after a green che
 checks the build once more against the test turn's commit, so a test the build deleted, skipped or
 left with no assertion is red.
 
---setup runs once in the new worktree before the gate, to install what the gate needs. --junit
-names a JUnit XML file the commands write, relative to the repository root; pharn-guard reports it
-in its flaky section, and only warns when it is missing. --allowed-path and --protected-path are
-accepted and not used yet: they are planned.
+--setup runs in the run's worktree before the gate, to install what the gate needs: at entry, and
+again before each round after an agent turn, which starts from the turn's commit alone, with every
+other file removed, those git ignores included. So it must be a command that can run again. A
+package script it runs and a file of the starting commit a word of it names, such as setup.sh in
+"sh setup.sh", are compared with the starting commit as a gate command's are. What it leaves
+running in the background is killed once it exits: start a service the gate needs before the run.
+--junit names a JUnit XML file the commands write, relative to the repository root; pharn-guard
+reports it in its flaky section, and only warns when it is missing. --allowed-path and
+--protected-path are accepted and not used yet: they are planned.
 
 --model names the model the agent uses: claude-code and codex get it as their own --model option,
 and an --agent-command as {model}, which the command must then hold. Without --model the agent
@@ -551,7 +557,10 @@ async function run(
   const misplaced = placeRefusal(context.env, path, places);
   if (misplaced !== null) return refuse(io, misplaced);
   const gateFiles = values["gate-file"] ?? [];
-  const watch = gateWatch(manifest, discovered, gates, gateFiles);
+  // The setup command runs again before each round, on the turn's commit (CORE-1266): the scripts it runs and the files
+  // of the base it names are compared as a gate command's are.
+  const named = setup === null ? [] : setupFiles(setup, (file) => git.showFile(root, base, file) !== null);
+  const watch = gateWatch(manifest, discovered, setup === null ? gates : [...gates, setup], [...gateFiles, ...named]);
   // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
   // comparison, and the first way by `node --run`, and the tools' own readers were not all measured: what its gate runs
   // cannot be told, so the run is refused before anything is made.
@@ -632,6 +641,9 @@ async function run(
     if (gateFiles.length > 0) {
       const from = fromFile.has("gate-file") ? `gateFiles in ${CONFIG_PATH}` : "--gate-file";
       io.stdout(`gate files: the default list and ${gateFiles.length} from ${from}\n`);
+    }
+    if (named.length > 0) {
+      io.stdout(`gate files the setup command names: ${escapeControlCharacters(named.join(", "))}\n`);
     }
     if (!clean) {
       io.stderr(
@@ -1426,6 +1438,7 @@ function cleanOne(
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
     }
     git.removeWorktree(root, state.root);
+    removeStamp(state.root);
     io.stdout(`removed the worktree ${state.root}\n`);
     if (unsquashed) {
       const tip = state.steps.at(-1)?.commit ?? "none";
@@ -1438,6 +1451,9 @@ function cleanOne(
     cleaned = true;
     io.stdout(`removed the state of run ${id}\n`);
     io.stdout(`kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`);
+    for (const aside of asidesOf(state.root)) {
+      io.stdout(`kept ${aside}, what a resume of run ${id} set aside: remove it yourself\n`);
+    }
     return { kind: "removed" };
   } finally {
     release();
@@ -1572,7 +1588,13 @@ function whyUnfinished(
         `and this pharn-loop calls ${PHARN_GUARD_VERSION}`,
     };
   }
-  const blocked = resumeBlocker(state, { isAlive, head: git.head, tree: git.tree, treeWithout: git.treeWithout });
+  const blocked = resumeBlocker(state, {
+    isAlive,
+    head: git.head,
+    tree: git.tree,
+    treeWithout: git.treeWithout,
+    holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
+  });
   if (blocked === null) {
     return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
   }
@@ -1617,6 +1639,10 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     },
     store,
     commit: (root, message) => git.commitAll(root, message),
+    checkOutAlone: ({ root, ...request }) => git.checkOutAlone(commonDir, root, request),
+    touchedSince: ({ root }) => touchedSince(root),
+    markIdle: ({ root }) => markIdle(root),
+    holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
     squash: (request) => git.squash(commonDir, request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
@@ -1629,6 +1655,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     monotonicMs: () => performance.now(),
     isAlive,
     processStart,
+    endGroup,
     selfPid: process.pid,
     output: io.stderr,
   };

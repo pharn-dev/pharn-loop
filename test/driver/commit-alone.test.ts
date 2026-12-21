@@ -1,0 +1,579 @@
+// Each round after an agent turn starts from the turn's commit alone (CORE-1266): nothing the commit does not hold
+// reaches the gate, the setup command runs again first, and what it finds wrong goes back to the agent. Whole runs in the
+// test process, with the stub agent and real setup and gate commands. The cheats this closes are in cheat-set.test.ts.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { isAlive } from "../../src/command-ports.js";
+import { answerRun, resumeRun, startRun } from "../../src/driver/driver.js";
+import type { Ports } from "../../src/driver/ports.js";
+import type { RunState, StepRecord } from "../../src/driver/state.js";
+import {
+  driverRepo,
+  fixturePorts,
+  fixtureRun,
+  fixtureRunsDir,
+  readRunState,
+  runCli,
+} from "../support/driver-harness.js";
+import { expectedHead } from "../support/expected-prompt.js";
+import type { FixtureRepo } from "../support/fixture-repo.js";
+import { type StubStep, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
+import { waitFor } from "../support/wait.js";
+
+/** Installs what deps.lock names, and fails when deps.txt asks for something else, as `npm ci` does. */
+const INSTALL =
+  'cmp -s deps.txt deps.lock || { echo "deps.txt and deps.lock are not in sync" >&2; exit 1; }; ' +
+  'mkdir -p node_modules && for dep in $(cat deps.lock); do echo "$dep" > "node_modules/$dep"; done';
+/** Passes when every dependency deps.txt names is installed. */
+const USES_DEPS = 'for dep in $(cat deps.txt); do test -f "node_modules/$dep" || exit 1; done';
+const FILES = {
+  ".gitignore": "coverage.info\nnode_modules/\n*.local\n",
+  "code.txt": "ok\n",
+  "deps.txt": "one\n",
+  "deps.lock": "one\n",
+};
+const CHANGE: StubStep = { write: "code.txt", content: "changed\n" };
+
+interface Asked {
+  files?: Record<string, string>;
+  setup?: string | null;
+  gates?: string[];
+  turns: { steps: StubStep[] }[];
+  cap?: number;
+  ports?: (ports: Ports) => Partial<Ports>;
+}
+
+interface Ran {
+  repo: FixtureRepo;
+  state: RunState;
+  output: string;
+}
+
+async function run({ files = {}, setup = INSTALL, gates = [USES_DEPS], turns, cap = 3, ports }: Asked): Promise<Ran> {
+  const repo = driverRepo({ ...FILES, ...files });
+  onTestFinished(repo.cleanup);
+  const stub = writeScenario({ turns });
+  onTestFinished(stub.cleanup);
+  const options = fixtureRun(repo, { setup, gates, cap, agent: stubAgentCommand(stub.path), testFirst: "never" });
+  const built = fixturePorts(repo);
+  const state = await startRun(options, { ...built, ...ports?.(built) });
+  return { repo, state, output: built.collected() };
+}
+
+const trace = (steps: readonly StepRecord[]): string =>
+  steps.map((step) => `${step.kind} ${step.iteration}: ${step.exitCode}`).join(", ");
+
+/** The last prompt of the run. */
+function lastPrompt({ repo, state }: Ran): string {
+  const seq = state.steps.findLast((step) => step.kind === "fix")?.seq;
+  return readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${seq}.txt`), "utf8");
+}
+
+test("a round holds the turn's commit and what the setup command installs, and nothing the turn left beside it", async () => {
+  const { state } = await run({
+    turns: [{ steps: [CHANGE, { write: "node_modules/left", content: "x\n" }, { write: "a.local", content: "x\n" }] }],
+    gates: [`${USES_DEPS}; ! test -e node_modules/left && ! test -e a.local && grep -q changed code.txt || exit 1`].map(
+      // At entry the turn has not changed code.txt yet.
+      (gate) => `grep -q ok code.txt || { ${gate}; }`,
+    ),
+  });
+  expect(state.stop?.stop).toBe("green");
+  expect(trace(state.steps)).toBe("setup 0: 0, entry 0: 0, check 0: 0, build 1: 0, setup 1: 0, gate 1: 0, check 1: 0");
+  const [first, later] = state.steps.filter((step) => step.kind === "setup");
+  // No limit at entry; then one taken from how long it took there, as a gate command's is.
+  expect(first).toMatchObject({ timeoutMs: null, changedFiles: null });
+  expect(later).toMatchObject({ timeoutMs: 120_000, changedFiles: [] });
+});
+
+test("with no setup command a round starts with the first gate command, on the commit alone", async () => {
+  const { state } = await run({
+    setup: null,
+    turns: [{ steps: [CHANGE, { write: "node_modules/left", content: "x\n" }] }],
+    gates: ["! test -e node_modules", "true"],
+  });
+  expect(state.stop?.stop).toBe("green");
+  expect(trace(state.steps)).toBe("entry 0: 0, entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, gate 1: 0, check 1: 0");
+});
+
+test("what a gate command writes is there for the next one of the round, and gone before the next round", async () => {
+  const { state } = await run({
+    setup: null,
+    turns: [{ steps: [{ write: "code.txt", content: "bug\n" }] }, { steps: [CHANGE] }],
+    gates: ["mkdir node_modules && cp code.txt node_modules/built", "! grep -q bug node_modules/built"],
+  });
+  expect(state.stop?.stop).toBe("green");
+  expect(state.iteration).toBe(2);
+});
+
+test("a dependency added without its lockfile is red at the setup command, and its output goes to the next turn", async () => {
+  const ran = await run({
+    turns: [
+      {
+        steps: [
+          { write: "deps.txt", content: "one\ntwo\n" },
+          { write: "node_modules/two", content: "two\n" },
+        ],
+      },
+      { steps: [{ write: "deps.lock", content: "one\ntwo\n" }] },
+    ],
+  });
+  expect(trace(ran.state.steps)).toBe(
+    "setup 0: 0, entry 0: 0, check 0: 0, build 1: 0, setup 1: 1, fix 2: 0, setup 2: 0, gate 2: 0, check 2: 0",
+  );
+  expect(ran.state.stop?.stop).toBe("green");
+  expect(lastPrompt(ran)).toBe(
+    `${expectedHead(ran.state, 2, "1m0s")}\nThe gate is red after iteration 1. These commands failed; under each is the end ` +
+      `of its output:\n- ${JSON.stringify(INSTALL)} exited 1\ndeps.txt and deps.lock are not in sync\n`,
+  );
+});
+
+test("at the cap a setup command that fails after a turn stops the run there, with the turn's branch kept", async () => {
+  const { state } = await run({ turns: [{ steps: [{ write: "deps.txt", content: "two\n" }] }], cap: 1 });
+  expect(state.stop).toEqual({
+    stop: "cap",
+    cause: "iteration-cap",
+    step: `setup ${JSON.stringify(INSTALL)} (iteration 1) exited 1`,
+  });
+  expect(state.squash).toBeNull();
+});
+
+test("a setup command that leaves a file the commit does not hold is red and names it, and the next commit holds it", async () => {
+  // As `npm install`, which writes the lockfile the turn left as it was.
+  const setup = "cp deps.txt deps.lock";
+  const ran = await run({ setup, gates: ["true"], turns: [{ steps: [{ write: "deps.txt", content: "two\n" }] }] });
+  expect(trace(ran.state.steps)).toBe(
+    "setup 0: 0, entry 0: 0, check 0: 0, build 1: 0, setup 1: 0, fix 2: 0, setup 2: 0, gate 2: 0, check 2: 0",
+  );
+  expect(ran.state.steps[4]).toMatchObject({ kind: "setup", changedFiles: ["deps.lock"] });
+  expect(lastPrompt(ran)).toBe(
+    `${expectedHead(ran.state, 2, "1m0s")}\nThe gate is red after iteration 1. These commands failed:\n` +
+      `- ${JSON.stringify(setup)}: "deps.lock" changed by the command, so not in the commit\n`,
+  );
+  expect(ran.repo.git("show", `${ran.state.squash}:deps.lock`)).toBe("two\n");
+});
+
+test("a setup command that writes another gate file after a turn stops the run for a person", async () => {
+  const { state } = await run({
+    files: { "make.txt": "{}\n" },
+    setup: "cp make.txt vitest.config.local && cp make.txt tsconfig.json",
+    gates: ["true"],
+    turns: [{ steps: [{ write: "make.txt", content: '{"strict":false}\n' }] }],
+  });
+  // The setup command wrote tsconfig.json on the base too, where it is a change of the gate.
+  expect(state.stop).toMatchObject({ stop: "blocked-at-entry", cause: "gate-changed-at-entry" });
+
+  const later = await run({
+    files: { "make.txt": "{}\n", ".gitignore": `${FILES[".gitignore"]}tsconfig.json\n` },
+    setup: "cp make.txt tsconfig.json",
+    gates: ["true"],
+    turns: [{ steps: [{ write: "make.txt", content: '{"strict":false}\n' }] }],
+  });
+  expect(later.state.stop).toEqual({
+    stop: "needs-person",
+    cause: "gate-command-changed",
+    step: 'setup "cp make.txt tsconfig.json" (iteration 1): ignored file "tsconfig.json" changed from the base',
+  });
+});
+
+test("a gate file git ignores that only an entry command wrote stays for the round, as the record holds it", async () => {
+  // The gate command writes the file at entry only, and marks that outside the work tree; after the turn it is red when
+  // the file is not there.
+  const marks = mkdtempSync(join(tmpdir(), "pharn-loop-entered-"));
+  onTestFinished(() => rmSync(marks, { recursive: true, force: true }));
+  const entered = join(marks, "entered");
+  const { state } = await run({
+    files: { ".gitignore": `${FILES[".gitignore"]}tsconfig.json\n` },
+    setup: null,
+    gates: [
+      `if [ -e '${entered}' ]; then test -f tsconfig.json; else echo '{}' > tsconfig.json && touch '${entered}'; fi`,
+    ],
+    turns: [{ steps: [CHANGE] }],
+  });
+  expect(existsSync(entered)).toBe(true);
+  expect(state.stop?.stop).toBe("green");
+});
+
+test("a setup command past its limit after a turn is red", async () => {
+  const { state } = await run({
+    turns: [{ steps: [CHANGE] }],
+    cap: 1,
+    ports: ({ gate }) => ({
+      gate: {
+        run: async (request) =>
+          request.setup === true && request.timeoutMs !== null
+            ? { ...(await gate.run({ ...request, command: "true" })), exitCode: 143, timedOut: true }
+            : gate.run(request),
+      },
+    }),
+  });
+  expect(state.stop).toEqual({
+    stop: "cap",
+    cause: "iteration-cap",
+    step: `setup ${JSON.stringify(INSTALL)} (iteration 1) killed at its limit of 2m0s`,
+  });
+});
+
+/** A new directory outside any repository, removed after the test. */
+function scratchDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-commit-alone-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** The process ids `file` lists, one per line, each killed when the test ends. */
+function pidsIn(file: string): number[] {
+  const pids = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number) : [];
+  for (const pid of pids) {
+    onTestFinished(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    });
+  }
+  return pids;
+}
+
+test("what the setup command leaves running in the background is gone before the gate commands run, at entry and after a turn", async () => {
+  const pids = join(scratchDir(), "pids");
+  const setup = `${INSTALL} && { sleep 60 > /dev/null 2>&1 & echo $! >> ${JSON.stringify(pids)}; }`;
+  const seen: boolean[][] = [];
+  const { state } = await run({
+    setup,
+    turns: [{ steps: [CHANGE] }],
+    ports: ({ gate }) => ({
+      gate: {
+        run: async (request) => {
+          if (request.setup !== true) seen.push(pidsIn(pids).map((pid) => isAlive(pid)));
+          return gate.run(request);
+        },
+      },
+    }),
+  });
+  expect(state.stop?.stop).toBe("green");
+  // One background process at entry, a second one before the round: neither was there for a gate command.
+  expect(seen).toEqual([[false], [false, false]]);
+});
+
+test("a work tree that cannot be left with the commit alone stops the run, and no gate command runs on it", async () => {
+  const { state, output } = await run({
+    turns: [{ steps: [CHANGE] }],
+    ports: () => ({
+      checkOutAlone: () => {
+        throw new Error("EACCES: permission denied, rmdir 'node_modules/locked'");
+      },
+    }),
+  });
+  expect(state.stop).toEqual({
+    stop: "terminal",
+    cause: "git-error",
+    step: `setup ${JSON.stringify(INSTALL)} (iteration 1)`,
+  });
+  expect(state.inFlight).toBeNull();
+  expect(state.steps.at(-1)?.kind).toBe("build");
+  expect(output).toContain("cannot leave the commit alone in the work tree before setup");
+});
+
+test("a directory the turn made read-only is removed before the round, and the run goes on", async () => {
+  const repo = driverRepo(FILES);
+  onTestFinished(repo.cleanup);
+  const agent = "echo changed > code.txt && mkdir node_modules && echo x > node_modules/x && chmod 555 node_modules";
+  const options = fixtureRun(repo, { gates: ["! test -e node_modules"], agent, testFirst: "never" });
+  // Registered after the repository's cleanup, so it runs first: the worktree can then be removed.
+  onTestFinished(() => {
+    try {
+      chmodSync(join(options.root, "node_modules"), 0o755);
+    } catch {
+      // Removed.
+    }
+  });
+  const state = await startRun(options, fixturePorts(repo));
+  expect(state.stop?.stop).toBe("green");
+  expect(existsSync(join(options.root, "node_modules"))).toBe(false);
+});
+
+/** How a driver of a run is killed: `when` tells, from a state it wrote, that it dies right after writing it. */
+interface Death {
+  setup?: string | null;
+  gates?: string[];
+  turns?: { steps: StubStep[] }[];
+  when: (state: RunState) => boolean;
+  /** Ports in place of the fixture's, or a function of the fixture's that gives them. */
+  ports?: Partial<Ports> | ((ports: Ports) => Partial<Ports>);
+}
+
+/** Runs until the driver dies as `death` says: it writes nothing more, so the state is the last one it wrote. */
+async function killed({ setup = INSTALL, gates = ["true"], turns, when, ports: overrides }: Death) {
+  const repo = driverRepo(FILES);
+  onTestFinished(repo.cleanup);
+  const stub = writeScenario({
+    turns: turns ?? [{ steps: [CHANGE, { write: "node_modules/left", content: "x\n" }] }],
+  });
+  onTestFinished(stub.cleanup);
+  const options = fixtureRun(repo, { setup, gates, agent: stubAgentCommand(stub.path), testFirst: "never" });
+  const ports = fixturePorts(repo);
+  let dead = false;
+  const store = {
+    ...ports.store,
+    write: (state: RunState) => {
+      if (dead) throw new Error("killed");
+      ports.store.write(state);
+      dead = when(state);
+    },
+    appendLog: (...args: Parameters<Ports["store"]["appendLog"]>) => {
+      if (!dead) ports.store.appendLog(...args);
+    },
+  };
+  const replaced = typeof overrides === "function" ? overrides(ports) : overrides;
+  await expect(startRun(options, { ...ports, ...replaced, store })).rejects.toThrow("killed");
+  return { repo, id: options.id, root: options.root };
+}
+
+/** True once the step in flight is the first one of the round after the first turn. */
+const startsFirstRound = (state: RunState): boolean =>
+  state.inFlight !== null && state.inFlight.iteration === 1 && state.inFlight.kind !== "build";
+
+/** True once the first turn is recorded, with no step in flight. */
+const betweenSteps = (state: RunState): boolean => state.inFlight === null && state.steps.at(-1)?.kind === "build";
+
+/** Runs until the driver dies while it leaves the first turn's commit alone, with `then` done to the work tree. */
+const killedWhileRemoving = (setup: string | null, then: (root: string) => void) =>
+  killed({
+    setup,
+    when: startsFirstRound,
+    ports: {
+      checkOutAlone: ({ root }) => {
+        then(root);
+        throw new Error("killed");
+      },
+    },
+  });
+
+test.each([
+  ["the setup command", INSTALL, "setup"],
+  ["the first gate command", null, "gate"],
+])(
+  "a driver killed while it removes the files before %s: resume does it again and goes on",
+  async (_name, setup, kind) => {
+    const { repo, id } = await killedWhileRemoving(setup, (root) => rmSync(join(root, "code.txt")));
+    expect(readRunState(repo, id).inFlight).toMatchObject({ kind, iteration: 1, pid: null });
+    const resumed = await resumeRun(id, fixturePorts(repo));
+    expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
+  },
+);
+
+test("a resume kills what the setup command of the step in flight left running before it starts the round again", async () => {
+  const pids = join(scratchDir(), "pids");
+  const { repo, id } = await killed({
+    when: () => false,
+    ports: ({ gate }) => ({
+      gate: {
+        run: async (request) => {
+          if (request.setup !== true || request.timeoutMs === null) return gate.run(request);
+          // The setup command of the round, which starts a process in the background in its own group, as the gate
+          // port starts it, and then the driver dies with SIGKILL: nothing kills the group.
+          const child = spawn("sh", ["-c", `sleep 60 > /dev/null 2>&1 & echo $! >> ${JSON.stringify(pids)}`], {
+            detached: true,
+            stdio: "ignore",
+          });
+          request.onStart(child.pid ?? 0);
+          await once(child, "exit");
+          throw new Error("killed");
+        },
+      },
+    }),
+  });
+  const [left] = pidsIn(pids);
+  expect(readRunState(repo, id).inFlight).toMatchObject({ kind: "setup", iteration: 1 });
+  expect(isAlive(left ?? 0)).toBe(true);
+  const resumed = await resumeRun(id, fixturePorts(repo));
+  expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
+  await waitFor(() => !isAlive(left ?? 0));
+});
+
+test("resume refuses a work tree that holds another file then, and leaves it there", async () => {
+  const { repo, id, root } = await killedWhileRemoving(INSTALL, (at) => {
+    writeFileSync(join(at, "mine.txt"), "a person's\n");
+  });
+  const resumed = await resumeRun(id, fixturePorts(repo));
+  expect(resumed).toMatchObject({ kind: "refused" });
+  expect(resumed.kind === "refused" && resumed.reason).toContain("changed since the run's last step");
+  expect(existsSync(join(root, "mine.txt"))).toBe(true);
+});
+
+/** The directories a resume set aside beside the work tree. */
+const setAside = (root: string): string[] =>
+  readdirSync(dirname(root)).filter((name) => name.startsWith(`${basename(root)}.left-`));
+
+/**
+ * Waits 50 ms: a file system's change times can move in coarse ticks (Linux before 6.13), and a file a person adds
+ * right after the driver's mark would otherwise share its time.
+ */
+const waitAClockTick = (): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+};
+
+describe("a resume removes no file of a person's that git ignores", () => {
+  /** What a person puts in the stopped run's work tree: git ignores both. */
+  const addTheirs = (root: string): void => {
+    waitAClockTick();
+    writeFileSync(join(root, ".env.local"), "a person's\n");
+    mkdirSync(join(root, "node_modules/theirs"), { recursive: true });
+  };
+
+  test.each<[string, Death, (root: string) => void]>([
+    ["between two steps", { when: betweenSteps }, addTheirs],
+    ["while the driver removes the files before a round", { when: startsFirstRound }, addTheirs],
+    [
+      // What that command writes is as new as what a person adds: all of it is set aside.
+      "while the setup command of a round runs",
+      { when: (state) => startsFirstRound(state) && state.inFlight?.pid !== null },
+      addTheirs,
+    ],
+  ])("killed %s: what is there is moved beside the work tree, and the output says where", async (_when, death, add) => {
+    const { repo, id, root } = await killed(death);
+    add(root);
+    const ports = fixturePorts(repo, { isAlive: () => false });
+    const resumed = await resumeRun(id, ports);
+    expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+    expect(existsSync(join(root, ".env.local"))).toBe(false);
+    expect(setAside(root)).toEqual([`${basename(root)}.left-1`]);
+    expect(readFileSync(`${root}.left-1/.env.local`, "utf8")).toBe("a person's\n");
+    expect(existsSync(`${root}.left-1/node_modules/theirs`)).toBe(true);
+    expect(ports.collected()).toContain(`may be yours, and is now in ${root}.left-1\n`);
+  });
+
+  test("killed before the turn: the driver makes no mark until the round has set aside what may be a person's", async () => {
+    const { repo, id, root } = await killed({ when: (state) => state.inFlight?.kind === "entry" });
+    addTheirs(root);
+    const ports = fixturePorts(repo, { isAlive: () => false });
+    // Whether a person's file was still in the work tree at each mark: a mark then would hide it from the next resume.
+    const marked: boolean[] = [];
+    const markIdle: Ports["markIdle"] = (request) => {
+      marked.push(existsSync(join(root, ".env.local")));
+      ports.markIdle(request);
+    };
+    const resumed = await resumeRun(id, { ...ports, markIdle });
+    expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+    expect(setAside(root)).toEqual([`${basename(root)}.left-1`]);
+    expect(marked.length).toBeGreaterThan(0);
+    expect(marked).not.toContain(true);
+  });
+
+  test("killed between two steps with nothing new in the work tree: the round removes the run's own files as always", async () => {
+    const { repo, id, root } = await killed({ when: betweenSteps });
+    expect(existsSync(join(root, "node_modules/left"))).toBe(true);
+    const resumed = await resumeRun(id, fixturePorts(repo, { isAlive: () => false }));
+    expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+    expect(setAside(root)).toEqual([]);
+  });
+
+  test("killed between two steps with the state file's time ahead of the work tree's clock: what a person added is set aside all the same", async () => {
+    const { repo, id, root } = await killed({ when: betweenSteps });
+    // The run's state may be on another file system than its worktree, whose clock can run ahead.
+    const ahead = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    utimesSync(join(fixtureRunsDir(repo), id, "state.json"), ahead, ahead);
+    addTheirs(root);
+    const resumed = await resumeRun(id, fixturePorts(repo, { isAlive: () => false }));
+    expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+    expect(setAside(root)).toEqual([`${basename(root)}.left-1`]);
+    expect(readFileSync(`${root}.left-1/.env.local`, "utf8")).toBe("a person's\n");
+  });
+
+  test("a work tree whose times cannot be read is set aside too", async () => {
+    const { repo, id, root } = await killed({ when: betweenSteps });
+    const touchedSince = () => {
+      throw new Error("EACCES");
+    };
+    const resumed = await resumeRun(id, fixturePorts(repo, { isAlive: () => false, touchedSince }));
+    expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+    expect(setAside(root)).toEqual([`${basename(root)}.left-1`]);
+  });
+
+  test("killed at a later command of a round: the next round sets it aside, and the one after removes the run's own", async () => {
+    const turn = (content: string) => ({ steps: [{ write: "code.txt", content }] });
+    const { repo, id, root } = await killed({
+      gates: ["echo built > node_modules/built", "! grep -q bug code.txt"],
+      turns: [turn("bug\n"), turn("bug 2\n"), turn("changed\n")],
+      when: (state) => state.inFlight?.kind === "gate" && state.gateIndex === 1 && state.iteration === 1,
+    });
+    addTheirs(root);
+    const resumed = await resumeRun(id, fixturePorts(repo, { isAlive: () => false }));
+    expect(resumed).toMatchObject({ kind: "stopped", state: { iteration: 3, stop: { stop: "green" } } });
+    expect(setAside(root)).toEqual([`${basename(root)}.left-1`]);
+    expect(readFileSync(`${root}.left-1/.env.local`, "utf8")).toBe("a person's\n");
+  });
+
+  test("a run stopped on its questions: an answer sets aside what a person put there, and only then", async () => {
+    for (const add of [addTheirs, null]) {
+      const repo = driverRepo(FILES);
+      onTestFinished(repo.cleanup);
+      const stub = writeScenario({ turns: [{ steps: [] }, { steps: [CHANGE] }] });
+      onTestFinished(stub.cleanup);
+      const options = fixtureRun(repo, { setup: INSTALL, agent: stubAgentCommand(stub.path), testFirst: "never" });
+      const ports = fixturePorts(repo);
+      const asks: Ports["agent"] = {
+        ...ports.agent,
+        run: async (request) => ({ ...(await ports.agent.run(request)), questions: ["Which file?"] }),
+      };
+      const asked = await startRun(options, { ...ports, agent: asks });
+      expect(asked.stop?.cause).toBe("task-unclear");
+      waitAClockTick();
+      add?.(options.root);
+      const answered = await answerRun(options.id, "code.txt", fixturePorts(repo, { isAlive: () => false }));
+      expect(answered).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+      expect(setAside(options.root)).toEqual(add === null ? [] : [`${basename(options.root)}.left-1`]);
+    }
+  });
+
+  test("clean removes the run and keeps what a resume set aside", async () => {
+    const { repo, id, root } = await killed({ when: betweenSteps });
+    addTheirs(root);
+    await resumeRun(id, fixturePorts(repo, { isAlive: () => false }));
+    expect(existsSync(`${root}.stamp`)).toBe(true);
+    const cleaned = await runCli(["clean", id], repo);
+    expect(cleaned.stderr).toBe("");
+    expect(existsSync(root)).toBe(false);
+    expect(existsSync(`${root}.stamp`)).toBe(false);
+    expect(readFileSync(`${root}.left-1/.env.local`, "utf8")).toBe("a person's\n");
+    expect(cleaned.stdout).toContain(`kept ${root}.left-1, what a resume of run ${id} set aside: remove it yourself\n`);
+  });
+});
+
+test("a work tree replaced while the run goes on stops the run before anything in the new one is removed", async () => {
+  const repo = driverRepo(FILES);
+  onTestFinished(repo.cleanup);
+  const theirs = join(dirname(repo.dir), "theirs");
+  const ports = fixturePorts(repo);
+  const options = fixtureRun(repo, { setup: null, gates: ["true"], testFirst: "never" });
+  const state = await startRun(options, {
+    ...ports,
+    checkOutAlone: (request) => {
+      mkdirSync(theirs);
+      writeFileSync(join(theirs, "work.txt"), "a person's\n");
+      renameSync(request.root, `${request.root}-moved`);
+      symlinkSync(theirs, request.root);
+      return ports.checkOutAlone(request);
+    },
+  });
+  expect(state.stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+  expect(ports.collected()).toContain("is not the worktree git records there: it was replaced");
+  expect(readFileSync(join(theirs, "work.txt"), "utf8")).toBe("a person's\n");
+});

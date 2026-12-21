@@ -176,7 +176,7 @@ describe("a submodule the setup command checks out", () => {
       const state = await startRun(run, fixturePorts(repo));
 
       expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
-      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1", "check 1"]);
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1", "gate 1", "check 1"]);
       expect(state.squash).not.toBeNull();
       const squash = state.squash ?? "";
       expect(repo.git("diff", "--name-only", state.base, squash)).toBe("lib\n");
@@ -327,7 +327,7 @@ describe("a turn that leaves files in a submodule the run's commits do not recor
       const state = await startRun(run, fixturePorts(repo));
 
       expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
-      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1", "check 1"]);
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1", "gate 1", "check 1"]);
       expect(state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules).toEqual([]);
       const squash = state.squash ?? "";
       expect(repo.git("diff", "--name-only", state.base, squash)).toBe("code.txt\nlib\n");
@@ -386,7 +386,7 @@ describe("a turn that leaves files in a submodule the run's commits do not recor
         cause: "gate-changed-files",
         step: `gate ${JSON.stringify(gate)} (iteration 1): "lib/" changed by the command`,
       });
-      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1"]);
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1", "gate 1"]);
       expect(state.squash).toBeNull();
     },
     RUN_TIMEOUT_MS,
@@ -562,6 +562,24 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
     RUN_TIMEOUT_MS,
   );
 
+  test(
+    "the gate runs on one the turn moved and checked out, and not on one it only checked out, which setup leaves out",
+    async () => {
+      const { repo, next } = withLib();
+      // What each round's gate found in lib: the entry round's, then the one after the turn.
+      const seen = join(dirname(repo.dir), "seen");
+      const gates = [`cat lib/file >> '${seen}' 2> /dev/null || echo none >> '${seen}'`];
+      const start = async (agent: string) => {
+        const state = await startRun(fixtureRun(repo, { task: TASK, agent, gates, cap: 1 }), fixturePorts(repo));
+        expect(state.stop?.stop).toBe("green");
+      };
+      await start(`echo x > code.txt && ${SETUP} && git -C lib checkout --quiet ${next}`);
+      await start(`echo x > code.txt && ${SETUP}`);
+      expect(readFileSync(seen, "utf8")).toBe("none\nlibrary, next\nnone\nnone\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   test.each([
     ["leaves it as it is", undefined, () => "echo x > code.txt", "code.txt\n"],
     [
@@ -729,7 +747,7 @@ describe("a report the run names inside a checked-out submodule (CORE-1279)", ()
         cause: "gate-changed-files",
         step: `gate ${JSON.stringify(gate)} (iteration 1): "lib/" changed by the command`,
       });
-      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1"]);
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1", "gate 1"]);
     },
     RUN_TIMEOUT_MS,
   );
@@ -796,7 +814,7 @@ describe("what the setup command writes or checks out before the first agent tur
       const state = await startRun(run, fixturePorts(repo));
 
       expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
-      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1", "check 1"]);
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1", "gate 1", "check 1"]);
       expect(state.squash).not.toBeNull();
       const squash = state.squash ?? "";
       expect(repo.git("diff", "--name-only", state.base, squash)).toBe("feature.txt\nsetup.txt\n");
@@ -862,7 +880,7 @@ describe("what the setup command writes or checks out before the first agent tur
       const state = await startRun(run, fixturePorts(repo));
 
       expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
-      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "gate 1", "check 1"]);
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1", "gate 1", "check 1"]);
       // Read against the commit setup moved lib to, which the turn's commit records too.
       expect(state.submodulesBeforeTurns?.lib?.startsWith(`${next} `)).toBe(true);
       expect(state.steps.find((step) => step.kind === "build")?.unrecordedSubmodules).toEqual([]);

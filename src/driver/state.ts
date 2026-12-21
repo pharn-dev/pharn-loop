@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 21;
+export const STATE_VERSION = 22;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -133,12 +133,12 @@ export interface GateWatch {
 export interface Step {
   kind: StepKind;
   /**
-   * The agent turn the step belongs to: 0 for the setup command and the entry gate, then 1 for the build turn and its
-   * gate, and so on.
+   * The agent turn the step belongs to: 0 for the setup command and the gate at entry, then 1 for the build turn, the
+   * setup command after it and its gate, and so on.
    */
   iteration: number;
   command: string;
-  /** The step's time limit in milliseconds, or null for the setup command, which has none. */
+  /** The step's time limit in milliseconds, or null for the setup command at entry, which has none. */
   timeoutMs: number | null;
 }
 
@@ -209,8 +209,8 @@ export interface StepRecord extends Step {
   /** True when the step was the check and it exited 1 only because there was no change to measure. */
   noChange: boolean;
   /**
-   * Where the end of the command's output is, null when the step is not a gate command after entry that was red, or it
-   * printed nothing. Green output is never stored. Copied into the next fix prompt, never read otherwise.
+   * Where the end of the command's output is, null when the step is not a gate or setup command after entry that was red,
+   * or it printed nothing. Green output is never stored. Copied into the next fix prompt, never read otherwise.
    */
   output: string | null;
   /**
@@ -272,8 +272,9 @@ export interface StepRecord extends Step {
   /**
    * For a committed build or fix turn, the submodules the turn's commit records that were then not checked out, and were
    * not so at the same recorded commit just before the run's first agent turn, as the `notCheckedOut` port named them:
-   * empty when there was none. One that `unrecordedSubmodules` names, for the files in its directory, is left out. Null
-   * where that is null. Data: shown in the stop and the next fix prompt, only counted to decide.
+   * empty when there was none. One that `unrecordedSubmodules` names, for the files in its directory, is left out. For
+   * the setup command of a later round, the same: those it no longer checks out. Null for any other step, and where that
+   * is null for a turn. Data: shown in the stop and the next fix prompt, only counted to decide.
    */
   notCheckedOut: string[] | null;
   /**
@@ -335,7 +336,7 @@ export interface RunState {
   root: string;
   /** The run's branch, checked out in `root`, as a short name: `pharn-loop/<slug>-<suffix>`. */
   branch: string;
-  /** The command run once in the worktree before the entry gate, or null when there is none. */
+  /** The command run in the worktree before the entry gate and before each later round, or null when there is none. */
   setup: string | null;
   /** Which adapter starts the agent. The driver passes it to the agent port and never reads it. */
   adapter: string;
@@ -438,7 +439,11 @@ export interface RunState {
 
 /** The stops on a changed gate, each with the kinds of step it follows and how the state error names them. */
 const GATE_CHANGE_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
-  ["gate-command-changed", new Set(["test", "test-run", "build", "fix", "gate"]), "an agent turn or a gate command"],
+  [
+    "gate-command-changed",
+    new Set(["test", "test-run", "build", "fix", "setup", "gate"]),
+    "an agent turn or a gate command",
+  ],
   ["gate-changed-at-entry", new Set(["setup", "entry"]), "the setup command or an entry command"],
 ];
 
@@ -450,7 +455,7 @@ const GATE_COMMANDS: ReadonlySet<string> = new Set(["entry", "gate", "test-run"]
  * error names them.
  */
 const CHANGED_FILES_STOPS: readonly (readonly [string, ReadonlySet<string>, string])[] = [
-  ["gate-changed-files", new Set(["gate", "test-run"]), "a gate command"],
+  ["gate-changed-files", new Set(["setup", "gate", "test-run"]), "a gate command"],
   ["gate-changed-files-at-entry", new Set(["entry"]), "an entry command"],
 ];
 
@@ -634,6 +639,9 @@ export function validateState(value: unknown): RunState {
     throw new StateError("phase and stop disagree: a run is stopped exactly when it has a stop");
   }
   if (state.phase === "setup" && state.setup === null) throw new StateError("phase is setup, and the run has no setup");
+  if (state.phase === "setup" && (state.iteration as number) > 0 && state.gateTimeoutsMs === null) {
+    throw new StateError("phase is setup after a turn, and the run has no gate timeouts measured at entry");
+  }
   if (MEASURED_PHASES.has(state.phase as Phase) && state.gateTimeoutsMs === null) {
     throw new StateError(`phase is ${state.phase as string}, and the run has no gate timeouts measured at entry`);
   }
@@ -774,8 +782,9 @@ function stepRecord(value: unknown, name: string): void {
   if (step.changedFiles !== null) {
     if (!Array.isArray(step.changedFiles)) throw new StateError(`${name}.changedFiles is not null or a list`);
     for (const [index, path] of step.changedFiles.entries()) text(path, `${name}.changedFiles[${index}]`);
-    if (!GATE_COMMANDS.has(step.kind as string)) {
-      throw new StateError(`${name}.changedFiles is set, and the step is not a gate command`);
+    const laterSetup = step.kind === "setup" && (step.iteration as number) > 0;
+    if (!GATE_COMMANDS.has(step.kind as string) && !laterSetup) {
+      throw new StateError(`${name}.changedFiles is set, and the step is not a gate command or a later setup command`);
     }
   }
   if (step.unrecordedSubmodules !== null) {
@@ -792,8 +801,11 @@ function stepRecord(value: unknown, name: string): void {
   if (step.notCheckedOut !== null) {
     if (!Array.isArray(step.notCheckedOut)) throw new StateError(`${name}.notCheckedOut is not null or a list`);
     for (const [index, path] of step.notCheckedOut.entries()) text(path, `${name}.notCheckedOut[${index}]`);
-    if (step.kind !== "build" && step.kind !== "fix") {
-      throw new StateError(`${name}.notCheckedOut is set, and the step is not a build or fix turn`);
+    const laterSetup = step.kind === "setup" && (step.iteration as number) > 0;
+    if (step.kind !== "build" && step.kind !== "fix" && !laterSetup) {
+      throw new StateError(
+        `${name}.notCheckedOut is set, and the step is not a build or fix turn or a later setup command`,
+      );
     }
   }
   if (step.writtenFiles !== null) {

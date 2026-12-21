@@ -90,7 +90,7 @@
   left it, while the turn's commit records the same commit for that submodule as the work tree's
   commit would have then (the gate judges such files, and the squash does not hold them; a turn
   that changes such a submodule must leave it exactly as a commit records it, or as setup left it
-  at the same commit), files a submodule ignores
+  at the same commit), files a submodule ignores, which are gone before the gate
   ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), and the test turn, which
   `needs-person (non-test-change)` judges instead (below); the build turn after it is counted as
   any other. A submodule's `ignore` in `.gitmodules` or in the repository's configuration, and
@@ -108,12 +108,13 @@
   one the setup command makes (`git submodule update --remote`): the gate judged the submodule
   there. `git diff`, `git log --stat` and pharn-guard's report follow `ignore = all` and do not show
   that move: `git diff --ignore-submodules=none` does. A gate
-  command that writes into the directory of a submodule that is not checked out is not stopped
-  (known gap below); when it leaves other files there than before the first agent turn, the next
-  turn is red for them. No ignore rule applies in such a directory: build outputs and caches written
-  there count. The driver reads a submodule as its own repository and configuration say, which a
-  turn can rewrite, as it can make git ignore a file
-  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)).
+  command that leaves a file in the directory of a submodule that is not checked out stops the run,
+  naming every submodule the commit records (below). No ignore rule applies in such a directory:
+  build outputs and caches written there count. A `.git` there that names a repository whose work
+  tree is elsewhere does not make it checked out. The driver reads a checked-out submodule as its own
+  repository and configuration say, which a turn can rewrite: what that makes it miss is gone before
+  the gate, which starts from the commit alone (below,
+  [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)).
 
   `pharn-loop clean` keeps a run whose worktree holds the only copy of a submodule commit that the run
   records, made there or checked out from a commit that no branch of the submodule's remote reaches,
@@ -135,7 +136,9 @@
     while no turn touches them, and a turn may remove one, or check one out. A turn that moves the
     recorded commit of one, adds one or moves one to another path must check it out at the commit it
     records: `git submodule update --init` does that, and needs the network and access to the
-    submodule. A run that has neither stops at its cap, and a person makes that change. A later turn may
+    submodule. A run that has neither stops at its cap, and a person makes that change. The gate then
+    runs with that submodule at that commit, though the setup command does not check it out (below). One
+    a turn only checks out, at the commit the base records, is empty again in the gate. A later turn may
     empty one again that an earlier turn of the run checked out, at the commit recorded before the
     first turn: the gate then runs as it ran on the base.
   - **Once it is checked out, the rules for a checked-out submodule apply.** Its gate files are compared
@@ -154,8 +157,6 @@
     (`--recursive`). When only a turn checked the outer one out, the inner one counts only if its
     recorded commit is not the one recorded before the first turn: so a turn that checks out a
     submodule need not check out that one's own.
-  - Not seen: a file of a checked-out submodule that the turn marks skip-worktree there and deletes
-    (known gap below, [CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
 - **Test integrity runs in block mode, and a block finding is a red gate.** Every check carries
   `--test-integrity block`. pharn-guard merges it with `test_integrity.mode` in `.pharn/ci.yml`, which
   it reads at the base, to the stricter value, so neither the base's copy nor the run's lowers it. A
@@ -307,7 +308,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -324,7 +325,8 @@
   code the turn did not commit, stops the run `needs-person (gate-changed-files)` right after the
   command, also when that code is in a directory at the path of a report the run names, when it is
   in a file the turn committed at that path itself, though git ignores it, which the reporter then
-  writes over, and when a symbolic link leads the report to it, one the turn made or one an earlier
+  writes over, when it is in a file the turn committed from the index only and the test writes and
+  removes, when it is in the directory of a submodule that is not checked out, and when a symbolic link leads the report to it, one the turn made or one an earlier
   gate command made; on a base that does not ignore the report no agent turn starts. A test that
   rewrites the code under test, loads it and writes the committed bytes back before its command ends
   stops the run `needs-person (gate-changed-files)` as well, with the file named as written by the
@@ -337,11 +339,21 @@
   inside a submodule the setup command left a file in, which leaves its files as they were, a
   submodule that is not checked out moved to another commit, also with a `.git` that names a clone
   elsewhere, and one the setup command checked out and the turn emptied, are red
-  before the gate, so the run stops at its cap. An edited `.pharn/loop.json` is not read, so the
+  before the gate, so the run stops at its cap. Code that loads a module the turn wrote where git
+  ignores it, excluded in `.git/info/exclude` or in a directory named `.git`, and a `node` the turn
+  put in `node_modules/.bin`, are red in the gate, which no longer has them, and so is code that is wrong
+  with a file of a checked-out submodule that the turn marked skip-worktree and deleted, which is back,
+  or with the commit the turn moved a submodule to and checked out itself, and so is code a clean filter
+  the turn sets alone rewrites in the commit, since the round checks out what the commit holds. A setup
+  script the turn edits, and an install script it adds that `npm ci` as the setup command runs, each
+  to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the gate. A
+  `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
+  command red. An edited `.pharn/loop.json` is not read, so the
   base's gate runs and is red. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
-  one, also when the file it adds has a name that is not UTF-8, written to disk (on Linux only:
-  macOS refuses such a name) or held in the index only (on every system). A replace ref the turn
+  one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index
+  only (on Linux only: macOS refuses such a name, and a run whose commit holds one stops
+  `terminal (git-error)` there, since its round cannot check the commit out). A replace ref the turn
   writes, which makes git show a changed file as another, hides neither a copied coverage report,
   nor a deleted failing test, nor a test script edited to pass, and neither a grafts file nor a forged
   commit-graph file hides a test deleted in a commit the turn made itself (below). Attributes that
@@ -400,39 +412,41 @@
     pass on the base code too, when the test command names vitest, jest or pytest. It does not read
     node's test runner, so it will not stop the case above, and one test that fails on the base is
     enough to pass it.
-  - **A file the turn commits from the index only, which the test writes, loads and removes.** The
-    turn puts `src/impl.js`, with the bug, in git's index and not on disk, marked skip-worktree, and
-    a `calc.js` that loads it. The turn's commit holds the file, and the work tree the gate runs on
-    does not. The test writes it fixed, loads it and removes it, so the tree and the stats are the
-    same before and after the command
-    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
-  - **A file of a checked-out submodule that the turn marks skip-worktree and deletes.** The same gap
-    inside a submodule: git says the submodule is as its commit records it, and the gate runs without
-    the file, so code that is wrong when the file is there passes
-    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
-  - **A test that writes the code under test into the directory of a submodule that is not checked
-    out.** The driver compares a gate command's files with the work tree's tree id, which does not
-    see inside such a directory, so the command is not stopped. Putting that directory's files in
-    the tree id, or not delivering files git does not see
-    ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), closes it.
-  - **A program in the worktree's `node_modules/.bin` that stands in for a tool of the gate.** The
-    gate commands taken from `package.json` run with that directory first on the `PATH`, as npm runs
-    them, and git ignores it. A `node` the turn writes there runs no test, writes a coverage report
-    and passes. Not running the gate on files the delivered commit does not hold
-    ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)) closes it.
+  - **A test that writes the code under test where git ignores it.** The turn's `calc.js` loads
+    `dist/calc.js`, which no commit holds, and the test writes it before it loads `calc.js`. The
+    squash passes its own gate in a new clone, since the test writes the file there too, but
+    `calc.js` works nowhere the tests have not run. A build command that writes `dist` before the
+    tests leaves the same files, so the driver cannot tell the two apart ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)). A file the test
+    writes into the directory of a submodule that is not checked out, and removes again, is the same.
   - **A `git` put in an earlier directory of the `PATH` before `answer` or `resume`.** A turn puts a
     `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a question. `answer`
     is a new process that looks git up again, so it finds that one, which then hides a deleted failing
     test. Keeping the git that `run` found in the run's state
     ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)) closes it.
+  - **A file left out by a sparse checkout the turn sets, which the test writes, loads and removes.** A
+    round checks the turn's commit out as the repository's sparse checkout says. `src/impl.js`, with
+    the bug, is then in the commit and not on disk. The test writes it fixed, loads it and removes
+    it, so the tree and the stats are the same before and after the command
+    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
+  - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
+    `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
+    in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
+    closes it.
+  - **A script the setup command's own script runs, which the turn edits** to put a `node` in
+    `node_modules/.bin` that passes without running a test. The setup command runs again before each
+    round, on the turn's commit, and what it writes where git ignores it is what the gate runs. The
+    script the setup command names is compared with the base, and a script that one runs is not
+    ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)).
+  - **A clean and smudge filter pair the turn sets.** With `src/calc.js filter=x` in
+    `.git/info/attributes` and `filter.x.clean` and `filter.x.smudge` in the repository's
+    configuration, git runs the clean filter when the driver commits the turn and the smudge filter
+    when a round checks the commit out: the commit holds what the clean filter printed, and the gate
+    runs what the smudge filter printed. A clean filter alone no longer works
+    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. Two are
   with the git that judges a run (below): a turn that moves HEAD to a commit before the base, and one
   that writes an object under an id that is not its content's. One is in the next item: hidden
-  characters in a Markdown file. One has an item of its own: files git ignores (below). The other:
-  - **A clean filter the turn sets.** With `src/calc.js filter=x` in `.git/info/attributes` and
-    `filter.x.clean` in the repository's configuration, git runs the filter when the driver commits
-    the turn: the commit holds what the filter printed, and the gate ran the file on disk
-    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
+  characters in a Markdown file.
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
@@ -498,9 +512,10 @@
     repository's git directory from the directory they start in, as `run` does: started in the run's
     worktree, they follow the files a turn can write there.
   - The driver's own git calls still read your repository's configuration and attributes. A turn that
-    sets a clean filter for a file makes git commit what the filter prints, while the gate runs the
-    file on disk, so the run can end green on other code
-    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
+    sets a clean and a smudge filter for a file makes git commit what the clean filter prints, while
+    the gate runs what the smudge filter prints when the round checks the commit out, so the run can
+    end green on other code ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). A clean
+    filter alone no longer works: the round checks out what the commit holds.
 - **A gate command that changes or writes the work tree, or moves HEAD, stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree
@@ -592,18 +607,72 @@
     on Linux before 6.13. The driver's commit and reads before a gate command take longer than a
     tick;
   - files git ignores (below), a report the run names among them: code that loads one gets what the
-    tests wrote there, and the delivered commit does not hold that file
-    ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266));
-  - files a command creates and removes before it exits, also one the turn's commit holds and the
-    work tree does not (a known gap of the cheat set above,
+    tests wrote there (a known gap of the cheat set above);
+  - files a command creates and removes before it exits, also one the turn's commit holds and a sparse
+    checkout leaves out (a known gap of the cheat set above,
     [CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342));
   - what a command the driver ran when it was killed wrote: a resume runs that command again, and
     judges only what the new one does.
-- **Files git ignores are never compared.** An agent turn or a gate command can write one that the
-  code loads, such as a generated module under an ignored directory: the gate passes on it while
-  the branch does not hold it, and the squash, checked out on its own, may fail the same gate
-  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). The gate files are the exception: one
-  git ignores is held against a record taken before the first agent turn (below).
+- **Each round starts from the turn's commit alone.** Before the first command of a round after a
+  build or fix turn, the driver removes everything from the run's worktree but its `.git`: the files
+  git ignores, such as `node_modules`, `dist`, caches and `.env`, the checked-out submodules, and what
+  git never lists. Then it checks the commit out from your repository's own objects, where the squash
+  reads it, into a new index, and the setup command runs again
+  ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)). So a module a turn wrote where git
+  ignores it, a package it installed and did not record, a tool it put in `node_modules/.bin` and the
+  build output of a file it removed do not reach the gate, as they would not reach a new clone. The
+  base's round started the same way, so a project that passes at entry needs nothing more.
+  - **The setup command must be one that can run again.** It runs once at entry and once per round, in
+    a worktree with no file of the run before it. One that makes something outside the worktree once,
+    such as `createdb app`, fails the second time: write `createdb app || true`. What it installs must
+    be named by files the commit holds.
+  - **A setup command that fails after a turn is a red round**, not a stop: it passed on the base, so
+    the turn's change made it fail, such as a dependency added without its lockfile. The gate does not
+    run, and the next turn gets the end of its output. So is one that leaves a file git does not ignore
+    other than the commit holds it, such as a lockfile `npm install` writes: the next turn's commit
+    holds it. One whose output differs at each run is red each time, and the run stops at its cap. It
+    also fails for a network that is down, which costs a turn. It has a time limit after a turn, four
+    times what it took at entry and at least 2 minutes (`--gate-floor` raises it). One that changes a
+    gate file or moves HEAD stops the run `needs-person`.
+  - **What it costs** is the setup command, the removal and cold caches, once per round: 1 to 3 s of
+    setup and removal in four projects, 16 s in one with 79,000 files under `node_modules`, with no
+    download, against rounds of 4 s to 10 minutes
+    ([measured](../measurements/clean-rounds.md)).
+  - **The gate files git ignores stay**, since each is held against a record taken before the first
+    agent turn (below).
+  - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
+    with nothing else in it, since the gate has to run on that commit (item on submodules above). The
+    driver writes its files from the repository the turn left there, which a new clone does not have. Any
+    other submodule is left for the setup command: one it checked out at entry and no longer does, as
+    after a turn that set its `update` to `none` in `.gitmodules`, makes the round red.
+  - **Only the run's own worktree is emptied.** The driver first checks, as `clean` does, that the path
+    is named by the run's id, that git records it as a worktree of this repository, and that the
+    directory there is that worktree: one replaced by a symbolic link, by another repository or by
+    another worktree stops the run `terminal (git-error)` with nothing removed. So does one that another
+    file system is mounted in. A mount of a directory of the same device is seen on Linux only, in
+    `/proc/self/mountinfo`; on Linux, when that list cannot be read, the run stops the same way. A symbolic link in the worktree is removed, and what it names stays. A
+    directory the run's user owns and cannot write, such as one a turn made read-only, is opened for
+    that user first, following no link; one set aside keeps its mode. One the user does not own and
+    cannot write, and one it cannot read or enter, stops the run `terminal (git-error)` before
+    anything is removed. A file that still cannot go stops it the same way, after others may have been
+    removed.
+  - **While a run goes on, its worktree is no place for a file of yours**: the next round removes it. When
+    a killed run is resumed or a question answered, the driver cannot always tell your files from the
+    run's, so `resume` and `answer` remove none: if a step was in flight, or anything in the worktree is
+    as new as or newer than when the driver last left it with no step running, which it marks in
+    `<worktree>.stamp` beside it by that file system's clock once that clock has moved past the run's
+    last write, the next round moves all but the commit's own files to
+    `<worktree>.left-<n>` beside the worktree and says so. With no mark, or a worktree on another file
+    system than its mark, it does the same. `clean` removes the mark. That can hold a whole `node_modules`. No command removes it: `clean`
+    names it, and you delete it. A file that git does not ignore makes `resume` refuse, as before.
+  - Not covered: a file outside the worktree, in the directories above it, the home directory or the
+    git directory, and what a process a turn left running writes after the removal; code of the
+    commit that the setup command runs and the comparison with the base does not cover (below): a
+    dependency's install scripts, a workspace package's scripts, pnpm's `.pnpmfile.cjs` and
+    `pnpm:devPreinstall`, a script that a file the setup command names runs in turn, and setup scripts
+    inside a submodule ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)); what a gate command writes where git ignores it, which later commands of the round read, as
+    they read a build's output (known gaps above); and the test command after the test turn, which
+    runs in the worktree as that turn left it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
   (or else `test`), `lint`, `typecheck` and `format:check`. Each runs as the base commit has it,
@@ -626,16 +695,16 @@
 - **A run that changes how the gate runs stops.** After every step but the check (the setup
   command, each entry and gate command, and each agent turn once it is committed) the driver
   compares what the work tree then holds with the base, before any later command can read the
-  change. After an agent turn or a gate command a difference stops the run
-  `needs-person (gate-command-changed)`; after the setup command or an entry command, which run on
-  the base, it stops the run `blocked-at-entry (gate-changed-at-entry)`, since the project's own
+  change. After an agent turn, and after the setup command or a gate command of a later round, a
+  difference stops the run `needs-person (gate-command-changed)`; after the setup command or an entry
+  command at entry, which run on the base, it stops the run `blocked-at-entry (gate-changed-at-entry)`, since the project's own
   commands changed the gate. A gate command that rewrites a gate file stops the run even in a round
   that would end green. The stop names each script, key and file, at most five, then how many more.
   An agent turn is committed: the branch shows what it did. The prompt does not tell the agent.
   What is compared:
   - **The package scripts the gate runs**, by their exact text in the root `package.json`, a script
     that is absent counting as a value. They are the scripts taken from `package.json` and the scripts
-    a `--gate` command names, then every script one of those names, to any depth, each with its `pre`
+    a `--gate` command or the `--setup` command names, then every script one of those names, to any depth, each with its `pre`
     and `post` scripts, whether the base has them or not. A name is a word of a command's text (split
     at blanks, quotes, `=` and `;`, `&`, `|`, `(`, `)`, `<`, `>`), the part of a word after `npm:`,
     `pnpm:`, `yarn:`, `bun:`, `node:` or `deno:`, or every script that a word with `*` matches, `*`
@@ -682,6 +751,16 @@
     at any depth; one with `/` is relative to the repository root; `*` matches within a name, and
     case is ignored. A pattern that is absolute, holds an empty, `.` or `..` part, a `\`, `**`, `?`,
     `[`, `]`, `{` or `}`, or starts with `:` or `!`, is refused.
+  - **The files the setup command names**: each word of the `--setup` command that is a file of the
+    base commit, such as `setup.sh` in `sh setup.sh` or `requirements.txt` in
+    `pip install -r requirements.txt`, is a gate file, since the setup command runs again before each
+    round, on the turn's commit. A word is split as a script's name is, with each leading `./`
+    dropped; one that a pattern above would refuse is skipped. A bare name matches the file name at
+    any depth, as a `--gate-file` pattern does. `run` prints them: `gate files the setup command
+    names:`. A script such a file runs in turn is not compared
+    ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), and a task that must change one,
+    such as a dependency added to `requirements.txt`, stops for a person
+    ([CORE-1362](https://linear.app/pharn-dev/issue/CORE-1362)).
   - **The gate files inside each checked-out submodule**, against the commit the base records for
     it, whether the change is committed in the submodule or not, and every one a submodule the base
     does not record holds. Each is named by its path from the repository root, which a pattern with
@@ -694,10 +773,9 @@
     not compared.
 
   **A file the gate executes or reads that no one listed is not covered.** Nor is: a file a command
-  runs by path (`./scripts/test.sh`) or a runner's config not on the list, unless `gateFiles` names
-  it; a file inside a directory git ignores as a whole, `node_modules/` among them, or a file git
-  ignores inside a submodule, which is not read, though the gate runs `node_modules/.bin`, which a
-  turn can rewrite; a workspace's own `package.json` (`pnpm -r test`, `--filter`, `--workspace`),
+  runs by path (`./scripts/test.sh`) or a runner's config not on the list, unless `gateFiles` or the
+  setup command names it; a file inside a directory git ignores as a whole, `node_modules/` among them, or a file git
+  ignores inside a submodule, which is not read, but is gone before each round; a workspace's own `package.json` (`pnpm -r test`, `--filter`, `--workspace`),
   since only the root one is compared; a setting in a key of the root `package.json` not listed
   above; a key written twice anywhere else in `package.json`, such as a script no gate command
   reaches or `dependencies`, which is not compared, as a change to it is not; a script the base does
@@ -888,10 +966,10 @@
   a linked worktree; a superproject's work tree around a submodule's checkout; a bind mount of a
   directory inside them; a path changed between the check and the creation.
 - **The worktree holds only what git tracks.** No dependency is installed in it, and an ignored
-  file such as `.env` is not there. `--setup "<command>"` runs once in the worktree before the entry
-  gate, for example to install dependencies; a setup command that fails stops the run
-  `blocked-at-entry (setup-failed)` before any agent turn, and one that changes a watched script,
-  key or gate file stops it `blocked-at-entry (gate-changed-at-entry)`.
+  file such as `.env` is not there. `--setup "<command>"` runs in the worktree before the entry
+  gate, for example to install dependencies, and again before each later round (above). One that fails
+  at entry stops the run `blocked-at-entry (setup-failed)` before any agent turn, and one that changes
+  a watched script, key or gate file there stops it `blocked-at-entry (gate-changed-at-entry)`.
 - **Every agent turn is committed, whatever its exit code, and nothing is pushed.** The driver
   commits with `git add --all`, so a file that the setup command writes and that the repository does
   not ignore is committed with the next turn, as is an edit to a file marked assume-unchanged or
@@ -966,10 +1044,11 @@
   `clean` look git up again on the `PATH` they are started with, and read its version again: nothing
   records which git a run started on.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a
-    relative or an empty entry on it, a program a turn writes in the worktree can stand in for one a
-    gate command names, and for the `sh` that starts it, as one in the worktree's `node_modules/.bin`
-    can for the commands taken from `package.json` (above). Start the run without such an entry:
-    `npx pharn-loop` adds absolute ones only.
+    relative or an empty entry on it, a program in the worktree, one the turn's commit holds or one a
+    gate command writes there for a later one, can stand in for one a gate command names, and for the
+    `sh` that starts it. One a turn leaves in the worktree's `node_modules/.bin` and does not commit is
+    gone before the round (above). Start the run without such an entry: `npx pharn-loop` adds absolute
+    ones only.
   - Not covered: a command that writes outside the worktree as your user, as a gate command or an
     agent in no sandbox can. It can replace the file git was found at, or change pharn-loop's and
     pharn-guard's own files. In an earlier absolute directory of the `PATH`, such as the checkout's
@@ -1122,9 +1201,14 @@
   runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it, and
   a driver killed with SIGKILL leaves it running, so `resume` waits for it to end.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your
-  environment. The setup command has no time limit, so a hung one holds the run until you kill it. It
-  runs in the driver's process group, so a service it starts in the background keeps running for the
-  gate.
+  environment. The setup command has no time limit at entry, so a hung one holds the run until you
+  kill it; after a turn it has one (above). It runs in a process group of its own, as a gate command
+  does: what it leaves running when it exits is killed, at entry too, so a service it starts in the
+  background is not there for the gate commands. Start such a service before the run
+  ([CORE-1361](https://linear.app/pharn-dev/issue/CORE-1361)). A process it starts in a session of its
+  own is not killed. A driver killed with SIGKILL kills nothing: `resume` first kills what is left in
+  the process group of the step in flight once that step's process has ended. It kills nothing while
+  a process has the group's id, nor where the process list cannot be read.
 - **Usage is what the agent reports.** Claude Code and Codex report tokens, and Claude Code a cost
   estimate. Claude Code's are the whole session's, subagents included: the `modelUsage` of its last
   `result` event, summed over its models, and its `total_cost_usd`. They count cached input differently: Claude Code apart from `inputTokens`, Codex inside

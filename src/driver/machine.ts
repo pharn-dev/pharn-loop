@@ -15,11 +15,25 @@ import { type Cause, stopReason } from "./stops.js";
 // The state machine. `next` is pure: it reads the state and how the step that just finished ended, and returns the
 // next state. It never sees a process's output, so no transition can depend on text.
 //
-//   S1  setup                               0                      entry, command 1
+//   S1  setup                               0                      entry, command 1; gate, command 1 in a later round
 //   S2  setup                               not 0, cannot-start    blocked-at-entry (setup-failed)
 //   S3  setup                               0, and the work tree   blocked-at-entry (gate-changed-at-entry)
 //                                           changes a watched
 //                                           script, key or file
+//   S4  setup of a later round              cannot be spawned      terminal (gate-error)
+//   S5  setup of a later round              any other, and the     needs-person (gate-command-changed)
+//                                           work tree changes a
+//                                           watched script, key
+//                                           or file
+//   S6  setup of a later round              any other, and HEAD    needs-person (gate-changed-files)
+//                                           moved
+//   S7  setup of a later round              not 0, killed at its   fix, iteration + 1, or cap (iteration-cap) at
+//                                           limit, or it changed   the cap: the gate does not run
+//                                           a file git does not
+//                                           ignore, or left a
+//                                           submodule not checked
+//                                           out that was before the
+//                                           first turn
 //   E1  entry or gate, more commands left   any but cannot-start   same phase, next command (not after a kill
 //                                                                  at entry: that ends the entry round)
 //   E2  entry, round done                   all 0                  entry check, gate timeouts measured
@@ -66,9 +80,9 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           limit the run's first, the cap: the gate does not run
 //                                           and the run's commits
 //                                           hold the base's tree
-//   E11 build or fix                        killed at time limit,  gate, command 1
+//   E11 build or fix                        killed at time limit,  setup, else gate, command 1
 //                                           the run's first
-//   E5  build or fix                        0                      gate, command 1
+//   E5  build or fix                        0                      setup, else gate, command 1
 //   E6  build                               not 0, cannot-start    terminal (agent-failed)
 //   E7  fix                                 not 0, cannot-start    terminal (agent-failed)
 //   E8  gate, round done                    all 0                  check
@@ -156,6 +170,16 @@ import { type Cause, stopReason } from "./stops.js";
 // at entry. The driver decides from the list the `changedFiles` port returns for the tree the command started from and
 // the one it left, read with git, from the list the `writtenFiles` port returns for the stat of the files taken just
 // before the command, and only counts them, and from HEAD before and after the command.
+// A round judges the commit the turn before it made, as the entry round judged the base: before its first step, the
+// setup command or the first gate command when the run has none (`startsRound`), the driver leaves that commit alone in
+// the work tree, with each submodule the run moved or added checked out at its commit, which E18 asks of the turn, so no file the commit does not hold reaches the gate: one git ignores that a turn or an earlier command
+// wrote, such as a module under node_modules, a build output whose source is gone or a tool in node_modules/.bin, or one
+// git never lists (CORE-1266). The setup command then runs again, as at entry. One that fails there passed on the base,
+// so the run's change made it fail, such as a dependency added without its lockfile: the round is red and the next turn
+// gets the end of its output (S7). So is one after which the work tree holds other files than the commit: the gate would
+// judge those. So is one that no longer checks out a submodule it checked out at entry, as after a turn that edited a
+// script it runs: the gate would run without it. It has a time limit there, taken from its duration at entry as a gate command's is: it runs what the turn
+// wrote, such as a package's install script.
 // E18 comes after E14 and before E12 and the gate: a build or fix turn after which a submodule's directory holds other
 // files than the turn's commit records for it is red without the gate, as an empty change is. The driver commits a turn
 // with `git add --all`, which records a checked-out submodule only as the commit its HEAD points to, and sees no file in
@@ -247,9 +271,9 @@ export interface StepOutcome {
    */
   gateChanges: readonly string[];
   /**
-   * For an entry or gate command and the test command after the test turn, the files it changed in the work tree that
-   * git does not ignore, as the `changedFiles` port named them; empty for any other step and when it changed none. Only
-   * counted, never read.
+   * For an entry or gate command, the test command after the test turn and the setup command of a later round, the files
+   * it changed in the work tree that git does not ignore, as the `changedFiles` port named them; empty for any other step
+   * and when it changed none. Only counted, never read.
    */
   changedFiles: readonly string[];
   /**
@@ -259,7 +283,7 @@ export interface StepOutcome {
    */
   writtenFiles: readonly string[];
   /**
-   * For an entry or gate command and the test command after the test turn, HEAD before the command and after it when
+   * For the steps `changedFiles` is taken for, HEAD before the command and after it when
    * the command moved it; null for any other step and when HEAD stayed. Shown in the stop, never read to decide more.
    */
   headMoved: { from: string; to: string } | null;
@@ -272,7 +296,8 @@ export interface StepOutcome {
   /**
    * For a committed build or fix turn, the submodules its commit records that are not checked out, and were checked out,
    * not there or recorded at another commit just before the run's first agent turn (`newlyUnrecorded`), but those in
-   * `unrecordedSubmodules`; empty for any other step and when there is none. Only counted, never read.
+   * `unrecordedSubmodules`, and the same after the setup command of a later round; empty for any other step and when there
+   * is none. Only counted, never read.
    */
   notCheckedOut: readonly string[];
 }
@@ -304,7 +329,7 @@ export function currentStep(state: RunState): Step {
   switch (state.phase) {
     case "setup":
       if (state.setup === null) throw new Error(`run ${state.id} has no setup command`);
-      return { kind: "setup", iteration: 0, command: state.setup, timeoutMs: null };
+      return { kind: "setup", iteration: state.iteration, command: state.setup, timeoutMs: setupLimit(state) };
     case "entry":
     case "gate":
       return {
@@ -340,12 +365,22 @@ export function currentStep(state: RunState): Step {
   }
 }
 
+/**
+ * True when `step`, the one `state` runs next, is the first of a round after an agent turn. The driver then first leaves
+ * the turn's commit alone in the work tree.
+ */
+export function startsRound(state: Pick<RunState, "setup" | "gateIndex">, step: Step): boolean {
+  if (step.iteration === 0) return false;
+  return step.kind === "setup" || (step.kind === "gate" && state.gateIndex === 0 && state.setup === null);
+}
+
 /** The state after the current step finished as `outcome` says. */
 export function next(current: RunState, outcome: StepOutcome): RunState {
   let state = current;
   const step = currentStep(state);
   const { exitCode, timedOut } = outcome;
   if (step.kind === "setup") {
+    if (step.iteration > 0) return afterRoundSetup(state, step, outcome);
     if (exitCode !== 0) return stopRun(state, "setup-failed", stepName(step)); // S2
     if (outcome.gateChanges.length > 0) {
       return stopRun(state, "gate-changed-at-entry", gateChangesStep(step, outcome.gateChanges)); // S3
@@ -396,7 +431,7 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     const submodules = submodulesLine(outcome.unrecordedSubmodules, outcome.notCheckedOut);
     if (submodules !== null) return redGate(state, `${stepName(step)}: ${submodules}`); // E18
     if (outcome.holdsBaseTree) return redGate(state, `${stepName(step)}: ${EMPTY_CHANGE}`); // E12
-    return { ...state, phase: "gate", gateIndex: 0, round: [] }; // E5, E11
+    return { ...state, phase: state.setup === null ? "gate" : "setup", gateIndex: 0, round: [] }; // E5, E11
   }
   if (step.kind === "check" || step.kind === "check-tests") {
     const entry = state.iteration === 0;
@@ -466,6 +501,23 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
   return redGate(state, `gate (iteration ${state.iteration}): ${failed.join(", ")}`); // E9, E10
 }
 
+/** The state after the setup command ran on the turn's commit, before the gate of that round. */
+function afterRoundSetup(state: RunState, step: Step, outcome: StepOutcome): RunState {
+  if (outcome.exitCode === null) return stopRun(state, "gate-error", stepName(step)); // S4
+  if (outcome.gateChanges.length > 0) {
+    return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // S5
+  }
+  if (outcome.headMoved !== null) return stopRun(state, "gate-changed-files", changedStep(step, outcome)); // S6
+  if (outcome.timedOut) {
+    return redGate(state, `${stepName(step)} killed at its limit of ${duration(setupLimit(state) ?? 0)}`); // S7
+  }
+  if (outcome.exitCode !== 0) return redGate(state, `${stepName(step)} exited ${outcome.exitCode}`); // S7
+  if (changedByCommand(outcome)) return redGate(state, changedStep(step, outcome)); // S7
+  const submodules = submodulesLine([], outcome.notCheckedOut);
+  if (submodules !== null) return redGate(state, `${stepName(step)}: ${submodules}`); // S7
+  return { ...state, phase: "gate", gateIndex: 0, round: [] }; // S1
+}
+
 /**
  * The state after a person answered the questions of a run stopped on them (A1): the build turn again, at the same
  * iteration, with `text` and the questions of the turn that asked kept for every later prompt. It takes only a run
@@ -529,7 +581,7 @@ function notRedLine(state: RunState, exitCode: number, timedOut: boolean, tests:
 }
 
 /** What a stop on E17 says of the files whose bytes the command changed. */
-const CHANGED_BY_COMMAND = "changed by the command";
+export const CHANGED_BY_COMMAND = "changed by the command";
 
 /** What a stop on E17 says of the files the command wrote and whose bytes are as they were. */
 const WRITTEN_BY_COMMAND = "written by the command";
@@ -564,7 +616,7 @@ function namedStep(step: Step, entries: readonly string[], what: string): string
 }
 
 /** `entries` and what they are: at most MAX_NAMED_CHANGES named, the rest counted. */
-function namedEntries(entries: readonly string[], what: string): string {
+export function namedEntries(entries: readonly string[], what: string): string {
   const more = entries.length - MAX_NAMED_CHANGES;
   const named = entries
     .slice(0, MAX_NAMED_CHANGES)
@@ -695,7 +747,7 @@ function redGate(state: RunState, step: string): RunState {
  */
 export function stepName(step: Step): string {
   const kinds: Record<StepKind, string> = {
-    setup: `setup ${JSON.stringify(step.command)}`,
+    setup: `setup ${JSON.stringify(step.command)}${step.iteration === 0 ? "" : ` (iteration ${step.iteration})`}`,
     entry: `entry gate ${JSON.stringify(step.command)}`,
     gate: `gate ${JSON.stringify(step.command)} (iteration ${step.iteration})`,
     check:
@@ -743,6 +795,13 @@ function limitAt(state: RunState, kind: "entry" | "gate", index: number): number
   const limit = state.gateTimeoutsMs?.[index];
   if (limit === undefined) throw new Error(`run ${state.id} has no measured time limit for gate command ${index + 1}`);
   return limit;
+}
+
+/** The time limit of the setup command: none at entry, then one taken from its duration there. */
+function setupLimit(state: RunState): number | null {
+  if (state.iteration === 0) return null;
+  const entry = state.steps.find((step) => step.kind === "setup" && step.iteration === 0);
+  return gateTimeoutMs(entry?.durationMs ?? 0, state.gateFloorMs);
 }
 
 /** A duration as `300ms`, `45s`, `2m0s` or `1h0m5s`. */

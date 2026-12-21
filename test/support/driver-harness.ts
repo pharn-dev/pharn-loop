@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { createAgentPort, readsReplies } from "../../src/agents/index.js";
 import { branchName } from "../../src/branch.js";
 import { type Context, changedFiles, type Io, main, nonTestFiles } from "../../src/cli.js";
-import { createCommandPorts, isAlive, processStart } from "../../src/command-ports.js";
+import { createCommandPorts, endGroup, isAlive, processStart } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
 import type { RunOptions } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
@@ -26,6 +26,7 @@ import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/ga
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit } from "../../src/git.js";
 import { isTestFile } from "../../src/test-files.js";
+import { markIdle, touchedSince } from "../../src/work-tree-files.js";
 import { worktreePath } from "../../src/worktree-path.js";
 import { GREEN_PHARN_GUARD } from "./fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv, NO_HOME } from "./fixture-repo.js";
@@ -160,9 +161,9 @@ export function fixturePorts(
       ? {
           run: async (request) => {
             const result = await gate.run(request);
-            // Only a passing gate command writes coverage: setup (`timeoutMs === null`), a failed command,
+            // Only a passing gate command writes coverage: setup (`request.setup`), a failed command,
             // a timed-out command, or one that could not be spawned writes nothing.
-            if (request.timeoutMs !== null && "exitCode" in result && result.exitCode === 0 && !result.timedOut) {
+            if (request.setup !== true && "exitCode" in result && result.exitCode === 0 && !result.timedOut) {
               writeFileSync(join(request.cwd, TEST_COVERAGE), TEST_LCOV);
             }
             return result;
@@ -172,6 +173,10 @@ export function fixturePorts(
     check: createCheckPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
     store: createStore(join(repo.dir, ".git")),
     commit: (root, message) => git.commitAll(root, message),
+    checkOutAlone: ({ root, ...request }) => git.checkOutAlone(join(repo.dir, ".git"), root, request),
+    touchedSince: ({ root }) => touchedSince(root),
+    markIdle: ({ root }) => markIdle(root),
+    holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),
@@ -184,6 +189,7 @@ export function fixturePorts(
     monotonicMs: () => performance.now(),
     isAlive,
     processStart,
+    endGroup,
     selfPid: process.pid,
     output: (chunk) => {
       collected += chunk;

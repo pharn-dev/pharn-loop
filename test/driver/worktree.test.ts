@@ -669,7 +669,7 @@ function fakeGit(repo: FixtureRepo, version: string): NodeJS.ProcessEnv {
 }
 
 describe("--setup", () => {
-  test("runs once in the run's worktree before the entry gate", async () => {
+  test("runs in the run's worktree before the entry gate, and again before the round after a turn", async () => {
     const repo = newRepo();
     const out = join(markerDir(), "setup");
     // The turn changes a file: the file setup leaves is not the agent's change, so a turn that changes nothing is red.
@@ -682,13 +682,14 @@ describe("--setup", () => {
     expect(ran.stderr).toBe("");
     expect(ran.code).toBe(EXIT_OK);
     const state = readRunState(repo, printedRunId(ran.stdout));
-    expect(readFileSync(out, "utf8")).toBe(`${state.root}\n`);
+    expect(readFileSync(out, "utf8")).toBe(`${state.root}\n`.repeat(2));
     expect(readRunLog(repo, state.id).map((step) => `${step.kind} ${step.iteration}`)).toEqual([
       "setup 0",
       "entry 0",
       "entry 0",
       "check 0",
       "build 1",
+      "setup 1",
       "gate 1",
       "gate 1",
       "check 1",

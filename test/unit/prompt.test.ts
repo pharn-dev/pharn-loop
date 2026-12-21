@@ -70,6 +70,9 @@ function ownBytes(prompt: string, commands: readonly string[], texts: readonly s
   return Buffer.byteLength(prompt) - given;
 }
 
+/** The setup command of a run, which a red line of a fix prompt names. */
+const SETUP = "npm ci";
+
 /** As many gate commands as a run takes. */
 const MOST_GATES = Array.from({ length: MAX_GATES }, (_, index) => `gate ${index}`);
 
@@ -576,6 +579,29 @@ describe("the agent prompt", () => {
     const named = [...held.slice(0, 5), ...missing.slice(0, 5)].map((path) => JSON.stringify(path));
     const own = ownBytes(prompt, MOST_GATES, [...criteria, ...questions, answers.text, ...named]);
     expect(own).toBeLessThanOrEqual(BUDGET_BYTES);
+  });
+
+  test("of a fix turn after a setup command that left the round red says what it left, and nothing of a green one", () => {
+    const line = (result: Parameters<typeof sampleStep>[0]): string =>
+      redResult(
+        sampleState({
+          phase: "fix",
+          iteration: 2,
+          setup: SETUP,
+          steps: [sampleStep({ kind: "setup", iteration: 1, command: SETUP, ...result })],
+        }),
+        left({}),
+      );
+    const red = "The gate is red after iteration 1. These commands failed:\n";
+    expect(line({ timedOut: true, exitCode: 143 })).toBe(`${red}- "npm ci" timed out\n`);
+    expect(line({ exitCode: 1, changedFiles: ["a"] })).toBe(`${red}- "npm ci" exited 1\n`);
+    expect(line({ changedFiles: ["a", "b"] })).toBe(
+      `${red}- "npm ci": "a", "b" changed by the command, so not in the commit\n`,
+    );
+    expect(line({ changedFiles: [], notCheckedOut: ["lib"] })).toBe(
+      `${red}- "npm ci": the submodule "lib" is not checked out at the commit the run's commits record for it\n`,
+    );
+    expect(line({ changedFiles: [], notCheckedOut: [] })).toBe(red);
   });
 
   test("of a fix turn names the red commands of a gate that ran after a turn with no submodule left unrecorded", () => {

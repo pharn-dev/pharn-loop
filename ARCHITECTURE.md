@@ -46,12 +46,19 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    and asks the agent port whether it starts the run's agent: one it does not, such as a Claude
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
    ask again before they go on, and refuse, changing nothing. The driver then
-   runs the setup command once in the worktree when there is one (to install what the gate needs), and runs
+   runs the setup command in the worktree when there is one (to install what the gate needs; what it
+   leaves running is killed once it exits, as a gate command's is), and runs
    the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
-3. **Gate.** The project's commands run with timeouts taken from the entry measurement. Then
+3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
+   every other file from the worktree, those git ignores included, checks the turn's commit out and
+   runs the setup command again. It first checks that the directory is the run's own worktree, as
+   `clean` does. A submodule the run moved or added stays checked out, at its recorded commit. So green
+   is about the commit the run delivers. A setup command that
+   fails there, or leaves files the commit does not hold, makes the round red: it passed on the base.
+   The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree, or the tree the run held just before its first agent turn, changed nothing: it
    is red without the gate, since an empty change is never green. What the setup command and the
@@ -222,7 +229,8 @@ interface, and a test checks the import boundary.
   not ignore, and a file whose stat changed was written by the command, even with its bytes put
   back: a command cannot set a file's change time back. It takes the times of the directories that
   hold those files too, and one whose change time moved and is not its modification time, with a
-  change in the directory above it, was moved away and back. Files git ignores are not compared; a
+  change in the directory above it, was moved away and back. Files git ignores are not compared: a
+  round starts without any, and a command may read what an earlier one of its round wrote. A
   directory moved away and back in which the command then made or removed an entry, code substituted
   in memory, a filesystem with whole-second times, a process left running, and HEAD moved and put
   back before the command exits are not seen

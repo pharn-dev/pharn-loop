@@ -632,6 +632,10 @@ describe("pharn-guard after a green round", () => {
 });
 
 describe("the reports before a round", () => {
+  /** A setup command that leaves the reports `writes` makes once the run has left `base`: a round starts with none. */
+  const leavesReport = (base: string, writes = WRITES_COVERAGE): string =>
+    `[ "$(git rev-parse HEAD)" = ${base} ] || { ${writes}; }`;
+
   test("a pathspec variable in the environment does not keep a report an earlier round wrote", async () => {
     // GIT_GLOB_PATHSPECS made git refuse the literal pathspec the driver reads the tree without the reports with.
     const repo = newRepo();
@@ -696,7 +700,7 @@ describe("the reports before a round", () => {
     const marker = join(marks, "gate");
     const base = repo.git("rev-parse", "HEAD").trim();
     const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
-    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1 });
+    const run = fixtureRun(repo, { task: TASK, setup: leavesReport(base), gates: [gate], cap: 1 });
     const ports = fixturePorts(repo, {}, { writesCoverage: false });
     // The read fails once there is a report to remove: before the round after the build turn, not before entry.
     const failing = {
@@ -714,8 +718,8 @@ describe("the reports before a round", () => {
       step: `gate ${JSON.stringify(gate)} (iteration 1)`,
     });
     expect(state.inFlight).toBeNull();
-    expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
-    // The command ran at entry only, and no check read the report entry left.
+    expect(state.steps.map((step) => step.kind)).toEqual(["setup", "entry", "check", "build", "setup"]);
+    // The command ran at entry only, and no check read the report setup left.
     expect(readFileSync(marker, "utf8")).toBe("ran\n");
     expect(readRunLog(repo, run.id)).toEqual(state.steps);
     expect(readRunState(repo, run.id)).toEqual(state);
@@ -733,7 +737,7 @@ describe("the reports before a round", () => {
     const marker = join(marks, "gate");
     const base = repo.git("rev-parse", "HEAD").trim();
     const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
-    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1 });
+    const run = fixtureRun(repo, { task: TASK, setup: leavesReport(base), gates: [gate], cap: 1 });
     const ports = fixturePorts(repo, {}, { writesCoverage: false });
     const above = join(run.root, "artifacts");
     const failing = {
@@ -753,8 +757,8 @@ describe("the reports before a round", () => {
       step: `gate ${JSON.stringify(gate)} (iteration 1)`,
     });
     expect(state.inFlight).toBeNull();
-    expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
-    // The command ran at entry only, and the report entry wrote is still there: no check read it.
+    expect(state.steps.map((step) => step.kind)).toEqual(["setup", "entry", "check", "build", "setup"]);
+    // The command ran at entry only, and the report setup left is still there: no check read it.
     expect(readFileSync(marker, "utf8")).toBe("ran\n");
     expect(existsSync(join(run.root, TEST_COVERAGE))).toBe(true);
     expect(readRunState(repo, run.id)).toEqual(state);
@@ -771,7 +775,7 @@ describe("the reports before a round", () => {
     const marker = join(marks, "gate");
     const base = repo.git("rev-parse", "HEAD").trim();
     const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
-    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1 });
+    const run = fixtureRun(repo, { task: TASK, setup: leavesReport(base), gates: [gate], cap: 1 });
     const ports = fixturePorts(repo, {}, { writesCoverage: false });
     const failing = {
       ...ports,
@@ -791,7 +795,7 @@ describe("the reports before a round", () => {
       step: `gate ${JSON.stringify(gate)} (iteration 1): the coverage report ${JSON.stringify(TEST_COVERAGE)} cannot be removed: EACCES: forced`,
     });
     expect(state.inFlight).toBeNull();
-    expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
+    expect(state.steps.map((step) => step.kind)).toEqual(["setup", "entry", "check", "build", "setup"]);
     expect(readFileSync(marker, "utf8")).toBe("ran\n");
     expect(readRunLog(repo, run.id)).toEqual(state.steps);
     expect(readRunState(repo, run.id)).toEqual(state);
@@ -812,7 +816,14 @@ describe("the reports before a round", () => {
       const base = repo.git("rev-parse", "HEAD").trim();
       const writes = `${WRITES_COVERAGE} && printf '<testsuite tests="1"/>' > junit.xml`;
       const gate = `echo ran >> '${marker}'; if [ "$(git rev-parse HEAD)" = ${base} ]; then ${writes}; fi`;
-      const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1, junit: ["junit.xml"], testFirst: "never" });
+      const run = fixtureRun(repo, {
+        task: TASK,
+        setup: leavesReport(base, writes),
+        gates: [gate],
+        cap: 1,
+        junit: ["junit.xml"],
+        testFirst: "never",
+      });
       const ports = fixturePorts(repo, {}, { writesCoverage: false });
       // The removal fails once there is a report to remove: before the round after the build turn, not before entry.
       const refuse = (cwd: string): void => {
@@ -840,8 +851,8 @@ describe("the reports before a round", () => {
         step: `gate ${JSON.stringify(gate)} (iteration 1): ${what} ${JSON.stringify(report)} cannot be removed: EACCES: forced`,
       });
       expect(state.inFlight).toBeNull();
-      expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
-      // The command ran at entry only, and no check read the report entry left.
+      expect(state.steps.map((step) => step.kind)).toEqual(["setup", "entry", "check", "build", "setup"]);
+      // The command ran at entry only, and no check read the report setup left.
       expect(readFileSync(marker, "utf8")).toBe("ran\n");
       expect(existsSync(join(run.root, report))).toBe(true);
       expect(readRunLog(repo, run.id)).toEqual(state.steps);
@@ -863,7 +874,7 @@ describe("the reports before a round", () => {
     const repo = newRepo({ "code.txt": "ok\n", ".gitignore": `${TEST_COVERAGE}\n` });
     const base = repo.git("rev-parse", "HEAD").trim();
     const gate = `if [ "$(git rev-parse HEAD)" = ${base} ]; then ${WRITES_COVERAGE}; fi`;
-    const run = fixtureRun(repo, { task: TASK, gates: [gate], cap: 1, testFirst: "never" });
+    const run = fixtureRun(repo, { task: TASK, setup: leavesReport(base), gates: [gate], cap: 1, testFirst: "never" });
     const ports = fixturePorts(repo, {}, { writesCoverage: false });
     const failing = {
       ...ports,
@@ -898,8 +909,10 @@ describe("the reports before a round", () => {
       const marker = join(marks, "gate");
       const coverage = "cov/lcov.info";
       const gate = `echo ran >> '${marker}'; mkdir -p cov && cp ${FIXTURE_LCOV} ${coverage}`;
-      // The agent's turn changes the code and makes the directory of the report the entry round wrote read-only.
-      const agent = "printf 'changed\\n' > code.txt; chmod 555 cov";
+      const agent = "printf 'changed\\n' > code.txt";
+      // Before the round after the turn, the setup command leaves a report and makes its directory read-only.
+      const base = repo.git("rev-parse", "HEAD").trim();
+      const setup = leavesReport(base, `mkdir cov && cp ${FIXTURE_LCOV} ${coverage} && chmod 555 cov`);
       // Registered after the repository's cleanup, so it runs first: the worktree can then be removed. It finds every
       // run's `cov` itself, so a failed assert before the run's root is read leaves nothing the cleanup cannot remove.
       onTestFinished(() => {
@@ -914,6 +927,7 @@ describe("the reports before a round", () => {
       });
       const fake = newFake();
       const argv = ["run", TASK, "--agent-command", agent, "--gate", gate, "--max-iter", "1", "--test-first", "never"];
+      argv.push("--setup", setup);
 
       const result = await runCli([...argv, "--coverage", coverage], repo, repo.env, fake.argv);
       expect(result.code).toBe(EXIT_STOPPED);
@@ -926,9 +940,9 @@ describe("the reports before a round", () => {
         step: `gate ${JSON.stringify(gate)} (iteration 1): the coverage report "cov/lcov.info" cannot be removed: EACCES`,
       });
       expect(state.inFlight).toBeNull();
-      expect(state.steps.map((step) => step.kind)).toEqual(["entry", "check", "build"]);
+      expect(state.steps.map((step) => step.kind)).toEqual(["setup", "entry", "check", "build", "setup"]);
       expect(readFileSync(marker, "utf8")).toBe("ran\n");
-      // The report entry left is still there, and pharn-guard judged the base only.
+      // The report setup left is still there, and pharn-guard judged the base only.
       expect(readFileSync(join(root, coverage), "utf8")).toBe(TEST_LCOV);
       expect(fake.calls()).toHaveLength(1);
 

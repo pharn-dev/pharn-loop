@@ -29,6 +29,7 @@ import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
 import { isNewer } from "./init/semver.js";
 import { shown } from "./text.js";
+import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
@@ -226,7 +227,8 @@ export interface Git {
   /**
    * The id of the tree the work tree holds now: tracked changes, files marked assume-unchanged or skip-worktree, and
    * untracked files that are not ignored included, and each checked-out submodule at the commit its HEAD points to,
-   * whatever its `ignore` says. With checked-out submodules, a hash of their own work trees follows it after a "+". Two
+   * whatever its `ignore` says. With checked-out submodules, a hash of their own work trees follows it after a "+", and
+   * so does one of the files in the directory of a submodule that is not checked out, which git does not list. Two
    * work trees with the same files have the same id. The index of the work tree is not changed;
    * ignored files are not read. A checked-out submodule whose path is not UTF-8 throws: git cannot be started in it.
    */
@@ -270,7 +272,8 @@ export interface Git {
    * and the id of what it holds, so the same files held against another recorded commit get another id. A checked-out
    * submodule (one whose directory holds a `.git`) is named when the tree its work tree holds, as `tree` reads it, is not
    * the recorded commit's, or its repository lacks that commit: an edit or an untracked file not committed inside it,
-   * or a commit inside it that `treeish` does not record. The id of what it holds is the one `tree` gives for it. Its
+   * or a commit inside it that `treeish` does not record. The id of what it holds is the one `tree` gives for it, but for
+   * the files in the directories of its own submodules that are not checked out. Its
    * own submodules are read the same way, against the commits its work tree records, whether or not it holds the
    * recorded commit's files. A checked-out one that its work tree records at another commit than its recorded commit
    * does is named too: with its own id when its files name it, otherwise with the id of the submodule that holds it. A
@@ -315,6 +318,31 @@ export interface Git {
    * the tree whose id `tree` gives, before its "+". Nothing is committed inside a submodule.
    */
   commitAll: (cwd: string, message: string) => void;
+  /**
+   * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
+   * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
+   * included, and the commit is checked out into a new index, so a file the old one held marked skip-worktree is written
+   * too. Two things stay. The files `keep` names, relative to `path`, are not touched. And a checked-out submodule whose
+   * recorded commit is another than `before`, a commit or a tree, records for it, at any depth, is left checked out at
+   * that commit, with nothing else in it: the gate has to run on it (CORE-1277). Its repository is only read.
+   *
+   * Refused before anything is removed, as `removeWorktree` refuses: a path that is not named by a run id, that git does
+   * not record as a worktree of this repository, or whose directory is not that worktree any more, a symbolic link or
+   * another repository in its place included; and one that another file system is mounted in. No symbolic link in it is
+   * followed. With `setAside`, only the files of the commit are removed, which the caller knows to be as the commit holds
+   * them, and any other is moved to a new directory beside the worktree, whose path is returned; null when none was.
+   * Throws when something cannot go, or the commit cannot be checked out.
+   */
+  checkOutAlone: (
+    root: string,
+    path: string,
+    request: { keep: readonly string[]; before: string; setAside: boolean },
+  ) => string | null;
+  /**
+   * True when every file the work tree at `cwd` holds that git does not ignore is as `commit` holds it, though some may
+   * be missing: what `checkOutAlone` leaves when it is cut short. What its submodules hold is not read.
+   */
+  holdsOnly: (cwd: string, commit: string) => boolean;
   /**
    * Replaces the branch's iterations, `base..tip`, with one commit that holds the tree of `tip`, and points `ref` at
    * `tip`. Returns the new commit. Done again after it was done, it changes nothing and returns the same commit; on a
@@ -557,6 +585,8 @@ function eachRecord(cwd: string, args: readonly string[], call: GitCall, each: (
 
 const NUL = Buffer.of(0);
 
+const DOT_GIT = Buffer.from(".git");
+
 /** `parts`, each followed by a NUL: a list git reads with `-z --stdin`. */
 function records(parts: readonly Buffer[]): Buffer {
   return Buffer.concat(parts.flatMap((part) => [part, NUL]));
@@ -693,13 +723,14 @@ function removablePathInWorktree(cwd: string, target: string): string | null {
  * `path` and its permission bits and content, or its target for a link, which is not followed; null when there is none.
  * A path that is not a directory is hashed as one entry. The permission bits count: a file a turn only made executable
  * runs otherwise in the gate. `path` is as pathText gives it; each name and link target is read and hashed as its bytes,
- * so a name that is not UTF-8 is that file, and a UTF-8 one gives the id it gave as text.
+ * so a name that is not UTF-8 is that file, and a UTF-8 one gives the id it gave as text. A file `.git` right in `path`,
+ * which names a git directory and is no file of the project, is left out.
  */
 function filesId(path: string): string | null {
   const entries: Buffer[] = [];
   const walk = (full: Buffer, relativePath: Buffer): void => {
     const stat = lstatSync(full, { throwIfNoEntry: false });
-    if (stat === undefined) return;
+    if (stat === undefined || (relativePath.equals(DOT_GIT) && stat.isFile())) return;
     if (stat.isDirectory()) {
       // In the order of the names as text, which is the order they had when they were read as text.
       const names = readdirSync(full, { encoding: "buffer" })
@@ -774,7 +805,22 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       run(["--literal-pathspecs", ...add, ...byName], records(passedOver));
     }
   };
-  const tree = (cwd: string, without: readonly string[] = []): string => {
+  /** True when a repository is checked out at `at`: its `.git` is there, and its work tree is that directory, no other. */
+  const isCheckedOut = (at: string): boolean => {
+    if (!existsSync(pathBytes(join(at, ".git")))) return false;
+    const dir = startablePath(at);
+    const top = spawnGit(dir, ["rev-parse", "--show-toplevel"], { env });
+    if (top.status !== 0) return false;
+    // Compared as files, not as paths: a link above the work tree, or the case of a name, gives one directory two paths.
+    const theirs = statSync(top.stdout.replace(/\n$/, ""), { throwIfNoEntry: false });
+    const own = statSync(dir);
+    return theirs !== undefined && theirs.dev === own.dev && theirs.ino === own.ino;
+  };
+  /**
+   * The id `Git.tree` gives, with `without` left out. With `unlisted` false, what the directory of a submodule that is not
+   * checked out holds is left out too: `unrecorded` names such a submodule itself, and not the one that holds it.
+   */
+  const tree = (cwd: string, without: readonly string[] = [], unlisted = true): string => {
     // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
     // index's file stats, so git hashes only the files that changed. `without` is dropped from that copy before the
     // id is taken, and the work tree itself is not changed.
@@ -800,7 +846,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       }
       const id = run(["write-tree"]).trim();
       // A submodule is recorded by its commit, not its files: the id of each checked-out submodule's own work tree is
-      // added, so an edit inside one changes the result too.
+      // added, so an edit inside one changes the result too, and so is the id of the files in the directory of one that is
+      // not checked out, which git lists nowhere (CORE-1266).
       const gitlinkPaths: Buffer[] = [];
       eachRecord(cwd, ["ls-files", "--stage", "-z"], { env: scoped }, (entry) => {
         if (entry.subarray(0, 7).toString("latin1") === "160000 ")
@@ -808,9 +855,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       });
       // Each one's path and its tree id, NUL between them and between submodules: the bytes hashed are those of the
       // text they were before paths were read as bytes, so a UTF-8 path gives the id it gave.
-      const submodules = gitlinkPaths
-        .filter((path) => existsSync(within(cwd, path, ".git")))
-        .map((path) => Buffer.concat([path, NUL, Buffer.from(tree(join(cwd, startablePath(pathText(path)))))]));
+      const submodules = gitlinkPaths.flatMap((path) => {
+        const name = pathText(path);
+        const at = join(cwd, name);
+        // git cannot be started in a checked-out one whose path is not UTF-8: named as the work tree has it.
+        if (existsSync(pathBytes(join(at, ".git")))) startablePath(name);
+        const held = isCheckedOut(at) ? tree(startablePath(at), [], unlisted) : unlisted ? filesId(at) : null;
+        return held === null ? [] : [Buffer.concat([path, NUL, Buffer.from(held)])];
+      });
       if (submodules.length === 0) return id;
       return `${id}+${createHash("sha1").update(records(submodules).subarray(0, -1)).digest("hex")}`;
     } finally {
@@ -840,7 +892,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     for (const { path, commit } of gitlinks(cwd, treeish)) {
       const at = join(cwd, path);
       // Each id starts with the recorded commit: the same files held against another commit are another change.
-      if (!existsSync(pathBytes(join(at, ".git")))) {
+      if (!isCheckedOut(at)) {
         const id = filesId(at);
         if (id !== null) found.push([`${prefix}${path}`, `${commit} ${id}`]);
         continue;
@@ -849,7 +901,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // The recorded commit's tree, read in the submodule's own repository: none when it does not hold that commit.
       const recorded = spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], { env });
       const recordedTree = recorded.status === 0 ? recorded.stdout.trim() : null;
-      const held = tree(dir);
+      const held = tree(dir, [], false);
       const plus = held.indexOf("+");
       const heldTree = plus === -1 ? held : held.slice(0, plus);
       const id = `${commit} ${held}`;
@@ -873,17 +925,6 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       }
     }
     return found;
-  };
-  /** True when a repository is checked out at `at`: its `.git` is there, and its work tree is that directory, no other. */
-  const isCheckedOut = (at: string): boolean => {
-    if (!existsSync(pathBytes(join(at, ".git")))) return false;
-    const dir = startablePath(at);
-    const top = spawnGit(dir, ["rev-parse", "--show-toplevel"], { env });
-    if (top.status !== 0) return false;
-    // Compared as files, not as paths: a link above the work tree, or the case of a name, gives one directory two paths.
-    const theirs = statSync(top.stdout.replace(/\n$/, ""), { throwIfNoEntry: false });
-    const own = statSync(dir);
-    return theirs !== undefined && theirs.dev === own.dev && theirs.ino === own.ino;
   };
   /**
    * The submodules `treeish` records that are not checked out under `cwd`, at any depth, each as its path with `prefix`
@@ -974,6 +1015,71 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       `refs/heads/${branch}`,
       at,
     );
+  };
+  /** What git records of the worktree at `path` in the repository at `root`, as its lines, or undefined for none. */
+  const recordOf = (root: string, path: string): string[] | undefined => {
+    // Compared without the symbolic links above the path: git may record the path it was given or the one it resolved,
+    // and the directories may be gone.
+    const target = placeOf(path);
+    return worktreeRecords(root).find(
+      ([first = ""]) => first.startsWith("worktree ") && placeOf(first.slice("worktree ".length)) === target,
+    );
+  };
+  /**
+   * The git directory of the run's worktree `path`, once the directory there is that worktree: a directory itself, not a
+   * symbolic link to one, whose `.git` names the directory git records for this path in the repository at `root`, and
+   * the repository's own git directory, which that one shares. Throws otherwise, as `git worktree remove` refuses a
+   * directory whose `.git` does not point back.
+   */
+  const runGitDir = (root: string, path: string): { gitDir: string; commonDir: string } => {
+    if (!isRunId(basename(path))) throw new Error(`not a run's worktree: ${path}`);
+    if (recordOf(root, path) === undefined) throw new Error(`${path} is not a worktree of this repository`);
+    const dotGit = join(path, ".git");
+    if (lstatIfPresent(path)?.isDirectory() !== true || lstatIfPresent(dotGit)?.isFile() !== true) {
+      throw new Error(`${path} is not the worktree git records there: it was replaced`);
+    }
+    const named = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\n*$/s)?.[1];
+    const real = named === undefined ? undefined : realpathIfPresent(resolve(path, named));
+    const commonDir = resolve(root, git(root, "rev-parse", "--git-common-dir"));
+    // Its record must name this very path: ownGitDirs also takes one that only shares the run id's name, which a turn
+    // could make elsewhere with `git worktree add` and name in the `.git` here.
+    const target = placeOf(path);
+    const pointsHere = (dir: string): boolean => {
+      const recorded = readIfThere(join(dir, "gitdir"))?.trim() ?? "";
+      return recorded !== "" && placeOf(dirname(resolve(dir, recorded))) === target;
+    };
+    const own = ownGitDirs(commonDir, path).find(
+      (dir) => real !== undefined && realpathIfPresent(dir) === real && pointsHere(dir),
+    );
+    if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
+    return { gitDir: own, commonDir };
+  };
+  /**
+   * The submodules `treeish` records, at any depth, that are checked out under `cwd` and for which `then`, a commit or a
+   * tree of the same repository or null for none, records another commit or none, each as its path, its commit and its
+   * git directory, an outer one before its own.
+   */
+  const movedSubmodules = (
+    cwd: string,
+    treeish: string,
+    then: string | null,
+  ): { path: string; commit: string; repository: string }[] => {
+    const was = new Map(then === null ? [] : gitlinks(cwd, then).map((link) => [link.path, link.commit]));
+    return gitlinks(cwd, treeish).flatMap(({ path, commit }) => {
+      const at = join(cwd, path);
+      const before = was.get(path);
+      if (before === commit || !isCheckedOut(at)) return [];
+      const dir = startablePath(at);
+      const holds = (of: string): boolean =>
+        spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${of}^{tree}`], { env }).status === 0;
+      const below = holds(commit)
+        ? movedSubmodules(dir, commit, before !== undefined && holds(before) ? before : null)
+        : [];
+      return [
+        { path, commit, repository: git(dir, "rev-parse", "--absolute-git-dir") },
+        ...below.map((own) => ({ ...own, path: `${path}/${own.path}` })),
+      ];
+    });
   };
   return {
     missing: () => gitMissing(env),
@@ -1104,6 +1210,61 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       stageAll(cwd, quiet);
       write(cwd, quiet, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
     },
+    checkOutAlone: (root, path, { keep, before, setAside }) => {
+      const { gitDir, commonDir } = runGitDir(root, path);
+      const mounted = mountPointIn(path);
+      if (mounted !== null) throw new Error(`another file system is mounted in the worktree, at ${mounted}`);
+      // With no GIT_DIR or GIT_WORK_TREE of the environment, and both named on the command line: neither a variable nor a
+      // `core.worktree` the run wrote can make the reset act on another work tree.
+      const inWorktree = worktreeEnv(env);
+      // The commit is read from the repository's own git directory, where the squash reads it: `commondir` in the
+      // worktree's git directory, which a turn can write, could name one whose objects hold other content under the ids
+      // the run's commits name (CORE-1276).
+      const own = { GIT_COMMON_DIR: commonDir };
+      const quiet = { ...hooksOff(path, inWorktree), ...own };
+      const moved = movedSubmodules(path, "HEAD", before);
+      const names = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"];
+      const committed = setAside
+        ? split(outputOf(names, spawnGit(path, names, { env: { ...env, ...own }, bytes: true })))
+        : null;
+      // Not `git clean`: it leaves a directory named `.git` inside a tracked one and what the directory of a submodule
+      // holds, and lists neither.
+      const spared = [...keep, ...moved.map((submodule) => `${submodule.path}/.git`)];
+      // A directory a turn made read-only would stop the removal halfway: each is opened first, inside the verified
+      // worktree only, and one the run's user cannot open stops it before anything is removed.
+      const opened = openDirectories(path, spared);
+      const aside = emptyWorkTree(path, spared, committed, opened);
+      rmSync(join(gitDir, "index"), { force: true });
+      const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
+      write(path, quiet, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
+      for (const { path: at, commit, repository } of moved) {
+        // Into an index of its own: the `.git` of a submodule can name any repository, a person's included.
+        const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
+        try {
+          const dir = startablePath(join(path, at));
+          const reads = { ...hooksOff(dir, inWorktree), GIT_INDEX_FILE: join(scratch, "index") };
+          write(dir, reads, `--git-dir=${repository}`, `--work-tree=${dir}`, "read-tree", "--reset", "-u", commit);
+        } finally {
+          rmSync(scratch, { recursive: true, force: true });
+        }
+      }
+      return aside;
+    },
+    holdsOnly: (cwd, commit) => {
+      const [held = ""] = tree(cwd).split("+");
+      // `d` leaves out the files that are gone.
+      const args = [
+        "diff-tree",
+        "-r",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "--diff-filter=d",
+        "--name-only",
+        "-z",
+      ];
+      const other = [...args, commit, held];
+      return outputOf(other, spawnGit(cwd, other, { env })) === "";
+    },
     squash: (root, { branch, base, tip, ref, message }) => {
       const head = `refs/heads/${branch}`;
       const quiet = hooksOff(root, env);
@@ -1131,13 +1292,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // Only a worktree of this repository named by a run id is removed: a path from a state file that names anything
       // else is refused.
       if (!isRunId(basename(path))) throw new Error(`not a run's worktree: ${path}`);
-      // Compared without the symbolic links above the path: git may record the path it was given or the one it
-      // resolved, and the directories may be gone.
-      const target = placeOf(path);
-      const record = (): string[] | undefined =>
-        worktreeRecords(root).find(
-          ([first = ""]) => first.startsWith("worktree ") && placeOf(first.slice("worktree ".length)) === target,
-        );
+      const record = (): string[] | undefined => recordOf(root, path);
       const known = record();
       if (known === undefined) {
         // git records the run's worktree somewhere else: moved with `git worktree move`, or behind a path that no

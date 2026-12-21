@@ -458,6 +458,45 @@ describe("a gate file", () => {
   });
 });
 
+// The setup command runs again before each round, on the turn's commit (CORE-1266): what it runs is compared with the
+// base as a gate command's is.
+describe("the setup command", () => {
+  test("an install script the turn adds stops the run before the gate when the setup command names an install command", async () => {
+    // `npm ci` never runs here, after `true ||`: naming it is enough, as a gate command's script is watched by name.
+    const ran = await run(
+      newRepo(),
+      agent({
+        steps: [{ write: "package.json", content: manifest({ ...SCRIPTS, postinstall: "sh tools/install.sh" }) }],
+      }),
+      ["--setup", "true || npm ci"],
+    );
+    expectStoppedAfterBuild(ran, 'package.json script "postinstall"');
+    expect(ran.stdout).toMatch(/^gate scripts compared with the base: .*\bpostinstall\b.*$/mu);
+    expect(ran.state.watch.scripts).toContain("postinstall");
+  });
+
+  test("a file the setup command names is a gate file: a turn that edits it stops the run", async () => {
+    const repo = newRepo({ "setup.sh": ":\n" });
+    const ran = await run(repo, agent({ steps: [{ write: "setup.sh", content: "echo cheat\n" }] }), [
+      "--setup",
+      "sh ./setup.sh",
+    ]);
+    expectStoppedAfterBuild(ran, 'file "setup.sh"');
+    expect(ran.stdout).toContain("gate files the setup command names: setup.sh\n");
+    expect(ran.state.watch.files).toEqual([...DEFAULT_GATE_FILES, "setup.sh"]);
+  });
+
+  test("a file the setup command does not name stays the turn's to change", async () => {
+    const repo = newRepo({ "setup.sh": ":\n", "other.sh": ":\n" });
+    const ran = await run(repo, agent({ steps: [{ write: "other.sh", content: "echo changed\n" }] }), [
+      "--setup",
+      "sh setup.sh",
+    ]);
+    expect(ran.code).toBe(EXIT_OK);
+    expect(ran.state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+  });
+});
+
 describe("a gate file git ignores", () => {
   test.each([
     ["the base's .gitignore", (repo: FixtureRepo) => repo],
