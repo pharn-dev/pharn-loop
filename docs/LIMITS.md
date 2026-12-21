@@ -1057,8 +1057,10 @@
     before it left: the base for the first turn, the test turn's commit for the build turn after it,
     the last turn's commit for a fix turn. When it does not, the run stops `terminal (git-error)`
     right after the turn, before any gate command, even when the base is still in HEAD's history. So
-    every commit a round judged stays in the history of the run's last commit, and a green run keeps
-    them all under `refs/pharn-loop/runs/<id>/iterations` (below): without the stop, a fix turn that
+    every commit a round judged stays in the history of the run's last commit, as git records their
+    parents, and a green run keeps them all under `refs/pharn-loop/runs/<id>/iterations` (below). A
+    `shallow` file a gate command writes after the turn can still cut an earlier one off that history,
+    so that git no longer reaches it from the ref; that is not covered. Without the stop, a fix turn that
     resets to the base could end green with the commit the first round judged kept by no ref. A stop,
     not a red round: the next turn would build on the commit off the history.
   - The stop names the turn and the commit: `stop: terminal (git-error): fix (iteration 2): moved

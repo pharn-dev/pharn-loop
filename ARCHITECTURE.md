@@ -74,8 +74,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    judged: pharn-guard compares the run from the merge base of the two, which a reset to a commit
    before the base, or a `shallow` file a gate command writes, would move below it, while the squash
    puts the tree on the base. A turn whose commit does not descend from the commit the step before it
-   left stops the run before the gate, so a green run keeps every commit a round judged. A gate
-   command that changes or
+   left stops the run before the gate, so a green run keeps every commit a round judged, as git records
+   their parents. A gate command that changes or
    writes a file git does not ignore, a coverage or JUnit report the run names included, even
    putting its bytes back before it exits, or leaves HEAD moved when it exits, stops the run right
    after it, whatever its exit code, unless it could not start or changed the gate's definition,

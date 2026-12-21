@@ -118,7 +118,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   repository's `shallow` file, is now not judged: `terminal (check-error)`. A gate command could write that
   file to cut the base off HEAD's history after a turn that merged a commit before the base. A turn whose
   commit does not descend from the commit the step before it left now stops the run `terminal (git-error)`
-  right after it, naming the turn, so a green run keeps every iteration commit under its ref. That also stops
+  right after it, naming the turn, so a green run keeps every iteration commit under its ref, as git records
+  their parents. That also stops
   a turn that amends, resets or rebases a commit an earlier turn made: undo the files, not the commit.
 
 ## [0.3.0] - 2026-12-20

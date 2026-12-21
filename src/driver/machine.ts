@@ -218,14 +218,15 @@ import { type Cause, stopReason } from "./stops.js";
 // the run with, the base or the test turn's commit, whatever moved it there, a turn or a `shallow` file a gate command
 // wrote (C3). A move that keeps those in HEAD's history changes nothing they read: they compare trees from that merge
 // base. What E19 alone holds is the run's record: every commit a step recorded stays in the history of the last one, so
-// a green run keeps every commit a round judged under its iterations ref. Without it, a fix turn that resets to the
-// base ends green, and the build turn's commit, which the first round judged red, is kept by no ref. It is a stop, not
-// red: the next turn would build on the commit off the history, and the run could end green without that commit all the
-// same. It also stops a turn that left the base or the test turn's commit at that turn, naming it, before any gate
-// command runs on what the check would not judge. The driver asks git through the `descends` port, in the repository's
-// own git directory, with each commit's parents as it records them and `shallow` read as it is, which can only make the
-// answer no; it decides from its answer alone. A turn that commits on top of the step's commit, or merges another
-// commit into it, descends from it.
+// a green run keeps every commit a round judged under its iterations ref, as git records their parents; a `shallow`
+// file a gate command writes after the turn can still cut an earlier one off that history (not covered). Without it, a
+// fix turn that resets to the base ends green, and the build turn's commit, which the first round judged red, is kept
+// by no ref. It is a stop, not red: the next turn would build on the commit off the history, and the run could end
+// green without that commit all the same. It also stops a turn that left the base or the test turn's commit at that
+// turn, naming it, before any gate command runs on what the check would not judge. The driver asks git through the
+// `descends` port, in the repository's own git directory, with each commit's parents as it records them and `shallow`
+// read as it is, which can only make the answer no; it decides from its answer alone. A turn that commits on top of the
+// step's commit, or merges another commit into it, descends from it.
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
