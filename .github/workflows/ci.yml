@@ -82,7 +82,8 @@ jobs:
   test-macos:
     name: Tests (macOS)
     runs-on: macos-latest
-    timeout-minutes: 15
+    # The suite takes about 14m15s to 14m40s here (December 2026), so 15 minutes cut it off (CORE-1373).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
