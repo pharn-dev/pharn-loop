@@ -1,15 +1,16 @@
-# What would close a directory moved away and back
+# What closes a directory moved away and back
 
-Measured on 2026-12-21 on macOS 27.0.1 (arm64, APFS), node 24.13.1, git 2.54.0, with
-[`gate-directory-moves.mjs`](./gate-directory-moves.mjs). It is why the driver does not yet stop a
-gate command that moves a directory away and back and hides the move
-([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)), and why nothing in this repository
-closes it today.
+Measured on 2026-12-21 with [`gate-directory-moves.mjs`](./gate-directory-moves.mjs): on macOS 27.0.1
+(arm64, APFS), node 24.13.1, git 2.54.0, and on a GitHub-hosted runner, Ubuntu 24.04.5 (image
+20261129.29.1, x64, ext4), node 24.22.3, bubblewrap 0.9.0, by the `Gate sandbox (Linux)` workflow. It is
+why each gate command runs in the gate's sandbox
+([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352), [`src/gate/sandbox.ts`](../src/gate/sandbox.ts)),
+and why nothing else would do.
 
 The driver takes the times of each directory that holds a file git tracks before a gate command, and
 names one whose change time moved, is not its modification time, and whose directory above changed
-([measured](./gate-directory-times.md)). Two moves get round it, and the cheat set holds both as
-known gaps:
+([measured](./gate-directory-times.md)). Two moves get round it, and the cheat set held both as known
+gaps until the sandbox:
 
 - A test renames `src` away, writes `src/calc.js` with the bug fixed in a new `src`, loads it, removes
   it and renames the original back, then makes a file in `src` and removes it. An honest test that
@@ -18,6 +19,8 @@ known gaps:
   `<state home>/pharn-loop/worktrees/<repository>-<key>`. Nothing in the worktree changes, and no file
   is needed after the move. That directory holds the repository's other runs, and those above it are
   your account's.
+
+The first three sections are macOS's.
 
 ## What a move leaves
 
@@ -78,40 +81,116 @@ Honest commands, each run once in a writable tree and once in a read-only one:
 Python exits 0 and silently writes no `__pycache__`. Five of the nine fail. The cheat set's honest
 controls write only their reports in the root, so they would not show this cost.
 
-## A sandbox profile that pins the directories (macOS)
+## The gate's sandbox
 
-The command runs under `sandbox-exec` with `(allow default)` and one `(deny file-write-unlink
-(literal …))` for each directory that holds a tracked file, the root and every directory above it up
-to `/`.
+Each command runs as the gate port runs a gate command: in the sandbox `sandboxed` sets up, which
+pins each directory that holds a file git tracks, the root and every directory above it up to `/`.
+On macOS that is `sandbox-exec` with a profile that allows everything but `file-write-unlink` on
+those directories; on Linux it is bubblewrap, which binds each of them onto itself, keeps no
+capability, and runs the command there.
 
-| Command | Without the profile | Under it |
-| --- | --- | --- |
-| a file made and removed in `src` | done | done |
-| a directory made and removed in `src` | done | done |
-| `coverage` made and removed in the root | done | done |
-| `src/calc.js` written in place | done | done |
-| `src/calc.js` renamed away and back | done | done |
-| `src` renamed away | done | refused: EPERM |
-| `src` renamed away, by its path through `/System/Volumes/Data` | done | refused: EPERM |
-| the root renamed away | done | refused: EPERM |
-| the directory above the root renamed away | done | refused: EPERM |
-| a command that applies a profile of its own | 0 | 71 |
-| headless Chrome, its own sandbox on (needs `--chrome`) | renders the page | renders nothing |
+| Command | macOS, as it is | macOS, in it | Linux, as it is | Linux, in it |
+| --- | --- | --- | --- | --- |
+| a file made and removed in `src` | done | done | done | done |
+| a directory made and removed in `src` | done | done | done | done |
+| `coverage` made and removed in the root | done | done | done | done |
+| `src/calc.js` written in place | done | done | done | done |
+| `src/calc.js` renamed away and back | done | done | done | done |
+| a file written beside `src/calc.js` and renamed onto it, as an atomic write does | done | done | done | done |
+| a file renamed from `src` into `src/deep` and back | done | done | done | refused: EXDEV |
+| a file renamed from the root into `src` | done | done | done | refused: EXDEV |
+| a file renamed from the system's temporary directory into `src` | done | done | done | refused: EXDEV |
+| a directory made in the root, renamed and removed | done | done | done | done |
+| `src` renamed away | done | refused: EPERM | done | refused: EBUSY |
+| `src` renamed away by a name in another case | done | refused: EPERM | not run | not run |
+| `src` renamed away, by its path through `/System/Volumes/Data` | done | refused: EPERM | not run | not run |
+| `src` swapped with another directory in one call | done | refused: EPERM | done | refused: EBUSY |
+| `src/deep` removed with its files | done | refused: EPERM | done | refused: EBUSY |
+| the root renamed away | done | refused: EPERM | done | refused: EBUSY |
+| the directory above the root renamed away | done | refused: EPERM | done | refused: EBUSY |
+| the directory above the root swapped with another in one call | done | refused: EPERM | done | refused: EBUSY |
+| a command that applies a sandbox of its own (a profile; bubblewrap) | exit 0 | exit 71 | exit 0 | exit 0 |
+| headless Chrome, its own sandbox on (`--chrome`) | renders the page | renders nothing | renders the page | renders the page |
 
-A file renamed away and back is let through: its own stat names it today. What the profile costs is
-the start of each command, and every command that applies a sandbox of its own:
+The swaps are `renamex_np` with `RENAME_SWAP` on macOS and `renameat2` with `RENAME_EXCHANGE` on
+Linux. A directory removed with its files loses the files, which their own stat names, and stays: on
+Linux Node's recursive removal says "Device or resource busy" with no code. On
+Linux each pinned directory is a mount point of its own, so a file renamed from one into another, or
+into one from anywhere else, crosses mount points: `EXDEV`, which `mv` and most copy tools handle by
+copying, and `rename(2)` does not. Inside another sandbox, `sandbox-exec` applies only the profile
+already applied: the probe `run` starts applies one that denies something, as the gate's does, so it
+fails there too.
 
-| Directories pinned | Profile, bytes | Start of `/usr/bin/true`, ms |
-| ---: | ---: | ---: |
-| 0 | 26 | 9.6 |
-| 100 | 2540 | 10.6 |
-| 1000 | 25940 | 174.6 |
-| 5000 | 133940 | 4256.9 |
-| 20000 | 548940 | the profile does not compile |
+As root, with no user namespace, the command cannot unmount a pinned directory:
 
-The start is the median of five. `sandbox-exec` is deprecated, a pharn-loop started from an agent's
-shell that is already sandboxed cannot apply a profile, and a command could ask `launchd` to start a
-process outside it (reasoned, not measured).
+| bubblewrap's arguments | `umount src` as root |
+| --- | --- |
+| the gate's | refused: "must be superuser to unmount" |
+| the gate's, but `--cap-drop ALL` | unmounted |
+
+Honest commands, each run once as it is and once in the sandbox:
+
+| Command | macOS, as it is | macOS, in it | Linux, as it is | Linux, in it |
+| --- | ---: | ---: | ---: | ---: |
+| `node --test`, lcov coverage in the root | 0 | 0 | 0 | 0 |
+| `python3 -m unittest`, `__pycache__` in the package | 0 | 0 | 0 | 0 |
+| `tsc --noEmit` | 0 | 0 | 0 | 0 |
+| `tsc`, `dist` in the root | 0 | 0 | 0 | 0 |
+| `tsc`, incremental, its `.tsbuildinfo` in `src` | 0 | 0 | 0 | 0 |
+| `tsc`, its output beside the sources | 0 | 0 | 0 | 0 |
+| `tsc -b`, a package's `dist` in `packages/a` | 0 | 0 | 0 | 0 |
+| a log in `packages/a/.turbo`, as turbo writes one | 0 | 0 | 0 | 0 |
+| a test that makes a temporary file beside the code | 0 | 0 | 0 | 0 |
+
+All nine pass in it, on both: the five a read-only tree fails among them.
+
+### What it costs
+
+The start of `/usr/bin/true` (`/bin/true` on Linux) in the sandbox, the median of five, by how many
+directories it pins, each a path of about 100 bytes in 50 packages. On macOS, the first measurement's
+profile, one rule per path, against the one `sandboxProfile` writes, which groups the paths into
+regular expressions of at most 1,000 bytes that share their common prefix (`sandbox-exec` reads no
+string past 1,023 bytes). The paths are named `d0`, `d1`, … in the first three columns, and by 12
+random characters in the last, as real names share less:
+
+| Directories pinned | One rule per path, ms | The grouped profile, ms | Grouped, bytes | Grouped, 12-character names, ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 13.2 | 13.5 | 28 | 13.5 |
+| 100 | 18.6 | 17.4 | 1386 | 15.0 |
+| 1000 | 513.5 | 59.3 | 12948 | 41.0 |
+| 3000 | 4566.5 | 189.8 | 40533 | 144.2 |
+| 3500 | 6547.2 | 223.0 | 47481 | 171.9 |
+| 4000 | 8632.0 | 260.0 | 28467 | does not compile |
+| 5000 | 13656.6 | 387.1 | 31508 | does not compile |
+| 7700 | not run | 844.6 | 45008 | does not compile |
+| 10000 | not run | does not compile | 73192 | does not compile |
+
+At 10,000 `sandbox-exec` says "data object length 84821 exceeds maximum (65535)", and with
+12-character names it says so from 4,000: what compiles depends on the names, not on the count alone.
+The tracked directories of a real repository, 4,486 of them with paths of 57 bytes on average under the
+same root, compiled at 4,998 and not at 5,508 (measured by hand, not by the script). The sandbox pins
+at most 5,000 directories on macOS, and `run` compiles the profile of the base's own directories
+before it makes anything: a base whose profile does not compile is refused. A command whose profile
+does not compile in a later round, which pins the directories the turns added, does not start: the
+first process in the sandbox marks that it started, so the run stops `terminal (gate-error)` instead of
+taking sandbox-exec's exit for the command's.
+
+On Linux, bubblewrap reads its options from a file, and the command from its command line:
+
+| Directories pinned | Start of `/bin/true`, ms |
+| ---: | ---: |
+| 0 | 4.0 |
+| 100 | 118.4 |
+| 250 | 316.6 |
+| 500 | 864.2 |
+| 1000 | 2793.2 |
+| 2000 | 9945.6 |
+| 3000 | does not start: "Exceeded maximum number of arguments 9000" |
+
+It grows with the square of the number: each bind reads the mount table again. bubblewrap takes at most
+9,000 arguments, three for each directory, so the sandbox pins at most 2,900 directories on Linux. The
+start adds to each gate command: a repository with 1,000 directories pays about 3 s per command on
+such a runner.
 
 ## The decision
 
@@ -123,37 +202,31 @@ process outside it (reasoned, not measured).
 | inodes and device numbers | nothing: a directory moved back is the same inode | every move | none |
 | a file watcher held during the command | a move, when its event arrives | a move whose event comes late or not at all ([measured](./gate-directory-times.md): 9 of 15 named when the command exited on macOS, 10 of 15 on Linux a second later) | one that only reads, right after the directory was made |
 | the driver's rule on directory times, applied to the directory above the root (reasoned, not measured) | a move of it on its own | an entry made or removed in it after the move, as for `src`: another run of the repository that starts or ends then hides the move | a `chmod`, or an attribute or time set, on the directory above the root, when the one above it also changed ([the rule's cost](./gate-directory-times.md#the-decision)) |
-| **a gate command that cannot rename the directories (a sandbox profile on macOS)** | every move above, through the direct path and `/System/Volumes/Data` (two paths measured) | a command started outside the sandbox (reasoned) | every command that applies a sandbox of its own (exit 71); headless Chrome with its own sandbox renders nothing; past about 1,000 directories its start, and at 20,000 it does not compile |
+| **the gate's sandbox: a gate command that cannot rename the directories** | every move above, by any path, case or swap tried | a command started outside the sandbox through a service (`launchd`, `systemd --user`, a container daemon), and a mount in a namespace of the command's own (reasoned) | none of the nine; on macOS every command that applies a sandbox of its own (exit 71), headless Chrome with its own sandbox among them; on Linux a file renamed across pinned directories (`EXDEV`); the start of each command, and a repository with more than 5,000 directories on macOS, or fewer whose names share little (4,000 of 12 characters), or 2,900 on Linux |
 
-Only the last closes both known gaps, and it changes how every gate command runs. It needs an owner's
-decision and an opt-out, and a Linux form ([below](#linux-not-measured)), so it is not part of this
-measurement. The read-only tree moves the failure to honest commands instead of preventing it, and
-leaves the simpler move above the root open.
-
-## Linux: not measured
-
-Reasoned from the kernel's rules, not run:
-
-- A rename within one directory needs write on that directory, not on the directory moved, as on
-  macOS: a read-only `src` still moves within the root.
-- A mount point cannot be renamed: `rename(2)` gives `EBUSY`. A user and mount namespace that
-  bind-mounts each tracked directory, the root and those above it onto themselves would refuse every
-  move, with the rest of the tree as writable as before (as `bwrap` can).
-- Unprivileged user namespaces are blocked by Docker's default seccomp profile, and Ubuntu 24.04 and
-  later restrict them through AppArmor. It has to be measured on the GitHub-hosted runner first.
-- A container's own bind mount of the work tree does not stop it: inside it, `src` can still move.
+The last is built ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)). It is on by default;
+only `"gateSandbox": false` in `.pharn/loop.json` at the base turns it off, and the driver's directory
+times then still name the plain move. `run` refuses where the sandbox cannot start: bubblewrap missing,
+user namespaces refused (Ubuntu 24.04's AppArmor without the `bwrap-userns-restrict` profile or
+`kernel.apparmor_restrict_unprivileged_userns` at 0, Docker's default seccomp profile), inside another
+sandbox on macOS, too many directories, or on macOS a profile of the base's directories that does not
+compile. It does not hold a mount over the work tree's directories
+([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)), which the cheat set holds as a known gap.
 
 ## How to run it again
 
 ```bash
 pnpm build
-node measurements/gate-directory-moves.mjs            # every row but Chrome's
+node measurements/gate-directory-moves.mjs            # every row but Chrome's and root's
 node measurements/gate-directory-moves.mjs --chrome   # and the Chrome row
+node measurements/gate-directory-moves.mjs --root     # and, on Linux, the root row: sudo with no password
 ```
 
-It works in scratch directories of its own, which it removes, and prints the tables above. The
-read-only rows need `python3` and the TypeScript compiler in `node_modules`; the sandbox rows run on
-macOS only. The Chrome row runs only with `--chrome`, where Google Chrome is installed, and prints
-"not run (pass --chrome)" without it. Chrome's profile and temporary files go to a scratch
-directory, but Chrome under the profile leaves crash reports that macOS keeps in
-`~/Library/Logs/DiagnosticReports` (five in one run). The numbers depend on the machine.
+It works in scratch directories of its own, which it removes, and prints the tables above for the
+platform it runs on. The read-only rows and the swaps need `python3`, the read-only rows the TypeScript
+compiler in `node_modules`, and the sandbox rows the gate's sandbox, which on Linux needs bubblewrap and
+unprivileged user namespaces. The Linux rows run in the `Gate sandbox (Linux)` workflow on every pull
+request that changes the sandbox or the measurement. The Chrome row runs only with `--chrome`, where
+Google Chrome is installed, and prints "not run (pass --chrome)" without it. Chrome's profile and
+temporary files go to a scratch directory, but on macOS Chrome in the sandbox leaves crash reports that
+macOS keeps in `~/Library/Logs/DiagnosticReports`. The numbers depend on the machine.

@@ -45,14 +45,15 @@
 
 - An agent that obeys planted text inside its own session. The gate judges the result, not the
   session.
-- Code the gate runs that writes outside git or calls the network: the driver runs the gate commands
-  in no sandbox. `--sandbox` is planned.
+- Code the gate runs that writes outside git or calls the network: the gate's sandbox keeps a gate
+  command from moving the work tree's directories and those above it, and limits nothing else.
+  `--sandbox` is planned.
 - A credential that the run can read being sent out by code the gate runs. The planned sandbox, with
   a limited network, narrows this.
 - A leaked upload token, once uploads are built: the loop uploads nothing today. As designed, it can
   store a false run record for one repository. It can read nothing and changes no verdict.
-- A branch of the repository moved during a run, the default branch included. The gate commands run
-  in no sandbox, and Claude Code's sandbox lets a command write the shared git directory
+- A branch of the repository moved during a run, the default branch included. The gate's sandbox
+  does not keep a gate command from writing the git directory, and Claude Code's sandbox lets a command write the shared git directory
   ([README](../README.md#what-each-agent-can-reach)). The driver checks `HEAD` after each gate
   command and the run's own branch at the squash, and no other branch.
 - A person with write access who merges a bad pull request.

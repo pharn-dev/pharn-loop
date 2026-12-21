@@ -1,5 +1,5 @@
 import type { Store } from "./run-store.js";
-import type { GateWatch, PersonFix, TestCounts, Usage } from "./state.js";
+import type { GateSandbox, GateWatch, PersonFix, TestCounts, Usage } from "./state.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
 // environment: the command line builds these ports and hands them in, and tests can wrap them.
@@ -100,6 +100,13 @@ export interface GateRequest extends ProcessRequest {
   tailBytes: number;
   /** True for the setup command: the port runs both kinds alike; a port may tell them apart, as a test's does. */
   setup?: boolean;
+  /**
+   * For a gate command of a run whose sandbox is on: that sandbox, as the state keeps it, and the stats the `fileStats`
+   * port took just before the command. The port runs the command in the sandbox, where it cannot rename or remove the
+   * directories the stats name, the root, or any directory above the root (CORE-1352). Null runs it as it is: the setup
+   * command, and every command of a run whose base turned the sandbox off.
+   */
+  sandbox?: { sandbox: GateSandbox; pinned: FileStats } | null;
 }
 
 /** How a gate command, the setup command or the check ended. */

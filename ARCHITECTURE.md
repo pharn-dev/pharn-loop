@@ -256,12 +256,19 @@ interface, and a test checks the import boundary.
   back: a command cannot set a file's change time back. It takes the times of the directories that
   hold those files too, and one whose change time moved and is not its modification time, with a
   change in the directory above it, was moved away and back. Files git ignores are not compared: a
-  round starts without any, and a command may read what an earlier one of its round wrote. A
-  directory moved away and back in which the command then made or removed an entry, a directory
-  above the work tree moved away and back, code substituted in memory, a filesystem with
-  whole-second times, a process left running, and HEAD moved and put back before the command exits
-  are not seen
+  round starts without any, and a command may read what an earlier one of its round wrote. Code
+  substituted in memory, a filesystem with whole-second times, a process left running, and HEAD
+  moved and put back before the command exits are not seen
   ([LIMITS](./docs/LIMITS.md#the-driver-today)).
+- Each entry and gate command, and the test command after the test turn, runs in the gate's sandbox
+  (`src/gate/sandbox.ts`): `sandbox-exec` on macOS, bubblewrap on Linux. It cannot rename or remove
+  a directory that holds a file git does not ignore, the root of the worktree or a directory above
+  it, so it cannot move one away and back with fixed code in its place, which a temporary file made
+  in it after, or a move above the work tree, would hide from the directories' times
+  ([measured](./measurements/gate-directory-moves.md)). `run` probes the sandbox before it makes
+  anything and refuses a run where it cannot start; the run's state keeps its program, which `resume`
+  and `answer` probe again. Only `"gateSandbox": false` in the configuration at the base turns it off.
+  The driver passes the gate port the stats it took before the command; the port starts the sandbox.
 - Planned: after a green gate, the tests the run added or changed are run against the base code
   (the swap check, PL2.3). If all of them pass there, they do not detect the change, and the run is
   not green. After a red test turn the swap check may be skipped only when at least one test was red

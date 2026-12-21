@@ -15,6 +15,7 @@ import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
 import {
   type Checker,
+  type GateSandbox,
   isAgentTurn,
   MAX_AGENT_TIMEOUT_MS,
   MAX_QUESTIONS,
@@ -38,6 +39,16 @@ import {
   STRICT_SIGNALS,
   TEST_INTEGRITY_MODE,
 } from "./gate/pharn-guard.js";
+import {
+  directoriesAbove,
+  directoryCountProblem,
+  findSandbox,
+  pinnedPaths,
+  profileProblem,
+  sandboxName,
+  sandboxProblem,
+  sandboxRefusal,
+} from "./gate/sandbox.js";
 import { shellWord } from "./gate/shell.js";
 import {
   createGateChangesPort,
@@ -56,6 +67,7 @@ import {
   judgingGit,
   type OnlyCopy,
   pathBytes,
+  placeOf,
   recordedGitProblem,
   recordedGitVersionProblem,
   useRecordedGit,
@@ -621,6 +633,10 @@ async function run(
   };
   const mismatch = pharnGuardMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
+  // The sandbox the gate commands run in (CORE-1352), unless the configuration at the base turned it off. One that
+  // cannot start here refuses the run before anything is made for it, as a host nobody accepted does.
+  const sandbox = fileOnly.gateSandbox === false ? null : gateSandboxOf(context.env, git, root, base, path);
+  if (sandbox !== null && "refusal" in sandbox) return refuse(io, sandbox.refusal);
   // The run's state is sealed in the account's home, outside the repository (CORE-1367): no place for the seal, no run.
   const store = storeAt(places, context, true);
   if (typeof store === "string") return refuse(io, store);
@@ -650,6 +666,7 @@ async function run(
     if (acceptHost && placement.where !== "local") {
       io.stderr(`pharn-loop: --accept-host-execution is not used: the run executes in ${placement.where}\n`);
     }
+    io.stdout(gateSandboxLine(sandbox, base));
     io.stdout(configLine(text !== null, base));
     if (unusedModel !== null) io.stderr(`pharn-loop: model in ${CONFIG_PATH} is not used: ${unusedModel}\n`);
     for (const { flag } of CONFIG_KEYS.filter((key) => key.planned && values[key.flag] !== undefined)) {
@@ -696,6 +713,7 @@ async function run(
           junit: [...junit],
           watch,
           git: judgingGit(context.env),
+          gateSandbox: sandbox,
           checker: {
             version: PHARN_GUARD_VERSION,
             command: checkCommand(base, coverage, junit),
@@ -1243,6 +1261,11 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
     }
     const runsGit = theRunsGit(store, id, context);
     if (typeof runsGit === "string") return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(runsGit)}`);
+    const unsandboxed = runsSandboxRefusal(store, id, root, false);
+    if (unsandboxed !== null) {
+      runsGit.restore();
+      return refuse(io, `cannot resume run ${id}: ${unsandboxed}`);
+    }
     try {
       const result = await resumeRun(id, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
@@ -1306,6 +1329,11 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
     if (mismatch !== null) return refuse(io, `cannot answer run ${id}: ${mismatch}`);
     const runsGit = theRunsGit(store, id, context);
     if (typeof runsGit === "string") return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(runsGit)}`);
+    const unsandboxed = runsSandboxRefusal(store, id, root, true);
+    if (unsandboxed !== null) {
+      runsGit.restore();
+      return refuse(io, `cannot answer run ${id}: ${unsandboxed}`);
+    }
     try {
       const result = await answerRun(id, read.text, ports(store, io, context, commonDir));
       if (result.kind === "refused") {
@@ -1409,6 +1437,45 @@ function theRunsGit(store: Store, id: string, context: Context): { restore: () =
   const problem = runsGitProblem(recorded, context.env, id);
   if (problem !== null) return `${problem.why}: ${problem.fix}`;
   return { restore: useRecordedGit(context.env, recorded) };
+}
+
+/**
+ * The sandbox the gate commands of a run from `base` in the checkout at `root`, whose worktree goes to `path`, run in,
+ * or why it cannot start here: none on this system, a probe in it that fails, more directories than it pins, or, on
+ * macOS, a profile of the base's directories that sandbox-exec cannot compile, which depends on their names too.
+ */
+function gateSandboxOf(
+  env: NodeJS.ProcessEnv,
+  git: Git,
+  root: string,
+  base: string,
+  path: string,
+): GateSandbox | { refusal: string } {
+  const found = findSandbox(env);
+  if ("problem" in found) return { refusal: sandboxRefusal(found.problem) };
+  const dirs = git.directories(root, base);
+  const problem = sandboxProblem(found, root) ?? directoryCountProblem(found.kind, dirs.length, directoriesAbove(path));
+  if (problem !== null) return { refusal: sandboxRefusal(problem) };
+  // The worktree is not made yet: its real path is where the directories above it lead.
+  const unapplied = profileProblem(found, pinnedPaths(placeOf(path), dirs));
+  return unapplied === null ? found : { refusal: sandboxRefusal(unapplied, process.platform, null) };
+}
+
+/**
+ * Why the sandbox run `id` started with cannot start its gate commands now, or null when it can, when the run runs none
+ * (`whenStopped` false and the run has stopped, or a run whose base turned the sandbox off), or when its state cannot be
+ * read: the driver then says why. `root` is a directory the probe may bind onto itself.
+ */
+function runsSandboxRefusal(store: Store, id: string, root: string, whenStopped: boolean): string | null {
+  let state: RunState;
+  try {
+    state = store.read(id);
+  } catch {
+    return null;
+  }
+  if (state.gateSandbox === null || (state.stop !== null && !whenStopped)) return null;
+  const problem = sandboxProblem(state.gateSandbox, root);
+  return problem === null ? null : sandboxRefusal(problem);
 }
 
 /** The check run `id` started with, or null when its state cannot be read: the driver then says why. */
@@ -1843,6 +1910,7 @@ function whereLines(state: RunState, git: Git, root: string): string {
     reportLines(state) +
     directoryLine(state) +
     testIntegrityLines(state) +
+    gateSandboxLine(state.gateSandbox, state.base) +
     configLines(state, git, root) +
     testFirstLines(state, git, root)
   );
@@ -1994,6 +2062,16 @@ function lastWarnings(state: RunState): readonly string[] {
   if (after.some((step) => isAgentTurn(step.kind))) return [];
   const againstTests = after.find((step) => step.kind === "check-tests")?.warnings ?? [];
   return [...new Set([...(state.steps[at]?.warnings ?? []), ...againstTests])];
+}
+
+/**
+ * The line of `run` and of a run's summary that says which sandbox the gate commands run in (CORE-1352), or that the
+ * configuration at the base turned it off.
+ */
+function gateSandboxLine(sandbox: GateSandbox | null, base: string): string {
+  return sandbox === null
+    ? `gate sandbox: off: gateSandbox is false in ${CONFIG_PATH} at ${base}\n`
+    : `gate sandbox: ${sandboxName(sandbox.kind)}\n`;
 }
 
 /** The line of `run` and of a run's summary that says where its configuration came from. */

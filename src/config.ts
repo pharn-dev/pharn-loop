@@ -72,15 +72,16 @@ export const CONFIG_KEYS: readonly ConfigKey[] = [
 ];
 
 /**
- * The keys of the file that no option of `run` sets. `strictTestIntegrity` turns the strict test-integrity policy off:
- * it lowers the gate, so it comes from the file at the run's base commit alone, which neither the run nor a person's
- * command line changes.
+ * The keys of the file that no option of `run` sets. `strictTestIntegrity` turns the strict test-integrity policy off,
+ * and `gateSandbox` the sandbox the gate commands run in (CORE-1352): each lowers the gate, so it comes from the file at
+ * the run's base commit alone, which neither the run nor a person's command line changes.
  */
-export const FILE_ONLY_KEYS = ["strictTestIntegrity"] as const;
+export const FILE_ONLY_KEYS = ["strictTestIntegrity", "gateSandbox"] as const;
 
 /** The values the file sets for FILE_ONLY_KEYS, each left out when the file does not set it. */
 export interface FileOnlyValues {
   strictTestIntegrity?: boolean;
+  gateSandbox?: boolean;
 }
 
 /** The key of the schema that names the schema itself: metadata, with no option. */
@@ -147,6 +148,7 @@ export function readConfig(
   }
   const fileOnly: FileOnlyValues = {};
   if (typeof parsed.strictTestIntegrity === "boolean") fileOnly.strictTestIntegrity = parsed.strictTestIntegrity;
+  if (typeof parsed.gateSandbox === "boolean") fileOnly.gateSandbox = parsed.gateSandbox;
   return { values: values as RunValues, fileOnly };
 }
 
