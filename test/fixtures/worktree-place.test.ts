@@ -158,37 +158,12 @@ describe("placeRefusal accepts a worktree", () => {
   });
 });
 
-// `git worktree list --porcelain -z` needs git 2.36, and `run` works with older git.
-test("worktrees reads the newline form where git refuses -z", () => {
-  const repo = newRepo();
-  const linked = join(repo.stateHome, "linked");
-  repo.git("worktree", "add", "--quiet", linked, "-b", "linked");
-  const bin = join(repo.stateHome, "bin");
-  mkdirSync(bin);
-  const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
-  writeFileSync(
-    join(bin, "git"),
-    `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = -z ] && { echo "error: unknown switch z" >&2; exit 129; }; done\n` +
-      `exec "${real}" "$@"\n`,
-    { mode: 0o755 },
-  );
-  const old = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH ?? ""}` });
-  expect(() =>
-    execFileSync(join(bin, "git"), ["worktree", "list", "-z"], { cwd: repo.dir, stdio: "ignore" }),
-  ).toThrow();
-  expect(old.worktrees(repo.dir)).toEqual(createGit(repo.env).worktrees(repo.dir));
-  expect(old.worktrees(repo.dir)).toEqual([
-    { path: repo.dir, bare: false },
-    { path: linked, bare: false },
-  ]);
-});
-
 test("worktrees does not take a listing cut short at the buffer for a whole one, though git exits 0", () => {
   const repo = newRepo();
   const bin = join(repo.stateHome, "bin");
   mkdirSync(bin);
   // Past 64 MiB, node stops reading and sends SIGTERM. This git ignores it and the closed pipe, so it always exits 0.
-  // The newline form, read when -z fails, fails here too.
+  // Called without -z, it fails: the newline form is never read.
   writeFileSync(
     join(bin, "git"),
     "#!/bin/sh\ntrap '' TERM PIPE\n" +
@@ -198,5 +173,5 @@ test("worktrees does not take a listing cut short at the buffer for a whole one,
     { mode: 0o755 },
   );
   const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH ?? ""}` });
-  expect(() => git.worktrees(repo.dir)).toThrow("no newline form");
+  expect(() => git.worktrees(repo.dir)).toThrow("ENOBUFS");
 });
