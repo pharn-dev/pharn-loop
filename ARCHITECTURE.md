@@ -72,7 +72,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    checked out: the gate would not judge a commit the squash holds. A turn whose commit does not
    descend from the commit the step before it left stops the run before the gate: pharn-guard
    compares the run from the merge base of the base and HEAD, which a reset to a commit before the
-   base would move there, while the squash puts the tree on the base. A gate command that changes or
+   base would move there, while the squash puts the tree on the base. The check holds HEAD to the same
+   rule against its base, since a gate command can write the repository's `shallow` file: one whose
+   HEAD does not descend from it is not judged. A gate command that changes or
    writes a file git does not ignore, a coverage or JUnit report the run names included, even
    putting its bytes back before it exits, or leaves HEAD moved when it exits, stops the run right
    after it, whatever its exit code, unless it could not start or changed the gate's definition,

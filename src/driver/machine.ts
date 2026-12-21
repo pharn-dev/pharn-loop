@@ -219,7 +219,8 @@ import { type Cause, stopReason } from "./stops.js";
 // history, so a fix turn that only built on it would descend from it, and the run could end green. The driver asks git
 // through the `descends` port, in the repository's own git directory, with each commit's parents as it records them; it
 // decides from its answer alone. A turn that commits on top of the step's commit, or merges another commit into it,
-// descends from it.
+// descends from it. A `shallow` file a gate command writes after the turn can still cut the base off HEAD's history:
+// the check port holds HEAD to the same rule against its base, and a check that fails it is not judged (C3).
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate

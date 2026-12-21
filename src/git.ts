@@ -109,7 +109,8 @@ export function worktreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * (CORE-1275). Any value of GIT_NO_REPLACE_OBJECTS turns the refs off, from git 2.42 whatever `core.useReplaceRefs` says.
  * It leaves the grafts file on, which GIT_GRAFT_FILE names: no file can be under devNull, and git says nothing of one
  * that is not there. `shallow`, which only takes parents away, is read as it is: a shallow clone does not hold those
- * parents.
+ * parents. A gate command can write it to cut the base off HEAD's history, so the check holds HEAD to descend from
+ * the commit it compares with (CORE-1343).
  */
 const AS_RECORDED = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(devNull, "no-grafts") } as const;
 

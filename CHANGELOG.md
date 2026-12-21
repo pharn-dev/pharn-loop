@@ -116,7 +116,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   added could be deleted unseen, and the squash delivered the deletion on the base. A turn whose commit does
   not descend from the commit the step before it left now stops the run `terminal (git-error)` before the
   gate. That also stops a turn that amends, resets or rebases a commit an earlier turn made: undo the files,
-  not the commit.
+  not the commit. A check whose HEAD does not descend from the commit it compares the run with, as it reads
+  the repository's `shallow` file, is not judged either: `terminal (check-error)`. A gate command could write
+  that file to cut the base off HEAD's history after a turn that merged a commit before the base.
 
 ## [0.3.0] - 2026-12-20
 

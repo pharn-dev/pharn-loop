@@ -57,7 +57,7 @@
 | Each round starts from the turn's commit alone: a file a turn left that its commit does not hold does not reach the gate (not yet: [CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357), [CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342), [CORE-735](https://linear.app/pharn-dev/issue/CORE-735), [CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360), [CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345), ignored gate files kept for the round) | built ([test](./test/driver/commit-alone.test.ts), [measurement](./measurements/clean-rounds.md)) |
 | A turn that leaves files in a submodule its commit does not record is red before the gate | built ([test](./test/driver/submodules.test.ts)) |
 | A turn that moves, adds or empties a submodule and leaves it not checked out is red before the gate | built ([test](./test/driver/submodules.test.ts)) |
-| A turn whose commit does not descend from the commit the step before it left stops the run | built ([test](./test/driver/worktree.test.ts)) |
+| A turn whose commit does not descend from the commit the step before it left stops the run, and a check whose HEAD does not descend from its base is not judged | built ([test](./test/driver/worktree.test.ts), [test](./test/fixtures/pharn-guard.test.ts)) |
 | A protected path stops the run for a person                               | planned |
 | A cheat fixture set that runs in CI                                       | built ([test](./test/driver/cheat-set.test.ts)) |
 | End-to-end tests and screenshots as a gate for UI changes                 | planned |

@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
-import { nulFields, readGit } from "../../src/gate/git-read.js";
+import { isAncestor, nulFields, readGit } from "../../src/gate/git-read.js";
 
 const fields = (listing: string) => nulFields(Buffer.from(listing, "latin1")).map((field) => field.toString("latin1"));
 
@@ -29,4 +29,17 @@ test("a read past its limit fails, also when git exits 0", () => {
   expect(read().toString()).toBe("a.js\0b.js\0");
   expect(read(10).length).toBe(10);
   expect(() => read(9)).toThrow(/^git diff: .*ENOBUFS/);
+});
+
+test("isAncestor maps git's exit: 0 true, 1 false, any other or none null", () => {
+  const bin = mkdtempSync(join(tmpdir(), "pharn-loop-fake-git-"));
+  onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+  // Exits with the code the commit's name gives, and says what it was asked.
+  writeFileSync(join(bin, "git"), '#!/bin/sh\necho "$*" > "$(dirname "$0")/args"\nexit "$4"\n', { mode: 0o755 });
+  const env = { PATH: `${bin}:/usr/bin:/bin` };
+  expect(isAncestor(bin, env, "base", "0")).toBe(true);
+  expect(readFileSync(join(bin, "args"), "utf8")).toBe("merge-base --is-ancestor base 0\n");
+  expect(isAncestor(bin, env, "base", "1")).toBe(false);
+  expect(isAncestor(bin, env, "base", "128")).toBeNull();
+  expect(isAncestor(join(bin, "gone"), env, "base", "0")).toBeNull();
 });
