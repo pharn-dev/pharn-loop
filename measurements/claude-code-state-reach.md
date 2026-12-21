@@ -35,9 +35,11 @@ so the record holds no path of the machine.
 
 What it does not measure: a command the user's or managed settings exclude from the sandbox, user's
 or managed settings that let the sandbox write the seals' directory, an MCP server an organization's
-`managed-mcp.json` names, a command template, Codex CLI (whose `workspace-write` cannot write the git
-directory at all), and the gate commands, which run in no sandbox. Any of those but Codex CLI can
-write the seal too (docs/LIMITS.md).
+`managed-mcp.json` names, a command template, Codex CLI, and the gate commands, which run in no
+sandbox. Any of those can write the seal too (docs/LIMITS.md), but a command in Codex CLI's
+`workspace-write` sandbox, which writes neither the git directory nor the account's home: the
+adapter empties its `writable_roots` (src/agents/codex.ts). The MCP servers and the hooks of a
+repository you trust in Codex run outside that sandbox, and can.
 
 ## How to run it again
 
