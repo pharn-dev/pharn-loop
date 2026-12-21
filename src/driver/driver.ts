@@ -200,6 +200,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     junit: [...options.junit],
     watch: { scripts: [...options.watch.scripts], keys: [...options.watch.keys], files: [...options.watch.files] },
     ignoredGateFiles: null,
+    baseCoverage: null,
     submodulesBeforeTurns: null,
     notCheckedOutBeforeTurns: null,
     checker: { ...options.checker },
@@ -607,6 +608,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         reportPath: ports.store.reportPath(state.id, seq),
         entry: step.iteration === 0,
         baseCoverage: ports.store.baseCoveragePath(state.id),
+        baseCoverageDigest: state.baseCoverage,
         timeoutMs: step.timeoutMs ?? CHECK_TIMEOUT_MS,
       });
     } else {
@@ -773,7 +775,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             unrecordedSubmodules: submodules?.unrecorded ?? [],
             notCheckedOut: submodules?.notCheckedOut ?? [],
           });
-    state = { ...after, inFlight: null, steps: [...state.steps, record] };
+    // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
+    const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
+    state = { ...after, ...kept, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
     // No mark while what may be a person's file has not been set aside yet: a driver killed before the next round would

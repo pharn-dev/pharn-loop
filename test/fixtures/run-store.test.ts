@@ -1,24 +1,46 @@
 // Where a run's state lives, and the git facts the command line reads, in real repositories.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { delimiter, dirname, join } from "node:path";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { createStore, runsDir } from "../../src/driver/run-store.js";
 import { createGit } from "../../src/git.js";
+import { sealsDir } from "../../src/run-seal.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
+
+// The calls as they are, so that one test can run a driver's write between the store's read of a state and of its seal,
+// and another can see in what order a write makes its files and their names reach the disk.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: vi.fn(fs.readFileSync),
+    openSync: vi.fn(fs.openSync),
+    fsyncSync: vi.fn(fs.fsyncSync),
+    renameSync: vi.fn(fs.renameSync),
+  };
+});
 
 const git = createGit(isolatedGitEnv());
 
@@ -258,7 +280,8 @@ describe("the store", () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);
     const commonDir = join(repo.dir, ".git");
-    return { repo, store: createStore(commonDir), dir: join(runsDir(commonDir), sampleState().id) };
+    const seals = sealsDir(repo.home, commonDir);
+    return { repo, seals, store: createStore(commonDir, seals), dir: join(runsDir(commonDir), sampleState().id) };
   }
 
   test("creates a private run directory under the git directory and nothing in the work tree", () => {
@@ -319,7 +342,9 @@ describe("the store", () => {
     const { store: runs, dir } = store();
     runs.create(sampleState());
     mkdirSync(join(dir, "output-5.txt"));
-    expect(() => runs.outputTail(sampleState().id, 5, 100)).toThrow(/EISDIR/);
+    expect(() => runs.outputTail(sampleState().id, 5, 100)).toThrow(
+      `${join(dir, "output-5.txt")} is not a regular file`,
+    );
   });
 
   test("appends one log line per step and counts them", () => {
@@ -356,7 +381,7 @@ describe("the store", () => {
     runs.create(sampleState());
     expect(runs.repairLog(sampleState().id)).toBe(0);
     mkdirSync(join(dir, "log.jsonl"));
-    expect(() => runs.repairLog(sampleState().id)).toThrow(/EISDIR/);
+    expect(() => runs.repairLog(sampleState().id)).toThrow(`${join(dir, "log.jsonl")} is not a regular file`);
   });
 
   test("keeps the previous state, and no temporary file, when a new state cannot be written", () => {
@@ -366,6 +391,32 @@ describe("the store", () => {
     expect(() => runs.write(sampleState({ phase: "build", cap: 1n as never }))).toThrow(/BigInt/);
     expect(readdirSync(dir)).toEqual(["state.json"]);
     expect(runs.read(sampleState().id)).toEqual(sampleState());
+  });
+
+  test("writes a step's files anew and appends the log to a file only: a link or a FIFO at their path is not followed", () => {
+    // Under the git directory, a process an agent turn left running can put either there (CORE-1367).
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-link-target-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    const target = join(outside, "rc");
+    writeFileSync(target, "kept\n");
+    for (const name of ["prompt-2.txt", "output-2.txt", "fixes-2.jsonl", "log.jsonl"])
+      symlinkSync(target, join(dir, name));
+    expect(readFileSync(runs.writePrompt(id, 2, "the prompt\n"), "utf8")).toBe("the prompt\n");
+    expect(readFileSync(runs.writeOutput(id, 2, "red\n"), "utf8")).toBe("red\n");
+    expect(readFileSync(runs.writeFixes(id, 2, ["fix"]), "utf8")).toBe("fix\n");
+    for (const name of ["prompt-2.txt", "output-2.txt", "fixes-2.jsonl"]) {
+      expect(lstatSync(join(dir, name)).isFile()).toBe(true);
+    }
+    const log = join(dir, "log.jsonl");
+    expect(() => runs.appendLog(id, sampleStep())).toThrow(`${log} is a symbolic link, not a file`);
+    expect(readFileSync(target, "utf8")).toBe("kept\n");
+    // A FIFO with nothing reading it would hold the driver's append until something does.
+    rmSync(log);
+    execFileSync("mkfifo", [log]);
+    expect(() => runs.appendLog(id, sampleStep())).toThrow(`${log} is not a regular file`);
   });
 
   test("writes a prompt file, private to the user", () => {
@@ -399,5 +450,289 @@ describe("the store", () => {
     runs.create(sampleState());
     writeFileSync(join(dir, "state.json"), JSON.stringify({ ...sampleState(), phase: "review" }));
     expect(() => runs.read(sampleState().id)).toThrow("phase is not a known phase");
+  });
+});
+
+describe("the seal of a run's state (CORE-1367)", () => {
+  const id = sampleState().id;
+  const digest = (bytes: string | Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
+  function sealed() {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const commonDir = join(repo.dir, ".git");
+    const seals = sealsDir(repo.home, commonDir);
+    const runs = createStore(commonDir, seals);
+    runs.create(sampleState());
+    const statePath = join(runsDir(commonDir), id, "state.json");
+    return { repo, commonDir, seals, runs, statePath, sealPath: join(seals, `${id}.json`) };
+  }
+
+  test("holds the digest of the state written last, in a private file in the account's home, outside the repository", () => {
+    const { repo, seals, runs, statePath, sealPath } = sealed();
+    expect(seals.startsWith(join(repo.home, ".local", "state", "pharn-loop", "seals"))).toBe(true);
+    expect(statSync(seals).mode & 0o777).toBe(0o700);
+    expect(statSync(sealPath).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(sealPath, "utf8"))).toEqual({
+      version: 1,
+      run: id,
+      digests: [digest(readFileSync(statePath))],
+    });
+    runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }));
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([digest(readFileSync(statePath))]);
+    // No temporary file is left beside it.
+    expect(readdirSync(seals)).toEqual([`${id}.json`]);
+    expect(runs.read(id).phase).toBe("build");
+  });
+
+  test("refuses a state with one byte changed, or rewritten with valid fields, and leaves it as it is", () => {
+    const { runs, statePath } = sealed();
+    const written = readFileSync(statePath, "utf8");
+    writeFileSync(statePath, `${written} `);
+    expect(() => runs.read(id)).toThrow(
+      `the run's state is not the one pharn-loop last wrote: something else rewrote ${statePath}`,
+    );
+    const weakened = `${JSON.stringify({ ...sampleState(), gates: ["npm test || true"] }, null, 2)}\n`;
+    writeFileSync(statePath, weakened);
+    expect(() => runs.read(id)).toThrow("something else rewrote");
+    expect(readFileSync(statePath, "utf8")).toBe(weakened);
+  });
+
+  test("refuses a state or a log that is a FIFO or a symbolic link, and does not wait on a FIFO", () => {
+    const { runs, statePath } = sealed();
+    const written = readFileSync(statePath);
+    // Read as it is, a FIFO holds the reader until something writes to it: status, resume and clean would never end.
+    rmSync(statePath);
+    execFileSync("mkfifo", [statePath]);
+    expect(() => runs.read(id)).toThrow(`${statePath} is not a regular file`);
+    // A link that leads to the very bytes the seal holds is not the state pharn-loop wrote either.
+    rmSync(statePath);
+    const elsewhere = `${statePath}.elsewhere`;
+    writeFileSync(elsewhere, written);
+    symlinkSync(elsewhere, statePath);
+    expect(() => runs.read(id)).toThrow(`${statePath} is a symbolic link, not a file`);
+    const log = join(dirname(statePath), "log.jsonl");
+    execFileSync("mkfifo", [log]);
+    expect(() => runs.repairLog(id)).toThrow(`${log} is not a regular file`);
+  });
+
+  test("refuses a state whose seal is gone", () => {
+    const { runs, sealPath } = sealed();
+    rmSync(sealPath);
+    expect(() => runs.read(id)).toThrow(
+      `no seal at ${sealPath}: pharn-loop did not write this state, or its seal was removed`,
+    );
+  });
+
+  test("refuses a seal that is not one it writes", () => {
+    const { runs, statePath, sealPath } = sealed();
+    const digests = [digest(readFileSync(statePath))];
+    for (const seal of [
+      "{",
+      JSON.stringify({ version: 2, run: id, digests }),
+      JSON.stringify({ version: 1, run: "20261211T103500999Z-ffffff", digests }),
+      JSON.stringify({ version: 1, run: id, digests: [] }),
+      JSON.stringify({ version: 1, run: id, digests: [...digests, ...digests, ...digests] }),
+      JSON.stringify({ version: 1, run: id, digests: ["not a digest"] }),
+    ]) {
+      writeFileSync(sealPath, seal);
+      expect(() => runs.read(id)).toThrow(`the run's seal at ${sealPath} is not one pharn-loop writes`);
+    }
+  });
+
+  test("refuses another run's sealed state copied into this run's place, with its seal or without", () => {
+    const { commonDir, seals, runs, statePath, sealPath } = sealed();
+    const other = "20261211T103500999Z-ffffff";
+    runs.create(sampleState({ id: other }));
+    const otherState = join(runsDir(commonDir), other, "state.json");
+    copyFileSync(otherState, statePath);
+    expect(() => runs.read(id)).toThrow(`the state at ${statePath} is that of run ${other}`);
+    copyFileSync(join(seals, `${other}.json`), sealPath);
+    expect(() => runs.read(id)).toThrow(`the state at ${statePath} is that of run ${other}`);
+  });
+
+  test("reads the state a seal holds beside the next one, as a write killed between its steps leaves it", () => {
+    const { runs, statePath, sealPath } = sealed();
+    const before = digest(readFileSync(statePath));
+    const next = `${JSON.stringify(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }), null, 2)}\n`;
+    // Killed after the seal took the new digest beside the old, before the state was replaced: the old state reads.
+    writeFileSync(sealPath, JSON.stringify({ version: 1, run: id, digests: [before, digest(next)] }));
+    expect(runs.read(id)).toEqual(sampleState());
+    // Killed after the state was replaced, before the seal kept the new digest alone: the new state reads.
+    writeFileSync(statePath, next);
+    expect(runs.read(id).phase).toBe("build");
+    // The next write leaves one digest, its own: the state before it no longer reads.
+    runs.write(sampleState({ phase: "gate", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }));
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([digest(readFileSync(statePath))]);
+    writeFileSync(statePath, next);
+    expect(() => runs.read(id)).toThrow("something else rewrote");
+  });
+
+  test("reads the state again when a driver replaced it between its read of the state and of the seal, as status can", () => {
+    const { commonDir, seals, runs, statePath } = sealed();
+    const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
+    const driver = createStore(commonDir, seals);
+    // The reader takes the state's bytes; the driver, which holds the run's lock, then writes the next state whole: the
+    // seal holds the new digest alone by the time the reader reads it.
+    vi.mocked(readFileSync).mockImplementationOnce(((...args: Parameters<typeof readFileSync>) => {
+      const bytes = readFileSync(...args);
+      driver.write(next);
+      return bytes;
+    }) as typeof readFileSync);
+    expect(runs.read(id)).toEqual(next);
+    // The same pair when nothing changes the state meanwhile: rewritten by something else.
+    writeFileSync(statePath, `${JSON.stringify(sampleState(), null, 2)}\n`);
+    expect(() => runs.read(id)).toThrow("something else rewrote");
+  });
+
+  test("a write makes each rename reach the disk before the next step, so a crash leaves a state the seal on disk holds", () => {
+    const { commonDir, seals, runs } = sealed();
+    const runDir = join(runsDir(commonDir), id);
+    const opened = vi.mocked(openSync);
+    const synced = vi.mocked(fsyncSync);
+    const renamed = vi.mocked(renameSync);
+    for (const mock of [opened, synced, renamed]) mock.mockClear();
+    runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }));
+    // Each file a descriptor was opened on, by the order of the calls: a descriptor's number is used again once closed.
+    const name = (path: string): string =>
+      path === seals ? "seal dir" : path === runDir ? "run dir" : path.endsWith(".tmp") ? "temp" : path;
+    const events = [
+      ...opened.mock.calls.map((call, index) => ({
+        order: opened.mock.invocationCallOrder[index] ?? 0,
+        open: { fd: opened.mock.results[index]?.value as number, path: String(call[0]) },
+      })),
+      ...synced.mock.calls.map((call, index) => ({
+        order: synced.mock.invocationCallOrder[index] ?? 0,
+        sync: call[0],
+      })),
+      ...renamed.mock.calls.map((call, index) => ({
+        order: renamed.mock.invocationCallOrder[index] ?? 0,
+        rename: String(call[1]),
+      })),
+    ].sort((a, b) => a.order - b.order);
+    const files = new Map<number, string>();
+    const steps: string[] = [];
+    for (const event of events) {
+      if ("open" in event) files.set(event.open.fd, name(event.open.path));
+      else if ("sync" in event) steps.push(`sync ${files.get(event.sync)}`);
+      else steps.push(`rename to ${event.rename === join(runDir, "state.json") ? "state" : "seal"}`);
+    }
+    expect(steps).toEqual([
+      // The seal takes both digests, and its name reaches the disk before the state is replaced.
+      "sync temp",
+      "rename to seal",
+      "sync seal dir",
+      // The state, whose name reaches the disk before the seal narrows to its digest.
+      "sync temp",
+      "rename to state",
+      "sync run dir",
+      // The seal of the new digest alone: its bytes reach the disk, its name may not, which leaves both digests.
+      "sync temp",
+      "rename to seal",
+    ]);
+  });
+
+  test("syncs each directory it makes for the seal and the state, and the one above, before the state's rename", () => {
+    // A seal synced into a directory whose own name never reached the disk is gone after a crash, the state not.
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const commonDir = join(repo.dir, ".git");
+    const seals = join(repo.home, "a", "b", "seals");
+    const runs = createStore(commonDir, seals);
+    const opened = vi.mocked(openSync);
+    const synced = vi.mocked(fsyncSync);
+    const renamed = vi.mocked(renameSync);
+    for (const mock of [opened, synced, renamed]) mock.mockClear();
+    runs.create(sampleState());
+    const stateFile = join(runsDir(commonDir), id, "state.json");
+    const events = [
+      ...opened.mock.calls.map((call, index) => ({
+        order: opened.mock.invocationCallOrder[index] ?? 0,
+        open: { fd: opened.mock.results[index]?.value as number, path: String(call[0]) },
+      })),
+      ...synced.mock.calls.map((call, index) => ({
+        order: synced.mock.invocationCallOrder[index] ?? 0,
+        sync: call[0],
+      })),
+      ...renamed.mock.calls.map((call, index) => ({
+        order: renamed.mock.invocationCallOrder[index] ?? 0,
+        rename: String(call[1]),
+      })),
+    ].sort((a, b) => a.order - b.order);
+    const files = new Map<number, string>();
+    const before: string[] = [];
+    for (const event of events) {
+      if ("rename" in event && event.rename === stateFile) break;
+      if ("open" in event) files.set(event.open.fd, event.open.path);
+      else if ("sync" in event) before.push(files.get(event.sync) ?? "");
+    }
+    for (const dir of [
+      repo.home,
+      join(repo.home, "a"),
+      join(repo.home, "a", "b"),
+      seals,
+      commonDir,
+      join(commonDir, "pharn-loop"),
+      runsDir(commonDir),
+    ]) {
+      expect(before, dir).toContain(dir);
+    }
+  });
+
+  test("a write killed before it replaced the state leaves the state before it readable", () => {
+    const { runs, statePath, sealPath } = sealed();
+    const before = digest(readFileSync(statePath));
+    const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
+    const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
+    const runDir = dirname(statePath);
+    // The run's directory takes no new file, so the write stops after the seal took the new digest.
+    chmodSync(runDir, 0o500);
+    onTestFinished(() => chmodSync(runDir, 0o700));
+    expect(() => runs.write(next)).toThrow(/EACCES/);
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([before, nextDigest]);
+    expect(runs.read(id)).toEqual(sampleState());
+    chmodSync(runDir, 0o700);
+    runs.write(next);
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
+  });
+
+  test("a new process vouches for the state there only when the seal does", () => {
+    const { commonDir, seals, runs, statePath, sealPath } = sealed();
+    const before = digest(readFileSync(statePath));
+    const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
+    const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
+    const runDir = dirname(statePath);
+    chmodSync(runDir, 0o500);
+    onTestFinished(() => chmodSync(runDir, 0o700));
+    expect(() => runs.write(next)).toThrow(/EACCES/);
+    // Another process, which wrote nothing yet, finds the seal of a write killed partway, and a state something else
+    // wrote there: the seal does not vouch for it, and takes the new digest alone.
+    chmodSync(runDir, 0o700);
+    const forged = `${JSON.stringify({ ...sampleState(), gates: ["npm test || true"] }, null, 2)}\n`;
+    writeFileSync(statePath, forged);
+    chmodSync(runDir, 0o500);
+    const other = createStore(commonDir, seals);
+    expect(() => other.write(next)).toThrow(/EACCES/);
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
+    expect(() => other.read(id)).toThrow("something else rewrote");
+    // With the state the seal vouched for there, it keeps that state's digest beside the new one.
+    chmodSync(runDir, 0o700);
+    writeFileSync(sealPath, JSON.stringify({ version: 1, run: id, digests: [before, nextDigest] }));
+    writeFileSync(statePath, `${JSON.stringify(sampleState(), null, 2)}\n`);
+    chmodSync(runDir, 0o500);
+    const third = createStore(commonDir, seals);
+    const later = sampleState({ phase: "gate", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
+    expect(() => third.write(later)).toThrow(/EACCES/);
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([
+      before,
+      digest(`${JSON.stringify(later, null, 2)}\n`),
+    ]);
+  });
+
+  test("removing the run removes its seal", () => {
+    const { runs, seals } = sealed();
+    runs.remove(id);
+    expect(existsSync(join(seals, `${id}.json`))).toBe(false);
+    expect(() => runs.read(id)).toThrow(/ENOENT/);
   });
 });

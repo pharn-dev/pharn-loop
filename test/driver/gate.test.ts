@@ -42,6 +42,7 @@ import {
   TEST_LCOV,
   WRITES_COVERAGE,
   WRITES_FEATURE,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { type FakePharnGuard, fakePharnGuard } from "../support/fake-pharn-guard.js";
@@ -998,7 +999,6 @@ describe("the reports before a round", () => {
 describe("resume", () => {
   test("refuses a run that has not stopped and started with another pharn-guard: one version judges a run", async () => {
     const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, [], newFake());
-    const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
     const planted = {
       ...ran.state,
       phase: "check",
@@ -1009,7 +1009,7 @@ describe("resume", () => {
       driverStart: "Thu Jan  1 00:00:00 2026",
       checker: { ...ran.state.checker, version: "0.12.0" },
     };
-    writeFileSync(path, JSON.stringify(planted));
+    writeRunState(ran.repo, planted as RunState);
     const fake = newFake();
     const result = await runCli(["resume", ran.state.id], ran.repo, ran.repo.env, fake.argv);
     expect(result).toEqual({
@@ -1023,7 +1023,7 @@ describe("resume", () => {
     expect(readRunState(ran.repo, ran.state.id)).toEqual(planted);
 
     // A stopped run runs no check, so its version does not matter.
-    writeFileSync(path, JSON.stringify({ ...ran.state, checker: planted.checker }));
+    writeRunState(ran.repo, { ...ran.state, checker: planted.checker });
     const stopped = await runCli(["resume", ran.state.id], ran.repo, ran.repo.env, fake.argv);
     expect(stopped.code).toBe(EXIT_OK);
     expect(stopped.stdout).toContain(`run ${ran.state.id} had already stopped\n`);
@@ -1031,19 +1031,15 @@ describe("resume", () => {
 
   test("clean removes a run that has not stopped and started with another pharn-guard: no resume goes on with it", async () => {
     const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, [], newFake());
-    const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
-    writeFileSync(
-      path,
-      JSON.stringify({
-        ...ran.state,
-        phase: "check",
-        stop: null,
-        squash: null,
-        driverPid: process.pid,
-        driverStart: "Thu Jan  1 00:00:00 2026",
-        checker: { ...ran.state.checker, version: "0.12.0" },
-      }),
-    );
+    writeRunState(ran.repo, {
+      ...ran.state,
+      phase: "check",
+      stop: null,
+      squash: null,
+      driverPid: process.pid,
+      driverStart: "Thu Jan  1 00:00:00 2026",
+      checker: { ...ran.state.checker, version: "0.12.0" },
+    });
     const cleaned = await runCli(["clean", ran.state.id], ran.repo, ran.repo.env);
     expect(cleaned.code).toBe(EXIT_OK);
     expect(cleaned.stdout).toContain(
@@ -1066,7 +1062,6 @@ describe("resume", () => {
       [],
       newFake(),
     );
-    const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
     const planted = {
       ...ran.state,
       phase: "check",
@@ -1081,7 +1076,7 @@ describe("resume", () => {
         policy: null,
       },
     };
-    writeFileSync(path, JSON.stringify(planted));
+    writeRunState(ran.repo, planted as RunState);
 
     const status = await runCli(["status", ran.state.id], ran.repo, ran.repo.env);
     expect(status.code).toBe(EXIT_OK);
@@ -1114,7 +1109,6 @@ describe("resume", () => {
 
   test("refuses a run that has not stopped when the pharn-guard it would call answers another version", async () => {
     const ran = await runTask({ steps: [{ write: "a.txt", content: "a\n" }] }, [], newFake());
-    const path = join(fixtureRunsDir(ran.repo), ran.state.id, "state.json");
     const planted = {
       ...ran.state,
       phase: "check",
@@ -1123,7 +1117,7 @@ describe("resume", () => {
       driverPid: process.pid,
       driverStart: "Thu Jan  1 00:00:00 2026",
     };
-    writeFileSync(path, JSON.stringify(planted));
+    writeRunState(ran.repo, planted as RunState);
     const other = newFake({ version: "0.12.0" });
     const result = await runCli(["resume", ran.state.id], ran.repo, ran.repo.env, other.argv);
     expect(result).toEqual({

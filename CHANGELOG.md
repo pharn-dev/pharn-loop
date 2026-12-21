@@ -8,10 +8,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 23 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+- The run state is version 24 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
-  [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)): a run that an earlier version started cannot
+  [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
+  [CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming or removing a directory
@@ -38,6 +39,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   The sandbox does not hold a test that mounts the code under test fixed over its directory, by a disk
   image on macOS, or in a bubblewrap of its own on Linux where bubblewrap runs unconfined: a known gap
   of the cheat set ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)).
+- A run now needs a home directory that the system names for its user, and that the user can write, in CI
+  and in a container too ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): the seal of the run's
+  state is kept there, never in `HOME`. A container started with a numeric user that has no entry in the
+  system's account database, such as `docker run --user 1001`, cannot start a run, and the refusal says
+  so: give that user an entry with a home it can write.
 - Each gate round after an agent turn now starts from the turn's commit alone, and runs the setup command
   again ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): the driver first removes every other file
   from the run's worktree, those git ignores included. `--setup` must be a command that can run again:
@@ -111,6 +117,29 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- An agent turn that removes or rewrites the base round's coverage report, which the check at entry keeps
+  in the run's directory under the git directory, can no longer turn the check of a copied coverage report
+  off ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). With the kept report gone, the check had
+  nothing to hold the round's report against and passed it, and pharn-guard alone passes a copy of the
+  base's. The run's state now holds the kept report's digest, and a later check whose kept report is gone or
+  another stops the run `terminal (check-error)`, and says why.
+- A process an agent turn leaves running can no longer make the driver write through a symbolic link it
+  puts in the run's directory under the git directory, nor hold the driver with a FIFO there
+  ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). A prompt, which holds the end of what red
+  gate commands printed, written through such a link could land in a file outside the sandbox, such as
+  a shell's startup file. The run's prompts, outputs, fixes, transcripts and reports are now written to
+  new files, its log is appended only to a regular file, and its state, log, reports and locks are read
+  without following a link or waiting on a FIFO: anything else there stops the step with an error.
+- A process an agent turn leaves running can no longer rewrite the run's state for `resume`, `answer`
+  or `clean` to go on with ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). The state is
+  under the git directory, which Claude Code's sandbox lets a command write, and such a process could
+  weaken the gate commands or name another git there once the run stopped for a question. Each write
+  now also writes the state's digest, its seal, to
+  `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json` in your account's home, which the
+  system names, not `HOME`. `resume`, `answer`, `clean` and `status` refuse a state whose seal is
+  missing or does not match, and change nothing. `run` refuses to start when it cannot make that
+  directory, or when it would be inside the repository. A command that runs as your user in no
+  sandbox, as a gate command does, can still rewrite both ([`docs/LIMITS.md`](./docs/LIMITS.md)).
 - `pharn-loop host` refuses a git older than 2.36.0, or one it cannot find or whose version it cannot
   read, before it asks git anything, as `run` does
   ([CORE-1391](https://linear.app/pharn-dev/issue/CORE-1391)). `accept`, `revoke` and `status` change

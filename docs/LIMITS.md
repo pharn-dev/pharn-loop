@@ -256,8 +256,9 @@
   report does not name: a report copied from the base commit leaves the run's new lines out and
   passes a coverage threshold with nothing measured. pharn-guard 0.16.0 does not report this. It
   reports `COVERAGE_PATHS_UNMATCHED` only when the report names no file git tracks. So the check at
-  entry keeps the base round's report in the run's directory, and after a round, before pharn-guard
-  starts, pharn-loop holds the round's report against it. The round is red, pharn-guard does not
+  entry keeps the base round's report in the run's directory, and its digest in the run's sealed
+  state, and after a round, before pharn-guard starts, pharn-loop holds the round's report against
+  it. The round is red, pharn-guard does not
   start, and the fix turn gets each file and its added lines of code as a fix object, when:
   - the run modified a source file the base report records, the round's report holds the same
     record for it, hits included (for a renamed file, under its new path or its old one, which only a
@@ -283,6 +284,12 @@
   line when the report records it, and a coverage tool records the first line of a statement only.
   So pharn-loop never asks for a record on a given line, which a report written afresh may not have
   either, and uses lines of code only to tell whether a change added any.
+
+  The kept report is under the git directory, which an agent turn can write. A kept report that is
+  gone, or holds other bytes than the digest says, is not read: pharn-guard does not start, the run
+  stops `terminal (check-error)`, and the output says that the base round's coverage report kept at
+  its path is not the one the check at entry kept
+  ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)).
 
   When git cannot say what the run changed, or cannot show a changed source file the rules must
   read, the check cannot tell whether the report was written for the change, and does not pass:
@@ -495,7 +502,8 @@
     turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
     question. `answer` asks the git of its own `PATH` for its version and where the repository is
     before it reads the run's state, so that `git` runs first: it writes its own path into the state
-    as the run's git, and then hides a deleted failing test. Finding the repository and the run's
+    as the run's git, and the state's seal, as any program that runs as your user in no sandbox can,
+    and then hides a deleted failing test. Finding the repository and the run's
     state without running git ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) closes it.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
@@ -1465,10 +1473,25 @@
     `sh` that starts it. One a turn leaves in the worktree's `node_modules/.bin` and does not commit is
     gone before the round (above). Start the run without such an entry: `npx pharn-loop` adds absolute
     ones only.
-  - Not covered: a command that writes outside the worktree as your user, as a gate command or an
-    agent in no sandbox can. It can replace the file git was found at, change pharn-loop's and
-    pharn-guard's own files, or the run's state, which names that git, and `resume`, `answer` and
-    `clean` run it ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). In an earlier
+  - The run's state is sealed ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a
+    process an agent turn leaves running can write the git directory, the state's included, when the
+    agent is Claude Code, whose sandbox lets a command write it, but not the seal in your account's
+    home, so `resume`, `answer`, `clean` and `status` refuse a state it rewrote, and change nothing.
+    [Measured](../measurements/claude-code-state-reach.md) on Claude Code 2.1.346 on macOS: a
+    sandboxed command wrote the run's directory, and was refused the seal's place and the git
+    directory's `config` ("operation not permitted"); not measured on Linux. The same holds for the base
+    round's coverage report the check at entry keeps there: a check whose kept report is gone or
+    another is not judged.
+  - Not covered: a command that writes outside the worktree as your user, as a gate command, a
+    command template, an agent in no sandbox, or a command your user's or managed settings exclude
+    from Claude Code's sandbox can. So can a Claude Code turn whose user's or managed settings let
+    the sandbox write a directory that holds the seals, such as your home or `~/.local/state`: Claude
+    Code adds such entries of every settings file it loads to the adapter's, and pharn-loop does not
+    read them. So can the tools of an MCP server that an organization's `managed-mcp.json` names, which
+    Claude Code starts outside the sandbox where that file is deployed. It can replace the file git was found at, change pharn-loop's and
+    pharn-guard's own files, or the run's state, which names that git, and its seal both, and
+    `resume`, `answer` and `clean` run it. `--sandbox`
+    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it. In an earlier
     absolute directory of
     the `PATH`, such as the checkout's `node_modules/.bin` that `npx` puts first, it can put a
     `python3`, with which pharn-guard reads Python tests, or a `git`: `resume`, `answer`, `clean` and
@@ -1687,9 +1710,17 @@
 - **A run's state stays until `pharn-loop clean`.** It holds the task text, the prompts, the
   agents' transcripts and the end of what red gate commands printed, in
   a directory only your user can read, under `$(git rev-parse --git-common-dir)/pharn-loop/runs/`
-  (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). `clean <id>`
-  removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state and its
-  lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
+  (`.git/` in the main work tree, the main repository's `.git/` in a linked worktree). The digest of
+  the state pharn-loop wrote last is its seal, in
+  `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json` of your account's home, which the
+  system names, not `HOME` ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). `resume`,
+  `answer`, `clean` and `status` refuse a state whose seal is missing or does not match, and change
+  nothing; `run` refuses to start where it cannot make that directory. That holds in CI and in a
+  container too: a user given by a numeric id alone, with no entry in the system's account database,
+  has no home the system names, so it cannot start a run, whatever `HOME` says; nor can a user whose
+  home it cannot write. Give the user an entry with a home it can write. `clean <id>`
+  removes a stopped run's worktree, its refs under `refs/pharn-loop/runs/<id>/`, its state, its seal
+  and its lock, and keeps its branch. It squashes a green run that is not squashed yet first. It refuses a
   run whose lock another process holds, a run whose driver or step is alive and a run that `resume`
   can go on with. A run that has not stopped and that no resume can go on with, because its
   worktree changed since its last step or is gone, is removed, and `clean` says why. A locked
@@ -1746,7 +1777,11 @@
   removes the run once git can remove the record. A repository moved after a run started is refused
   the same way: the worktree's `.git` names the repository's old location, so git does not take the
   directory for its worktree. That directory is the run's, and removing it lets `clean` remove the
-  run. Do not run `git worktree repair` for it: repair writes a `.git` into whatever directory is at a
+  run once the run's seal is where `clean` looks for it. The seals' directory is named after the
+  repository's place, so after the move `clean` first refuses the run with `no seal at <path>`: move
+  the run's seal, `<id>.json`, from the directory under `~/.local/state/pharn-loop/seals/` named
+  after the repository's old place into the directory of that `<path>`, then remove the worktree's
+  directory and run `clean` again. Do not run `git worktree repair` for it: repair writes a `.git` into whatever directory is at a
   worktree's recorded path, and git then removes that directory as the worktree. Without an id,
   `clean` does the same for every run of the repository, oldest first, one at a time under its
   lock, but removes only the runs that have stopped: it keeps and names every other, with why, and
@@ -1761,15 +1796,16 @@
   version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand:
   first push any submodule commit its branch records that only its worktree holds, then `git worktree remove --force <root>`,
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
-  `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`.
+  `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`
+  and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one.
 - **The skill `init` installs starts `run` from the agent's own shell.** A sandbox around that
   shell, such as Claude Code's or Codex's `workspace-write`, can refuse the run's writes under the
-  git directory and in the state directory, or the network that `npx --yes` needs outside a Node
-  project. On macOS, `sandbox-exec` cannot apply the gate's sandbox inside such a sandbox either, and
-  `run` is refused before it makes anything. The run then does not start, and the log the skill reads
-  says why. The refusal says that turning the gate's sandbox off is a person's decision, and the skill
-  tells the agent never to turn `gateSandbox` off itself: an agent that does anyway, in the commit the
-  run starts from, lowers the gate as a person who sets it would. Whether a run started
+  git directory and in the state directory, its seals' directory included, or the network that `npx --yes`
+  needs outside a Node project. On macOS, `sandbox-exec` cannot apply the gate's sandbox inside such a
+  sandbox either, and `run` is refused before it makes anything. The run then does not start, and the log
+  the skill reads says why. The refusal says that turning the gate's sandbox off is a person's decision,
+  and the skill tells the agent never to turn `gateSandbox` off itself: an agent that does anyway, in the
+  commit the run starts from, lowers the gate as a person who sets it would. Whether a run started
   from inside Claude Code can start its own `claude -p` with the variables the outer session sets
   is not measured yet.
 - **The files `init` installs are not protected yet.** A run can change them on its branch until

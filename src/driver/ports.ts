@@ -148,6 +148,11 @@ export interface CheckRequest extends Omit<ProcessRequest, "command"> {
   entry: boolean;
   /** Where the base round's coverage report is kept, which later checks hold the round's report against. */
   baseCoverage: string;
+  /**
+   * The digest of the report the check at entry kept at `baseCoverage`, as its result gave it, or null until it kept
+   * one. A later check whose kept report is gone or has another digest is not judged: the driver never reads the file.
+   */
+  baseCoverageDigest: string | null;
   /** The check's time limit. A check past it is killed with every process it started. */
   timeoutMs: number;
 }
@@ -175,6 +180,8 @@ export type CheckResult = CommandResult & {
   fixes: readonly string[];
   needsPerson: PersonFix | null;
   warnings: readonly string[];
+  /** At entry: the SHA-256 digest, as hex, of the base round's coverage report the port kept at `baseCoverage`. */
+  keptCoverage?: string;
 };
 
 /** Runs the check and returns how it ended. */

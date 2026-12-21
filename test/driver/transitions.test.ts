@@ -10,6 +10,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
+import type { RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { lockPath } from "../../src/lock.js";
 import {
@@ -27,6 +28,7 @@ import {
   WRITES_COVERAGE,
   WRITES_FEATURE,
   whereLines,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { expectedBuild, expectedHead } from "../support/expected-prompt.js";
 import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
@@ -872,8 +874,6 @@ function checkOf(ran: Ran): string {
  * stopped has not been squashed either.
  */
 async function plantState(ran: Ran, fields: Record<string, unknown>): Promise<void> {
-  const path = join(fixtureRunsDir(ran.repo), ran.id, "state.json");
-  const state = JSON.parse(readFileSync(path, "utf8"));
   const squash = fields.stop === null ? { squash: null } : {};
-  writeFileSync(path, JSON.stringify({ ...state, ...squash, ...fields }));
+  writeRunState(ran.repo, { ...readRunState(ran.repo, ran.id), ...squash, ...fields } as RunState);
 }
