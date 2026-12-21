@@ -8,9 +8,10 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 23 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+- The run state is version 24 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
-  [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)): a run that an earlier version started cannot
+  [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
+  [CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate round after an agent turn now starts from the turn's commit alone, and runs the setup command
@@ -86,6 +87,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- An agent turn that removes or rewrites the base round's coverage report, which the check at entry keeps
+  in the run's directory under the git directory, can no longer turn the check of a copied coverage report
+  off ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). With the kept report gone, the check had
+  nothing to hold the round's report against and passed it, and pharn-guard alone passes a copy of the
+  base's. The run's state now holds the kept report's digest, and a later check whose kept report is gone or
+  another stops the run `terminal (check-error)`, and says why.
 - A process an agent turn leaves running can no longer rewrite the run's state for `resume`, `answer`
   or `clean` to go on with ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). The state is
   under the git directory, which Claude Code's sandbox lets a command write, and such a process could

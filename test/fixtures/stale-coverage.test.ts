@@ -2,7 +2,17 @@
 // repositories, and how the check port acts on it: at entry it keeps the base round's report, after a round it does not
 // start pharn-guard for a report that was not written for a changed source file, and names the file and its lines.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -68,7 +78,7 @@ function changed(files: Record<string, string>, extra: Record<string, string> = 
         cwd: repo.dir,
         base,
         report: join(scratch, "lcov.info"),
-        baseReport: join(scratch, "base"),
+        baseReport: readFileSync(join(scratch, "base")),
       });
     },
   };
@@ -187,7 +197,7 @@ describe("a modified file", () => {
     writeFileSync(join(scratch, "lcov.info"), `TN:\n${record("src/shape.js", [4, 8])}`);
     writeFileSync(join(scratch, "base"), BASE_LCOV);
     const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
-    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([
+    expect(staleCoverage({ ...request, baseReport: readFileSync(join(scratch, "base")) })).toEqual([
       { path: "src/shape.js", lines: [10, 11] },
     ]);
   });
@@ -204,12 +214,12 @@ describe("a modified file", () => {
     writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
     writeFileSync(join(scratch, "base"), BASE_LCOV);
     const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
-    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([
+    expect(staleCoverage({ ...request, baseReport: readFileSync(join(scratch, "base")) })).toEqual([
       { path: "src/shape.js", lines: [10, 11] },
     ]);
     // A report written for the change names the new path only, with its own records: it passes.
     writeFileSync(join(scratch, "lcov.info"), `TN:\n${record("src/shape.js", [4, 8, 11], 0)}`);
-    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([]);
+    expect(staleCoverage({ ...request, baseReport: readFileSync(join(scratch, "base")) })).toEqual([]);
   });
 
   test("a report with absolute paths is read relative to the repository", () => {
@@ -283,7 +293,7 @@ describe("a modified file", () => {
       writeFileSync(join(scratch, "lcov.info"), baseLcov);
       writeFileSync(join(scratch, "base"), baseLcov);
       const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
-      return staleCoverage({ ...request, baseReport: join(scratch, "base") });
+      return staleCoverage({ ...request, baseReport: readFileSync(join(scratch, "base")) });
     }
     // A line edited in place: the report written afresh is the base's.
     expect(stale(AREA.replace("size * size", "size ** 2"))).toEqual([]);
@@ -336,7 +346,7 @@ describe("a source file whose name is not UTF-8", () => {
     writeFileSync(join(scratch, "lcov.info"), lcov);
     writeFileSync(join(scratch, "base"), baseLcov);
     const request = { env: repo.env, cwd: cwd?.(repo.dir) ?? repo.dir, base, report: join(scratch, "lcov.info") };
-    return staleCoverage({ ...request, baseReport: join(scratch, "base") });
+    return staleCoverage({ ...request, baseReport: readFileSync(join(scratch, "base")) });
   }
 
   test("modified, the base report copied, after a function was added at the end: the file and the function's lines", () => {
@@ -418,7 +428,7 @@ describe("an added file", () => {
     writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
     writeFileSync(join(scratch, "base"), BASE_LCOV);
     const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
-    expect(staleCoverage({ ...request, baseReport: join(scratch, "base") })).toEqual([
+    expect(staleCoverage({ ...request, baseReport: readFileSync(join(scratch, "base")) })).toEqual([
       { path: "src/scale.js", lines: [1] },
     ]);
   });
@@ -430,12 +440,13 @@ describe("an added file", () => {
 });
 
 describe("what is not checked", () => {
-  test("no base report kept: one removed from the run's directory", () => {
+  // A kept report removed from the run's directory is another matter: the check port does not judge the run then.
+  test("no base report kept: the check at entry kept none", () => {
     const { repo, base } = changed({ "src/scale.js": "export const s = 1;\n" });
     const scratch = scratchDir();
     writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
     const request = { env: repo.env, cwd: repo.dir, base, report: join(scratch, "lcov.info") };
-    expect(staleCoverage({ ...request, baseReport: join(scratch, "none") })).toEqual([]);
+    expect(staleCoverage({ ...request, baseReport: null })).toEqual([]);
   });
 
   test("a report that is not lcov", () => {
@@ -452,9 +463,9 @@ describe("when git cannot tell", () => {
     writeFileSync(join(scratch, "lcov.info"), BASE_LCOV);
     writeFileSync(join(scratch, "base"), BASE_LCOV);
     const request = { env: repo.env, cwd: repo.dir, report: join(scratch, "lcov.info") };
-    expect(() => staleCoverage({ ...request, base: "0".repeat(40), baseReport: join(scratch, "base") })).toThrow(
-      /^git diff: \S/,
-    );
+    expect(() =>
+      staleCoverage({ ...request, base: "0".repeat(40), baseReport: readFileSync(join(scratch, "base")) }),
+    ).toThrow(/^git diff: \S/);
   });
 
   test("a report written for the change is not held against a file git cannot read", () => {
@@ -473,9 +484,16 @@ describe("when git cannot tell", () => {
   });
 });
 
+/** The SHA-256 digest of `bytes`, as hex: how the run's state holds the kept base report. */
+function digestOf(bytes: string | Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 describe("the check port", () => {
+  /** A check's request, with the digest of the report kept at `baseCoverage` when there is one, as the run's state holds it. */
   function request(repo: FixtureRepo, base: string, entry: boolean, baseCoverage: string) {
     return {
+      baseCoverageDigest: existsSync(baseCoverage) ? digestOf(readFileSync(baseCoverage)) : null,
       base,
       coverage: "lcov.info",
       junit: [],
@@ -503,10 +521,56 @@ describe("the check port", () => {
       request(repo, base, true, kept),
     );
 
-    expect(result).toMatchObject({ exitCode: 0, coverageStale: false });
+    expect(result).toMatchObject({ exitCode: 0, coverageStale: false, keptCoverage: digestOf(BASE_LCOV) });
     expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
     expect(statSync(kept).mode & 0o777).toBe(0o600);
     expect(fake.calls()).toHaveLength(1);
+  });
+
+  test.each([
+    ["removed", (kept: string) => rmSync(kept)],
+    // The base's records and a record of every line the run added: the copy would pass against it.
+    ["rewritten", (kept: string) => writeFileSync(kept, `${BASE_LCOV}TN:\n${record("src/area.js", [3, 4])}`)],
+    [
+      "made a directory",
+      (kept: string) => {
+        rmSync(kept);
+        mkdirSync(kept);
+      },
+    ],
+  ])("after a round does not judge a run whose kept base report was %s, and says so (CORE-1367)", async (_, change) => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    // The round's report is a copy of the base's, which pharn-guard alone would pass.
+    const { repo, base } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    writeFileSync(join(repo.dir, "lcov.info"), BASE_LCOV);
+    const kept = join(scratchDir(), "base-coverage");
+    writeFileSync(kept, BASE_LCOV);
+    const asked = request(repo, base, false, kept);
+    change(kept);
+    let output = "";
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run({
+      ...asked,
+      output: (chunk: string) => (output += chunk),
+    });
+
+    const why =
+      `the base round's coverage report kept at ${kept} is not the one the check at entry kept: something removed or ` +
+      "rewrote it, so the coverage report cannot be held against it";
+    expect(result).toEqual({
+      spawnError: why,
+      timedOut: false,
+      report: null,
+      coverageMissing: false,
+      coverageStale: false,
+      noChange: false,
+      fixes: [],
+      needsPerson: null,
+      warnings: [],
+    });
+    expect(output).toBe(`pharn-loop: ${why}\n`);
+    expect(fake.calls()).toEqual([]);
   });
 
   test("after a round does not start pharn-guard for a report not written for the change, and names each file", async () => {

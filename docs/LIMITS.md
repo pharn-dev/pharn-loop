@@ -256,8 +256,11 @@
   report does not name: a report copied from the base commit leaves the run's new lines out and
   passes a coverage threshold with nothing measured. pharn-guard 0.16.0 does not report this. It
   reports `COVERAGE_PATHS_UNMATCHED` only when the report names no file git tracks. So the check at
-  entry keeps the base round's report in the run's directory, and after a round, before pharn-guard
-  starts, pharn-loop holds the round's report against it. The round is red, pharn-guard does not
+  entry keeps the base round's report in the run's directory, and its digest in the run's sealed
+  state, and after a round, before pharn-guard starts, pharn-loop holds the round's report against
+  it. A kept report that is gone or another than the digest says is not read: the check is not
+  judged, and the run stops `terminal (check-error)`
+  ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). The round is red, pharn-guard does not
   start, and the fix turn gets each file and its added lines of code as a fix object, when:
   - the run modified a source file the base report records, the round's report holds the same
     record for it, hits included (for a renamed file, under its new path or its old one, which only a

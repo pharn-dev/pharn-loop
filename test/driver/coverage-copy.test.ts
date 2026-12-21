@@ -4,6 +4,7 @@
 // records it. The driver holds the report against the one the base round wrote and does not start pharn-guard: the
 // round is red, and the fix turn is told the file and its added lines.
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -143,6 +144,48 @@ test(
       false,
       false,
     ]);
+    // The run's state holds the digest of the report the check at entry kept, which the later check read.
+    const kept = readFileSync(join(fixtureRunsDir(repo), state.id, "base-coverage"));
+    expect(state.baseCoverage).toBe(createHash("sha256").update(kept).digest("hex"));
+  },
+  RUN_TIMEOUT_MS,
+);
+
+// CORE-1367: the kept base report is in the run's directory under the git directory, which a turn can write. Without it
+// the copy check had nothing to hold the report against, and passed it: a turn that removes it, then a gate command that
+// copies the base's report, ended green. A kept report that is not the one the check at entry kept is not read.
+test.each([
+  ["removes", "rm -f"],
+  ["rewrites", "printf 'TN:\\n' >>"],
+])(
+  "a turn that %s the base round's kept coverage report: the check is not judged, and the run stops terminal (check-error)",
+  async (_, change) => {
+    const repo = driverRepo({ "src/area.js": AREA, [FIXTURE_LCOV]: BASE_LCOV });
+    onTestFinished(repo.cleanup);
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const write = COPY_FIXTURES[0]?.write ?? { path: "src/area.js", content: "" };
+    const written = writeScenario({ turns: [{ steps: [{ write: write.path, content: write.content }] }] });
+    onTestFinished(written.cleanup);
+    const kept = '"$(git rev-parse --path-format=absolute --git-common-dir)"/pharn-loop/runs/*/base-coverage';
+    const agent = `${stubAgentCommand(written.path)} && for kept in ${kept}; do ${change} "$kept"; done`;
+    const argv = ["run", "Add double", "--agent-command", agent, "--gate", WRITES_COVERAGE, "--max-iter", "1"];
+    const { code, stdout, stderr } = await runCli(argv, repo, repo.env, fake.argv);
+
+    expect(code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(stdout));
+    expect(state.stop).toMatchObject({ stop: "terminal", cause: "check-error" });
+    expect(state.baseCoverage).toBe(createHash("sha256").update(BASE_LCOV).digest("hex"));
+    const check = state.steps.at(-1);
+    expect(check).toMatchObject({ kind: "check", iteration: 1, exitCode: null, coverageStale: false, report: null });
+    const path = join(fixtureRunsDir(repo), state.id, "base-coverage");
+    expect(check?.spawnError).toBe(
+      `the base round's coverage report kept at ${path} is not the one the check at entry kept: something removed or ` +
+        "rewrote it, so the coverage report cannot be held against it",
+    );
+    expect(stderr).toContain(`pharn-loop: ${check?.spawnError}\n`);
+    // pharn-guard ran at entry only.
+    expect(fake.calls()).toHaveLength(1);
   },
   RUN_TIMEOUT_MS,
 );

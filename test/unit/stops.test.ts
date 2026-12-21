@@ -115,6 +115,11 @@ describe("validateState", () => {
     expect(validateState(stopped)).toEqual(stopped);
   });
 
+  test("accepts the digest of the coverage report the check at entry kept (CORE-1367)", () => {
+    const kept = sampleState({ baseCoverage: "0123456789abcdef".repeat(4) });
+    expect(validateState(kept)).toEqual(kept);
+  });
+
   test("accepts a run started with no PATH, whose state names no git", () => {
     const pathless = sampleState({ git: null });
     expect(validateState(pathless)).toEqual(pathless);
@@ -153,57 +158,62 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 23/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 23/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 23/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 23/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 23/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 23/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 24/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 24/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 24/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 24/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 24/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 24/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 23/,
+      /version is 10, not 24/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 23/,
+      /version is 11, not 24/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 23/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 24/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 23/,
+      /version is 13, not 24/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 23/,
+      /version is 14, not 24/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 23/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 24/],
     [
       "version 16, from before a step recorded the files a gate command changed",
       { version: 16 },
-      /version is 16, not 23/,
+      /version is 16, not 24/,
     ],
     [
       "version 17, from before a run compared submodules with the commit that records them",
       { version: 17 },
-      /version is 17, not 23/,
+      /version is 17, not 24/,
     ],
     [
       "version 18, from before a step recorded the files a gate command wrote and put back",
       { version: 18 },
-      /version is 18, not 23/,
+      /version is 18, not 24/,
     ],
-    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 23/],
+    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 24/],
     [
       "version 20, from before a run recorded the submodules that are not checked out",
       { version: 20 },
-      /version is 20, not 23/,
+      /version is 20, not 24/,
     ],
-    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 23/],
-    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 23/],
+    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 24/],
+    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 24/],
+    [
+      "version 23, from before a run kept the digest of the base round's coverage report",
+      { version: 23 },
+      /version is 23, not 24/,
+    ],
     ["a relative git", { git: "bin/git" }, /git is not null or an absolute path/],
     ["a git that is not text", { git: 7 }, /git is not null or an absolute path/],
     ["a git with a NUL", { git: "/usr/bin/git\0" }, /git is not null or an absolute path/],
@@ -437,6 +447,14 @@ describe("validateState", () => {
     ["an id that is not a run id", { id: "../../x" }, /id is not a run id/],
     ["no gate command", { gates: [] }, /gates is not a non-empty list/],
     ["a gate command that is not a string", { gates: [1] }, /gates\[0\]/],
+    ["a kept coverage digest that is not a string", { baseCoverage: 1 }, /baseCoverage is not null or a SHA-256/],
+    ["a kept coverage digest too short", { baseCoverage: "ab".repeat(31) }, /baseCoverage is not null or a SHA-256/],
+    ["a kept coverage digest in capitals", { baseCoverage: "AB".repeat(32) }, /baseCoverage is not null or a SHA-256/],
+    [
+      "a kept coverage digest that is not hex",
+      { baseCoverage: "g".repeat(64) },
+      /baseCoverage is not null or a SHA-256/,
+    ],
     ["a cap of 0", { cap: 0 }, /cap is not an integer >= 1/],
     ["an agent time limit of 0", { agentTimeoutMs: 0 }, /agentTimeoutMs is not an integer >= 1/],
     // Past 2^31 - 1 ms a timer fires at once: a resume would kill the turn as it starts.
