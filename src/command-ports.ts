@@ -43,14 +43,20 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
 }
 
 /**
- * Kills what is left in the process group that process `pid` led, once that process has ended: a step a killed driver
- * left in flight. It kills nothing while any process has the id `pid`, the leader still running or a later process
- * given its id, nor when the process list cannot be read, nor when no process is left in the group.
+ * Kills what is left in the process group that process `pid`, started at `start`, led, once that process has ended: a
+ * step a killed driver left in flight. It kills nothing while a process runs with the id `pid`, the leader still or a
+ * later process given its id, nor when the process list cannot be read, nor when no process is left in the group. A
+ * leader that has ended and waits to be reaped (a zombie), as under an init that reaps no child, still has the id, and
+ * so does its group: it is taken for the leader when its start is `start`.
  */
-export function endGroup(pid: number): void {
+export function endGroup(pid: number, start: string | null = null): void {
   const table = processTable();
-  if (table.length === 0 || table.some((entry) => entry.pid === pid)) return;
-  if (!table.some((entry) => entry.group === pid)) return;
+  if (table.length === 0) return;
+  if (table.some((entry) => entry.pid === pid)) {
+    const leader = processInfo(pid);
+    if (leader === null || !leader.ended || start === null || leader.start !== start) return;
+  }
+  if (!table.some((entry) => entry.group === pid && entry.pid !== pid)) return;
   try {
     process.kill(-pid, "SIGKILL");
   } catch {

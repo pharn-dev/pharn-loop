@@ -160,6 +160,45 @@ describe("the gate", () => {
     await waitFor(() => !isAlive(child));
   });
 
+  test("endGroup kills what is left in the group of a leader that has ended and waits to be reaped, once its start is the recorded one", async () => {
+    const dir = scratch();
+    const childPid = join(dir, "child.pid");
+    const leaderPid = join(dir, "leader.pid");
+    // perl forks the leader into a group of its own and never reaps it, as an init that reaps no child: once the leader
+    // ends, it waits as a zombie, which keeps its id and its group's.
+    const script =
+      "my ($child, $leader) = @ARGV; my $pid = fork(); " +
+      'if ($pid == 0) { setpgrp(0, 0); exec("sh", "-c", \'sleep 60 & echo $! > "$1"; exec sleep 2\', "sh", $child); } ' +
+      'open(my $f, ">", $leader); print $f "$pid\\n"; close($f); sleep 60;';
+    const parent = spawn("perl", ["-e", script, childPid, leaderPid], { stdio: "ignore" });
+    onTestFinished(() => {
+      parent.kill("SIGKILL");
+    });
+    const written = (path: string): boolean => existsSync(path) && readFileSync(path, "utf8").endsWith("\n");
+    await waitFor(() => written(childPid) && written(leaderPid));
+    const child = Number(readFileSync(childPid, "utf8"));
+    const leader = Number(readFileSync(leaderPid, "utf8"));
+    onTestFinished(() => {
+      try {
+        process.kill(child, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    });
+    const start = processStart(leader);
+    expect(start).not.toBeNull();
+    endGroup(leader, start);
+    expect(isAlive(child)).toBe(true);
+    await waitFor(() => !isAlive(leader), "the leader to end");
+    // Not reaped: the id is still taken.
+    expect(() => process.kill(leader, 0)).not.toThrow();
+    endGroup(leader, "another start");
+    endGroup(leader, null);
+    expect(isAlive(child)).toBe(true);
+    endGroup(leader, start);
+    await waitFor(() => !isAlive(child), "what the leader left to be killed");
+  });
+
   test("a command past its time limit is killed with every process it started, and reported timed out", async () => {
     const dir = scratch();
     const pidFile = join(dir, "child.pid");

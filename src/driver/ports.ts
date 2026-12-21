@@ -357,10 +357,11 @@ export interface Ports {
   /** When the process with this id started, or null when that cannot be read. Recorded with every process id. */
   processStart: (pid: number) => string | null;
   /**
-   * Kills what is left in the process group that the process with this id led, once that process has ended: what the
-   * step a killed driver left in flight left running. Kills nothing while a process has the id.
+   * Kills what is left in the process group that the process with this id, started at `start`, led, once that process
+   * has ended: what the step a killed driver left in flight left running. Kills nothing while a process runs with the id,
+   * nor while one that has ended and waits to be reaped has it and another start, or no start was recorded.
    */
-  endGroup: (pid: number) => void;
+  endGroup: (pid: number, start: string | null) => void;
   /** The driver's own process id, recorded so that a resume can tell whether the driver still runs. */
   selfPid: number;
   /** Where the output of agent turns, gate commands and the check goes. */

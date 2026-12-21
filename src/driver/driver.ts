@@ -234,7 +234,7 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     !ports.isAlive(state.driverPid, state.driverStart) &&
     !ports.isAlive(inFlight.pid, inFlight.pidStart)
   ) {
-    ports.endGroup(inFlight.pid);
+    ports.endGroup(inFlight.pid, inFlight.pidStart);
   }
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
@@ -713,10 +713,12 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     state = { ...after, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
-    ports.markIdle({ root: state.root });
+    // No mark while what may be a person's file has not been set aside yet: a driver killed before the next round would
+    // otherwise leave a mark newer than that file, and the next resume would remove it.
+    if (!othersFiles) ports.markIdle({ root: state.root });
   }
   const done = squashGreen(state, ports);
-  ports.markIdle({ root: state.root });
+  if (!othersFiles) ports.markIdle({ root: state.root });
   return done;
 }
 

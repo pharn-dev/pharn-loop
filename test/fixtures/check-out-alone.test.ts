@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   linkSync,
@@ -16,7 +17,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createGit } from "../../src/git.js";
@@ -241,6 +242,16 @@ describe("nothing outside the run's worktree is removed", () => {
       },
     ],
     [
+      "a .git that names another worktree of the repository, with the run's name in another directory",
+      /its \.git names another/,
+      ({ repo, root }, away) => {
+        const twin = join(away, basename(root));
+        repo.git("worktree", "add", "--quiet", "--detach", twin);
+        copyFileSync(join(twin, ".git"), join(root, ".git"));
+        return root;
+      },
+    ],
+    [
       "a directory whose .git names nothing",
       /its \.git names another/,
       ({ root }) => {
@@ -309,6 +320,13 @@ describe("nothing outside the run's worktree is removed", () => {
   test("finds no mount point in a directory without one", () => {
     const { root } = withWorktree(FILES);
     expect(mountPointIn(root)).toBeNull();
+  });
+
+  test("on Linux, refuses when the list of mount points cannot be read; elsewhere there is none to read", () => {
+    const { root } = withWorktree(FILES);
+    const missing = join(root, "no-mountinfo");
+    expect(() => mountPointIn(root, missing, "linux")).toThrow(`cannot read the mount points in ${missing}: `);
+    expect(mountPointIn(root, missing, "darwin")).toBeNull();
   });
 
   test("a directory the run's user made read-only is opened and removed with what it holds, and so is a file beside the commit's in a committed directory made read-only", () => {
@@ -441,6 +459,22 @@ describe("setting aside", () => {
       later();
       change();
       expect(touchedSince(root)).toBe(true);
+    }
+  });
+
+  test("touchedSince counts a file made right after the mark as touched, and none the run wrote right before it", () => {
+    const { root } = withWorktree(FILES);
+    for (let round = 0; round < 20; round += 1) {
+      // Right before and right after: on a file system whose clock moves in coarse ticks, either may share the mark's time.
+      write(root, "ignored/before", `${round}\n`);
+      markIdle(root);
+      expect(lstatSync(stampPath(root), { bigint: true }).ctimeNs).toBeGreaterThan(
+        lstatSync(join(root, "ignored/before"), { bigint: true }).ctimeNs,
+      );
+      expect(touchedSince(root)).toBe(false);
+      write(root, "ignored/after", `${round}\n`);
+      expect(touchedSince(root)).toBe(true);
+      rmSync(join(root, "ignored/after"));
     }
   });
 

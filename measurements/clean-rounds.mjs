@@ -17,10 +17,11 @@ const dir = resolve(work);
 if (existsSync(dir)) throw new Error(`${dir} is there already`);
 mkdirSync(dir, { recursive: true });
 
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 30 });
+// No GIT_ variable reaches git or a command: a GIT_DIR or GIT_INDEX_FILE could name <project>'s own.
+const noGit = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: noGit, encoding: "utf8", maxBuffer: 1 << 30 });
 const root = join(dir, "worktree");
-const env = { ...process.env, CI: "true", PATH: `${root}/node_modules/.bin:${process.env.PATH}` };
-for (const name of Object.keys(env)) if (name.startsWith("GIT_")) delete env[name];
+const env = { ...noGit, CI: "true", PATH: `${root}/node_modules/.bin:${process.env.PATH}` };
 
 /** Seconds `command` took; it must pass. */
 function run(command, extra = {}) {

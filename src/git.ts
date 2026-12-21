@@ -1041,7 +1041,16 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     const named = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\n*$/s)?.[1];
     const real = named === undefined ? undefined : realpathIfPresent(resolve(path, named));
     const commonDir = resolve(root, git(root, "rev-parse", "--git-common-dir"));
-    const own = ownGitDirs(commonDir, path).find((dir) => real !== undefined && realpathIfPresent(dir) === real);
+    // Its record must name this very path: ownGitDirs also takes one that only shares the run id's name, which a turn
+    // could make elsewhere with `git worktree add` and name in the `.git` here.
+    const target = placeOf(path);
+    const pointsHere = (dir: string): boolean => {
+      const recorded = readIfThere(join(dir, "gitdir"))?.trim() ?? "";
+      return recorded !== "" && placeOf(dirname(resolve(dir, recorded))) === target;
+    };
+    const own = ownGitDirs(commonDir, path).find(
+      (dir) => real !== undefined && realpathIfPresent(dir) === real && pointsHere(dir),
+    );
     if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
     return { gitDir: own, commonDir };
   };

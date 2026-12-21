@@ -650,7 +650,7 @@
     directory there is that worktree: one replaced by a symbolic link, by another repository or by
     another worktree stops the run `terminal (git-error)` with nothing removed. So does one that another
     file system is mounted in. A mount of a directory of the same device is seen on Linux only, in
-    `/proc/self/mountinfo`. A symbolic link in the worktree is removed, and what it names stays. A
+    `/proc/self/mountinfo`; on Linux, when that list cannot be read, the run stops the same way. A symbolic link in the worktree is removed, and what it names stays. A
     directory the run's user owns and cannot write, such as one a turn made read-only, is opened for
     that user first, following no link; one set aside keeps its mode. One the user does not own and
     cannot write, and one it cannot read or enter, stops the run `terminal (git-error)` before
@@ -659,8 +659,9 @@
   - **While a run goes on, its worktree is no place for a file of yours**: the next round removes it. When
     a killed run is resumed or a question answered, the driver cannot always tell your files from the
     run's, so `resume` and `answer` remove none: if a step was in flight, or anything in the worktree is
-    newer than when the driver last left it with no step running, which it marks in `<worktree>.stamp`
-    beside it by that file system's clock, the next round moves all but the commit's own files to
+    as new as or newer than when the driver last left it with no step running, which it marks in
+    `<worktree>.stamp` beside it by that file system's clock once that clock has moved past the run's
+    last write, the next round moves all but the commit's own files to
     `<worktree>.left-<n>` beside the worktree and says so. With no mark, or a worktree on another file
     system than its mark, it does the same. `clean` removes the mark. That can hold a whole `node_modules`. No command removes it: `clean`
     names it, and you delete it. A file that git does not ignore makes `resume` refuse, as before.

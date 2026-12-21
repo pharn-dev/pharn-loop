@@ -192,12 +192,20 @@ test("a setup command that writes another gate file after a turn stops the run f
 });
 
 test("a gate file git ignores that only an entry command wrote stays for the round, as the record holds it", async () => {
+  // The gate command writes the file at entry only, and marks that outside the work tree; after the turn it is red when
+  // the file is not there.
+  const marks = mkdtempSync(join(tmpdir(), "pharn-loop-entered-"));
+  onTestFinished(() => rmSync(marks, { recursive: true, force: true }));
+  const entered = join(marks, "entered");
   const { state } = await run({
     files: { ".gitignore": `${FILES[".gitignore"]}tsconfig.json\n` },
     setup: null,
-    gates: ["test -f tsconfig.json || echo '{}' > tsconfig.json"],
+    gates: [
+      `if [ -e '${entered}' ]; then test -f tsconfig.json; else echo '{}' > tsconfig.json && touch '${entered}'; fi`,
+    ],
     turns: [{ steps: [CHANGE] }],
   });
+  expect(existsSync(entered)).toBe(true);
   expect(state.stop?.stop).toBe("green");
 });
 
@@ -450,6 +458,23 @@ describe("a resume removes no file of a person's that git ignores", () => {
     expect(readFileSync(`${root}.left-1/.env.local`, "utf8")).toBe("a person's\n");
     expect(existsSync(`${root}.left-1/node_modules/theirs`)).toBe(true);
     expect(ports.collected()).toContain(`may be yours, and is now in ${root}.left-1\n`);
+  });
+
+  test("killed before the turn: the driver makes no mark until the round has set aside what may be a person's", async () => {
+    const { repo, id, root } = await killed({ when: (state) => state.inFlight?.kind === "entry" });
+    addTheirs(root);
+    const ports = fixturePorts(repo, { isAlive: () => false });
+    // Whether a person's file was still in the work tree at each mark: a mark then would hide it from the next resume.
+    const marked: boolean[] = [];
+    const markIdle: Ports["markIdle"] = (request) => {
+      marked.push(existsSync(join(root, ".env.local")));
+      ports.markIdle(request);
+    };
+    const resumed = await resumeRun(id, { ...ports, markIdle });
+    expect(resumed).toMatchObject({ kind: "stopped", state: { stop: { stop: "green" } } });
+    expect(setAside(root)).toEqual([`${basename(root)}.left-1`]);
+    expect(marked.length).toBeGreaterThan(0);
+    expect(marked).not.toContain(true);
   });
 
   test("killed between two steps with nothing new in the work tree: the round removes the run's own files as always", async () => {

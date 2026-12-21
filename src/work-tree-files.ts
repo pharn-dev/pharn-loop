@@ -42,14 +42,20 @@ export function mountPoints(text: string): string[] {
 /**
  * A directory below `root` that another file system, or another directory of this one, is mounted at, or null when there
  * is none: removing the files below `root` would remove that one's too. A directory on another device is one. A bind
- * mount of the same device shows only in Linux's own list. Throws when a directory cannot be read.
+ * mount of the same device shows only in Linux's own list, `list`. Throws when a directory cannot be read, and on Linux,
+ * `platform`, when that list cannot be read: such a mount would go unseen.
  */
-export function mountPointIn(root: string): string | null {
+export function mountPointIn(
+  root: string,
+  list = "/proc/self/mountinfo",
+  platform: NodeJS.Platform = process.platform,
+): string | null {
   const real = realpathSync(root);
   let listed = "";
   try {
-    listed = readFileSync("/proc/self/mountinfo", "latin1");
-  } catch {
+    listed = readFileSync(list, "latin1");
+  } catch (error) {
+    if (platform === "linux") throw new Error(`cannot read the mount points in ${list}: ${(error as Error).message}`);
     // No such list: not Linux.
   }
   const inside = Buffer.from(`${real === "/" ? "" : real}/`).toString("latin1");
@@ -84,9 +90,18 @@ export function stampPath(root: string): string {
  */
 export function markIdle(root: string): void {
   const stamp = stampPath(root);
-  try {
+  const make = (): bigint => {
     rmSync(stamp, { force: true });
     writeFileSync(stamp, "", { flag: "wx", mode: 0o600 });
+    return lstatSync(stamp, { bigint: true }).ctimeNs;
+  };
+  try {
+    // A file system's clock can move in coarse ticks, and a file the run wrote just before may share the mark's time. The
+    // mark is made again until that clock has moved past the first one, for at most 2 s, so that a file as new as the mark
+    // is not the run's (touchedSince).
+    const first = make();
+    const until = Date.now() + 2000;
+    while (make() === first && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
   } catch {
     // No mark: the next resume sets aside what it would remove.
   }
@@ -103,9 +118,9 @@ export function removeStamp(root: string): void {
 
 /**
  * True when anything below `root`, its own `.git` left out, was made, changed, renamed or moved there after the mark
- * `markIdle` made beside it: no one can set a change time back, and both times come from the clock of the file system
- * that holds them. True as well when there is no mark, or when `root` is on another file system than its mark, whose
- * clock may differ. Throws when a directory cannot be read.
+ * `markIdle` made beside it, or at the same time: no one can set a change time back, and both times come from the clock
+ * of the file system that holds them. True as well when there is no mark, or when `root` is on another file system than
+ * its mark, whose clock may differ. Throws when a directory cannot be read.
  */
 export function touchedSince(root: string): boolean {
   const stamp = lstatSync(stampPath(root), { bigint: true, throwIfNoEntry: false });
@@ -115,7 +130,8 @@ export function touchedSince(root: string): boolean {
   for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
     for (const entry of entriesOf(dir, top)) {
       const path = at(dir, entry.name);
-      if (lstatSync(path, { bigint: true }).ctimeNs > stamp.ctimeNs) return true;
+      // As new as the mark counts: in the same tick of a coarse clock it may have come after it.
+      if (lstatSync(path, { bigint: true }).ctimeNs >= stamp.ctimeNs) return true;
       if (entry.isDirectory()) pending.push(path);
     }
   }
