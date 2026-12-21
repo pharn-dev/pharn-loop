@@ -550,7 +550,7 @@ function sandboxCost() {
   }
   row(["Directories pinned", "Start of `/bin/true`, ms"]);
   row(["---:", "---:"]);
-  for (const count of [0, 100, 1000, 5000, 20000]) {
+  for (const count of [0, 100, 250, 500, 1000, 2000, 3000, 4000, 5000]) {
     inDirectory((dir) => {
       const paths = deepPaths(dir, count);
       for (const path of paths) fs.mkdirSync(path, { recursive: true });
@@ -560,8 +560,13 @@ function sandboxCost() {
       const file = join(dir, "arguments");
       fs.writeFileSync(file, bwrapArguments(dirs, dir));
       const argv = [...bwrapArgv(sandbox.program, file), "/bin/true"];
-      const ms = medianStart(() => spawnSync(argv[0], argv.slice(1)));
-      row([count, ms === null ? "does not start" : ms.toFixed(1)]);
+      let said = "";
+      const ms = medianStart(() => {
+        const ran = spawnSync(argv[0], argv.slice(1), { encoding: "utf8" });
+        said = ran.stderr.trim().split("\n")[0] ?? "";
+        return ran;
+      });
+      row([count, ms === null ? `does not start: ${said}` : ms.toFixed(1)]);
     });
   }
 }
@@ -579,10 +584,12 @@ function rootUnmount() {
   }
   for (const capDrop of [true, false]) {
     inDirectory((dir) => {
+      // Root keeps no capability in the sandbox, so it reads only what any user may: the scratch directory is opened up.
+      fs.chmodSync(dir, 0o755);
       const root = join(dir, "root");
       workTree(root, CODE);
       const src = join(root, "src");
-      let args = bwrapArguments([Buffer.from(root), Buffer.from(src)], root);
+      let args = bwrapArguments([Buffer.from(root), Buffer.from(src)], "/");
       if (!capDrop) args = Buffer.from(args.toString("latin1").replace("--cap-drop\0ALL\0", ""), "latin1");
       const file = join(dir, "arguments");
       fs.writeFileSync(file, args);
@@ -604,7 +611,7 @@ if (process.argv[2] === "--one") {
     PINNED[name]({ root, src: join(root, "src") });
     console.log("done");
   } catch (error) {
-    console.log(`refused: ${error.code}`);
+    console.log(`refused: ${error.code ?? error.message.split("\n")[0]}`);
   }
 } else {
   console.log("## What a move leaves\n");
