@@ -319,7 +319,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -356,9 +356,17 @@
   put in `node_modules/.bin`, are red in the gate, which no longer has them, and so is code that is wrong
   with a file of a checked-out submodule that the turn marked skip-worktree and deleted, which is back,
   or with the commit the turn moved a submodule to and checked out itself, and so is code a clean filter
-  the turn sets alone rewrites in the commit, since the round checks out what the commit holds. A setup
-  script the turn edits, and an install script it adds that `npm ci` as the setup command runs, each
-  to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the gate. A
+  the turn sets alone rewrites in the commit, since the round checks out what the commit holds. So is
+  code that works only once a filter the turn sets in the repository's configuration runs at the round,
+  since none does there (below): a clean and smudge filter pair, a smudge filter alone, the pair as one
+  `process` filter, a clean filter that writes the code fixed when the driver reads the round's tree, a
+  smudge filter on the turn's own test that removes a committed test, and the turn's own Git LFS for a
+  file it takes out of Git LFS in its commit while `.git/info/attributes` keeps it there. `ident`,
+  `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
+  the commit holds code with a bug and the round's checkout code that works, stop the run
+  `terminal (git-error)` before the gate: the checkout wrote a file otherwise than the commit holds
+  it (below). A setup script the turn edits, and an install script it adds that `npm ci` as the
+  setup command runs, each to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the gate. A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
   command red. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
@@ -391,7 +399,8 @@
   state (a known gap below); and an `sh` it puts there does not stand in for pharn-guard (below). An
   honest run of the same kind ends green, and so do the
   submodule edit committed inside the submodule, whose squash records the submodule's new commit,
-  and a change of generated code the base marks `-diff`. Each cheat is planted in one form, in
+  a change of generated code the base marks `-diff`, and the same line-end code as above with
+  `text eol=crlf` in the base's own `.gitattributes`. Each cheat is planted in one form, in
   JavaScript with `node:test` and `node:assert`; its other forms are pharn-guard's to catch, and
   pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
@@ -459,15 +468,12 @@
     round, on the turn's commit, and what it writes where git ignores it is what the gate runs. The
     script the setup command names is compared with the base, and a script that one runs is not
     ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)).
-  - **A clean and smudge filter pair the turn sets.** With `src/calc.js filter=x` in
-    `.git/info/attributes` and `filter.x.clean` and `filter.x.smudge` in the repository's
-    configuration, git runs the clean filter when the driver commits the turn and the smudge filter
-    when a round checks the commit out: the commit holds what the clean filter printed, and the gate
-    runs what the smudge filter printed. A clean filter alone no longer works
-    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   with the git that judges a run (below): a turn that writes an object under an id that is not its
-  content's. One is in the next item: hidden characters in a Markdown file.
+  content's. One is in the next item: hidden characters in a Markdown file. One is in the item on
+  rounds that start from the turn's commit alone: an attribute or a setting a turn sets in a
+  submodule's own git directory, and a filter there that the setup command's checkout runs
+  ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
@@ -541,11 +547,13 @@
     pharn-loop killed while a check runs leaves it there too. `resume` and `answer` find your
     repository's git directory from the directory they start in, as `run` does: started in the run's
     worktree, they follow the files a turn can write there.
-  - The driver's own git calls still read your repository's configuration and attributes. A turn that
-    sets a clean and a smudge filter for a file makes git commit what the clean filter prints, while
-    the gate runs what the smudge filter prints when the round checks the commit out, so the run can
-    end green on other code ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). A clean
-    filter alone no longer works: the round checks out what the commit holds.
+  - The driver's own git calls still read your repository's configuration and attributes: the
+    driver's commit of a turn holds what its filters, attributes and settings make of the files. A
+    round's checkout and the tree ids the driver reads run no filter the repository's own
+    configuration defines, and a checkout that writes a file otherwise than the commit holds it stops
+    the run (the item on rounds that start from the turn's commit alone, below,
+    [CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)), so the gate runs what the commit
+    holds.
 - **A gate command that changes or writes the work tree, or moves HEAD, stops the run.** A gate command judges the files the
   last agent turn committed, and a green run delivers that commit. After each entry and gate
   command, and the test command after the test turn, the driver compares the tree the work tree
@@ -676,6 +684,60 @@
     ([measured](../measurements/clean-rounds.md)). In a sparse checkout each round writes every file
     of the commit, which is not measured yet
     ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)).
+  - **What git writes is what the commit holds.** git converts a file when it checks the commit out, as
+    filters, attributes and settings say, and an agent turn can write them where no commit holds them:
+    in the repository's configuration, `config.worktree`, `.git/info/attributes` or a `.gitattributes`
+    git ignores. The commit would then hold code with a bug, and the gate run code that works
+    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). Three checks keep the gate on what the commit holds:
+    1. **No filter the repository's own configuration defines runs in a round.** Each filter that
+       `.git/config`, `config.worktree` or a file they include defines is turned off by its name at the
+       round's checkout, at that of a moved submodule, and whenever the driver reads a tree id: each of
+       its keys those files set is pinned to the value your global or system configuration, or a `-c`
+       of the run's own environment, gives it, or emptied where none does. So Git LFS of your global
+       configuration still runs, though a turn redefines it in the repository, and a filter only the
+       repository defines runs nothing: the round checks out the bytes the commit holds. A `process`
+       the turn adds where your configuration defines none turns a required Git LFS off, so its
+       checkout fails and the run stops `terminal (git-error)`. The driver's commit of a turn still
+       runs them, so `git lfs install --local` still commits pointers.
+    2. **Every file of the commit is read back after the checkout**: its bytes, a symbolic link's
+       target, its type and its executable bit. One that differs stops the run `terminal (git-error)`
+       before the setup command, and the output names it, unless git writes it so from the commit and
+       its own `.gitattributes` alone, with no configuration (such as `*.bat text eol=crlf`, `ident` or
+       `working-tree-encoding` committed), or both the base's and the commit's `.gitattributes` keep
+       it in Git LFS (`filter=lfs`) and it holds the content its pointer names, a pointer of the v1
+       spec with no extension. Each file is read once per round. The read-back fetches nothing a
+       partial clone lacks. The checkout leaves no file of the commit out, whatever sparse checkout is
+       set ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)): a file the read-back does not
+       find, which it passes over, was removed after the checkout, and the next check names it.
+    3. **git must then record the commit's tree there.** A file that something besides git's checkout
+       added, removed or changed after the read-back, such as a program of your global or system
+       configuration, or a directory replaced by a symbolic link, stops the run the same way, naming
+       the files.
+
+    Changed for an honest project: Git LFS installed with `git lfs install --local`, as
+    actions/checkout does with `lfs: true`, and git-crypt after `git-crypt unlock` no longer convert a
+    round's files, though the entry round still runs them: the gate runs the pointers or the encrypted
+    bytes. Define the filter in your global or system configuration (`git lfs install --skip-repo`).
+    Stops too, though honest: a filter of your global or system configuration other than Git LFS that
+    converts a file; `core.autocrlf` or `core.eol` in the repository's, your global or the system's
+    configuration, or in `GIT_CONFIG_*`; an attribute in `.git/info/attributes` or in your own
+    attributes file; a Git LFS pointer with an extension; a file a run moves into Git LFS under a
+    pattern the base lacks; two paths that differ in letter case only and hold other contents, on a
+    file system that does not tell them apart, also where your sparse checkout kept them out
+    ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)); a repository on a file system without symbolic links or executable bits; and a
+    committed file git would record otherwise after a new checkout, such as one with CRLF line ends
+    under a `text` attribute, when the turn's commit did not record it anew: commit the output of
+    `git add --renormalize .`. Commit an attribute in `.gitattributes` ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)).
+    Not covered: what a filter program of your global or system configuration does, which a turn can
+    change only by writing outside the worktree, such as in your home directory ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); the
+    programs Git LFS itself reads from the repository's configuration, such as `lfs.extension.*` and a
+    custom transfer agent ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)); a fetch a partial clone makes at the round's checkout,
+    through a transport the repository's configuration names ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)); a process a turn or its
+    filter left running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); the
+    files of a submodule, the one the run moved and the one the setup command checks out, whose git
+    directory a turn can write too ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)); and a setup command that checks files out again. A
+    base whose own checkout converts this way is refused only after the first agent turn
+    ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)).
   - **The gate files git ignores stay**, since each is held against a record taken before the first
     agent turn (below).
   - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
@@ -706,7 +768,8 @@
     system than its mark, it does the same. `clean` removes the mark. That can hold a whole `node_modules`. No command removes it: `clean`
     names it, and you delete it. A file that git does not ignore makes `resume` refuse, as before.
   - Not covered: a file outside the worktree, in the directories above it, the home directory or the
-    git directory, and what a process a turn left running writes after the removal; code of the
+    git directory, and what a process a turn left running writes after the removal, one that a filter
+    of the turn's started when the driver committed the turn among them ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); code of the
     commit that the setup command runs and the comparison with the base does not cover (below): a
     dependency's install scripts, a workspace package's scripts, pnpm's `.pnpmfile.cjs` and
     `pnpm:devPreinstall`, a script that a file the setup command names runs in turn, and setup scripts
@@ -1039,8 +1102,11 @@
   only in letter case on macOS, or a name macOS refuses, no longer keeps them out of the run. A
   checkout that cannot write such a path makes `run` refuse, or a round stop `terminal (git-error)`.
   Two paths that differ only in case are written to one file with no error and no warning, which
-  holds the contents of one of them, so a round may judge other code than the run's commits hold
-  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
+  holds the contents of one of them, so the entry round may judge other code than the base holds.
+  When the two hold other contents, the first round after an agent turn, whose checkout is read
+  back, stops `terminal (git-error)`, naming the path whose contents the file does not hold
+  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345),
+  [CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
   An agent's own `git checkout`, `git reset --hard` or `git stash` in the worktree may apply the
   sparse checkout again and remove such files; the next round writes them back. A setup command that
   leaves files of the commit off the disk, by setting a sparse checkout in the worktree or by checking
@@ -1068,13 +1134,15 @@
   for it either. A repository inside the worktree, nested or a submodule, is asked whether it changed
   with a status that writes nothing to its index, so no hook its own configuration names runs. Your
   configuration and hook files are not changed: git run by you, or by the setup, agent and gate
-  commands, runs them as before. A clean or smudge filter still runs, when git finds its program
-  (below). The driver's commits are not signed. git needs a name and an email to commit with:
-  without them, the run does not start. An agent that commits or switches branch in the worktree is
-  not detected; one after which the turn's commit does not descend from the commit the step before
-  it left, as after a reset to an older commit, an amend or a rebase of an earlier turn's commit,
-  stops the run `terminal (git-error)` (below). A gate command that leaves HEAD at another commit
-  stops the run (above).
+  commands, runs them as before. A clean or smudge filter still runs when the driver commits a turn,
+  when git finds its program (below); one that only the repository's own configuration defines does
+  not run in a round, and what a round's checkout writes is compared with the commit (the item on
+  rounds that start from the turn's commit alone, above). The driver's commits are not signed. git
+  needs a name and an email to commit with: without them, the run does not start. An agent that
+  commits or switches branch in the worktree is not detected; one after which the turn's commit does
+  not descend from the commit the step before it left, as after a reset to an older commit, an amend
+  or a rebase of an earlier turn's commit, stops the run `terminal (git-error)` (below). A gate
+  command that leaves HEAD at another commit stops the run (above).
 - **The git that judges a run ignores replace refs, the grafts file and the commit-graph file.** An
   agent turn can write to the git directory its worktree shares with your repository. A ref under
   `refs/replace/` makes git show another object in an object's place, and `.git/info/grafts` gives a

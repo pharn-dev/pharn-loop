@@ -45,13 +45,30 @@ All notable changes to pharn-loop are recorded here. The format follows
   A gate command that passes only on the files your sparse checkout keeps can be red at entry, and paths your sparse
   checkout keeps out because your file system cannot hold them, such as two that differ only in letter case on macOS,
   are no longer kept out: two such paths are written to one file
-  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). A
+  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). When the two hold other contents, the first round
+  after an agent turn then stops `terminal (git-error)`, naming the path whose contents the file does not hold, since
+  the round's checkout is read back ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). A
   checked-out submodule whose repository sets a sparse checkout, your global `core.sparseCheckout`
   included, counts as not checked out: a turn that sets one, or moves one that is sparse, is red before the gate. One
   the setup command made sparse before the first agent turn, at the same commit, is exempt. A setup command that leaves
   files of the commit off the disk, by setting a sparse checkout in the worktree or by checking files out again in one
   (`git reset --hard`, `git checkout .`), makes each round after a turn red, naming them: it cannot narrow the
   worktree.
+- A round after an agent turn runs no filter that only the repository's own configuration defines
+  (`.git/config`, `config.worktree` and the files they include) ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)): at the round's checkout
+  and whenever the driver reads a tree id, each such filter is turned off, or pinned to your global or
+  system configuration where that defines it too. Git LFS installed with `git lfs install --local`, as
+  actions/checkout does with `lfs: true`, and git-crypt after `git-crypt unlock` no longer convert the
+  round's files: the gate runs on the pointers or the encrypted bytes. Define the filter in your global
+  or system configuration instead (`git lfs install --skip-repo`). A project whose checkout git converts
+  through an attribute or a setting that no committed `.gitattributes` holds, or through a filter of your
+  global or system configuration other than Git LFS, now stops at the first round after an agent turn,
+  `terminal (git-error)`: `core.autocrlf` or `core.eol` set in the repository's, your global or the
+  system's configuration, or in `GIT_CONFIG_*`; an attribute in `.git/info/attributes` or in your own
+  attributes file. Commit the attribute in `.gitattributes`, and unset the setting for the run. A project
+  that needs such a conversion cannot run yet ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)). A committed file that git would record
+  otherwise after a new checkout, such as one with CRLF line ends under a `text` attribute, can stop the
+  first round the same way: commit the output of `git add --renormalize .`.
 
 ### Fixed
 
@@ -138,8 +155,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)), a file outside the worktree
   ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), code from the commit that the setup command runs
   and the comparison with the base does not cover, such as a dependency's install script
-  ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), a clean and smudge filter pair the turn sets
-  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)), and the gate files git ignores, which stay for
+  ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), and the gate files git ignores, which stay for
   the round and are held against their record. A gate command that leaves a file in the directory of a
   submodule that is not checked out now stops the run `needs-person (gate-changed-files)`, and a `.git`
   there that names a clone elsewhere no longer hides what a turn left beside it.
@@ -163,6 +179,25 @@ All notable changes to pharn-loop are recorded here. The format follows
   the gate, as one that leaves it not checked out is, and a setup command that leaves such a file out
   again, in the worktree or a checked-out submodule, through a sparse checkout the turn set,
   configuration it set there, or a hook it wrote, makes the round red.
+- A filter, an attribute or a git setting an agent turn writes to the repository's git directory can no
+  longer make the gate run other code than the run's commit holds ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). git converts a file when
+  the driver commits a turn, when a round checks the commit out and when the driver reads a tree id, as
+  filters, attributes and settings a turn can write say: a clean and smudge filter pair, a smudge filter
+  alone or a `process` filter, a clean filter that wrote the work tree when the driver read it after the
+  checkout, a smudge filter that removed a committed test, `ident`, `text`/`eol` and
+  `working-tree-encoding` in `.git/info/attributes`, `core.autocrlf`, `core.eol` or `core.symlinks` in
+  the repository's configuration, and a file taken out of Git LFS in the commit but kept there through
+  `.git/info/attributes`. The commit could hold code with a bug that the round took out, and the run
+  ended green. The round's checkout, and every tree id the driver reads, now run no filter the
+  repository's own configuration defines. After the checkout the driver reads every file of the commit
+  back: its bytes, a symbolic link's target, its type and its executable bit. git must then record the
+  work tree as the commit's tree. Either check stops the run `terminal (git-error)` before the setup
+  command, naming the files, unless git writes the file so from the commit and its own `.gitattributes`
+  with no configuration, or both the base's and the commit's `.gitattributes` keep it in Git LFS and it
+  holds the content its pointer names. The read-back fetches nothing in a partial clone, and reads each
+  file once. Not covered: Git LFS's own settings ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), a process a turn or its filter left
+  running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), a fetch a partial clone makes at the round's checkout ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)), and what a
+  submodule holds ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
 
 ## [0.3.0] - 2026-12-20
 

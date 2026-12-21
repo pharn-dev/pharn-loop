@@ -235,6 +235,11 @@ export interface Ports {
    * files `keep` names, relative to `root`, stay as they are, and a checked-out submodule stays checked out, at the
    * commit recorded for it, when `before`, a commit or a tree, records another for it or none. With `setAside` only the files of the commit are removed, and any other is moved to a new directory, whose
    * path is returned; null when there was none. Throws when it cannot, and before it removes anything when `root` is not the run's own worktree.
+   * It throws too when git wrote a file of the commit otherwise than the commit holds it, as a filter, an attribute or a
+   * setting outside the commit's own `.gitattributes` says, a file that the base's and the commit's `.gitattributes` both
+   * keep in Git LFS that holds the content its pointer names
+   * aside: the gate would run other files than a green run delivers (CORE-1345). No filter only the repository's own
+   * configuration defines runs at the checkout.
    */
   checkOutAlone: (request: {
     root: string;
@@ -273,7 +278,7 @@ export interface Ports {
    * The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. It is the
    * git tree a commit of the work tree would hold, followed, when submodules are checked out or the directory of one that
    * is not holds files, by a "+" and a hash of what they hold: the empty-change check (E12) compares only the part before
-   * the "+".
+   * the "+". No filter only the repository's own configuration defines runs while it is read.
    */
   tree: (root: string) => string;
   /**
@@ -296,8 +301,8 @@ export interface Ports {
     ignored: Record<string, string> | null;
   }) => readonly string[];
   /**
-   * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, relative to its
-   * root: added, removed or changed, a report the run names like any other file. When the submodules' part of the ids
+   * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, or a commit for
+   * `from`, relative to its root: added, removed or changed, a report the run names like any other file. When the submodules' part of the ids
    * differs, every submodule either tree records, by its path and a `/`. Empty when the two ids are the same. Throws when
    * git cannot compare them. The driver never reads the entries: it stops the run when there is one, and records them.
    */

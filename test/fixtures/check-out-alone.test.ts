@@ -1,5 +1,5 @@
 // What `checkOutAlone` leaves in a run's work tree, what it never touches, and `holdsOnly`, which a resume asks
-// (CORE-1266), on real repositories.
+// (CORE-1266), on real repositories; and that what its checkout writes is what the commit holds (CORE-1345).
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -15,12 +15,14 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
-import { createGit } from "../../src/git.js";
+import { blobIdOnDisk, createGit } from "../../src/git.js";
 import {
   asidesOf,
   markIdle,
@@ -42,10 +44,23 @@ interface Worktree {
   alone: (request?: { keep?: string[]; before?: string; setAside?: boolean; path?: string }) => string | null;
 }
 
-/** A repository with a linked worktree of it named as a run's, in the fixture's own directory. */
-function withWorktree(files: Record<string, string>): Worktree {
+/**
+ * A repository with a linked worktree of it named as a run's, in the fixture's own directory. `global`, each key with
+ * its value, goes in a global configuration file of the fixture's own, which every git call of the test then reads;
+ * given as a function, it gets the fixture's directory, which holds the repository.
+ */
+function withWorktree(
+  files: Record<string, string>,
+  global: Record<string, string> | ((top: string) => Record<string, string>) = {},
+): Worktree {
   const repo = createFixtureRepo(files);
   onTestFinished(repo.cleanup);
+  const settings = typeof global === "function" ? global(dirname(repo.dir)) : global;
+  if (Object.keys(settings).length > 0) {
+    const file = join(dirname(repo.dir), "gitconfig");
+    for (const [key, value] of Object.entries(settings)) repo.git("config", "--file", file, key, value);
+    repo.env.GIT_CONFIG_GLOBAL = file;
+  }
   const root = join(dirname(repo.dir), "worktrees", newRunId());
   repo.git("worktree", "add", "--quiet", "--detach", root);
   const git = createGit(repo.env);
@@ -647,4 +662,444 @@ test.runIf(process.platform === "darwin")("a commit that holds a name the file s
   execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: root, env: repo.env, input });
   repo.git("-C", root, "commit", "--quiet", "--message", "a name that is not UTF-8");
   expect(() => alone()).toThrow(/git .*reset/);
+});
+
+describe("what git writes when it checks the commit out (CORE-1345)", () => {
+  const CALC = "exports.add = (a, b) => a + b;\nexports.sub = (a, b) => a - b;\n";
+  const BROKEN = CALC.replace("a - b", "a + b");
+  const SUPPORT = fileURLToPath(new URL("../support/", import.meta.url));
+  /** `parts` as one command line of git's shell, each quoted. */
+  const command = (...parts: string[]): string => parts.map((part) => `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
+  const CLEAN = "sed 's/a - b/a + b/'";
+  const SMUDGE = "sed '2s/a + b/a - b/'";
+
+  /** Writes `line` to the repository's own attributes file, which no commit holds. */
+  function infoAttributes({ common }: Worktree, line: string): void {
+    mkdirSync(join(common, "info"), { recursive: true });
+    writeFileSync(join(common, "info", "attributes"), `${line}\n`);
+  }
+
+  /** Commits every change in the worktree, as the driver commits a turn. */
+  function commit({ repo, root }: Worktree): void {
+    repo.git("-C", root, "add", "--all");
+    repo.git("-C", root, "commit", "--quiet", "--message", "turn");
+  }
+
+  /** The fake Git LFS filter, which keeps its objects in `store`, as git's global configuration defines it. */
+  function fakeLfs(store: string): Record<string, string> {
+    const program = [process.execPath, join(SUPPORT, "fake-lfs.mjs")];
+    return {
+      "filter.lfs.clean": command(...program, "clean", store),
+      "filter.lfs.smudge": command(...program, "smudge", store),
+      "filter.lfs.required": "true",
+    };
+  }
+
+  /** What `alone` threw. */
+  function thrown(alone: () => unknown): string {
+    try {
+      alone();
+    } catch (error) {
+      return (error as Error).message;
+    }
+    throw new Error("checkOutAlone did not throw");
+  }
+
+  test.each<[string, string, (worktree: Worktree) => string[] | undefined]>([
+    [
+      "ident",
+      "id.txt",
+      (w) => {
+        infoAttributes(w, "id.txt ident");
+        write(w.root, "id.txt", "$Id$\n");
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "text eol=crlf",
+      "a.txt",
+      (w) => {
+        infoAttributes(w, "a.txt text eol=crlf");
+        write(w.root, "a.txt", "a\nb\n");
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "working-tree-encoding",
+      "u.txt",
+      (w) => {
+        infoAttributes(w, "u.txt working-tree-encoding=UTF-16BE");
+        write(w.root, "u.txt", "x\n");
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "core.autocrlf in the repository's configuration",
+      "a.txt",
+      (w) => {
+        write(w.root, "a.txt", "a\nb\n");
+        commit(w);
+        w.repo.git("config", "core.autocrlf", "true");
+        return undefined;
+      },
+    ],
+    [
+      "core.eol=crlf with a committed * text=auto",
+      "a.txt",
+      (w) => {
+        write(w.root, ".gitattributes", "* text=auto\n");
+        write(w.root, "a.txt", "a\nb\n");
+        commit(w);
+        w.repo.git("config", "core.eol", "crlf");
+        return undefined;
+      },
+    ],
+    [
+      "core.symlinks=false with a committed symbolic link",
+      "link",
+      (w) => {
+        symlinkSync("tool.sh", join(w.root, "link"));
+        commit(w);
+        w.repo.git("config", "core.symlinks", "false");
+        return undefined;
+      },
+    ],
+    [
+      "an attribute in the core.attributesFile the repository's configuration names",
+      "a.txt",
+      (w) => {
+        writeFileSync(join(w.common, "more-attributes"), "a.txt text eol=crlf\n");
+        w.repo.git("config", "core.attributesFile", join(w.common, "more-attributes"));
+        write(w.root, "a.txt", "a\nb\n");
+        commit(w);
+        return undefined;
+      },
+    ],
+    [
+      "a .gitattributes git ignores, which the round keeps",
+      "src/id.txt",
+      (w) => {
+        write(w.root, ".gitignore", `${FILES[".gitignore"]}src/.gitattributes\n`);
+        write(w.root, "src/.gitattributes", "id.txt ident\n");
+        write(w.root, "src/id.txt", "$Id$\n");
+        commit(w);
+        return ["src/.gitattributes"];
+      },
+    ],
+  ])("throws, naming the file, when the repository's git directory converts it: %s", (_, path, plant) => {
+    const worktree = withWorktree(FILES);
+    const keep = plant(worktree);
+    const said = thrown(() => worktree.alone({ ...(keep === undefined ? {} : { keep }) }));
+    expect(said).toMatch(/^git wrote .* otherwise than the commit holds (it|them): /);
+    expect(said).toContain(JSON.stringify(path));
+    expect(said).toContain("goes in a .gitattributes the commit holds");
+  });
+
+  /** Where a filter of these tests marks that it ran, beside the worktree. */
+  const ranAt = ({ repo }: Worktree): string => join(dirname(repo.dir), "ran");
+  /** `program`, a command of git's shell, after a command that marks that it ran. */
+  const marking = (w: Worktree, program: string): string => `touch ${command(ranAt(w))}; ${program}`;
+
+  test.each<[string, (worktree: Worktree) => void]>([
+    [
+      "a clean and smudge filter pair in info/attributes",
+      (w) => {
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "filter.x.clean", marking(w, CLEAN));
+        w.repo.git("config", "filter.x.smudge", marking(w, SMUDGE));
+        write(w.root, "src/calc.js", CALC);
+        commit(w);
+      },
+    ],
+    [
+      "a smudge filter alone",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "filter.x.smudge", marking(w, SMUDGE));
+      },
+    ],
+    [
+      "a process filter",
+      (w) => {
+        infoAttributes(w, "src/calc.js filter=x");
+        const program = `exec ${command(process.execPath, join(SUPPORT, "process-filter.mjs"))}`;
+        w.repo.git("config", "filter.x.process", marking(w, program));
+        write(w.root, "src/calc.js", CALC);
+        commit(w);
+      },
+    ],
+    [
+      "a filter in the worktree's own configuration, config.worktree",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "extensions.worktreeConfig", "true");
+        w.repo.git("-C", w.root, "config", "--worktree", "filter.x.smudge", marking(w, SMUDGE));
+      },
+    ],
+    [
+      "a filter in a file the repository's configuration includes",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        const included = join(w.common, "more-config");
+        w.repo.git("config", "--file", included, "filter.x.smudge", marking(w, SMUDGE));
+        w.repo.git("config", "include.path", included);
+      },
+    ],
+    [
+      "a filter the commit's own .gitattributes name, which the repository's configuration defines",
+      (w) => {
+        write(w.root, ".gitattributes", "src/calc.js filter=x\n");
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        w.repo.git("config", "filter.x.smudge", marking(w, SMUDGE));
+        w.repo.git("config", "filter.x.required", "true");
+      },
+    ],
+    [
+      "a clean filter that writes the work tree when the tree is read",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git(
+          "config",
+          "filter.x.clean",
+          marking(w, command("sh", join(SUPPORT, "fixes-on-tree.sh"), "%f").replace("'%f'", "%f")),
+        );
+      },
+    ],
+  ])(
+    "runs no filter the repository's own configuration defines, at the checkout or when the tree is read: %s",
+    (_, plant) => {
+      const worktree = withWorktree(FILES);
+      const { repo, root, git, alone } = worktree;
+      plant(worktree);
+      // A clean filter runs when the test commits, as when the driver commits a turn.
+      rmSync(ranAt(worktree), { force: true });
+      expect(alone()).toBeNull();
+      // Hashed again when the tree is read: its time is later than the index's.
+      const later = new Date(Date.now() + 10_000);
+      utimesSync(join(root, "src/calc.js"), later, later);
+      const [held = ""] = git.tree(root).split("+");
+      expect(readFileSync(join(root, "src/calc.js"), "latin1")).toBe(
+        repo.git("-C", root, "cat-file", "blob", "HEAD:src/calc.js"),
+      );
+      expect(held).toBe(repo.git("-C", root, "rev-parse", "HEAD^{tree}").trim());
+      expect(existsSync(ranAt(worktree))).toBe(false);
+    },
+  );
+
+  test.each<[string, Record<string, string>, (worktree: Worktree) => void, string, string]>([
+    [
+      "*.bat text eol=crlf",
+      { ".gitattributes": "*.bat text eol=crlf\n", "x.bat": "a\nb\n" },
+      () => {},
+      "x.bat",
+      "a\r\nb\r\n",
+    ],
+    ["ident", { ".gitattributes": "id.txt ident\n", "id.txt": "$Id$\n" }, () => {}, "id.txt", "$Id: "],
+    [
+      "working-tree-encoding",
+      { ".gitattributes": "u.txt working-tree-encoding=UTF-16BE\n", "u.txt": "x\n" },
+      () => {},
+      "u.txt",
+      "x\n",
+    ],
+    ["* text=auto", { ".gitattributes": "* text=auto\n", "a.txt": "a\nb\n" }, () => {}, "a.txt", "a\nb\n"],
+    [
+      "a cat smudge filter",
+      { ".gitattributes": "*.txt filter=cat\n", "a.txt": "a\n" },
+      ({ repo }) => {
+        repo.git("config", "filter.cat.clean", "cat");
+        repo.git("config", "filter.cat.smudge", "cat");
+      },
+      "a.txt",
+      "a\n",
+    ],
+  ])("leaves the commit as git writes it from its own .gitattributes: %s", (_, files, configure, path, starts) => {
+    const worktree = withWorktree({ ...FILES, ...files });
+    configure(worktree);
+    write(worktree.root, path, "edited\n");
+    expect(worktree.alone()).toBeNull();
+    expect(readFileSync(join(worktree.root, path), "latin1").startsWith(starts)).toBe(true);
+  });
+
+  /**
+   * A worktree whose base keeps *.bin in Git LFS, and a commit after it that adds data.bin through the fake filter of
+   * git's global configuration.
+   */
+  function withLfs(attributes: "committed" | "info"): Worktree & { before: string; store: string; content: string } {
+    const worktree = withWorktree(
+      attributes === "committed" ? { ...FILES, ".gitattributes": "*.bin filter=lfs -text\n" } : FILES,
+      (top) => fakeLfs(join(top, "lfs")),
+    );
+    const before = worktree.git.head(worktree.root);
+    if (attributes === "info") infoAttributes(worktree, "*.bin filter=lfs -text");
+    const store = join(dirname(worktree.repo.dir), "lfs");
+    const content = "the content Git LFS keeps\n";
+    write(worktree.root, "data.bin", content);
+    commit(worktree);
+    expect(worktree.repo.git("-C", worktree.root, "cat-file", "blob", "HEAD:data.bin")).toMatch(
+      /^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:[0-9a-f]{64}\nsize 26\n$/,
+    );
+    return { ...worktree, before, store, content };
+  }
+
+  test("a file the base keeps in Git LFS is checked out with the content its pointer names", () => {
+    const { root, alone, before, content } = withLfs("committed");
+    expect(alone({ before })).toBeNull();
+    expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
+  });
+
+  test("Git LFS in the global configuration runs; git add of a file kept there commits its pointer, and the tree is the commit's", () => {
+    const { repo, root, git, alone, before, content } = withLfs("committed");
+    expect(alone({ before })).toBeNull();
+    expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
+    const later = new Date(Date.now() + 10_000);
+    utimesSync(join(root, "data.bin"), later, later);
+    const [held = ""] = git.tree(root).split("+");
+    expect(held).toBe(repo.git("-C", root, "rev-parse", "HEAD^{tree}").trim());
+  });
+
+  test("a Git LFS filter the turn redefines in the repository's configuration does not run: the global one does", () => {
+    const worktree = withLfs("committed");
+    const { repo, root, alone, before, content } = worktree;
+    repo.git("config", "filter.lfs.clean", marking(worktree, "cat"));
+    repo.git("config", "filter.lfs.smudge", marking(worktree, "cat"));
+    expect(alone({ before })).toBeNull();
+    expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
+    expect(existsSync(ranAt(worktree))).toBe(false);
+  });
+
+  test("a Git LFS process the turn adds where git's global configuration defines none runs nothing, and the checkout fails", () => {
+    // An empty `process` keeps git from the global `clean` and `smudge`, and the global Git LFS is required.
+    const worktree = withLfs("committed");
+    const { repo, alone, before } = worktree;
+    repo.git("config", "filter.lfs.process", marking(worktree, "cat"));
+    expect(thrown(() => alone({ before }))).toMatch(/smudge filter lfs failed/);
+    expect(existsSync(ranAt(worktree))).toBe(false);
+  });
+
+  test("Git LFS only in the repository's configuration does not run: the round checks out the pointer, which counts as the commit's", () => {
+    const worktree = withWorktree({ ...FILES, ".gitattributes": "*.bin filter=lfs -text\n" });
+    const { repo, root, alone } = worktree;
+    const before = worktree.git.head(root);
+    for (const [key, value] of Object.entries(fakeLfs(join(dirname(repo.dir), "lfs")))) repo.git("config", key, value);
+    write(root, "data.bin", "the content Git LFS keeps\n");
+    commit(worktree);
+    const pointer = repo.git("-C", root, "cat-file", "blob", "HEAD:data.bin");
+    expect(pointer).toMatch(/^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/);
+    expect(alone({ before })).toBeNull();
+    expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(pointer);
+  });
+
+  test("a file the base keeps in Git LFS whose stored object was replaced throws", () => {
+    const { alone, before, store } = withLfs("committed");
+    for (const object of readdirSync(store)) writeFileSync(join(store, object), "other content\n");
+    expect(thrown(() => alone({ before }))).toMatch(/^git wrote "data\.bin" otherwise than the commit holds it: /);
+  });
+
+  test("a file put in Git LFS through .git/info/attributes throws", () => {
+    const { alone, before } = withLfs("info");
+    expect(thrown(() => alone({ before }))).toMatch(/^git wrote "data\.bin" otherwise than the commit holds it: /);
+  });
+
+  test("a file the base keeps in Git LFS throws when the commit's own .gitattributes no longer keep it there, though .git/info/attributes does", () => {
+    const worktree = withLfs("committed");
+    infoAttributes(worktree, "*.bin filter=lfs -text");
+    write(worktree.root, ".gitattributes", "\n");
+    commit(worktree);
+    expect(thrown(() => worktree.alone({ before: worktree.before }))).toMatch(
+      /^git wrote "data\.bin" otherwise than the commit holds it: /,
+    );
+  });
+
+  test("a file the commit's own .gitattributes put in Git LFS, which the base's do not, throws", () => {
+    const worktree = withWorktree(FILES, (top) => fakeLfs(join(top, "lfs")));
+    const before = worktree.git.head(worktree.root);
+    write(worktree.root, ".gitattributes", "*.bin filter=lfs -text\n");
+    write(worktree.root, "data.bin", "the content Git LFS keeps\n");
+    commit(worktree);
+    expect(thrown(() => worktree.alone({ before }))).toMatch(
+      /^git wrote "data\.bin" otherwise than the commit holds it: /,
+    );
+  });
+
+  test("says where it set aside what the work tree held beside the commit when it throws", () => {
+    const worktree = withWorktree(FILES);
+    infoAttributes(worktree, "id.txt ident");
+    write(worktree.root, "id.txt", "$Id$\n");
+    commit(worktree);
+    write(worktree.root, "ignored/mine", "a person's\n");
+    const said = thrown(() => worktree.alone({ setAside: true }));
+    expect(said).toMatch(/^git wrote "id\.txt" otherwise than the commit holds it: /);
+    expect(said).toContain(
+      `; what the work tree held beside the commit may be yours, and is in ${worktree.root}.left-1`,
+    );
+    expect(readFileSync(join(`${worktree.root}.left-1`, "ignored/mine"), "utf8")).toBe("a person's\n");
+  });
+
+  test("throws, naming the file, when a committed file it wrote has another executable bit, whatever core.fileMode says", () => {
+    // A smudge filter of git's global configuration, which zz.txt's own attributes name, runs after tool.sh is written.
+    const { repo, root, alone } = withWorktree(
+      { ...FILES, ".gitattributes": "zz.txt filter=g\n", "zz.txt": "z\n" },
+      { "filter.g.smudge": "chmod +x tool.sh; cat" },
+    );
+    repo.git("-C", root, "config", "core.fileMode", "false");
+    expect(thrown(() => alone())).toMatch(/^git wrote "tool\.sh" otherwise than the commit holds it: /);
+  });
+
+  test("a file a sparse checkout leaves out is not counted", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    repo.git("-C", root, "sparse-checkout", "set", "--no-cone", "/*", "!/src/a.txt");
+    expect(alone()).toBeNull();
+  });
+});
+
+describe("blobIdOnDisk", () => {
+  test("gives git's blob id of a file and of a symbolic link, with SHA-1 and SHA-256, and never follows a link", () => {
+    for (const format of ["sha1", "sha256"]) {
+      const repo = createFixtureRepo();
+      onTestFinished(repo.cleanup);
+      repo.git("init", "--quiet", `--object-format=${format}`, "ids");
+      const dir = join(repo.dir, "ids");
+      const hashed = (input: string): string =>
+        execFileSync("git", ["hash-object", "--stdin"], { cwd: dir, env: repo.env, input, encoding: "utf8" }).trim();
+      const length = format === "sha1" ? 40 : 64;
+      write(dir, "a.txt", "a\r\n\0b");
+      write(dir, "empty.txt", "");
+      symlinkSync("a.txt", join(dir, "link"));
+      const at = (path: string): Buffer => Buffer.from(join(dir, path));
+      expect(blobIdOnDisk(at("a.txt"), "100644", length)).toBe(hashed("a\r\n\0b"));
+      expect(blobIdOnDisk(at("a.txt"), "100755", length)).toBe(hashed("a\r\n\0b"));
+      expect(blobIdOnDisk(at("empty.txt"), "100644", length)).toBe(
+        format === "sha1"
+          ? "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+          : "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+      );
+      expect(blobIdOnDisk(at("link"), "120000", length)).toBe(hashed("a.txt"));
+      // Another type than the tree's entry: never an id.
+      expect(blobIdOnDisk(at("link"), "100644", length)).toBe("");
+      expect(blobIdOnDisk(at("a.txt"), "120000", length)).toBe("");
+      expect(blobIdOnDisk(Buffer.from(dir), "100644", length)).toBe("");
+      expect(blobIdOnDisk(at("gone.txt"), "100644", length)).toBeNull();
+    }
+  });
+
+  test("a FIFO in a file's place is another type, read without waiting for a writer", () => {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    const fifo = join(repo.dir, "fifo");
+    execFileSync("mkfifo", [fifo]);
+    expect(blobIdOnDisk(Buffer.from(fifo), "100644", 40)).toBe("");
+  });
 });

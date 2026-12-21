@@ -41,7 +41,9 @@ and reads `status`.
   git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree,
   `work-tree-files.ts` empties it before a gate round, once `git.ts` has checked that it is the
   run's own, finds a file system mounted in it, and marks beside it when the driver last left it
-  with no step running, for a resume to tell a person's files,
+  with no step running, for a resume to tell a person's files; `git.ts` then checks the commit out,
+  with no filter the repository's own configuration defines, and reads every file back, so a round
+  whose checkout git converted stops,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,

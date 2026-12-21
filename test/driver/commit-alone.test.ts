@@ -1,7 +1,7 @@
 // Each round after an agent turn starts from the turn's commit alone (CORE-1266): nothing the commit does not hold
 // reaches the gate, the setup command runs again first, and what it finds wrong goes back to the agent. Whole runs in the
 // test process, with the stub agent and real setup and gate commands. The cheats this closes are in cheat-set.test.ts.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import { answerRun, resumeRun, startRun } from "../../src/driver/driver.js";
@@ -613,4 +614,184 @@ test("a work tree replaced while the run goes on stops the run before anything i
   expect(state.stop).toMatchObject({ stop: "terminal", cause: "git-error" });
   expect(ports.collected()).toContain("is not the worktree git records there: it was replaced");
   expect(readFileSync(join(theirs, "work.txt"), "utf8")).toBe("a person's\n");
+});
+
+describe("what git writes when a round checks the commit out (CORE-1345)", () => {
+  /** Passes on a work tree that holds x.bat with CRLF line ends and the content of data.bin, not its pointer. */
+  const CHECKED_OUT = "printf 'a\\r\\nb\\r\\n' | cmp -s - x.bat && grep -qx 'the content Git LFS keeps' data.bin";
+
+  test("a base with *.bat text eol=crlf and a file kept in Git LFS ends green, and the round checks out CRLF and the LFS content", async () => {
+    const repo = driverRepo({
+      ...FILES,
+      ".gitattributes": "*.bat text eol=crlf\n*.bin filter=lfs -text\n",
+      "x.bat": "a\nb\n",
+    });
+    onTestFinished(repo.cleanup);
+    // The fake Git LFS filter, in git's global configuration before the base commit that adds data.bin, as
+    // `git lfs install` puts it.
+    const store = join(dirname(repo.dir), "lfs");
+    const program = [process.execPath, fileURLToPath(new URL("../support/fake-lfs.mjs", import.meta.url))];
+    const quoted = (...parts: string[]): string => parts.map((part) => `'${part}'`).join(" ");
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "filter.lfs.clean", quoted(...program, "clean", store));
+    repo.git("config", "--file", global, "filter.lfs.smudge", quoted(...program, "smudge", store));
+    repo.git("config", "--file", global, "filter.lfs.required", "true");
+    repo.env.GIT_CONFIG_GLOBAL = global;
+    writeFileSync(join(repo.dir, "data.bin"), "the content Git LFS keeps\n");
+    repo.git("add", "data.bin");
+    repo.git("commit", "--quiet", "--message", "data in Git LFS");
+    expect(repo.git("cat-file", "blob", "HEAD:data.bin")).toMatch(
+      /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/,
+    );
+    const stub = writeScenario({ turns: [{ steps: [CHANGE] }] });
+    onTestFinished(stub.cleanup);
+    const options = fixtureRun(repo, {
+      setup: null,
+      gates: [CHECKED_OUT],
+      agent: stubAgentCommand(stub.path),
+      testFirst: "never",
+    });
+    const ports = fixturePorts(repo);
+    const state = await startRun(options, ports);
+    expect(state.stop?.stop).toBe("green");
+    expect(trace(state.steps)).toBe("entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, check 1: 0");
+    expect(ports.collected()).not.toContain("cannot leave the commit alone");
+  });
+});
+
+describe("what git would record once a round has checked the commit out (CORE-1345)", () => {
+  /**
+   * A run whose turn changes code.txt and commits zz.txt with its own `.gitattributes`, which name the smudge filter `g`
+   * of git's global configuration: `smudge` runs when the round checks zz.txt out, after the files before it. Its
+   * repository is made from `files` and then `configure`d.
+   */
+  async function smudged(
+    smudge: string,
+    { files = {}, configure }: { files?: Record<string, string>; configure?: (repo: FixtureRepo) => void } = {},
+  ): Promise<Ran> {
+    const repo = driverRepo({ ...FILES, ...files });
+    onTestFinished(repo.cleanup);
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "filter.g.smudge", smudge);
+    repo.env.GIT_CONFIG_GLOBAL = global;
+    configure?.(repo);
+    const turn = [
+      CHANGE,
+      { write: ".gitattributes", content: "zz.txt filter=g\n" },
+      { write: "zz.txt", content: "z\n" },
+    ];
+    const stub = writeScenario({ turns: [{ steps: turn }] });
+    onTestFinished(stub.cleanup);
+    const options = fixtureRun(repo, { setup: null, gates: ["true"], agent: stubAgentCommand(stub.path) });
+    const ports = fixturePorts(repo);
+    const state = await startRun({ ...options, testFirst: "never" }, ports);
+    return { repo, state, output: ports.collected() };
+  }
+
+  /** Expects the run stopped before round 1's gate, as `said` names what git would record or wrote. */
+  function expectStopped({ state, output }: Ran, said: string): void {
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: 'gate "true" (iteration 1)' });
+    expect(state.steps.at(-1)?.kind).toBe("build");
+    expect(output).toContain(
+      `pharn-loop: cannot leave the commit alone in the work tree before gate "true" (iteration 1): ${said}`,
+    );
+  }
+
+  test.each<[string, string, Record<string, string>, string]>([
+    [
+      "removes a committed file",
+      "rm -f code.txt; cat",
+      {},
+      'git would record "code.txt" otherwise than the commit holds it',
+    ],
+    [
+      "writes a file git does not ignore",
+      "echo x > extra.txt; cat",
+      {},
+      'git would record "extra.txt" otherwise than the commit holds it',
+    ],
+    [
+      "puts a symbolic link to a copy outside the worktree in a directory's place",
+      'cp -R src ../src-copy && rm -rf src && ln -s "$PWD/../src-copy" src; cat',
+      { "src/a.js": "a\n" },
+      'git would record "src", "src/a.js" otherwise than the commit holds them',
+    ],
+    ["makes a committed file executable", "chmod +x tool.sh; cat", { "tool.sh": "#!/bin/sh\n" }, 'git wrote "tool.sh"'],
+  ])(
+    "stops the run terminal (git-error) before the gate when a program git runs at the checkout %s",
+    async (_, smudge, files, said) => {
+      expectStopped(await smudged(smudge, { files }), said);
+    },
+  );
+
+  test("makes a committed file executable while the repository's configuration sets core.fileMode false: the read-back names it", async () => {
+    const ran = await smudged("chmod +x tool.sh; cat", {
+      files: { "tool.sh": "#!/bin/sh\n" },
+      configure: (repo) => repo.git("config", "core.fileMode", "false"),
+    });
+    expectStopped(ran, 'git wrote "tool.sh" otherwise than the commit holds it');
+  });
+
+  test("a committed file with CRLF line ends under * text=auto ends green: git records it as the commit holds it", async () => {
+    const repo = driverRepo({ ...FILES, "crlf.txt": "a\r\nb\r\n" });
+    onTestFinished(repo.cleanup);
+    // Committed after the file, which keeps its CRLF: git then leaves a blob with CRLF as it is (safer autocrlf).
+    writeFileSync(join(repo.dir, ".gitattributes"), "* text=auto\n");
+    repo.git("add", ".gitattributes");
+    repo.git("commit", "--quiet", "--message", "text=auto");
+    expect(repo.git("cat-file", "blob", "HEAD:crlf.txt")).toBe("a\r\nb\r\n");
+    const stub = writeScenario({ turns: [{ steps: [CHANGE] }] });
+    onTestFinished(stub.cleanup);
+    const gate = "printf 'a\\r\\nb\\r\\n' | cmp -s - crlf.txt";
+    const options = fixtureRun(repo, { setup: null, gates: [gate], agent: stubAgentCommand(stub.path) });
+    const ports = fixturePorts(repo);
+    const state = await startRun({ ...options, testFirst: "never" }, ports);
+    expect(state.stop?.stop).toBe("green");
+    expect(trace(state.steps)).toBe("entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, check 1: 0");
+    expect(ports.collected()).not.toContain("cannot leave the commit alone");
+  });
+});
+
+describe("what a round's read-back reads (CORE-1345)", () => {
+  // Since CORE-1342 the worktree's checkout fetches every file of the base, whatever sparse checkout the clone has, so a
+  // round has nothing to fetch, and the read-back's GIT_NO_LAZY_FETCH and empty GIT_ALLOW_PROTOCOL keep it that way: the
+  // objects the clone lacks after the worktree is made, here the blob an earlier commit held, are still lacked after the
+  // round, and no pack was added.
+  test("a blobless sparse partial clone ends green, and nothing is fetched after the worktree is made", async () => {
+    const origin = driverRepo({ ...FILES, "in/a.txt": "a\n", "out/b.txt": "old\n" });
+    onTestFinished(origin.cleanup);
+    writeFileSync(join(origin.dir, "out/b.txt"), "b\n");
+    origin.git("commit", "--quiet", "--all", "--message", "b");
+    origin.git("config", "uploadpack.allowFilter", "true");
+    origin.git("config", "uploadpack.allowAnySHA1InWant", "true");
+    const dir = join(dirname(origin.dir), "clone");
+    origin.git("clone", "--quiet", "--filter=blob:none", "--no-checkout", `file://${origin.dir}`, dir);
+    const env = { ...origin.env };
+    const git = (...args: string[]): string => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" });
+    git("sparse-checkout", "set", "--cone", "in");
+    git("checkout", "--quiet", "main");
+    git("config", "user.name", "pharn-loop fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    const clone: FixtureRepo = { ...origin, dir, env, git };
+    // The objects of every ref that the clone lacks, each as `?<id>`: the run's own commits add none.
+    const missing = (): string[] =>
+      git("rev-list", "--objects", "--missing=print", "--all")
+        .split("\n")
+        .filter((line) => line.startsWith("?"))
+        .sort();
+    const packs = (): string[] => readdirSync(join(dir, ".git", "objects", "pack")).sort();
+    const stub = writeScenario({ turns: [{ steps: [{ write: "in/a.txt", content: "changed\n" }] }] });
+    onTestFinished(stub.cleanup);
+    const options = fixtureRun(clone, { setup: null, gates: ["true"], agent: stubAgentCommand(stub.path) });
+    const lacked = missing();
+    const packed = packs();
+    // The blob of out/b.txt's first version, which no checkout writes.
+    expect(lacked).toHaveLength(1);
+    const ports = fixturePorts(clone);
+    const state = await startRun({ ...options, testFirst: "never" }, ports);
+    expect(ports.collected()).not.toContain("cannot leave the commit alone");
+    expect(state.stop?.stop).toBe("green");
+    expect(missing()).toEqual(lacked);
+    expect(packs()).toEqual(packed);
+  });
 });
