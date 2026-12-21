@@ -40,6 +40,7 @@ function ended(exitCode: number | null, durationMs = 1_000): StepOutcome {
     changedFiles: [],
     writtenFiles: [],
     headMoved: null,
+    offHistory: null,
     unrecordedSubmodules: [],
     notCheckedOut: [],
   };
@@ -64,6 +65,7 @@ function killed(exitCode = 143): StepOutcome {
     changedFiles: [],
     writtenFiles: [],
     headMoved: null,
+    offHistory: null,
     unrecordedSubmodules: [],
     notCheckedOut: [],
   };
@@ -87,6 +89,7 @@ const NO_CHANGE: StepOutcome = {
   changedFiles: [],
   writtenFiles: [],
   headMoved: null,
+  offHistory: null,
   unrecordedSubmodules: [],
   notCheckedOut: [],
 };
@@ -109,6 +112,7 @@ const NO_REPORT: StepOutcome = {
   changedFiles: [],
   writtenFiles: [],
   headMoved: null,
+  offHistory: null,
   unrecordedSubmodules: [],
   notCheckedOut: [],
 };
@@ -595,6 +599,69 @@ describe("a turn that changed the gate's definition (E14)", () => {
   });
 });
 
+describe("a turn whose commit does not descend from the commit the step before it left (E19)", () => {
+  const building = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
+  const fixing = sampleState({ phase: "fix", iteration: 2, gateTimeoutsMs: MEASURED });
+  const testing = sampleState({
+    phase: "test",
+    iteration: 0,
+    gateTimeoutsMs: MEASURED,
+    testFirst: { mode: "auto", command: 1, entryTests: 3, result: null },
+  });
+  const FROM = "0123456789abcdef0123456789abcdef01234567";
+  const off = (outcome: StepOutcome): StepOutcome => ({ ...outcome, offHistory: FROM });
+
+  test.each([
+    ["build", building, "build (iteration 1)"],
+    ["fix", fixing, "fix (iteration 2)"],
+    ["test", testing, "test turn"],
+  ] as const)("stops a %s turn terminal (git-error), naming that commit", (_kind, state, name) => {
+    expect(next(state, off(ended(0)))).toMatchObject({
+      phase: "stopped",
+      iteration: state.iteration,
+      stop: {
+        stop: "terminal",
+        cause: "git-error",
+        step: `${name}: HEAD does not descend from 0123456, the commit the step before it left`,
+      },
+    });
+  });
+
+  test("applies to the run's first turn killed at its time limit, which would go to the gate", () => {
+    expect(next(building, off(killed())).stop?.cause).toBe("git-error");
+    expect(next(testing, off(killed())).stop?.cause).toBe("git-error");
+  });
+
+  test("comes after E11, E6, E7 and E13", () => {
+    const timedOut = sampleStep({ seq: 4, kind: "build", iteration: 1, exitCode: 143, timedOut: true });
+    expect(next({ ...building, steps: [timedOut] }, off(killed())).stop?.cause).toBe("agent-timeout");
+    expect(next(building, off(ended(1))).stop?.cause).toBe("agent-failed");
+    expect(next(fixing, off(ended(127))).stop?.cause).toBe("agent-failed");
+    expect(next(testing, off(ended(1))).stop?.cause).toBe("agent-failed");
+    expect(next(building, { ...off(ended(0)), asked: true }).stop?.cause).toBe("task-unclear");
+  });
+
+  test("comes before E14, E18, E12 and T2", () => {
+    const capped = sampleState({ phase: "build", iteration: 1, cap: 1, gateTimeoutsMs: MEASURED });
+    for (const outcome of [
+      { ...off(ended(0)), gateChanges: ['package.json script "test"'] },
+      { ...off(ended(0)), unrecordedSubmodules: ["lib"] },
+      { ...off(ended(0)), notCheckedOut: ["lib"] },
+      { ...off(ended(0)), holdsBaseTree: true },
+    ]) {
+      expect(next(building, outcome).stop?.cause).toBe("git-error");
+      expect(next(capped, outcome).stop?.cause).toBe("git-error");
+    }
+    expect(next(testing, { ...off(ended(0)), nonTests: ["src/slug.mjs"] }).stop?.cause).toBe("git-error");
+    expect(next(testing, { ...off(ended(0)), gateChanges: ['file "vitest.config.ts"'] }).stop?.cause).toBe("git-error");
+  });
+
+  test("null changes nothing: the turn goes to the gate", () => {
+    expect(next(building, { ...ended(0), offHistory: null })).toMatchObject({ phase: "gate", stop: null });
+    expect(next(testing, { ...ended(0), offHistory: null })).toMatchObject({ phase: "test-run", stop: null });
+  });
+});
+
 describe("a turn that left files in a submodule the run's commits do not record (E18)", () => {
   const building = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: MEASURED });
   const fixing = sampleState({ phase: "fix", iteration: 2, gateTimeoutsMs: MEASURED });
@@ -1016,6 +1083,7 @@ describe("withAnswers (A1)", () => {
     changedFiles: [],
     writtenFiles: [],
     headMoved: null,
+    offHistory: null,
     unrecordedSubmodules: [],
     notCheckedOut: [],
   });

@@ -609,6 +609,28 @@ describe("an agent turn the driver cannot commit", () => {
   });
 });
 
+describe("an agent turn whose history git cannot read", () => {
+  test("stops the run terminal (git-error), names the turn, and says why on the output", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const ports = fixturePorts(repo, {
+      descends: () => {
+        throw new Error("fatal: Not a valid commit name");
+      },
+    });
+    const run = fixtureRun(repo, { task: "t" });
+    const state = await startRun(run, ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(ports.collected()).toBe(
+      `pharn-loop: cannot tell whether the commit of build (iteration 1) descends from ${run.base}: fatal: Not a valid commit name\n`,
+    );
+    // The turn was committed and recorded: the record holds its commit.
+    const last = readRunLog(repo, run.id).at(-1);
+    expect(last).toMatchObject({ kind: "build", exitCode: 0 });
+    expect(last?.commit).not.toBe(run.base);
+  });
+});
+
 describe("status", () => {
   test("without an id shows the latest run", async () => {
     const ran = await runTask({ steps: [BUILT] }, ["true"]);

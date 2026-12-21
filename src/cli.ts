@@ -1643,6 +1643,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
+    descends: ({ ancestor, commit }) => git.isAncestor(commonDir, ancestor, commit),
     squash: (request) => git.squash(commonDir, request),
     head: (root) => git.head(root),
     tree: (root) => git.tree(root),

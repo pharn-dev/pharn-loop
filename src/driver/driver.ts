@@ -79,6 +79,9 @@ import { tailText } from "./tail.js";
 // submodules the turn's commit records that are not checked out: no gate command would run on the commit recorded for
 // them, so a turn that moved, added or emptied one is red in the same way, judged against the port's answer from the same
 // moment. Such a submodule after the test turn is a change that is not a test (T2).
+// After a committed test, build or fix turn, the `descends` port says whether the turn's commit descends from the commit
+// the step before it left: one that does not moved HEAD off the run's history, which the gate's judges would then read
+// from an older commit than the base, and the run stops terminal (git-error) (E19), as it does when git cannot say.
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
@@ -626,6 +629,12 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       (gateCommand || laterSetup) && compared && headBefore !== null && workTree.commit !== headBefore
         ? { from: headBefore, to: workTree.commit }
         : null;
+    // A committed test, build or fix turn: the commit the step before it left, when the turn's commit does not descend
+    // from it (E19).
+    const offHistory =
+      promptPath !== null && !untestable && compared && headBefore !== null
+        ? readOffHistory(ports, step, headBefore, workTree.commit)
+        : null;
     // A committed test turn: the files its commit changed from the tree before it that are not tests.
     const nonTests =
       step.kind === "test" && !untestable && compared && workTree !== null
@@ -688,7 +697,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       nonTests === "unreadable" ||
       changedFiles === "unreadable" ||
       submodules === "unreadable" ||
-      writtenFiles === "unreadable"
+      writtenFiles === "unreadable" ||
+      offHistory === "unreadable"
         ? stopRun(state, "git-error", stepName(step))
         : next(state, {
             exitCode,
@@ -707,6 +717,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             changedFiles: changedFiles ?? [],
             writtenFiles: writtenFiles ?? [],
             headMoved,
+            offHistory,
             unrecordedSubmodules: submodules?.unrecorded ?? [],
             notCheckedOut: submodules?.notCheckedOut ?? [],
           });
@@ -968,6 +979,21 @@ function readUnrecorded(
     return { unrecorded, notCheckedOut: readNotCheckedOut(ports, state, commit).filter((path) => !named.has(path)) };
   } catch (error) {
     ports.output(`pharn-loop: cannot compare the submodules with the commit of ${stepName(step)}: ${message(error)}\n`);
+    return "unreadable";
+  }
+}
+
+/**
+ * `from`, the commit the step before `step` left, when `commit`, the turn's, does not descend from it; null when it does;
+ * "unreadable" when the port could not say: why is written to the output.
+ */
+function readOffHistory(ports: Ports, step: Step, from: string, commit: string): string | null | "unreadable" {
+  try {
+    return ports.descends({ ancestor: from, commit }) ? null : from;
+  } catch (error) {
+    ports.output(
+      `pharn-loop: cannot tell whether the commit of ${stepName(step)} descends from ${from}: ${message(error)}\n`,
+    );
     return "unreadable";
   }
 }

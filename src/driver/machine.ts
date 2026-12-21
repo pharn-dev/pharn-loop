@@ -61,6 +61,12 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           the run's second
 //   E13 build                               0, asked questions     needs-person (task-unclear)
 //                                           and changed no file
+//   E19 test, build or fix                  0, or killed at time   terminal (git-error)
+//                                           limit the run's first,
+//                                           and its commit does
+//                                           not descend from the
+//                                           commit the step before
+//                                           it left
 //   E14 build or fix                        0, or killed at time   needs-person (gate-command-changed)
 //                                           limit the run's first,
 //                                           and the run's commits
@@ -204,6 +210,16 @@ import { type Cause, stopReason } from "./stops.js";
 // commit holds have to be committed or removed, and a commit nothing ran on has to be checked out. One whose directory
 // holds files is in the first line only, so no submodule is named twice. T2 names one that the test turn empties or
 // adds, so that a test cannot be red for a missing submodule alone.
+// E19 comes after E11, E6, E7 and E13 and before E14 and every rule after it: a committed test, build or fix turn whose
+// commit does not descend from the commit the step before it left moved HEAD off the run's history, as a reset to an
+// older commit, an amend or a rebase of an earlier turn's commit does. pharn-guard and the check's own git calls compare
+// the run from the merge base of their base and HEAD, which can then be a commit before the base: a test the base commit
+// added is not there to be deleted, and the base's coverage threshold is not read, while the squash puts the turn's tree
+// on the base all the same (CORE-1343). It is a stop, not red: the next turn's step before would be the commit off the
+// history, so a fix turn that only built on it would descend from it, and the run could end green. The driver asks git
+// through the `descends` port, in the repository's own git directory, with each commit's parents as it records them; it
+// decides from its answer alone. A turn that commits on top of the step's commit, or merges another commit into it,
+// descends from it.
 // The turn that asked is not an iteration: the next build turn is iteration 1 again. One that asks again after the
 // answers stops on E13 too, and the run takes no second round. A gate command killed at its time limit is unmeasured: it
 // counts as red in its round, so a run never ends green on it, and on the base it blocks the run. At entry each gate
@@ -219,6 +235,7 @@ import { type Cause, stopReason } from "./stops.js";
 //
 // Three stops do not come from an exit code. When the driver cannot commit an agent turn, or HEAD or the work tree cannot
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
+// So does a turn whose history git cannot read; one whose commit does not descend from the step before it is E19.
 // When the driver cannot remove a coverage or JUnit report before the first command of a round, or before the test
 // command after the test turn, the step does not start, and the driver stops the run terminal (report-error), naming the
 // report and the error code. When the agent port says, before a run's first step, that it does not start the run's agent,
@@ -287,6 +304,11 @@ export interface StepOutcome {
    * the command moved it; null for any other step and when HEAD stayed. Shown in the stop, never read to decide more.
    */
   headMoved: { from: string; to: string } | null;
+  /**
+   * For a committed test, build or fix turn whose commit does not descend from the commit the step before it left, that
+   * commit; null for any other step and when it does. Shown in the stop, never read to decide more (E19).
+   */
+  offHistory: string | null;
   /**
    * For a committed build or fix turn, the submodules whose directory holds other files than the turn's commit records
    * for them, and other than just before the run's first agent turn (`newlyUnrecorded`); empty for any other step and
@@ -390,6 +412,9 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
   if (step.kind === "test") {
     if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
     if (!timedOut && exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6
+    if (outcome.offHistory !== null) {
+      return stopRun(state, "git-error", `${stepName(step)}: ${offHistoryLine(outcome.offHistory)}`); // E19
+    }
     if (outcome.gateChanges.length > 0) {
       return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E14
     }
@@ -425,6 +450,9 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     if (timedOut && hasTimedOutTurn(state)) return stopRun(state, "agent-timeout", stepName(step)); // E11
     if (!timedOut && exitCode !== 0) return stopRun(state, "agent-failed", stepName(step)); // E6, E7
     if (step.kind === "build" && outcome.asked) return stopRun(state, "task-unclear", stepName(step)); // E13
+    if (outcome.offHistory !== null) {
+      return stopRun(state, "git-error", `${stepName(step)}: ${offHistoryLine(outcome.offHistory)}`); // E19
+    }
     if (outcome.gateChanges.length > 0) {
       return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E14
     }
@@ -588,6 +616,11 @@ const WRITTEN_BY_COMMAND = "written by the command";
 
 /** How many characters of a commit id a stop shows. */
 const SHORT_COMMIT = 7;
+
+/** What a stop on E19 says of `from`, the commit the step before the turn left, which the turn's commit does not descend from. */
+export function offHistoryLine(from: string): string {
+  return `HEAD does not descend from ${from.slice(0, SHORT_COMMIT)}, the commit the step before it left`;
+}
 
 /** True when a gate command changed or wrote a file git does not ignore, or moved HEAD (E17). */
 function changedByCommand(outcome: StepOutcome): boolean {

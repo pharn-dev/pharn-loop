@@ -301,6 +301,40 @@ describe("a run's worktree and branch", () => {
     expect(repo.git("rev-parse", state.branch).trim()).toBe(state.base);
   });
 
+  test("an agent that commits and then undoes its own commit with a soft reset ends green", async () => {
+    const repo = newRepo();
+    const agent =
+      "printf 'built\\n' > feature.txt && git add feature.txt && git commit -q -m x && git reset -q --soft HEAD~1";
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    expect(ran.code).toBe(EXIT_OK);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expectSquashed(repo, state);
+    expect(repo.git("diff", "--name-only", state.base, state.branch)).toBe("feature.txt\n");
+  });
+
+  test("a fix turn that moves HEAD back off the build turn's commit stops the run terminal (git-error) before the gate", async () => {
+    const repo = newRepo();
+    const stub = writeScenario({ turns: [{ steps: [BUG] }, { steps: [FIXED] }] });
+    onTestFinished(stub.cleanup);
+    // The second turn fixes the bug and moves HEAD back to the base: its commit still descends from the base, but not
+    // from the build turn's commit, which the gate judged red.
+    const agent = `${stubAgentCommand(stub.path)} && { [ "$(cat ${shellQuote(`${stub.path}.turn`)})" != 2 ] || git reset --quiet --soft HEAD~1; }`;
+    const gates = [NO_BUG, WRITES_COVERAGE].flatMap((gate) => ["--gate", gate]);
+    const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates], repo);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    const built = state.steps.find((step) => step.kind === "build")?.commit ?? "";
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `fix (iteration 2): HEAD does not descend from ${built.slice(0, 7)}, the commit the step before it left`,
+    });
+    expect(state.steps.filter((step) => step.iteration === 2).map((step) => step.kind)).toEqual(["fix"]);
+    const fixed = state.steps.at(-1)?.commit ?? "";
+    expect(repo.git("rev-list", "--parents", "-n", "1", fixed).trim()).toBe(`${fixed} ${state.base}`);
+    expect(state.squash).toBeNull();
+  });
+
   test("runs no git hook of the repository or of its configuration, and git run by hand after it still does", async () => {
     const repo = newRepo();
     const hooks = logHooks(repo);

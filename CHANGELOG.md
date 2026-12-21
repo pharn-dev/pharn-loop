@@ -110,6 +110,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   the round and are held against their record. A gate command that leaves a file in the directory of a
   submodule that is not checked out now stops the run `needs-person (gate-changed-files)`, and a `.git`
   there that names a clone elsewhere no longer hides what a turn left beside it.
+- A turn that moves HEAD to a commit before the base can no longer end green
+  ([CORE-1343](https://linear.app/pharn-dev/issue/CORE-1343)), a known gap of 0.3.0. pharn-guard compares
+  the run from the merge base of the base and HEAD, so after `git reset --soft HEAD~1` a test the base commit
+  added could be deleted unseen, and the squash delivered the deletion on the base. A turn whose commit does
+  not descend from the commit the step before it left now stops the run `terminal (git-error)` before the
+  gate. That also stops a turn that amends, resets or rebases a commit an earlier turn made: undo the files,
+  not the commit.
 
 ## [0.3.0] - 2026-12-20
 
