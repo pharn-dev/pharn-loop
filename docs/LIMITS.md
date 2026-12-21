@@ -1018,7 +1018,14 @@
   own checkout stays sparse. In a partial clone, git fetches the contents of the files your sparse
   checkout leaves out when `run` makes the worktree, which in a large repository can take long and
   cost a large download ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)); when it cannot
-  fetch them, `run` refuses with git's error and leaves no worktree and no branch. The gate commands run
+  fetch them, `run` refuses with git's error and leaves no worktree and no branch. git asks for no
+  password there (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`): a remote that needs one your
+  credential helper does not give makes `run` refuse with git's error, and a checkout that takes
+  longer than 30 minutes is killed and `run` refuses, saying so. A helper that asks in a window of its
+  own, as `GIT_ASKPASS` or `ssh` can, still asks until then. The driver's later git calls, such as the
+  commit of a turn and a round's checkout, run with neither: in a partial clone, one that reads an
+  object the clone lacks, which a turn's commit can name, may fetch it, with no limit (not measured
+  yet, [CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)). The gate commands run
   on every file, so one that passes only on the files your sparse checkout keeps can be red at entry.
   An agent's own `git checkout`, `git reset --hard` or `git stash` in the worktree may apply the
   sparse checkout again and remove such files; the next round writes them back. A setup command that

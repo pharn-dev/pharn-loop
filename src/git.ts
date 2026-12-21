@@ -33,7 +33,8 @@ import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
-// string. Nothing here pushes or talks to a remote. A listing of the index, of a tree or of a checkout's status grows
+// string. Nothing here pushes, and only the checkout of a new worktree talks to a remote: in a partial clone it fetches
+// what the clone lacks, asking for no password, within a time limit. A listing of the index, of a tree or of a checkout's status grows
 // with the repository: git writes it to a file, read a record at a time. Any other output is read whole, up to
 // GIT_BUFFER. Every git call goes through spawnGit, and none runs a hook of the repository or of its configuration. A
 // path git gives is read as bytes: the driver gives those bytes back to git and to the file system, and turns them into
@@ -69,6 +70,19 @@ const DRIVER_CONFIG = [
  * as they were before the command (CORE-1342).
  */
 const WHOLE_CHECKOUT = ["-c", "core.sparseCheckout=false"];
+
+/**
+ * How long the checkout of a new worktree may take: in a partial clone git fetches the files a sparse checkout left out
+ * from the remote, and a fetch that does not end would hold `run` forever. The driver's default limit of a step it has
+ * not measured.
+ */
+export const WORKTREE_CHECKOUT_TIMEOUT_MS = 30 * 60_000;
+
+/**
+ * What that checkout runs with: git and Git Credential Manager ask for no password in the terminal, so a remote that
+ * needs one the credential helper does not give fails at once rather than waiting for an answer nobody gives.
+ */
+const NO_PROMPT = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
 
 /**
  * The variables that point git at a repository, its objects, a work tree or an index: those of `git rev-parse
@@ -393,13 +407,14 @@ export interface Git {
   canCommit: (cwd: string) => boolean;
   /**
    * Creates branch `branch` at `base` and checks it out in a new worktree at `path`, every file of it, whatever sparse
-   * checkout the checkout at `root` has: in a partial clone, git fetches the contents it lacks. The parent directory is
+   * checkout the checkout at `root` has: in a partial clone, git fetches the contents it lacks, asking for no password,
+   * and the checkout is killed after `limitMs` (WORKTREE_CHECKOUT_TIMEOUT_MS by default). The parent directory is
    * created.
    * When it throws, the branch it created is gone: deleted only from `base`, and only once no worktree has it checked
    * out. When it cannot be deleted, the error says the branch is kept and why. A branch of that name that was already
    * there is never deleted.
    */
-  addWorktree: (root: string, path: string, branch: string, base: string) => void;
+  addWorktree: (root: string, path: string, branch: string, base: string, limitMs?: number) => void;
   /**
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
    * the tree whose id `tree` gives, before its "+". Nothing is committed inside a submodule.
@@ -1302,7 +1317,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     leftOut: (cwd) => leftOutIn(cwd).map(pathText),
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
-    addWorktree: (root, path, branch, base) => {
+    addWorktree: (root, path, branch, base, limitMs = WORKTREE_CHECKOUT_TIMEOUT_MS) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
       const quiet = hooksOff(root, env);
       const ref = `refs/heads/${branch}`;
@@ -1315,17 +1330,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         // naming the checkout would make the reset act on the checkout. Every file of the base, though git copies the
         // checkout's sparse checkout to the new worktree: the entry round judges the files every later round does, and a
         // partial clone fetches what the sparse checkout left out now, before any agent turn.
+        // With no password asked for, and a time limit: a partial clone's fetch from a remote that does not answer would
+        // otherwise hold `run` forever.
         const inWorktree = worktreeEnv(env);
         try {
-          write(
-            path,
-            hooksOff(path, inWorktree),
-            ...WHOLE_CHECKOUT,
-            "reset",
-            "--hard",
-            "--quiet",
-            "--no-recurse-submodules",
-          );
+          const args = [...WHOLE_CHECKOUT, "reset", "--hard", "--quiet", "--no-recurse-submodules"];
+          const call = { env: hooksOff(path, { ...inWorktree, ...NO_PROMPT }), timeout: limitMs };
+          const checkout = spawnGit(path, args, call);
+          if ((checkout.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+            throw new Error(
+              `the checkout of the base was killed at its limit of ${limitMs / 1000}s: in a partial clone git fetches ` +
+                "the files a sparse checkout leaves out from your remote, and the fetch did not end",
+            );
+          }
+          outputOf(args, checkout);
         } catch (error) {
           spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
           throw error;

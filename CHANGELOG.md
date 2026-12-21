@@ -40,7 +40,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 - The run's worktree holds every file of the base, and each gate round every file of the turn's commit,
   whatever sparse checkout your checkout has ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   Your own checkout stays sparse. In a partial clone, git fetches the contents of the files your sparse
-  checkout leaves out when `run` makes the worktree, and `run` refuses with git's error when it cannot.
+  checkout leaves out when `run` makes the worktree, asking for no password and within 30 minutes, and `run`
+  refuses with git's error when it cannot.
   A gate command that passes only on the files your sparse checkout keeps can be red at entry. A
   checked-out submodule whose repository sets a sparse checkout, your global `core.sparseCheckout`
   included, counts as not checked out: a turn that sets one, or moves one that is sparse, is red before the gate. One

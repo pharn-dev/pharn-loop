@@ -145,6 +145,35 @@ describe("addWorktree", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  test("gives up on the checkout of a sparse partial clone whose remote does not answer, at its time limit, asking for no password, and leaves no branch and no worktree", () => {
+    const origin = createFixtureRepo({ "README.md": "# app\n", "docs/a.md": "a\n", "src/b.js": "b();\n" });
+    onTestFinished(origin.cleanup);
+    origin.git("config", "uploadpack.allowFilter", "true");
+    const clone = join(origin.stateHome, "partial");
+    origin.git("clone", "--quiet", "--filter=blob:none", "--sparse", `file://${origin.dir}`, clone);
+    const inClone = (...args: string[]): string => origin.git("-C", clone, ...args);
+    inClone("sparse-checkout", "set", "src");
+    // A remote that writes what git and Git Credential Manager were told about prompts, and then does not answer.
+    const said = join(origin.stateHome, "env.txt");
+    const remote = join(origin.stateHome, "remote.sh");
+    writeFileSync(remote, `printf '%s %s\\n' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE" > '${said}'\nexec sleep 10\n`);
+    inClone("config", "protocol.ext.allow", "always");
+    inClone("remote", "set-url", "origin", `ext::sh ${remote}`);
+    const git = createGit(origin.env);
+    const path = join(origin.stateHome, "worktrees", RUN);
+
+    const started = Date.now();
+    expect(() => git.addWorktree(clone, path, BRANCH, git.head(clone), 1_500)).toThrow(
+      /the checkout of the base was killed at its limit of 1\.5s/,
+    );
+    // The remote holds the fetch for 10 s: the limit ended it before that.
+    expect(Date.now() - started).toBeLessThan(8_000);
+    expect(readFileSync(said, "utf8")).toBe("0 never\n");
+    expect(inClone("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(inClone("worktree", "list", "--porcelain")).not.toContain(RUN);
+    expect(existsSync(path)).toBe(false);
+  });
+
   test("runs no hook of the repository", () => {
     const repo = createFixtureRepo();
     onTestFinished(repo.cleanup);
