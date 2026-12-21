@@ -1,8 +1,8 @@
 # The git floor, against real git builds
 
-Measured on 2026-12-20 on macOS (arm64), with [`git-minimum.mjs`](./git-minimum.mjs) and Node
-24.13.1. `run`, `resume`, `answer` and `clean` refuse a git older than `GIT_MIN_VERSION`, 2.36.0, in
-[`src/git.ts`](../src/git.ts). The floor was read in git's release notes; this is what git itself
+Measured on 2026-12-21 on macOS (arm64), with [`git-minimum.mjs`](./git-minimum.mjs) and Node
+24.13.1. `run`, `resume`, `answer`, `clean` and `host` refuse a git older than `GIT_MIN_VERSION`,
+2.36.0, in [`src/git.ts`](../src/git.ts). The floor was read in git's release notes; this is what git itself
 does below it and at it. 2.35.8 is the last 2.35 release. 2.41.0 is here because git up to it lets
 `core.useReplaceRefs` win over `GIT_NO_REPLACE_OBJECTS`, which the driver's git calls allow for.
 
@@ -39,17 +39,22 @@ ran with that git first on the `PATH`.
 
 | git | `test/driver/worktree.test.ts` | Exit | As the driver relies on |
 | --- | --- | ---: | --- |
-| 2.35.8 | 8 of 54 passed | 1 | refused by the driver |
-| 2.35.8, giving its version as 2.36.0 | 37 of 54 passed | 1 | refused by the driver |
-| 2.36.0 | 54 of 54 passed | 0 | yes |
-| 2.41.0 | 54 of 54 passed | 0 | yes |
+| 2.35.8 | 7 of 64 passed | 1 | refused by the driver |
+| 2.35.8, giving its version as 2.36.0 | 11 of 64 passed | 1 | refused by the driver |
+| 2.36.0 | 64 of 64 passed | 0 | yes |
+| 2.41.0 | 64 of 64 passed | 0 | yes |
 
 - **2.35.8** does not know `-z` of `git worktree list --porcelain`, and has the other six: that
-  option alone sets the floor. Its 46 failed tests say only that the driver refuses it. So the tests
-  ran again with that git giving its version as 2.36.0, and the driver went on: 17 failed. 14 are of
-  `clean`, which could not list the worktrees and kept what it was to remove. 3 are of runs that
-  could not start, and left their branch or their worktree behind. The refusal prevents both.
-- **2.36.0** and **2.41.0** ran all seven commands and passed all 54 tests.
+  option alone sets the floor. Its 57 failed tests say only that the driver refuses it. So the tests
+  ran again with that git giving its version as 2.36.0, and the driver went on: 53 failed. In each,
+  `run` stopped at `git worktree list --porcelain -z` with git's own error, before it made a branch,
+  a worktree or a state, and the tests of `clean`, `resume` and the git a run started with had no
+  run to work on. Measured on 2026-12-20, while `worktrees()` still read the newline form where git
+  refused `-z` ([CORE-1284](https://linear.app/pharn-dev/issue/CORE-1284)), 17 of 54 failed there:
+  14 of `clean`, which could not list the worktrees and kept what it was to remove, and 3 of runs
+  that could not start and left their branch or their worktree behind. The refusal prevents all of
+  it.
+- **2.36.0** and **2.41.0** ran all seven commands and passed all 64 tests.
 
 ## How to run it again
 
