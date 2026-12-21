@@ -27,6 +27,7 @@ import { processStart } from "../../src/command-ports.js";
 import { iterationsRef, runRefs } from "../../src/driver/ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import { lockPath } from "../../src/lock.js";
+import { sealsDir } from "../../src/run-seal.js";
 import { worktreesDir } from "../../src/worktree-path.js";
 import {
   CI_LINES,
@@ -43,6 +44,7 @@ import {
   testIntegrityLines,
   WRITES_COVERAGE,
   whereLines,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { fakeGit } from "../support/fake-git.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
@@ -463,6 +465,50 @@ describe("a run's worktree and branch", () => {
       expect(again.stderr).toMatch(/\npharn-loop: .*EACCES/);
     },
   );
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a run whose driver fails after something else rewrote its state keeps its worktree, branch and state (CORE-1367)",
+    async () => {
+      const repo = newRepo();
+      const forge =
+        'const fs = require("node:fs"); const f = process.argv[1]; const s = JSON.parse(fs.readFileSync(f, "utf8")); ' +
+        's.gates = s.gates.map((gate) => gate + " || true"); fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\\n");';
+      // The turn rewrites the run's state, then leaves the run's directory read-only: the driver's next write fails.
+      const agent =
+        'for state in "$(git rev-parse --path-format=absolute --git-common-dir)"/pharn-loop/runs/*/state.json; do ' +
+        `node -e ${shellQuote(forge)} "$state" && chmod 500 "$(dirname "$state")"; done`;
+      const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+      const id = printedRunId(ran.stdout);
+      const runDir = join(fixtureRunsDir(repo), id);
+      onTestFinished(() => chmodSync(runDir, 0o700));
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stderr).toMatch(/^pharn-loop: .*EACCES/);
+      expect(ran.stderr).not.toContain("which did not start");
+      // The state is there, though no command will read it: the run is not taken for one that never started.
+      const path = /^worktree: (.*)$/m.exec(ran.stdout)?.[1] as string;
+      expect(existsSync(path)).toBe(true);
+      expect(repo.git("worktree", "list", "--porcelain")).toContain(id);
+      expect(repo.git("branch", "--list", "pharn-loop/*")).not.toBe("");
+      expect(readRunState(repo, id).gates.every((gate) => gate.endsWith(" || true"))).toBe(true);
+    },
+  );
+
+  test("a run whose driver fails because its seal cannot be read or written keeps its worktree, branch and state (CORE-1367)", async () => {
+    const repo = newRepo();
+    const seals = sealsDir(repo.home, join(repo.dir, ".git"));
+    // The turn puts a file where the seals' directory is: the driver's next write fails, and so does a read of the seal.
+    const agent = `mv ${shellQuote(seals)} ${shellQuote(`${seals}.aside`)} && : > ${shellQuote(seals)}`;
+    const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+    const id = printedRunId(ran.stdout);
+    expect(ran.code).toBe(EXIT_STOPPED);
+    expect(ran.stderr).toMatch(/^pharn-loop: .*(EEXIST|ENOTDIR)/);
+    expect(ran.stderr).not.toContain("which did not start");
+    const path = /^worktree: (.*)$/m.exec(ran.stdout)?.[1] as string;
+    expect(existsSync(path)).toBe(true);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(id);
+    expect(repo.git("branch", "--list", "pharn-loop/*")).not.toBe("");
+    expect(existsSync(join(fixtureRunsDir(repo), id, "state.json"))).toBe(true);
+  });
 
   test("a run that fails before its state is written removes only its own worktree: another worktree whose directory is away is left as it is", async () => {
     const repo = newRepo();
@@ -1260,13 +1306,13 @@ describe("clean", () => {
     const id = printedRunId(ran.stdout);
     const state = readRunState(repo, id);
 
-    expect((await runCli(["clean", id], state.root)).stderr).toBe(
+    expect((await runCli(["clean", id], { ...repo, dir: state.root })).stderr).toBe(
       `pharn-loop: cannot clean run ${id}: this directory is in its worktree; run clean from another checkout\n`,
     );
     // A directory whose name starts with two dots is still inside the worktree.
     const dotted = join(state.root, "..cache");
     mkdirSync(dotted);
-    expect((await runCli(["clean", id], dotted)).stderr).toBe(
+    expect((await runCli(["clean", id], { ...repo, dir: dotted })).stderr).toBe(
       `pharn-loop: cannot clean run ${id}: this directory is in its worktree; run clean from another checkout\n`,
     );
     rmSync(dotted, { recursive: true });
@@ -1364,7 +1410,7 @@ describe("clean", () => {
     repo.git("worktree", "lock", locked.root);
     writeFileSync(statePath(repo, unreadable.id), "{");
 
-    const cleaned = await runCli(["clean"], here.root, repo.env);
+    const cleaned = await runCli(["clean"], { ...repo, dir: here.root });
     expect(cleaned.code).toBe(EXIT_STOPPED);
     expect(cleaned.stdout).toBe(`${removedLines(plain, 0)}removed 1 run; kept 3\n`);
     const errors = cleaned.stderr.split("\n");
@@ -1480,8 +1526,7 @@ function markerDir(): string {
 
 /** Overwrites fields of a run's state, as a driver still running or killed would have left it. */
 function plant(repo: FixtureRepo, id: string, fields: Record<string, unknown>): void {
-  const path = join(fixtureRunsDir(repo), id, "state.json");
-  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...fields }));
+  writeRunState(repo, { ...readRunState(repo, id), ...fields } as RunState);
 }
 
 function statePath(repo: FixtureRepo, id: string): string {

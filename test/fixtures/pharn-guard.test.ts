@@ -110,6 +110,7 @@ async function check(
     reportPath,
     entry: false,
     baseCoverage: join(scratchDir(), "base-coverage"),
+    baseCoverageDigest: null,
     timeoutMs: 120_000,
   });
   return { result, reportPath, output };
@@ -588,6 +589,7 @@ describe("the strict policy file", () => {
       reportPath: join(scratchDir(), "report.json"),
       entry: false,
       baseCoverage: join(scratchDir(), "base-coverage"),
+      baseCoverageDigest: null,
       timeoutMs: 300,
     });
     expect(result).toMatchObject({ timedOut: true });
@@ -821,6 +823,7 @@ describe("the check port", () => {
       reportPath,
       entry: false,
       baseCoverage: join(scratchDir(), "base-coverage"),
+      baseCoverageDigest: null,
       timeoutMs: 300,
     });
     expect(result).toMatchObject({ exitCode: 143, timedOut: true });
@@ -856,6 +859,7 @@ describe("the check port", () => {
       reportPath,
       entry: false,
       baseCoverage: join(scratchDir(), "base-coverage"),
+      baseCoverageDigest: null,
       timeoutMs: 60_000,
     });
     expect(result).toEqual({
@@ -906,6 +910,7 @@ describe("the check port", () => {
       reportPath: join(scratchDir(), "report.json"),
       entry: false,
       baseCoverage: join(scratchDir(), "base-coverage"),
+      baseCoverageDigest: null,
       timeoutMs: 60_000,
     });
     expect(result).toMatchObject({ coverageMissing: true });
@@ -969,6 +974,7 @@ describe("the check port", () => {
         reportPath: join(scratchDir(), "report.json"),
         entry: false,
         baseCoverage: join(scratchDir(), "base-coverage"),
+        baseCoverageDigest: null,
         timeoutMs: 60_000,
       });
       expect(result).toMatchObject({ coverageMissing: true });
@@ -1003,6 +1009,7 @@ describe("the check port", () => {
       reportPath: join(scratchDir(), "report.json"),
       entry: false,
       baseCoverage: join(scratchDir(), "base-coverage"),
+      baseCoverageDigest: null,
       timeoutMs: 60_000,
     });
     expect(result).toMatchObject({ coverageMissing: true });

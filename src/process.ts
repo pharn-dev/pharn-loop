@@ -82,7 +82,10 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     let transcriptFd: number | null = null;
     if (spec.transcript != null) {
       try {
-        transcriptFd = openSync(spec.transcript, "w", 0o600);
+        // Created afresh, never through what stands at its path: a symbolic link or a FIFO put there, as under the git
+        // directory a process an agent turn left running can, is removed, not followed or opened (CORE-1367).
+        rmSync(spec.transcript, { force: true });
+        transcriptFd = openSync(spec.transcript, "wx", 0o600);
       } catch (error) {
         resolve({ spawnError: `cannot write the transcript: ${messageOf(error)}`, ...noOutput() });
         return;

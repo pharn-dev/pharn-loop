@@ -169,9 +169,10 @@ describe("AC2: with the flag it runs, and the summary says it ran on the host", 
     const id = printedRunId(ran.stdout);
     const state = readRunState(repo, id);
     expect(state).toMatchObject({ where: "local", unattended: false, hostAccepted: true });
-    // The flag is for this run: it records nothing, in the state or in the account's home.
+    // The flag is for this run: it records nothing, in the state or in the account's home, where only the seals of the
+    // runs' states are (CORE-1367).
     expect(state).not.toHaveProperty("hostAcceptedAt");
-    expect(readdirSync(repo.home)).toEqual([]);
+    expect(readdirSync(join(repo.home, ".local", "state", "pharn-loop"))).toEqual(["seals"]);
     expect(state.stop?.stop).toBe("green");
     expect(turnsPlayed(agent)).toBe(1);
     // At the start, next to the gate it runs.

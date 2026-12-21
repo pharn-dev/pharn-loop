@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRunId } from "./driver/run-id.js";
-import { DIR_MODE, FILE_MODE } from "./driver/run-store.js";
+import { DIR_MODE, FILE_MODE, readRegularFile } from "./driver/run-store.js";
 
 // One process at a time for a run. Each run has its own lock, so runs in one repository go on side by side, each in its
 // own worktree. `run`, `resume`, `answer` and `clean` take the run's lock before they look at the run and hold it until
@@ -120,9 +120,10 @@ function release(dir: string, number: number, text: string): void {
   if (highest(dir) === number && readText(path) === text) rmSync(path, { force: true });
 }
 
+/** The text of the lock file at `path`, or null when it is not a regular file that can be read: a FIFO is not waited on. */
 function readText(path: string): string | null {
   try {
-    return readFileSync(path, "utf8");
+    return readRegularFile(path).toString("utf8");
   } catch {
     return null;
   }

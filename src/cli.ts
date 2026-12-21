@@ -12,7 +12,7 @@ import { stepName } from "./driver/machine.js";
 import { iterationsRef, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
-import { createStore, type Store } from "./driver/run-store.js";
+import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
 import {
   type Checker,
   isAgentTurn,
@@ -93,6 +93,7 @@ import {
   placementOf,
   RUNNER_VARIABLE,
 } from "./place.js";
+import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
 import { escapeControlCharacters, holdsControlCharacter, shown } from "./text.js";
@@ -570,7 +571,6 @@ async function run(
   // the task is read and before the lock. The path is the run's own, not one like it: the run id is not made from the
   // task, and only the branch name is.
   const commonDir = git.commonDir(root);
-  const store = createStore(commonDir);
   const id = newRunId();
   const path = worktreePath(context.env, commonDir, id);
   const places = { checkout: root, gitDir: commonDir, worktrees: git.worktrees(root) };
@@ -621,6 +621,9 @@ async function run(
   };
   const mismatch = pharnGuardMismatch(context);
   if (mismatch !== null) return refuse(io, mismatch);
+  // The run's state is sealed in the account's home, outside the repository (CORE-1367): no place for the seal, no run.
+  const store = storeAt(places, context, true);
+  if (typeof store === "string") return refuse(io, store);
   // Read before the lock and the worktree, the first things made for the run: a status git cannot give stops it here,
   // with nothing to undo.
   const clean = git.isClean(root);
@@ -1171,7 +1174,8 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   const missing = git.missing();
   if (missing !== null) return refuse(io, missing);
   const root = git.toplevel(context.cwd);
-  const store = createStore(git.commonDir(root));
+  const store = storeOf(root, git.commonDir(root), context);
+  if (typeof store === "string") return refuse(io, store);
   const ids = store.list();
   const id = given ?? ids.at(-1);
   if (id === undefined) return refuse(io, "no run in this repository");
@@ -1216,7 +1220,8 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
   if (oldGit !== null) return refuse(io, oldGit);
   const root = git.toplevel(context.cwd);
   const commonDir = git.commonDir(root);
-  const store = createStore(commonDir);
+  const store = storeOf(root, commonDir, context);
+  if (typeof store === "string") return refuse(io, store);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
   const lock = takeLock(commonDir, id);
   if (lock.kind === "busy") {
@@ -1268,7 +1273,8 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
   if (oldGit !== null) return refuse(io, oldGit);
   const root = git.toplevel(context.cwd);
   const commonDir = git.commonDir(root);
-  const store = createStore(commonDir);
+  const store = storeOf(root, commonDir, context);
+  if (typeof store === "string") return refuse(io, store);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
   // A run that takes no answers is refused first, before the answers are read (standard input may wait for its end)
   // and before the version checks, which only matter to a run that goes on. answerRun asks again under the lock.
@@ -1360,6 +1366,33 @@ function runsGitProblem(git: string | null, env: NodeJS.ProcessEnv, id: string):
 }
 
 /**
+ * The run store of the repository whose places are `places`, with the seals of its runs in the account's home, or why
+ * there can be none there (src/run-seal.ts): the store refuses a state its seal does not match. With `make`, the
+ * seals' directory is made now, so a run that could not seal its state is refused before anything of it is made.
+ */
+function storeAt(places: RepositoryPlaces, context: Context, make = false): Store | string {
+  const place = sealPlace(context.home ?? accountHome(), places);
+  const none = "no place for the seals of the runs' states";
+  if ("why" in place) return escapeControlCharacters(`${none}: ${place.why}`);
+  if (make) {
+    try {
+      makeDirDurably(place.dir);
+    } catch (error) {
+      return escapeControlCharacters(`${none}: cannot make ${place.dir}: ${messageOf(error)}; ${SEAL_HOME_ADVICE}`);
+    }
+  }
+  return createStore(places.gitDir, place.dir);
+}
+
+/**
+ * `storeAt` for the repository whose work tree is `root`. The repository's other worktrees are not listed: `run` made the
+ * seals' place outside them, and `resume` and `answer` run the git of the PATH no more than they must (CORE-1356).
+ */
+function storeOf(root: string, commonDir: string, context: Context): Store | string {
+  return storeAt({ checkout: root, gitDir: commonDir, worktrees: [] }, context);
+}
+
+/**
  * Has the rest of this process run the git run `id` started with, which its state names, in place of the one on the
  * PATH, which has only found the repository (CORE-1356), with no PATH too: a git a turn put in an earlier directory of
  * the PATH before it asked a question is not the one that judges the run. Returns what puts the PATH's git back, or why
@@ -1422,7 +1455,8 @@ function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Contex
   if (oldGit !== null) return refuse(io, oldGit);
   const root = git.toplevel(context.cwd);
   const commonDir = git.commonDir(root);
-  const store = createStore(commonDir);
+  const store = storeOf(root, commonDir, context);
+  if (typeof store === "string") return refuse(io, store);
   const where = { git, root, commonDir, store };
   if (id === undefined) return cleanAll(where, dryRun, io, context);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
@@ -2025,8 +2059,9 @@ function configLines(state: RunState, git: Git, root: string): string {
 /**
  * Removes what `run` made before the driver failed, when it failed before the run's state was written: the worktree,
  * the branch and the run's directory. Only the run's own worktree record is removed. With no state, no `clean` could
- * find them. A run whose state was written keeps everything, for `resume` and `clean`. Returns true when the run has
- * no state.
+ * find them. A run whose state was written keeps everything, for `resume` and `clean`, and so does one whose state is
+ * there but cannot be read, as a state something else rewrote, or one whose seal cannot be read (CORE-1367): what the
+ * run made stays for a person to look at. Returns true when the run has no state.
  */
 function undoStart(
   git: Git,
@@ -2034,12 +2069,9 @@ function undoStart(
   io: Io,
   made: { root: string; path: string; branch: string; base: string; id: string },
 ): boolean {
-  try {
-    store.read(made.id);
-    return false;
-  } catch {
-    // No state to resume or clean the run from: what it made is removed below.
-  }
+  // A state file that is there was written, whatever a read of it, or of its seal, says now. Only with none is there
+  // nothing to resume or clean the run from: what it made is removed below.
+  if (store.hasState(made.id)) return false;
   try {
     git.removeWorktree(made.root, made.path);
     git.deleteBranch(made.root, made.branch, made.base);

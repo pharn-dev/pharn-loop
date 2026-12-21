@@ -208,7 +208,13 @@ function judge(runner, fixed, head, more = {}) {
     commit("change");
     if (runTests().status !== 0) return ["the tests", "-"];
     if (git("status", "--porcelain") !== "") throw new Error("the tests wrote a file");
-    const stale = staleCoverage({ env, cwd: dir, base, report: join(dir, COVERAGE), baseReport });
+    const stale = staleCoverage({
+      env,
+      cwd: dir,
+      base,
+      report: join(dir, COVERAGE),
+      baseReport: readFileSync(baseReport),
+    });
     if (stale.length > 0) return ["a stale report", "-"];
     put({ [STRICT_POLICY_FILE]: JSON.stringify(STRICT_POLICY) });
     const [node, bin] = pharnGuardArgv();

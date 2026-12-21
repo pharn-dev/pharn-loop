@@ -57,6 +57,8 @@ and reads `status`.
   from the environment `run` was started with, and refuses a host nobody accepted;
   `host-acceptance.ts` keeps a person's acceptance of this host for one repository, in their
   account's home directory, for `host accept`, `host revoke`, `host status` and `run`;
+  `run-seal.ts` says where the seal of each run's state goes, in the same home directory, outside
+  the repository: the store refuses a state whose bytes its seal does not match;
   `lock.ts` lets one process at
   a time act on a run.
 - `src/init/`: `pharn-loop init`. `skill.ts` holds the one skill body and the table of each agent's

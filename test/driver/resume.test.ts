@@ -38,6 +38,7 @@ import {
   WRITES_COVERAGE,
   WRITES_FEATURE,
   whereLines,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeAgents } from "../support/fake-agents.js";
@@ -1096,8 +1097,7 @@ function statePath(repo: FixtureRepo, id: string): string {
 
 /** Overwrites fields of a run's state, as a driver still running would have left it. */
 function plant(repo: FixtureRepo, id: string, fields: Partial<Record<keyof RunState, unknown>>): void {
-  const state = JSON.parse(readFileSync(statePath(repo, id), "utf8"));
-  writeFileSync(statePath(repo, id), JSON.stringify({ ...state, ...fields }));
+  writeRunState(repo, { ...readRunState(repo, id), ...fields } as RunState);
 }
 
 /**

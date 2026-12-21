@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 23;
+export const STATE_VERSION = 24;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -414,6 +414,12 @@ export interface RunState {
    * `answer` run it too, and so does `clean`'s squash (CORE-1356); the driver never reads it.
    */
   git: string | null;
+  /**
+   * The SHA-256 digest, as hex, of the base round's coverage report the check at entry kept in the run's directory, which
+   * later checks hold the round's report against; null until it kept one. The run's directory is under the git
+   * directory, which an agent turn can write: a check whose kept report is gone or another is not judged (CORE-1367).
+   */
+  baseCoverage: string | null;
   checker: Checker;
   /** The time limit of each gate command at entry, before any duration is measured. */
   entryTimeoutMs: number;
@@ -519,6 +525,18 @@ export function isTime(value: unknown): value is string {
 /** Thrown when a state file cannot be used. The message says which field is wrong. */
 export class StateError extends Error {}
 
+/** True when `value` is a SHA-256 digest as hex: 64 characters, each a digit or a lower-case letter a to f. */
+export function isDigest(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 64) return false;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    const digit = code >= 0x30 && code <= 0x39;
+    const letter = code >= 0x61 && code <= 0x66;
+    if (!digit && !letter) return false;
+  }
+  return true;
+}
+
 /** Parses and validates a state file's text. */
 export function parseState(text: string): RunState {
   let value: unknown;
@@ -573,6 +591,9 @@ export function validateState(value: unknown): RunState {
   if (state.model === "") throw new StateError("model is empty");
   if (!Array.isArray(state.gates) || state.gates.length === 0) throw new StateError("gates is not a non-empty list");
   for (const [index, gate] of state.gates.entries()) text(gate, `gates[${index}]`);
+  if (state.baseCoverage !== null && !isDigest(state.baseCoverage)) {
+    throw new StateError("baseCoverage is not null or a SHA-256 digest");
+  }
   if (!Array.isArray(state.gatePath)) throw new StateError("gatePath is not a list");
   for (const [index, dir] of state.gatePath.entries()) text(dir, `gatePath[${index}]`);
   const watch = record(state.watch, "watch");

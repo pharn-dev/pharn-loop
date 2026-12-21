@@ -17,6 +17,7 @@ import {
   runCli,
   TEST_COVERAGE,
   WRITES_COVERAGE,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { fakePharnGuard, GREEN_PHARN_GUARD } from "../support/fake-pharn-guard.js";
 import { type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
@@ -47,7 +48,7 @@ async function cli(
       stderr += text;
     },
   };
-  const context: Context = { cwd: repo.dir, env: repo.env, pharnGuard };
+  const context: Context = { cwd: repo.dir, env: repo.env, pharnGuard, home: repo.home };
   const code = await main(argv, io, context);
   return { code, stdout, stderr };
 }
@@ -300,7 +301,7 @@ describe("the configuration a run reads, and the run's own edits to it", () => {
     );
     const known = steps.findLast((step) => step.commit !== null)?.commit;
     const unread = { ...state, squash: null, steps };
-    writeFileSync(join(fixtureRunsDir(repo), state.id, "state.json"), JSON.stringify(unread));
+    writeRunState(repo, unread);
     const partial = await cli(["status", state.id], repo);
     expect(partial.stdout).toContain(`config: ${CONFIG_PATH} at ${base}\n${edited}`);
     expect(partial.stdout).toContain(`config edits: read up to ${known}: the last step recorded none\n`);
@@ -337,8 +338,7 @@ describe("the configuration a run reads, and the run's own edits to it", () => {
     const id = printedRunId(ran.stdout);
     const state = readRunState(repo, id);
     // The squash names a commit git does not have.
-    const path = join(fixtureRunsDir(repo), id, "state.json");
-    writeFileSync(path, JSON.stringify({ ...state, squash: "0".repeat(40) }));
+    writeRunState(repo, { ...state, squash: "0".repeat(40) });
     const status = await cli(["status", id], repo);
     expect(status.code).toBe(EXIT_OK);
     expect(status.stdout).toMatch(/\nconfig edits: cannot be read: .+\n/);
@@ -351,8 +351,7 @@ describe("the configuration a run reads, and the run's own edits to it", () => {
     const ran = await cli(["run", TASK], repo);
     const id = printedRunId(ran.stdout);
     const state = readRunState(repo, id);
-    const path = join(fixtureRunsDir(repo), id, "state.json");
-    writeFileSync(path, JSON.stringify({ ...state, base: "0".repeat(40) }));
+    writeRunState(repo, { ...state, base: "0".repeat(40) });
     const status = await cli(["status", id], repo);
     expect(status.code).toBe(EXIT_OK);
     expect(status.stdout).toMatch(new RegExp(`\nconfig: cannot be read at ${"0".repeat(40)}: .+\n`));

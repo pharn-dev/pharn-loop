@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, posix, relative, sep } from "node:path";
 import { byteText, pathText } from "../git.js";
 import { nulFields, readGit } from "./git-read.js";
@@ -476,8 +476,8 @@ function staleFile(change: {
 
 /**
  * The changed source files of the run's commits, from `base` to HEAD in the work tree at `cwd`, that the coverage report
- * at `report` was not written for, judged against the base round's report at `baseReport` (see the comment at the top).
- * None when either report is not lcov or the base report is not there. A submodule is left out. Throws, with git's
+ * at `report` was not written for, judged against the base round's report, `baseReport` (see the comment at the top).
+ * None when either report is not lcov or there is no base report. A submodule is left out. Throws, with git's
  * message, when git cannot say what changed or cannot show a changed source file.
  */
 export function staleCoverage(request: {
@@ -486,10 +486,11 @@ export function staleCoverage(request: {
   cwd: string;
   base: string;
   report: string;
-  baseReport: string;
+  /** The bytes of the base round's report, as the check at entry kept them, or null when it kept none. */
+  baseReport: Buffer | null;
 }): StaleFile[] {
   const { cwd, base } = request;
-  if (!existsSync(request.baseReport)) return [];
+  if (request.baseReport === null) return [];
   let places: string[];
   try {
     places = [cwd, realpathSync(cwd)];
@@ -499,7 +500,7 @@ export function staleCoverage(request: {
   // A report's line that is not UTF-8 is read byte by byte, the root's own characters included: each root is also
   // matched that way.
   const roots = [...new Set(places.flatMap((place) => [place, byteText(Buffer.from(place))]))];
-  const before = parseLcov(reportText(readFileSync(request.baseReport)), roots);
+  const before = parseLcov(reportText(request.baseReport), roots);
   const after = parseLcov(reportText(readFileSync(request.report)), roots);
   if (before === null || after === null) return [];
   const read = (...args: string[]): Buffer => readGit(cwd, request.env, args);

@@ -267,6 +267,7 @@ describe("the check port", () => {
       onStart: () => {},
       reportPath: join(run.repo.stateHome, "report.json"),
       baseCoverage: join(run.repo.stateHome, "none"),
+      baseCoverageDigest: null,
     });
     return { result, output, calls: fake.calls().length };
   }

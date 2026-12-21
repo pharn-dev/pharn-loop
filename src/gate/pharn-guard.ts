@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { CheckPort, CheckRequest, CheckResult } from "../driver/ports.js";
-import { FILE_MODE } from "../driver/run-store.js";
+import { FILE_MODE, readRegularFile } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
 import { runProcess } from "../process.js";
@@ -194,9 +195,17 @@ export function createCheckPort(
       request.output(`pharn-loop: ${notHeld}\n`);
       return notJudged(notHeld);
     }
-    if (request.entry) {
-      keepBaseCoverage(coverage, request.baseCoverage);
-    } else {
+    // At entry, the digest of the report kept for later checks: every result from here on carries it to the driver.
+    const kept = request.entry ? keepBaseCoverage(coverage, request.baseCoverage) : null;
+    const done = (result: CheckResult): CheckResult => (kept === null ? result : { ...result, keptCoverage: kept });
+    if (!request.entry) {
+      // The kept report is under the git directory, which an agent turn can write: only the one the check at entry kept,
+      // by the digest the run's state holds, is read, and only once (CORE-1367).
+      const baseReport = keptReport(request);
+      if (typeof baseReport === "string") {
+        request.output(`pharn-loop: ${baseReport}\n`);
+        return notJudged(baseReport);
+      }
       let stale: StaleFile[];
       try {
         stale = staleCoverage({
@@ -204,7 +213,7 @@ export function createCheckPort(
           cwd: request.cwd,
           base: request.base,
           report: coverage,
-          baseReport: request.baseCoverage,
+          baseReport,
         });
       } catch (error) {
         // A report no rule could hold against the base round's is not handed to pharn-guard: it would pass a copy.
@@ -232,10 +241,10 @@ export function createCheckPort(
       const named = namedObjects(missing);
       const why = `the repository does not hold git's objects ${named} that the check reads, and the check fetches nothing`;
       request.output(`pharn-loop: ${why}\n`);
-      return notJudged(why);
+      return done(notJudged(why));
     }
     const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
-    if (notPlaced !== null) return notJudged(notPlaced);
+    if (notPlaced !== null) return done(notJudged(notPlaced));
     let outcome: Awaited<ReturnType<typeof runProcess>>;
     let notRemoved: string | null = null;
     try {
@@ -256,8 +265,8 @@ export function createCheckPort(
       if (request.policy !== null) notRemoved = removePolicy(request.cwd, request.policy);
     }
     // Something at the policy's path that cannot be removed leaves a work tree no step left: the check is not judged.
-    if (notRemoved !== null) return notJudged(notRemoved);
-    if (!("exitCode" in outcome)) return notJudged(outcome.spawnError);
+    if (notRemoved !== null) return done(notJudged(notRemoved));
+    if (!("exitCode" in outcome)) return done(notJudged(outcome.spawnError));
     // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
     let report = outcome.transcript;
     if (report !== null && !hasReport(report)) {
@@ -276,7 +285,7 @@ export function createCheckPort(
     }
     // Exit 0 or 1 is a verdict, and its report lists what only warned.
     const judged = !outcome.timedOut && (outcome.exitCode === 0 || outcome.exitCode === 1) ? report : null;
-    return {
+    return done({
       exitCode: outcome.exitCode,
       timedOut: outcome.timedOut,
       report,
@@ -285,7 +294,7 @@ export function createCheckPort(
       noChange: red !== null && failsForNoChangeOnly(red),
       ...(red === null ? NO_FIXES : redFixes(red)),
       warnings: judged === null ? [] : warnFindings(judged),
-    };
+    });
   };
   return {
     clear: clearCoverage,
@@ -497,7 +506,7 @@ const FINDINGS = [
 export function redFixes(path: string): RedFixes {
   let report: Record<string, unknown> | null;
   try {
-    report = objectOf(JSON.parse(readFileSync(path, "utf8")));
+    report = objectOf(JSON.parse(readRegularFile(path).toString("utf8")));
   } catch {
     return NO_FIXES;
   }
@@ -604,7 +613,7 @@ const FINDING_ID = /^[A-Z]{1,4}[0-9]{1,4}$/;
 export function warnFindings(path: string): string[] {
   let report: Record<string, unknown> | null;
   try {
-    report = objectOf(JSON.parse(readFileSync(path, "utf8")));
+    report = objectOf(JSON.parse(readRegularFile(path).toString("utf8")));
   } catch {
     return [];
   }
@@ -633,7 +642,7 @@ const DIFF_UNAVAILABLE = "DIFF_UNAVAILABLE";
 export function failsForNoChangeOnly(path: string): boolean {
   let report: unknown;
   try {
-    report = JSON.parse(readFileSync(path, "utf8"));
+    report = JSON.parse(readRegularFile(path).toString("utf8"));
   } catch {
     return false;
   }
@@ -648,11 +657,35 @@ export function failsForNoChangeOnly(path: string): boolean {
 
 /**
  * Keeps a copy of the base round's coverage report, at `coverage`, in `kept`, readable by the run's user only: what
- * `staleCoverage` holds a later round's report against.
+ * `staleCoverage` holds a later round's report against. Returns the SHA-256 digest of the bytes it wrote, as hex.
  */
-function keepBaseCoverage(coverage: string, kept: string): void {
-  copyFileSync(coverage, kept);
+function keepBaseCoverage(coverage: string, kept: string): string {
+  const bytes = readFileSync(coverage);
+  writeFileSync(kept, bytes, { mode: FILE_MODE });
   chmodSync(kept, FILE_MODE);
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/**
+ * The bytes of the base round's coverage report a later check holds its own against: those the check at entry kept,
+ * read once, or null when the run's state names none. Why the check is not judged, when the kept file is gone, is not a
+ * regular file (a FIFO or a symbolic link put in its place included), cannot be read, or holds other bytes than the
+ * digest says.
+ */
+function keptReport(request: { baseCoverage: string; baseCoverageDigest: string | null }): Buffer | null | string {
+  if (request.baseCoverageDigest === null) return null;
+  let bytes: Buffer | null;
+  try {
+    // A FIFO or a link put in its place is not read: it would hold the driver, or lead elsewhere.
+    bytes = readRegularFile(request.baseCoverage);
+  } catch {
+    bytes = null;
+  }
+  if (bytes !== null && createHash("sha256").update(bytes).digest("hex") === request.baseCoverageDigest) return bytes;
+  return (
+    `the base round's coverage report kept at ${request.baseCoverage} is not the one the check at entry kept: ` +
+    "something removed or rewrote it, so the coverage report cannot be held against it"
+  );
 }
 
 /**

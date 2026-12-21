@@ -2,7 +2,18 @@
 // and grandchildren, what a turn leaves running is killed when it exits, the prompt reaches the agent as a file or its
 // standard input and never as an argument, and the transcript is private to the user. The Claude Code adapter reads
 // the agent's version with the fake `claude` (test/support/fake-agent.mjs) and refuses one that is older or unreadable.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -321,6 +332,33 @@ describe("the process runner", () => {
     });
     expect(result).toEqual({ exitCode: 0, timedOut: false, transcript: null });
     expect(seen).toBe(8_000_000);
+  });
+
+  test("writes the transcript to a new file: a link or a FIFO at its path is replaced, never followed or opened", async () => {
+    // Under the git directory, a process an agent turn left running can put either there (CORE-1367).
+    const dir = scratch();
+    const target = join(dir, "elsewhere");
+    writeFileSync(target, "kept\n");
+    const linked = join(dir, "linked.jsonl");
+    symlinkSync(target, linked);
+    const fifo = join(dir, "fifo.jsonl");
+    execFileSync("mkfifo", [fifo]);
+    for (const transcript of [linked, fifo]) {
+      const result = await runProcess({
+        argv: ["sh", "-c", "echo out"],
+        cwd: dir,
+        env: isolatedGitEnv(),
+        stdin: "ignore",
+        output: () => {},
+        onStart: () => {},
+        transcript,
+        ownGroup: true,
+      });
+      expect(result).toMatchObject({ exitCode: 0, transcript });
+      expect(lstatSync(transcript).isFile()).toBe(true);
+      expect(readFileSync(transcript, "utf8")).toBe("out\n");
+    }
+    expect(readFileSync(target, "utf8")).toBe("kept\n");
   });
 
   test("a transcript that cannot be written is a spawn error, and nothing runs", async () => {

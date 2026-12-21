@@ -10,7 +10,7 @@ import { CONFIG_PATH } from "../../src/config.js";
 import type { RunOptions } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
-import { createStore, runsDir } from "../../src/driver/run-store.js";
+import { createStore, runsDir, type Store } from "../../src/driver/run-store.js";
 import { isAgentTurn, parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
 import { clearJunit, readJunit } from "../../src/gate/junit.js";
 import {
@@ -26,6 +26,7 @@ import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/ga
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
+import { sealsDir } from "../../src/run-seal.js";
 import { isTestFile } from "../../src/test-files.js";
 import { markIdle, touchedSince } from "../../src/work-tree-files.js";
 import { worktreePath } from "../../src/worktree-path.js";
@@ -128,6 +129,20 @@ export function readRunState(repo: FixtureRepo, id: string): RunState {
   return parseState(readFileSync(join(fixtureRunsDir(repo), id, "state.json"), "utf8"));
 }
 
+/** The run store of the fixture repository, with the seals of its runs in the fixture's account home. */
+export function fixtureStore(repo: FixtureRepo): Store {
+  const commonDir = join(repo.dir, ".git");
+  return createStore(commonDir, sealsDir(repo.home, commonDir));
+}
+
+/**
+ * Writes `state` as the run's state, through the store, which seals it: a state a test plants as the driver would have
+ * left it. A test that plants a state pharn-loop did not write writes the file itself.
+ */
+export function writeRunState(repo: FixtureRepo, state: RunState): void {
+  fixtureStore(repo).write(state);
+}
+
 export function readRunLog(repo: FixtureRepo, id: string): StepRecord[] {
   const path = join(fixtureRunsDir(repo), id, "log.jsonl");
   if (!existsSync(path)) return [];
@@ -172,7 +187,7 @@ export function fixturePorts(
         }
       : gate,
     check: createCheckPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
-    store: createStore(join(repo.dir, ".git")),
+    store: fixtureStore(repo),
     commit: (root, message) => git.commitAll(root, message),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(join(repo.dir, ".git"), root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, join(repo.dir, ".git"), commits, trees),
