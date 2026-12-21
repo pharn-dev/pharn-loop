@@ -90,7 +90,7 @@ describe(`the gate's sandbox on ${process.platform}`, () => {
   test("a command that needs more directories pinned than the sandbox pins does not start", () => {
     const { root, stats } = workTree();
     const many = new Map(stats);
-    for (let i = 0; i < MAX_PINNED_DIRECTORIES; i += 1) {
+    for (let i = 0; i < MAX_PINNED_DIRECTORIES[sandbox.kind]; i += 1) {
       mkdirSync(join(root, "many", `d${i}`), { recursive: true });
       many.set(`many/d${i}/`, "1:1");
     }
@@ -98,7 +98,7 @@ describe(`the gate's sandbox on ${process.platform}`, () => {
     expect(made).toEqual({
       spawnError: expect.stringMatching(
         new RegExp(
-          `^the gate's sandbox pins at most ${MAX_PINNED_DIRECTORIES} directories, and this command needs \\d+; `,
+          `^the gate's sandbox pins at most ${MAX_PINNED_DIRECTORIES[sandbox.kind]} directories, and this command needs \\d+; `,
         ),
       ),
     });

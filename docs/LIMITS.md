@@ -699,16 +699,22 @@
   capability, so a command run as root cannot unmount one. Files are written, renamed and removed
   as before, and the command may rename and remove the directories it makes. The setup command and
   the check run without it. What it costs, [measured](../measurements/gate-directory-moves.md):
-  - every command starts later, by the time the sandbox takes to read what it pins: on macOS about
-    0.3 s at 1,000 directories and 0.7 s at 5,000 on a busy laptop, on a GitHub-hosted Linux
-    runner LINUX_COST;
-  - it pins at most 5,000 directories: past about 7,700 the macOS profile does not compile. `run`
-    refuses a base with more, the root and those above it counted, and a command of a later round
-    that would need more does not start: the run stops `terminal (gate-error)`;
+  - every command starts later, by the time the sandbox takes to set up what it pins: on macOS
+    about 50 ms at 1,000 directories and 0.3 s at 5,000; on a GitHub-hosted Linux runner, where it
+    grows with the square of the number, about 0.9 s at 500, 3 s at 1,000 and 10 s at 2,000;
+  - it pins at most 5,000 directories on macOS, where the profile does not compile past about
+    7,700, and 2,900 on Linux, where bubblewrap takes at most 9,000 arguments. `run` refuses a base
+    with more, the root and those above it counted, and a command of a later round that would need
+    more does not start: the run stops `terminal (gate-error)`;
   - on macOS a command that applies a sandbox of its own fails with exit 71, and headless Chrome
     with its own sandbox renders nothing: start Chrome with `--no-sandbox` in the gate, or turn the
-    sandbox off. LINUX_NESTED
-  - LINUX_EXDEV
+    sandbox off. On Linux a command may start a bubblewrap sandbox of its own, and headless Chrome
+    renders;
+  - on Linux each pinned directory is a mount point of its own, so a file renamed from one into
+    another, or into one from anywhere else, the system's temporary directory and the root of the
+    worktree included, fails with `EXDEV`. `mv` and most copy tools copy instead; `rename(2)`,
+    Node's `fs.rename` and Python's `os.replace` do not. A file written next to its target and
+    renamed onto it, as an atomic write does, is let through;
   - on Linux it needs bubblewrap on the `PATH` and unprivileged user namespaces. Ubuntu 24.04
     restricts them through AppArmor unless `kernel.apparmor_restrict_unprivileged_userns` is 0, and
     Docker's default seccomp profile refuses them, so a run in a container needs a profile that

@@ -117,10 +117,10 @@ describe("what the sandbox pins", () => {
   });
 
   test("a base with more directories than the sandbox pins", () => {
-    expect(directoryCountProblem(MAX_PINNED_DIRECTORIES - 3, 2)).toBeNull();
-    expect(directoryCountProblem(MAX_PINNED_DIRECTORIES - 2, 2)).toBe(
-      `it pins at most ${MAX_PINNED_DIRECTORIES} directories, and the base holds ${MAX_PINNED_DIRECTORIES + 1} ` +
-        "with the root and those above it",
+    expect(MAX_PINNED_DIRECTORIES).toEqual({ "sandbox-exec": 5000, bwrap: 2900 });
+    expect(directoryCountProblem("bwrap", 2897, 2)).toBeNull();
+    expect(directoryCountProblem("sandbox-exec", 4998, 2)).toBe(
+      "sandbox-exec pins at most 5000 directories, and the base holds 5001 " + "with the root and those above it",
     );
   });
 });

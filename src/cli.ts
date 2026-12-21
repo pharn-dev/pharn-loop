@@ -1413,7 +1413,8 @@ function gateSandboxOf(
   const found = findSandbox(env);
   if ("problem" in found) return { refusal: sandboxRefusal(found.problem) };
   const problem =
-    sandboxProblem(found, root) ?? directoryCountProblem(git.directoryCount(root, base), directoriesAbove(path));
+    sandboxProblem(found, root) ??
+    directoryCountProblem(found.kind, git.directoryCount(root, base), directoriesAbove(path));
   return problem === null ? found : { refusal: sandboxRefusal(problem) };
 }
 

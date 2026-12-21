@@ -22,8 +22,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   namespaces: on a GitHub-hosted Ubuntu runner, `sudo apt-get install -y bubblewrap` and
   `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` before the run. `run` refuses to start
   where the sandbox cannot start, inside an agent's own sandbox on macOS too, and a base with more than
-  5,000 directories. On macOS a gate command that applies a sandbox of its own fails in it, headless
-  Chrome with its own sandbox among them: give Chrome `--no-sandbox`. `"gateSandbox": false` in
+  5,000 directories on macOS or 2,900 on Linux. Each gate command starts later: on Linux about 3 s at
+  1,000 directories. On macOS a gate command that applies a sandbox of its own fails in it, headless
+  Chrome with its own sandbox among them: give Chrome `--no-sandbox`. On Linux a file renamed from one
+  directory git tracks a file in into another, or into one from the system's temporary directory, fails
+  with `EXDEV`. `"gateSandbox": false` in
   `.pharn/loop.json` at the base turns it off; no option of the command line does
   ([limits](./docs/LIMITS.md#the-driver-today),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-moves.md)).

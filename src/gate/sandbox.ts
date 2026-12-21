@@ -19,11 +19,12 @@ import { directoriesOf } from "./writes.js";
 // - macOS: `sandbox-exec` with a profile that allows everything but `file-write-unlink` on those directories, by their
 //   real paths. The kernel checks the directory itself, not the path the command named, so a rename through another
 //   path, in another case or by an atomic swap is refused too (measured). The profile groups the paths into regular
-//   expressions that share their common prefix: one rule per path costs about 175 ms at 1,000 directories and 4 s at
-//   5,000, and does not compile at 20,000; the groups cost about 30 ms and 0.3 s, and do not compile past about 7,700.
+//   expressions that share their common prefix, which compiles several times faster than one rule per path and up to
+//   about 7,700 directories.
 // - Linux: bubblewrap, which binds each of those directories onto itself in a mount namespace of the command's own: a
 //   mount point cannot be renamed (EBUSY). The rest of the file system is the host's, bound whole. The process group and
-//   the process ids stay the host's, so the driver still kills what a command leaves running.
+//   the process ids stay the host's, so the driver still kills what a command leaves running. A file renamed from one of
+//   those directories into another, or into one from anywhere else, crosses mount points: EXDEV.
 //
 // Neither limits what the command reads or writes otherwise, or the network: `--sandbox` (CORE-735) is that. A process
 // the command has a service outside the sandbox start (launchd, systemd, a container daemon) is not held. docs/LIMITS.md
@@ -33,10 +34,12 @@ import { directoriesOf } from "./writes.js";
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
 /**
- * The most directories a gate command's sandbox pins, the root and those above it included. Past it the profile may not
- * compile on macOS: at 7,700 directories of 80-byte paths it does not (measurements/gate-directory-moves.md).
+ * The most directories a gate command's sandbox of each kind pins, the root and those above it included
+ * (measurements/gate-directory-moves.md). On macOS the profile does not compile past about 7,700 directories of 80-byte
+ * paths. bubblewrap takes at most 9,000 arguments, three for each directory, and its start grows with the square of
+ * their number: about 3 s at 1,000 and 10 s at 2,000 on a GitHub-hosted runner.
  */
-export const MAX_PINNED_DIRECTORIES = 5000;
+export const MAX_PINNED_DIRECTORIES: Readonly<Record<SandboxKind, number>> = { "sandbox-exec": 5000, bwrap: 2900 };
 
 /** The longest regular expression, in bytes, one rule of the profile holds: `sandbox-exec` reads no string past 1,023. */
 const REGEX_BYTES = 1000;
@@ -100,11 +103,15 @@ export function sandboxProblem(sandbox: GateSandbox, dir: string): string | null
   return `${name} ${how}${nested}${said === "" ? "" : `: ${JSON.stringify(said)}`}`;
 }
 
-/** Why a run whose base holds `count` directories, the root and the `above` directories above it aside, cannot pin them. */
-export function directoryCountProblem(count: number, above: number): string | null {
+/**
+ * Why `kind` of sandbox cannot pin the directories of a run whose base holds `count`, the root and the `above` directories
+ * above it aside, or null when it can.
+ */
+export function directoryCountProblem(kind: SandboxKind, count: number, above: number): string | null {
   const total = count + 1 + above;
-  return total > MAX_PINNED_DIRECTORIES
-    ? `it pins at most ${MAX_PINNED_DIRECTORIES} directories, and the base holds ${total} with the root and those above it`
+  const most = MAX_PINNED_DIRECTORIES[kind];
+  return total > most
+    ? `${sandboxName(kind)} pins at most ${most} directories, and the base holds ${total} with the root and those above it`
     : null;
 }
 
@@ -136,7 +143,7 @@ export type Sandboxed = { argv: [string, ...string[]]; remove: () => void } | { 
  * `argv`, a command to run in `cwd`, made to run in `sandbox`, which pins the directories `pinned` names, the root and
  * every directory above it. What it pins is written to a file in a new directory of its own, which `remove` deletes once
  * the command has ended. A spawn error when a directory cannot be read, or when there are more than
- * MAX_PINNED_DIRECTORIES: the command does not start.
+ * MAX_PINNED_DIRECTORIES of its kind: the command does not start.
  */
 export function sandboxed(
   sandbox: GateSandbox,
@@ -148,10 +155,11 @@ export function sandboxed(
   } catch (error) {
     return { spawnError: `the gate's sandbox cannot read a directory it pins: ${messageOf(error)}` };
   }
-  if (dirs.length > MAX_PINNED_DIRECTORIES) {
+  const most = MAX_PINNED_DIRECTORIES[sandbox.kind];
+  if (dirs.length > most) {
     return {
       spawnError:
-        `the gate's sandbox pins at most ${MAX_PINNED_DIRECTORIES} directories, and this command needs ${dirs.length}; ` +
+        `the gate's sandbox pins at most ${most} directories, and this command needs ${dirs.length}; ` +
         `set "gateSandbox": false in ${CONFIG_PATH} at the base commit to run without it`,
     };
   }

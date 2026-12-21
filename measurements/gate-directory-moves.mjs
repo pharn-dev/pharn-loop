@@ -611,7 +611,7 @@ if (process.argv[2] === "--one") {
     PINNED[name]({ root, src: join(root, "src") });
     console.log("done");
   } catch (error) {
-    console.log(`refused: ${error.code ?? error.message.split("\n")[0]}`);
+    console.log(`refused: ${error.code || `${error.name}: ${error.message.split("\n")[0]}`}`);
   }
 } else {
   console.log("## What a move leaves\n");
