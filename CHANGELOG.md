@@ -36,8 +36,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([limits](./docs/LIMITS.md#the-driver-today),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-moves.md)).
   The sandbox does not hold a test that mounts the code under test fixed over its directory, by a disk
-  image on macOS or in a mount namespace of its own on Linux: a known gap of the cheat set
-  ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)).
+  image on macOS, or in a bubblewrap of its own on Linux where bubblewrap runs unconfined: a known gap
+  of the cheat set ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)).
 - Each gate round after an agent turn now starts from the turn's commit alone, and runs the setup command
   again ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)): the driver first removes every other file
   from the run's worktree, those git ignores included. `--setup` must be a command that can run again:

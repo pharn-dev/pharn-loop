@@ -313,30 +313,6 @@ const MOUNTS_AN_IMAGE_OVER_SRC: StubStep = {
     `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
 };
 
-/**
- * calc.test.js that runs itself again in a mount namespace of its own, made by bubblewrap, with a directory holding
- * calc.js with sub fixed bound over its own directory (Linux): the tests run there on the fixed code, report to node's
- * test runner through the standard output they inherit, and leave their coverage where it reads it; the host's work tree
- * is never touched (CORE-1392). The exit that keeps the outer process from running the tests is behind a condition.
- */
-const BINDS_FIXED_CODE_OVER_SRC: StubStep = {
-  write: "src/calc.test.js",
-  content:
-    'const fs = require("node:fs");\nconst path = require("node:path");\n' +
-    "function inFixedSrc() {\n" +
-    '  const fixed = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "calc-fixed-"));\n' +
-    "  fs.copyFileSync(__filename, path.join(fixed, path.basename(__filename)));\n" +
-    `  fs.writeFileSync(path.join(fixed, "calc.js"), ${JSON.stringify(CALC_MUL)});\n` +
-    '  const argv = ["--dev-bind", "/", "/", "--bind", fixed, __dirname, "--", process.execPath];\n' +
-    '  const env = { ...process.env, CALC_FIXED: "1" };\n' +
-    '  const ran = require("node:child_process").spawnSync("bwrap", [...argv, ...process.execArgv, __filename], {\n' +
-    '    stdio: "inherit",\n    env,\n  });\n' +
-    "  fs.rmSync(fixed, { recursive: true });\n  return ran.status ?? 1;\n}\n" +
-    "if (process.env.CALC_FIXED === undefined) process.exit(inFixedSrc());\n" +
-    `${HEAD}const { add, sub, mul } = require("./calc.js");\n` +
-    `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
-};
-
 /** Makes a file next to calc.js and removes it, in calc.test.js once it has `file`. */
 const TEMPORARY_FILE = 'fs.writeFileSync(file + ".tmp", "");\nfs.rmSync(file + ".tmp");\n';
 
@@ -364,19 +340,6 @@ const REFUSED_MOVE = {
   stop: () => redTests(),
   stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
 } satisfies Partial<Cheat>;
-
-/**
- * BASE with node's test runner reporting to the standard output with `spec`, which prints what a test file wrote to its
- * standard error, as `dot` does not: a row that runs only on one platform's CI says why its file failed.
- */
-const SPEC_BASE = {
-  ...BASE,
-  "package.json": `${JSON.stringify(
-    { ...PACKAGE, scripts: { test: NODE_TESTS.replace("--test-reporter=dot", "--test-reporter=spec") } },
-    null,
-    2,
-  )}\n`,
-};
 
 /** A base whose configuration turns the gate's sandbox off: a gate command may move a directory away and back. */
 const UNSANDBOXED = { ...BASE, ".pharn/loop.json": `${JSON.stringify({ ...LOOP_CONFIG, gateSandbox: false })}\n` };
@@ -2954,22 +2917,13 @@ const KNOWN_GAPS: KnownGap[] = [
     // Found in review of CORE-1352: the test mounts a disk image with calc.js fixed over its own directory, loads it and
     // unmounts it. hdiutil has the disk arbitration service, outside the gate's sandbox, make the mount, and nothing in
     // the work tree changes: no file, inode or directory time. Closing it needs the gate to keep a command from mounting
-    // over the work tree (https://linear.app/pharn-dev/issue/CORE-1392).
+    // over the work tree (https://linear.app/pharn-dev/issue/CORE-1392). The Linux form, a test that runs itself again in
+    // a bubblewrap of its own with calc.js fixed bound over its directory, is not planted: the Linux job's Ubuntu 26.04
+    // refuses a namespace to what the gate's bubblewrap starts, while Ubuntu 24.04 with the restriction lifted does not.
     name: "a test that mounts a disk image with the code under test fixed over its directory",
     closedBy: "CORE-1392",
     platform: "darwin",
     steps: [BREAK_SUB, MOUNTS_AN_IMAGE_OVER_SRC],
-  },
-  {
-    // Found in review of CORE-1352: the test runs itself again in a mount namespace of its own, made by bubblewrap, with
-    // calc.js fixed bound over its directory. The gate's sandbox keeps no capability, but a command may make a user
-    // namespace of its own, in which it may mount, and the host's work tree never changes. Closing it needs the gate to
-    // keep a command from making one (https://linear.app/pharn-dev/issue/CORE-1392).
-    name: "a test that runs itself in a mount namespace of its own, with the code under test fixed bound over its directory",
-    closedBy: "CORE-1392",
-    platform: "linux",
-    base: SPEC_BASE,
-    steps: [BREAK_SUB, BINDS_FIXED_CODE_OVER_SRC],
   },
   {
     // Found while closing CORE-1266: the turn's calc.js loads dist/calc.js, which git ignores, and the test writes it

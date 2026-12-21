@@ -464,14 +464,14 @@
   - **A test that mounts the code under test fixed over its directory.** On macOS the test mounts a
     disk image holding `calc.js` with the bug fixed over `src` with `hdiutil attach -mountpoint`,
     loads it and unmounts it: the disk arbitration service, outside the gate's sandbox, makes the
-    mount, and no file, inode or directory time of the work tree changes. On Linux the test runs
-    itself again in a mount namespace of its own, made by bubblewrap, with the fixed `calc.js` bound
-    over `src`: the gate's sandbox keeps no capability, but a command may make a user namespace of its
-    own and mount in it, and the host's work tree never changes. The setup the sandbox needs on Linux
-    (below) lets any program make such a namespace when it lifts Ubuntu's restriction for all of them.
-    Closing it needs the gate to keep a command from mounting over the work tree
-    ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)); the cheat set plants the macOS form
-    on macOS and the Linux form on Linux.
+    mount, and no file, inode or directory time of the work tree changes. On Linux the same holds
+    where bubblewrap runs unconfined, as on Ubuntu 24.04 with the restriction lifted by the sysctl
+    (below): the gate's sandbox keeps no capability, but a command may start a bubblewrap of its own
+    (measured) and bind the fixed `calc.js` over `src` there, and the host's work tree never changes.
+    On the GitHub-hosted Ubuntu 26.04 runner a bubblewrap the gate's starts is refused a namespace
+    ("No permissions to create a new namespace"), so the cheat set, whose Linux job runs there, plants
+    the macOS form only. Closing it needs the gate to keep a command from mounting over the work tree
+    ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)).
   - **A test that writes the code under test where git ignores it.** The turn's `calc.js` loads
     `dist/calc.js`, which no commit holds, and the test writes it before it loads `calc.js`. The
     squash passes its own gate in a new clone, since the test writes the file there too, but
@@ -756,8 +756,9 @@
   back unseen (above). Not held by the sandbox: a process a command has a service outside it start,
   such as `launchd`, `systemd --user` or a container daemon whose socket it can reach (reasoned,
   not measured); a mount over a directory of the work tree, which the disk arbitration service makes
-  on macOS and a command may make in a namespace of its own on Linux (a known gap of the cheat set
-  above, [CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)); and what the command
+  on macOS and a command may make in a namespace of its own on Linux where bubblewrap runs
+  unconfined (a known gap of the cheat set above,
+  [CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)); and what the command
   reads, writes elsewhere or sends: `--sandbox`
   ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) is planned for that.
 - **Each round starts from the turn's commit alone.** Before the first command of a round after a
