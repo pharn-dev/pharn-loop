@@ -739,6 +739,66 @@ describe("the git a run started with (CORE-1356)", () => {
     expect(readRunState(repo, id).steps.length).toBeGreaterThan(steps.length);
   });
 
+  /** A green run that is not squashed, as a driver killed after the green stop and before its squash leaves it. */
+  async function unsquashedRun(repo: FixtureRepo, env: NodeJS.ProcessEnv): Promise<RunState> {
+    const ran = await runIn(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG], [], env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    repo.git("update-ref", `refs/heads/${state.branch}`, state.steps.at(-1)?.commit as string);
+    repo.git("update-ref", "-d", iterationsRef(state.id));
+    plant(repo, state.id, { squash: null });
+    return state;
+  }
+
+  test("clean squashes a green run that is not squashed with the git it started with, not one put first on the PATH since", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const state = await unsquashedRun(repo, first(repo, own.dir));
+    expect(state.git).toBe(own.git);
+    const before = own.calls().length;
+    const planted = loggingGit(repo, "planted");
+
+    const cleaned = await runCli(["clean", state.id], repo, first(repo, planted.dir, own.dir));
+    const squash = repo.git("rev-parse", state.branch).trim();
+    expect(cleaned.stderr).toBe("");
+    expect(cleaned.stdout.split("\n")[0]).toBe(`squashed the iterations of run ${state.id}: ${squash}`);
+    expect(planted.calls().some((call) => call.startsWith("commit-tree "))).toBe(false);
+    expect(
+      own
+        .calls()
+        .slice(before)
+        .some((call) => call.startsWith("commit-tree ")),
+    ).toBe(true);
+    expect(repo.git("rev-list", "--parents", "-n", "1", state.branch).trim()).toBe(`${squash} ${state.base}`);
+  });
+
+  test("clean keeps the iterations of a green run that is not squashed, unsquashed, once the git it started with is gone", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const { id, branch, root, steps } = await unsquashedRun(repo, first(repo, own.dir));
+    const tip = steps.at(-1)?.commit as string;
+    rmSync(own.git);
+    const gone = `the git it started with, ${JSON.stringify(own.git)}, is no longer a program this user can run`;
+
+    expect(await runCli(["clean", id, "--dry-run"], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `would remove run ${id}, on the branch ${branch}: it stopped green (gate-passed); clean keeps its iterations, ` +
+        `not squashed: ${gone}\n`,
+      stderr: "",
+    });
+    expect(await runCli(["clean", id], repo)).toEqual({
+      code: EXIT_OK,
+      stdout:
+        `removed the worktree ${root}\n` +
+        `kept the refs under ${runRefs(id)}: the run is green and not squashed; its last commit is ${tip}\n` +
+        `removed the state of run ${id}\n` +
+        `kept the branch ${branch}: git branch -D ${branch} removes it\n`,
+      stderr: `pharn-loop: cannot squash the iterations of run ${id}: ${gone}\n`,
+    });
+    expect(repo.git("rev-parse", iterationsRef(id)).trim()).toBe(tip);
+    expect(repo.git("rev-parse", branch).trim()).toBe(tip);
+  });
+
   test("resume with no PATH runs the git the run started with, not the system's own", async () => {
     const repo = newRepo();
     const own = loggingGit(repo, "own");

@@ -420,6 +420,11 @@ export interface Git {
    * it. Throws, with git's message, when git cannot read either commit.
    */
   isAncestor: (repo: string, ancestor: string, commit: string) => boolean;
+  /**
+   * Points `ref` at `tip`, as `squash` does first, so the run's last commit stays reachable once its worktree is removed:
+   * for a green run that is not squashed and will not be. `repo` is any directory of the repository.
+   */
+  keepIterations: (repo: string, ref: string, tip: string) => void;
   /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
   deleteBranch: (root: string, branch: string, at: string) => void;
   /**
@@ -1363,6 +1368,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       if (result.status === 1 && result.error === undefined) return false;
       outputOf(args, result);
       return true;
+    },
+    keepIterations: (root, ref, tip) => {
+      write(root, hooksOff(root, env), "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
     },
     deleteBranch,
     removeWorktree: (root, path) => {

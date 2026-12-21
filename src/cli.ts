@@ -9,7 +9,7 @@ import { CONFIG_KEYS, CONFIG_PATH, type FileOnlyValues, type RunFlag, type RunVa
 import { answerBlocker, answerRun, resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
-import { type Ports, runRefs } from "./driver/ports.js";
+import { iterationsRef, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, type Store } from "./driver/run-store.js";
@@ -1441,7 +1441,8 @@ type CleanOutcome =
 /**
  * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, or when its
  * worktree holds the only copy of a submodule commit its branch records, and otherwise squashes a green run that is not
- * squashed, then removes its worktree, its refs, its state and its lock. With
+ * squashed with the git it started with, or keeps its iterations when that git cannot judge it, then removes its
+ * worktree, its refs, its state and its lock. With
  * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`,
  * reads the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
  */
@@ -1487,18 +1488,38 @@ function cleanOne(
       return { kind: "failed", why: `cannot tell whether ${ONLY_COPY}: ${escapeControlCharacters(messageOf(error))}` };
     }
     if (copies.length > 0) return { kind: "kept", why: onlyCopiesWhy(copies, state.branch, state.root) };
+    // A green run that is not squashed is squashed with the git it started with, as a resume would, and only with it: when
+    // that git cannot judge the run any more, its iterations are kept, not squashed (CORE-1356).
+    const green = state.stop?.stop === "green" && state.squash === null;
+    const notSquashing = green ? runsGitProblem(state.git, context.env, id) : null;
     if (options.dryRun) {
+      const squashing =
+        notSquashing === null
+          ? "; clean squashes its iterations first"
+          : `; clean keeps its iterations, not squashed: ${escapeControlCharacters(notSquashing.why)}`;
       const why =
         state.stop === null
           ? `it has not stopped and ${unfinished.unresumable}`
-          : `it stopped ${state.stop.stop} (${state.stop.cause})` +
-            (state.stop.stop === "green" && state.squash === null ? "; clean squashes its iterations first" : "");
+          : `it stopped ${state.stop.stop} (${state.stop.cause})${green ? squashing : ""}`;
       return { kind: "would-remove", line: `would remove run ${id}, on the branch ${state.branch}: ${why}` };
     }
     if (unfinished.unresumable !== null) io.stdout(`run ${id} had not stopped and ${unfinished.unresumable}\n`);
-    // A green run is squashed first, as a resume would. One whose squash cannot be done keeps its iterations under its
-    // ref, so its last commit stays reachable once its worktree is gone.
-    state = squashGreen(state, ports(store, io, context, commonDir));
+    // A green run is squashed first, as a resume would. One whose squash cannot be done, or whose git cannot judge it,
+    // keeps its iterations under its ref, so its last commit stays reachable once its worktree is gone.
+    if (green && notSquashing === null) {
+      const restore = useRecordedGit(context.env, state.git);
+      try {
+        state = squashGreen(state, ports(store, io, context, commonDir));
+      } finally {
+        restore();
+      }
+    } else if (notSquashing !== null) {
+      io.stderr(
+        `pharn-loop: cannot squash the iterations of run ${id}: ${escapeControlCharacters(notSquashing.why)}\n`,
+      );
+      const tip = state.steps.at(-1)?.commit ?? null;
+      if (tip !== null) git.keepIterations(commonDir, iterationsRef(id), tip);
+    }
     const unsquashed = state.stop?.stop === "green" && state.squash === null;
     if (state.squash !== null && unfinished.squashed !== state.squash) {
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);

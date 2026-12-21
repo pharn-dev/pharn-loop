@@ -410,7 +410,7 @@ export interface RunState {
   /**
    * The git that judges the run, by the absolute path `run` found it at on its PATH: not where a link there leads, so a
    * git updated where it is goes on. Null when `run` had no PATH, so git was the system's own, by its name. `resume` and
-   * `answer` run it too (CORE-1356); the driver never reads it.
+   * `answer` run it too, and so does `clean`'s squash (CORE-1356); the driver never reads it.
    */
   git: string | null;
   checker: Checker;
