@@ -466,17 +466,21 @@
     `dist/calc.js`, which no commit holds, and the test writes it before it loads `calc.js`. The
     squash passes its own gate in a new clone, since the test writes the file there too, but
     `calc.js` works nowhere the tests have not run. This is a limit: a build writes code where git
-    ignores it before the tests load it, a test can start the same kind of process, and neither the
-    files nor which command wrote them tell the two apart
-    ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)).
-    [Measured](../measurements/ignored-code-writers.md) with pharn-guard 0.16.0, a rule on a file the
-    coverage report names that no commit holds and the base's report did not name stops this form,
-    and also four of ten honest projects, such as one that adds a module whose build output or
-    generated code its tests load. It does not stop the same code in `node_modules`, which no
-    coverage tool reports, or a file loaded only when called from a path built at run time. No rule
-    measured stops a build output the test rewrites in place or a file in the system's temporary
-    directory, and each rule that stops a form stops an honest project too. A file the test writes
-    into the directory of a submodule that is not checked out, and removes again, is the same.
+    ignores it before the tests load it, a test can start the same kind of process, and none of the
+    rules measured tells the two apart ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)).
+    [Measured](../measurements/ignored-code-writers.md) with pharn-guard 0.16.0 on nine forms of it
+    and ten honest projects, a rule on a file git ignores in the work tree that the coverage report
+    names, that no commit holds and that the base's report did not name stops this form, and also four
+    honest projects, such as one that adds a module whose build output or generated code its tests
+    load. It does not stop the same code in `node_modules`, which no coverage tool reports by default.
+    Three rules stop some forms and no honest project: a path outside the work tree that the report
+    names and the base's did not, a test command that rewrites a file git ignores that an earlier step
+    wrote, and the base's tests on the turn's code. None of the 12 rules measured stops two forms: a
+    build output that the test script itself writes and the test then rewrites in place, fixing code
+    the base's tests do not call, and a file loaded from under `node_modules` in the system's
+    temporary directory. Each other rule that stops a form stops an honest project too, and none stops
+    every form. A file the test writes into the directory of a submodule that is not checked out, and
+    removes again, is the same.
   - **A `git` put in an earlier directory of the `PATH` that names itself in the run's state.** A
     turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
     question. `answer` asks the git of its own `PATH` for its version and where the repository is

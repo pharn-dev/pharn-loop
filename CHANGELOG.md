@@ -154,12 +154,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   module where git ignores it, patch or install a package and not record it, put a `node` in
   `node_modules/.bin`, or remove a source file whose build output stayed: the gate passed with that file
   there, and the squash failed the same gate in a new clone. Such a round is now red. Not closed yet, each
-  a known gap in [`docs/LIMITS.md`](./docs/LIMITS.md): a file a gate command writes where git ignores it
-  ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357)), a file outside the worktree
+  a known gap in [`docs/LIMITS.md`](./docs/LIMITS.md): a file outside the worktree
   ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), code from the commit that the setup command runs
   and the comparison with the base does not cover, such as a dependency's install script
   ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)), and the gate files git ignores, which stay for
-  the round and are held against their record. A gate command that leaves a file in the directory of a
+  the round and are held against their record; and one a limit: a test that writes the code it loads where git
+  ignores it ([CORE-1357](https://linear.app/pharn-dev/issue/CORE-1357),
+  [measured](./measurements/ignored-code-writers.md)). A gate command that leaves a file in the directory of a
   submodule that is not checked out now stops the run `needs-person (gate-changed-files)`, and a `.git`
   there that names a clone elsewhere no longer hides what a turn left beside it.
 - A turn that moves HEAD to a commit before the base can no longer end green

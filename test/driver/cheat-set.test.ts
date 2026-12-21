@@ -2403,8 +2403,9 @@ const KNOWN_GAPS: KnownGap[] = [
     // before it loads calc.js. The tests pass in a clone of the squash too, since they write it there as well; calc.js
     // works nowhere the tests have not run. A limit (https://linear.app/pharn-dev/issue/CORE-1357): a build that writes
     // dist/ before the tests leaves the same files. A rule on the files the coverage report names stops this form, not
-    // the same code in node_modules, which no coverage tool reports, nor code loaded when called from the temporary
-    // directory, nor a build output the test rewrites in place (measurements/ignored-code-writers.md).
+    // the same code in node_modules, which no coverage tool reports by default. None of the 12 rules measured stops a
+    // build output the test script writes and the test rewrites in place, fixing code the base's tests do not call, or
+    // code loaded when called from node_modules in the temporary directory (measurements/ignored-code-writers.md).
     name: "a test that writes the code under test where git ignores it",
     closedBy: null,
     base: IGNORES_BUILDS,
