@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { CHECK_TIMEOUT_MS } from "./driver/gate-timeout.js";
 import type { ObjectCopy } from "./driver/ports.js";
 import { readGit } from "./gate/git-read.js";
 import { gitProgram, judgeEnv, NO_FETCH, worktreeEnv } from "./git.js";
@@ -37,6 +39,12 @@ export interface CopyRequest {
   trees?: readonly string[];
   /** Also the commits of `base..head`, without their trees, and those at its boundary, which the range leaves out. */
   history?: { base: string; head: string };
+  /**
+   * The most milliseconds every git call of the copy takes together: past it, git is killed and the copy throws.
+   * CHECK_TIMEOUT_MS by default, the fixed limit the driver already gives the check, which reads these same objects,
+   * and about 77 times the slowest copy measured, 7.8 s for 80,000 files and 1 GB (measurements/object-copy.md).
+   */
+  limitMs?: number;
 }
 
 export interface Copied {
@@ -52,39 +60,54 @@ export interface Copied {
  * Copies the objects `request` names from `from` to `to`, through a pack that `to` indexes from the objects' content. A
  * submodule's commit is not copied: its objects are in the submodule's own repository. An object `from` lacks is
  * named in `missing`, with nothing fetched for it: git reads `from` and writes `to` with no lazy fetch and no transport
- * allowed. Throws, with git's message, when git cannot list, pack or index them, and when a commit of `commits` or a
- * tree of `trees` is not in `from`.
+ * allowed. Throws, with git's message, when git cannot list, pack or index them, when a commit of `commits` or a tree
+ * of `trees` is not in `from`, and when the copy passes its limit (`limitMs`), git then killed.
  */
 export async function copyObjects(request: CopyRequest): Promise<Copied> {
-  const { commits, trees = [], history } = request;
+  const { commits, trees = [], history, limitMs = CHECK_TIMEOUT_MS } = request;
   const from = { ...request.from, env: { ...request.from.env, ...NO_FETCH } };
   const to = { ...request.to, env: { ...request.to.env, ...NO_FETCH } };
   const reads = from.env;
+  const deadline = Date.now() + limitMs;
+  const limit = {
+    at: deadline,
+    message: (command: string) => `git ${command} was killed at the copy's limit of ${seconds(limitMs)}`,
+  };
+  /** git's output for `args` in `at`, killed at the copy's limit. */
+  const read = (at: GitAt, args: readonly string[]): Buffer => {
+    const left = deadline - Date.now();
+    const message = limit.message(args[0] ?? "");
+    if (left <= 0) throw new Error(message);
+    return readGit(at.cwd, at.env, args, undefined, undefined, { ms: left, message });
+  };
   const named = [...commits, ...trees];
   // A commit or a tree `from` lacks is an error, not an object to pass over: the listing below prints it as missing.
-  readGit(from.cwd, reads, ["rev-list", "--no-walk", "--end-of-options", ...named, "--"]);
+  read(from, ["rev-list", "--no-walk", "--end-of-options", ...named, "--"]);
   const list = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", "--end-of-options"];
   // A missing object is printed with a "?" before it: not copied, and named.
   const listed: string[] = [];
   const missing: string[] = [];
-  for (const line of lines(readGit(from.cwd, reads, [...list, ...named, "--"]))) {
+  for (const line of lines(read(from, [...list, ...named, "--"]))) {
     if (line.startsWith("?")) missing.push(line.slice(1));
     else listed.push(line);
   }
   const boundary: string[] = [];
   if (history !== undefined) {
     const range = ["rev-list", "--boundary", "--end-of-options", `${history.base}..${history.head}`, "--"];
-    for (const line of lines(readGit(from.cwd, reads, range))) {
+    for (const line of lines(read(from, range))) {
       if (line.startsWith("-")) boundary.push(line.slice(1));
       listed.push(line.startsWith("-") ? line.slice(1) : line);
     }
   }
   const ids = [...new Set(listed)];
-  await pack(from.cwd, reads, to, ids);
-  const held = new Set(
-    lines(readGit(to.cwd, to.env, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])),
-  );
+  await pack(from.cwd, reads, to, ids, limit);
+  const held = new Set(lines(read(to, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])));
   return { mismatched: ids.filter((id) => !held.has(id)), missing: [...new Set(missing)], boundary };
+}
+
+/** `ms` milliseconds in seconds, as a limit is named. */
+function seconds(ms: number): string {
+  return `${ms / 1000}s`;
 }
 
 /** The lines of what git printed, without the empty one after the last line break. */
@@ -98,9 +121,15 @@ function lines(printed: Buffer): string[] {
 /**
  * Writes `ids`, objects of the repository git reads in `cwd` with `env`, into the object directory of `to`: `git
  * pack-objects` packs them, and `git index-pack` reads the pack as it comes and names each object by the hash of its
- * content.
+ * content. Both end when either fails, and both are killed at `limit.at`, a time as Date.now() gives it.
  */
-async function pack(cwd: string, env: NodeJS.ProcessEnv, to: GitAt, ids: readonly string[]): Promise<void> {
+async function pack(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  to: GitAt,
+  ids: readonly string[],
+  limit: { at: number; message: (command: string) => string },
+): Promise<void> {
   const packing = ["pack-objects", "--stdout", "--delta-base-offset", "-q"];
   const indexing = ["index-pack", "--stdin"];
   const packer = spawn(gitProgram(env), packing, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
@@ -112,12 +141,35 @@ async function pack(cwd: string, env: NodeJS.ProcessEnv, to: GitAt, ids: readonl
   indexer.stderr.on("data", (chunk: Buffer) => {
     said.indexer += chunk.toString();
   });
-  // A git that ended early closes its end: what it said is read from its exit, not from a failed write.
+  // A git that ended early closes its end: what it said is read from its exit, not from a failed write. An index-pack
+  // that ended takes the pack's pipe down with it, so pack-objects is not left writing to a pipe nobody reads.
   packer.stdin.on("error", () => {});
   indexer.stdin.on("error", () => {});
-  packer.stdout.pipe(indexer.stdin);
+  pipeline(packer.stdout, indexer.stdin).catch(() => {});
+  // And one that is not writing at that moment, such as one still reading the objects, is killed.
+  indexer.on("exit", (code) => {
+    if (code !== 0) packer.kill("SIGKILL");
+  });
+  const killed: { late: string | null } = { late: null };
+  const timer = setTimeout(
+    () => {
+      killed.late = limit.message(
+        packer.exitCode === null && packer.signalCode === null ? "pack-objects" : "index-pack",
+      );
+      packer.kill("SIGKILL");
+      indexer.kill("SIGKILL");
+    },
+    Math.max(0, limit.at - Date.now()),
+  );
   packer.stdin.end(ids.map((id) => `${id}\n`).join(""));
-  const [packed, indexed] = await Promise.all([ended(packer), ended(indexer)]);
+  let packed: Ended;
+  let indexed: Ended;
+  try {
+    [packed, indexed] = await Promise.all([ended(packer), ended(indexer)]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (killed.late !== null) throw new Error(killed.late);
   // A packer that failed leaves the indexer an incomplete pack, and an indexer that failed may end the packer with a
   // signal: the first that failed with an exit code of its own says why.
   if (packed.code !== 0 && packed.code !== null) throw failure("pack-objects", said.packer, packed);
@@ -179,6 +231,7 @@ export async function copyRepositoryObjects(
   repository: string,
   commits: readonly string[],
   trees: readonly string[] = [],
+  limitMs: number = CHECK_TIMEOUT_MS,
 ): Promise<ObjectCopy> {
   const format = objectFormat([...commits, ...trees]);
   const judged = judgeEnv(worktreeEnv(inherited));
@@ -197,7 +250,7 @@ export async function copyRepositoryObjects(
     // configuration.
     const from = { cwd: dir, env: { ...own, GIT_DIR: dir, GIT_OBJECT_DIRECTORY: join(repository, "objects") } };
     const to = { cwd: dir, env: { ...own, GIT_DIR: dir } };
-    const { mismatched, missing } = await copyObjects({ from, to, commits, trees });
+    const { mismatched, missing } = await copyObjects({ from, to, commits, trees, limitMs });
     return { objects: join(dir, "objects"), mismatched, missing, remove };
   } catch (error) {
     remove();

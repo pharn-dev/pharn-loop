@@ -2,7 +2,7 @@
 // every form git keeps its objects, names nothing, and an object stored under another object's id is named, never
 // copied under that id.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
@@ -325,6 +325,58 @@ test("throws with git's message for a commit the repository does not hold, and l
     /^git rev-list: .*2{40}/,
   );
   expect(left()).toEqual(before);
+});
+
+/** `promise`, or a rejection once 10 s have passed without it settling. */
+function within10s<T>(promise: Promise<T>): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      setTimeout(() => reject(new Error("still copying after 10 s")), 10_000).unref();
+    }),
+  ]);
+}
+
+test("returns with index-pack's error when index-pack ends before the pack does", async () => {
+  const repo = fixture();
+  // Larger than the pipes between the two gits hold, so pack-objects is still writing when index-pack ends.
+  writeFileSync(join(repo.dir, "big.bin"), randomBytes(2 * 1024 * 1024));
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "--message", "big");
+  const head = git(repo, repo.dir, "rev-parse", "HEAD");
+  const to = mkdtempSync(join(tmpdir(), "pharn-loop-objects-test-"));
+  onTestFinished(() => rmSync(to, { recursive: true, force: true }));
+  const own = ownGitEnv(isolatedGitEnv());
+  execFileSync("git", ["init", "--quiet", "--bare", to], { env: own });
+  // index-pack cannot write its pack there, and ends before it reads the pack.
+  rmSync(join(to, "objects", "pack"), { recursive: true, force: true });
+  writeFileSync(join(to, "objects", "pack"), "");
+  const copying = copyObjects({
+    from: { cwd: repo.dir, env: repo.env },
+    to: { cwd: to, env: { ...own, GIT_DIR: to } },
+    commits: [head],
+  });
+  await expect(within10s(copying)).rejects.toThrow(/^git index-pack: /);
+});
+
+test("gives up at its limit on an object git cannot finish reading", async () => {
+  const repo = fixture();
+  const head = git(repo, repo.dir, "rev-parse", "HEAD");
+  const id = git(repo, repo.dir, "rev-parse", "HEAD:src/a.js");
+  const file = join(repo.dir, ".git", "objects", id.slice(0, 2), id.slice(2));
+  // git finds the object there, and waits to open it until something opens it to write, which nothing does.
+  rmSync(file, { force: true });
+  execFileSync("mkfifo", [file]);
+  const copying = copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [head], [], 2000);
+  await expect(within10s(copying)).rejects.toThrow(/^git \S+ was killed at the copy's limit of 2s$/);
+});
+
+test("gives up at its limit before git has listed the objects", async () => {
+  const repo = fixture();
+  const head = git(repo, repo.dir, "rev-parse", "HEAD");
+  await expect(copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [head], [], 1)).rejects.toThrow(
+    /^git rev-list was killed at the copy's limit of 0\.001s$/,
+  );
 });
 
 test("remove() removes the copy", async () => {

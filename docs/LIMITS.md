@@ -1291,7 +1291,9 @@
   - The copy costs 0.1 to 0.5 s for most projects and about 8 s for a tree of 80,000 files and 1 GB,
     made once at the entry check and twice per round
     ([measured](../measurements/object-copy.md)). It writes about the packed size of the trees to
-    the temporary directory and removes it after the read.
+    the temporary directory and removes it after the read. A copy that takes longer than 10 minutes,
+    the check's own limit, is killed: the run stops `terminal (git-error)` before the round, or the
+    check is not judged.
   - Honest repositories name nothing: loose and packed objects, a multi-pack index, objects borrowed
     through alternates, which the copy still reads, a sparse partial clone, once `run` has checked
     every file of the base out, which fetches what it lacked (above), a shallow clone, SHA-256, and a

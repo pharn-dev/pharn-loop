@@ -6,10 +6,17 @@ import { gitProgram } from "../git.js";
 /** What a read may print: past it the read fails, and the check is not judged. */
 const MAX_OUTPUT = 256 * 1024 * 1024;
 
+/** A time limit of a read: past `ms` milliseconds git is killed, and the read throws `message`. */
+export interface ReadLimit {
+  ms: number;
+  message: string;
+}
+
 /**
  * git's standard output for `args`, as its bytes, run in `cwd` with `env` as it is. Throws with what git said, or why it
  * said nothing: it did not start, its output passed `limit` bytes, or a signal ended it. A git that passes the limit can
- * still exit 0, its output cut short, so the error counts before the status.
+ * still exit 0, its output cut short, so the error counts before the status. With `time`, git is killed past its
+ * limit, and the read throws its message.
  */
 export function readGit(
   cwd: string,
@@ -17,8 +24,19 @@ export function readGit(
   args: readonly string[],
   input?: Buffer,
   limit: number = MAX_OUTPUT,
+  time?: ReadLimit,
 ): Buffer {
-  const result = spawnSync(gitProgram(env), args, { cwd, env, input, encoding: "buffer", maxBuffer: limit });
+  const result = spawnSync(gitProgram(env), args, {
+    cwd,
+    env,
+    input,
+    encoding: "buffer",
+    maxBuffer: limit,
+    ...(time === undefined ? {} : { timeout: Math.max(1, time.ms), killSignal: "SIGKILL" as const }),
+  });
+  if (time !== undefined && (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+    throw new Error(time.message);
+  }
   if (result.error === undefined && result.status === 0) return result.stdout;
   const said =
     result.error?.message || result.stderr?.toString().trim() || `exited with ${result.status ?? result.signal}`;

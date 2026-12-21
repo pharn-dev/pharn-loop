@@ -82,7 +82,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   holds no commit before the base; an object the copy cannot hold under its id stops the run
   `terminal (git-error)` before the round or `terminal (check-error)` at the check. It costs 0.1 to
   0.5 s per copy for most projects and about 8 s for a tree of 80,000 files and 1 GB
-  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)). An
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)), and
+  a copy that takes longer than 10 minutes, the check's own limit, is killed and stops the run. An
   object your repository does not hold stops the run the same way: a round and the check fetch
   nothing, and copy your repository's objects with none of its configuration.
 - A gate command that moves a directory of files git does not ignore away and back, such as a test
