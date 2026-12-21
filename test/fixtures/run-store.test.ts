@@ -419,6 +419,43 @@ describe("the store", () => {
     expect(() => runs.appendLog(id, sampleStep())).toThrow(`${log} is not a regular file`);
   });
 
+  test("refuses a run's directory, or one above it, that is a symbolic link, and writes nothing through it", () => {
+    // Under the git directory, a process an agent turn left running can put a link in place of either (CORE-1367).
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-linked-run-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    // The run's directory moved elsewhere, with its sealed state, and a link to it in its place.
+    const away = join(outside, id);
+    renameSync(dir, away);
+    symlinkSync(away, dir);
+    const linked = `${dir} is a symbolic link, not a directory of the run's`;
+    expect(() => runs.read(id)).toThrow(linked);
+    expect(() => runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }))).toThrow(
+      linked,
+    );
+    expect(() => runs.appendLog(id, sampleStep())).toThrow(linked);
+    expect(() => runs.repairLog(id)).toThrow(linked);
+    expect(() => runs.writePrompt(id, 2, "the prompt\n")).toThrow(linked);
+    expect(() => runs.writeOutput(id, 2, "red\n")).toThrow(linked);
+    expect(() => runs.writeFixes(id, 2, ["fix"])).toThrow(linked);
+    expect(() => runs.transcriptPath(id, 2)).toThrow(linked);
+    expect(() => runs.reportPath(id, 2)).toThrow(linked);
+    expect(() => runs.baseCoveragePath(id)).toThrow(linked);
+    expect(() => runs.remove(id)).toThrow(linked);
+    expect(readdirSync(away)).toEqual(["state.json"]);
+    // The runs' directory as a link, with the run's own directory back in it: refused the same way.
+    rmSync(dir);
+    renameSync(away, dir);
+    const runsPath = dirname(dir);
+    renameSync(runsPath, join(outside, "runs"));
+    symlinkSync(join(outside, "runs"), runsPath);
+    expect(() => runs.read(id)).toThrow(`${runsPath} is a symbolic link, not a directory of the run's`);
+    expect(() => runs.writePrompt(id, 3, "the prompt\n")).toThrow(`${runsPath} is a symbolic link`);
+    expect(readdirSync(join(outside, "runs", id))).toEqual(["state.json"]);
+  });
+
   test("writes a prompt file, private to the user", () => {
     const { store: runs, dir } = store();
     runs.create(sampleState());

@@ -105,6 +105,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   a shell's startup file. The run's prompts, outputs, fixes, transcripts and reports are now written to
   new files, its log is appended only to a regular file, and its state, log, reports and locks are read
   without following a link or waiting on a FIFO: anything else there stops the step with an error.
+  A link in place of the run's directory, of `runs/` or of `pharn-loop/` above it stops it too: each
+  is checked before the run's files are opened.
 - A process an agent turn leaves running can no longer rewrite the run's state for `resume`, `answer`
   or `clean` to go on with ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). The state is
   under the git directory, which Claude Code's sandbox lets a command write, and such a process could

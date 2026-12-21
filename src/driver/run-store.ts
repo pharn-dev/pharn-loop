@@ -13,6 +13,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -116,11 +117,41 @@ export function createStore(commonDir: string, sealDir: string): Store {
     if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
     return join(runs, id);
   };
+  /**
+   * Throws when a directory on the way to run `id`'s, under the git common directory, is a symbolic link or no directory:
+   * a file opened there would be one of the directory the link names, which a process an agent turn left running can
+   * choose (CORE-1367). `O_NOFOLLOW` refuses a link only as a path's last part. A directory that is not there is left
+   * for the file's own open to say so. Checked before each use, not at the open itself: Node offers no `openat`.
+   * With `refuseFile` false, one that is a file is no directory of a run either, and is not refused. Returns true when
+   * each directory is there.
+   */
+  const checkRunDir = (id: string, refuseFile = true): boolean => {
+    for (const dir of [dirname(runs), runs, runDir(id)]) {
+      let stat: Stats;
+      try {
+        stat = lstatSync(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw error;
+      }
+      if (stat.isSymbolicLink()) throw new Error(`${dir} is a symbolic link, not a directory of the run's`);
+      if (!stat.isDirectory()) {
+        if (refuseFile) throw new Error(`${dir} is not a directory`);
+        return false;
+      }
+    }
+    return true;
+  };
+  /** `runDir(id)`, once `checkRunDir` found no link on the way to it. */
+  const ownRunDir = (id: string): string => {
+    checkRunDir(id);
+    return runDir(id);
+  };
   const statePath = (id: string): string => join(runDir(id), "state.json");
   const logPath = (id: string): string => join(runDir(id), "log.jsonl");
 
-  const outputPath = (id: string, seq: number): string => join(runDir(id), `output-${seq}.txt`);
-  const fixesPath = (id: string, seq: number): string => join(runDir(id), `fixes-${seq}.jsonl`);
+  const outputPath = (id: string, seq: number): string => join(ownRunDir(id), `output-${seq}.txt`);
+  const fixesPath = (id: string, seq: number): string => join(ownRunDir(id), `fixes-${seq}.jsonl`);
 
   const sealPath = (id: string): string => {
     if (!isRunId(id)) throw new Error(`not a run id: ${JSON.stringify(id)}`);
@@ -183,6 +214,8 @@ export function createStore(commonDir: string, sealDir: string): Store {
   };
 
   const write = (state: RunState): void => {
+    // Before the seal changes: a state that cannot go where it belongs leaves the seal as it was.
+    checkRunDir(state.id);
     const text = `${JSON.stringify(state, null, 2)}\n`;
     const digest = digestOf(text);
     // Until the new state is in place, the seal also holds the digest of the state pharn-loop wrote before: a write
@@ -203,9 +236,11 @@ export function createStore(commonDir: string, sealDir: string): Store {
       // Without `recursive`, mkdir fails when the directory exists: two runs never share one.
       mkdirSync(runDir(state.id), { mode: DIR_MODE });
       syncDirectory(runs);
+      checkRunDir(state.id);
       write(state);
     },
     read: (id) => {
+      checkRunDir(id);
       const path = statePath(id);
       for (let attempt = 1; ; attempt++) {
         // Read once: the bytes that are parsed are the bytes the seal is checked against.
@@ -240,6 +275,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
     },
     write,
     appendLog: (id, step) => {
+      checkRunDir(id);
       const fd = openRegularFile(logPath(id), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
       try {
         writeFileSync(fd, `${JSON.stringify(step)}\n`);
@@ -248,6 +284,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
       }
     },
     repairLog: (id) => {
+      checkRunDir(id);
       let fd: number;
       try {
         fd = openRegularFile(logPath(id), constants.O_RDWR);
@@ -268,7 +305,7 @@ export function createStore(commonDir: string, sealDir: string): Store {
       }
     },
     writePrompt: (id, seq, prompt) => {
-      const path = join(runDir(id), `prompt-${seq}.txt`);
+      const path = join(ownRunDir(id), `prompt-${seq}.txt`);
       writeNewFile(path, prompt);
       return path;
     },
@@ -294,11 +331,11 @@ export function createStore(commonDir: string, sealDir: string): Store {
       const end = bytes.subarray(0, maxBytes).lastIndexOf(0x0a) + 1;
       return { text: bytes.subarray(0, end).toString("utf8"), cut: true };
     },
-    transcriptPath: (id, seq) => join(runDir(id), `transcript-${seq}.jsonl`),
-    reportPath: (id, seq) => join(runDir(id), `report-${seq}.json`),
-    baseCoveragePath: (id) => join(runDir(id), "base-coverage"),
+    transcriptPath: (id, seq) => join(ownRunDir(id), `transcript-${seq}.jsonl`),
+    reportPath: (id, seq) => join(ownRunDir(id), `report-${seq}.json`),
+    baseCoveragePath: (id) => join(ownRunDir(id), "base-coverage"),
     writtenTranscript: (id, seq) => {
-      const path = join(runDir(id), `transcript-${seq}.jsonl`);
+      const path = join(ownRunDir(id), `transcript-${seq}.jsonl`);
       return existsSync(path) ? path : null;
     },
     list: () => {
@@ -312,7 +349,8 @@ export function createStore(commonDir: string, sealDir: string): Store {
     },
     remove: (id) => {
       written.delete(id);
-      rmSync(runDir(id), { recursive: true, force: true });
+      // Nothing is removed through a link; where a directory on the way is missing or a file, no run's is there.
+      if (checkRunDir(id, false)) rmSync(runDir(id), { recursive: true, force: true });
       rmSync(sealPath(id), { force: true });
     },
   };
