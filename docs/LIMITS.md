@@ -706,7 +706,9 @@
        `working-tree-encoding` committed), or both the base's and the commit's `.gitattributes` keep
        it in Git LFS (`filter=lfs`) and it holds the content its pointer names, a pointer of the v1
        spec with no extension. Each file is read once per round. The read-back fetches nothing a
-       partial clone lacks.
+       partial clone lacks. The checkout leaves no file of the commit out, whatever sparse checkout is
+       set ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)): a file the read-back does not
+       find, which it passes over, was removed after the checkout, and the next check names it.
     3. **git must then record the commit's tree there.** A file that something besides git's checkout
        added, removed or changed after the read-back, such as a program of your global or system
        configuration, or a directory replaced by a symbolic link, stops the run the same way, naming
@@ -720,8 +722,9 @@
     converts a file; `core.autocrlf` or `core.eol` in the repository's, your global or the system's
     configuration, or in `GIT_CONFIG_*`; an attribute in `.git/info/attributes` or in your own
     attributes file; a Git LFS pointer with an extension; a file a run moves into Git LFS under a
-    pattern the base lacks; two paths that differ in letter case only, on a file system that does not
-    tell them apart; a repository on a file system without symbolic links or executable bits; and a
+    pattern the base lacks; two paths that differ in letter case only and hold other contents, on a
+    file system that does not tell them apart, also where your sparse checkout kept them out
+    ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)); a repository on a file system without symbolic links or executable bits; and a
     committed file git would record otherwise after a new checkout, such as one with CRLF line ends
     under a `text` attribute, when the turn's commit did not record it anew: commit the output of
     `git add --renormalize .`. Commit an attribute in `.gitattributes` ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)).
@@ -730,7 +733,7 @@
     programs Git LFS itself reads from the repository's configuration, such as `lfs.extension.*` and a
     custom transfer agent ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)); a fetch a partial clone makes at the round's checkout,
     through a transport the repository's configuration names ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)); a process a turn or its
-    filter left running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); a file a sparse checkout leaves out, which is not read; the
+    filter left running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); the
     files of a submodule, the one the run moved and the one the setup command checks out, whose git
     directory a turn can write too ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)); and a setup command that checks files out again. A
     base whose own checkout converts this way is refused only after the first agent turn
@@ -1099,8 +1102,11 @@
   only in letter case on macOS, or a name macOS refuses, no longer keeps them out of the run. A
   checkout that cannot write such a path makes `run` refuse, or a round stop `terminal (git-error)`.
   Two paths that differ only in case are written to one file with no error and no warning, which
-  holds the contents of one of them, so a round may judge other code than the run's commits hold
-  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
+  holds the contents of one of them, so the entry round may judge other code than the base holds.
+  When the two hold other contents, the first round after an agent turn, whose checkout is read
+  back, stops `terminal (git-error)`, naming the path whose contents the file does not hold
+  ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345),
+  [CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
   An agent's own `git checkout`, `git reset --hard` or `git stash` in the worktree may apply the
   sparse checkout again and remove such files; the next round writes them back. A setup command that
   leaves files of the commit off the disk, by setting a sparse checkout in the worktree or by checking

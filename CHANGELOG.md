@@ -45,7 +45,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   A gate command that passes only on the files your sparse checkout keeps can be red at entry, and paths your sparse
   checkout keeps out because your file system cannot hold them, such as two that differ only in letter case on macOS,
   are no longer kept out: two such paths are written to one file
-  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). A
+  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). When the two hold other contents, the first round
+  after an agent turn then stops `terminal (git-error)`, naming the path whose contents the file does not hold, since
+  the round's checkout is read back ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). A
   checked-out submodule whose repository sets a sparse checkout, your global `core.sparseCheckout`
   included, counts as not checked out: a turn that sets one, or moves one that is sparse, is red before the gate. One
   the setup command made sparse before the first agent turn, at the same commit, is exempt. A setup command that leaves

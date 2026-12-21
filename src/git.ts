@@ -1489,7 +1489,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
    * The files of `commit` that the work tree at `cwd` holds otherwise than the commit does, as pathText gives them, in
    * order: a regular file with other bytes or another executable bit, a symbolic link with another target, or a file of
    * another type. git reads the commit with `gitArgs` first, in `reads`, and fetches no object a partial clone lacks. A
-   * file that is not there is not counted: a sparse checkout leaves files out. What a submodule holds is not read. Each
+   * file that is not there is not counted: the checkout before the call writes every file whatever sparse checkout is set
+   * (CORE-1342), so only something after it removes one, and the tree git would then record names it
+   * (leaveCommitAlone in the driver). What a submodule holds is not read. Each
    * file is read once (CORE-1345): its blob id is hashed, or, for a file that the `.gitattributes` of `before`, a commit
    * or a tree, and the commit's own both keep in Git LFS and whose blob is a pointer, the SHA-256 the pointer names, when
    * the file has the size the pointer names. Such a file that holds the content its pointer names counts as the
@@ -1631,7 +1633,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       eachFile((mode, id, path) => {
         const at = within(cwd, path);
         const stat = lstatIfPresent(at);
-        // Not there: a sparse checkout leaves files out.
+        // Not there: removed after the checkout, which writes every file whatever sparse checkout is set (CORE-1342). The
+        // tree git would then record names it.
         if (stat === undefined) return;
         const lfs = inLfs.get(path.toString("latin1"));
         let onDisk: string | null;

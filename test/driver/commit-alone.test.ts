@@ -753,9 +753,15 @@ describe("what git would record once a round has checked the commit out (CORE-13
 });
 
 describe("what a round's read-back reads (CORE-1345)", () => {
-  test("a blobless partial clone with a sparse checkout ends green, and the round's read-back fetches nothing", async () => {
-    const origin = driverRepo({ ...FILES, "in/a.txt": "a\n", "out/b.txt": "b\n" });
+  // Since CORE-1342 the worktree's checkout fetches every file of the base, whatever sparse checkout the clone has, so a
+  // round has nothing to fetch, and the read-back's GIT_NO_LAZY_FETCH and empty GIT_ALLOW_PROTOCOL keep it that way: the
+  // objects the clone lacks after the worktree is made, here the blob an earlier commit held, are still lacked after the
+  // round, and no pack was added.
+  test("a blobless sparse partial clone ends green, and nothing is fetched after the worktree is made", async () => {
+    const origin = driverRepo({ ...FILES, "in/a.txt": "a\n", "out/b.txt": "old\n" });
     onTestFinished(origin.cleanup);
+    writeFileSync(join(origin.dir, "out/b.txt"), "b\n");
+    origin.git("commit", "--quiet", "--all", "--message", "b");
     origin.git("config", "uploadpack.allowFilter", "true");
     origin.git("config", "uploadpack.allowAnySHA1InWant", "true");
     const dir = join(dirname(origin.dir), "clone");
@@ -767,16 +773,25 @@ describe("what a round's read-back reads (CORE-1345)", () => {
     git("config", "user.name", "pharn-loop fixture");
     git("config", "user.email", "fixture@example.invalid");
     const clone: FixtureRepo = { ...origin, dir, env, git };
-    const missing = (): string => git("rev-list", "--objects", "--missing=print", "HEAD", "--", "out");
+    // The objects of every ref that the clone lacks, each as `?<id>`: the run's own commits add none.
+    const missing = (): string[] =>
+      git("rev-list", "--objects", "--missing=print", "--all")
+        .split("\n")
+        .filter((line) => line.startsWith("?"))
+        .sort();
+    const packs = (): string[] => readdirSync(join(dir, ".git", "objects", "pack")).sort();
     const stub = writeScenario({ turns: [{ steps: [{ write: "in/a.txt", content: "changed\n" }] }] });
     onTestFinished(stub.cleanup);
     const options = fixtureRun(clone, { setup: null, gates: ["true"], agent: stubAgentCommand(stub.path) });
     const lacked = missing();
-    expect(lacked).toMatch(/^\?/m);
+    const packed = packs();
+    // The blob of out/b.txt's first version, which no checkout writes.
+    expect(lacked).toHaveLength(1);
     const ports = fixturePorts(clone);
     const state = await startRun({ ...options, testFirst: "never" }, ports);
     expect(ports.collected()).not.toContain("cannot leave the commit alone");
     expect(state.stop?.stop).toBe("green");
-    expect(missing()).toBe(lacked);
+    expect(missing()).toEqual(lacked);
+    expect(packs()).toEqual(packed);
   });
 });
