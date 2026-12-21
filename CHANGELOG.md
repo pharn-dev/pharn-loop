@@ -90,9 +90,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   keeps its path, and `resume` and `answer` run that git too
   ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)), once the git of their own `PATH` has
   found the repository: a `git` a turn puts earlier on the `PATH` before it asks a question no longer
-  answers for the run. When the run's git is gone, or is in a run's worktree, they refuse and change
-  nothing, and `pharn-loop clean <id>` removes the run; a git updated at the same path, as Homebrew
-  updates it, goes on. A `git` put there that writes its own path into the run's state still answers
+  answers for the run. They run it in a process with no `PATH` too. When the run's git is gone, is
+  in a run's worktree, or is older than 2.36.0, they refuse, change nothing and say what puts it
+  right, and `pharn-loop clean <id>` removes the run; a git updated at the same path, as Homebrew
+  updates it, goes on. A run started with no `PATH` keeps no git, and goes on only in a process with
+  no `PATH`. `clean` squashes a green run that is not squashed with the run's git as well, and when
+  that git can no longer judge the run, keeps its iterations, not squashed, under the run's ref and
+  on its branch. A `git` put there that writes its own path into the run's state still answers
   for it ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)). All four, `status` and `init` refuse
   to start when only a relative or an empty entry leads to a git. A clean or smudge filter the
   driver's git starts is no longer looked up through such an entry: without its program, git commits
