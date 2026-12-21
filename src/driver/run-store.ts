@@ -143,31 +143,46 @@ export function createStore(commonDir: string, sealDir: string): Store {
     return digests as string[];
   };
 
-  const writeSeal = (id: string, digests: readonly string[]): void => {
+  const writeSeal = (id: string, digests: readonly string[], durable: boolean): void => {
     mkdirSync(sealDir, { recursive: true, mode: DIR_MODE });
-    replaceFile(sealPath(id), `${JSON.stringify({ version: SEAL_VERSION, run: id, digests })}\n`);
+    replaceFile(sealPath(id), `${JSON.stringify({ version: SEAL_VERSION, run: id, digests })}\n`, durable);
+  };
+
+  /** The digest of the state this store wrote last for each run, in this process. */
+  const written = new Map<string, string>();
+
+  /**
+   * The digest of the state pharn-loop wrote last for run `id`, as the seal vouches for it, or null when it vouches for
+   * none: what this store wrote last, else the seal's one digest, else, after a write killed partway, the one of its two
+   * that the state there matches. A seal that cannot be read vouches for nothing.
+   */
+  const lastWritten = (id: string): string | null => {
+    const known = written.get(id);
+    if (known !== undefined) return known;
+    let held: string[];
+    try {
+      held = sealOf(id) ?? [];
+    } catch {
+      held = [];
+    }
+    if (held.length === 1) return held[0] ?? null;
+    if (held.length === 0) return null;
+    const there = readIfThere(statePath(id));
+    const digest = there === null ? null : digestOf(there);
+    return held.some((one) => one === digest) ? digest : null;
   };
 
   const write = (state: RunState): void => {
     const text = `${JSON.stringify(state, null, 2)}\n`;
     const digest = digestOf(text);
-    // Until the new state is in place, the seal also holds the digest of the state there, when it vouched for it: a write
-    // killed in between leaves a state the seal matches. A seal that cannot be read vouches for nothing, and is replaced:
-    // what this store writes is the driver's own state.
-    const there = readIfThere(statePath(state.id));
-    const kept = there === null ? null : digestOf(there);
-    let held: string[];
-    try {
-      held = sealOf(state.id) ?? [];
-    } catch {
-      held = [];
-    }
-    writeSeal(
-      state.id,
-      kept !== null && kept !== digest && held.some((one) => one === kept) ? [kept, digest] : [digest],
-    );
-    replaceFile(statePath(state.id), text);
-    writeSeal(state.id, [digest]);
+    // Until the new state is in place, the seal also holds the digest of the state pharn-loop wrote before: a write
+    // killed in between leaves a state the seal matches. Once it is, the seal holds the new digest alone; a seal that
+    // write did not leave still holds both, so it need not reach the disk before the write returns.
+    const last = lastWritten(state.id);
+    writeSeal(state.id, last !== null && last !== digest ? [last, digest] : [digest], true);
+    replaceFile(statePath(state.id), text, true);
+    written.set(state.id, digest);
+    writeSeal(state.id, [digest], false);
   };
 
   return {
@@ -252,14 +267,18 @@ export function createStore(commonDir: string, sealDir: string): Store {
       return names.filter((name) => isRunId(name)).sort();
     },
     remove: (id) => {
+      written.delete(id);
       rmSync(runDir(id), { recursive: true, force: true });
       rmSync(sealPath(id), { force: true });
     },
   };
 }
 
-/** Replaces the file at `path` with `text` in one step: a reader sees the old file or the new one, never a part. */
-function replaceFile(path: string, text: string): void {
+/**
+ * Replaces the file at `path` with `text` in one step: a reader sees the old file or the new one, never a part. With
+ * `durable`, the new bytes reach the disk before the rename.
+ */
+function replaceFile(path: string, text: string, durable: boolean): void {
   const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     const fd = openSync(temp, "wx", FILE_MODE);
@@ -267,7 +286,7 @@ function replaceFile(path: string, text: string): void {
       // writeFileSync on a descriptor writes until every byte is written, or throws: a short write never reaches the
       // rename, so the previous file stays.
       writeFileSync(fd, text);
-      fsyncSync(fd);
+      if (durable) fsyncSync(fd);
     } finally {
       closeSync(fd);
     }

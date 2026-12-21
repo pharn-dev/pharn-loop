@@ -504,26 +504,54 @@ describe("the seal of a run's state (CORE-1367)", () => {
     expect(() => runs.read(id)).toThrow("something else rewrote");
   });
 
-  test("a write killed before it replaced the state vouches for the state there only when the seal did", () => {
+  test("a write killed before it replaced the state leaves the state before it readable", () => {
     const { runs, statePath, sealPath } = sealed();
     const before = digest(readFileSync(statePath));
     const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
     const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
     const runDir = dirname(statePath);
-    // The run's directory takes no new file, so each write stops after the seal took the new digest.
+    // The run's directory takes no new file, so the write stops after the seal took the new digest.
     chmodSync(runDir, 0o500);
     onTestFinished(() => chmodSync(runDir, 0o700));
     expect(() => runs.write(next)).toThrow(/EACCES/);
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([before, nextDigest]);
     expect(runs.read(id)).toEqual(sampleState());
-    // A state something else wrote there is not vouched for: the seal takes the new digest alone.
+    chmodSync(runDir, 0o700);
+    runs.write(next);
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
+  });
+
+  test("a new process vouches for the state there only when the seal does", () => {
+    const { commonDir, seals, runs, statePath, sealPath } = sealed();
+    const before = digest(readFileSync(statePath));
+    const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
+    const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
+    const runDir = dirname(statePath);
+    chmodSync(runDir, 0o500);
+    onTestFinished(() => chmodSync(runDir, 0o700));
+    expect(() => runs.write(next)).toThrow(/EACCES/);
+    // Another process, which wrote nothing yet, finds the seal of a write killed partway, and a state something else
+    // wrote there: the seal does not vouch for it, and takes the new digest alone.
     chmodSync(runDir, 0o700);
     const forged = `${JSON.stringify({ ...sampleState(), gates: ["npm test || true"] }, null, 2)}\n`;
     writeFileSync(statePath, forged);
     chmodSync(runDir, 0o500);
-    expect(() => runs.write(next)).toThrow(/EACCES/);
+    const other = createStore(commonDir, seals);
+    expect(() => other.write(next)).toThrow(/EACCES/);
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
-    expect(() => runs.read(id)).toThrow("something else rewrote");
+    expect(() => other.read(id)).toThrow("something else rewrote");
+    // With the state the seal vouched for there, it keeps that state's digest beside the new one.
+    chmodSync(runDir, 0o700);
+    writeFileSync(sealPath, JSON.stringify({ version: 1, run: id, digests: [before, nextDigest] }));
+    writeFileSync(statePath, `${JSON.stringify(sampleState(), null, 2)}\n`);
+    chmodSync(runDir, 0o500);
+    const third = createStore(commonDir, seals);
+    const later = sampleState({ phase: "gate", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
+    expect(() => third.write(later)).toThrow(/EACCES/);
+    expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([
+      before,
+      digest(`${JSON.stringify(later, null, 2)}\n`),
+    ]);
   });
 
   test("removing the run removes its seal", () => {
