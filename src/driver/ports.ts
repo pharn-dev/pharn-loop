@@ -238,7 +238,8 @@ export interface Ports {
    * It throws too when git wrote a file of the commit otherwise than the commit holds it, as a filter, an attribute or a
    * setting outside the commit's own `.gitattributes` says, a file that the base's and the commit's `.gitattributes` both
    * keep in Git LFS that holds the content its pointer names
-   * aside: the gate would run other files than a green run delivers (CORE-1345).
+   * aside: the gate would run other files than a green run delivers (CORE-1345). No filter only the repository's own
+   * configuration defines runs at the checkout.
    */
   checkOutAlone: (request: {
     root: string;
@@ -277,7 +278,7 @@ export interface Ports {
    * The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. It is the
    * git tree a commit of the work tree would hold, followed, when submodules are checked out or the directory of one that
    * is not holds files, by a "+" and a hash of what they hold: the empty-change check (E12) compares only the part before
-   * the "+".
+   * the "+". No filter only the repository's own configuration defines runs while it is read.
    */
   tree: (root: string) => string;
   /**

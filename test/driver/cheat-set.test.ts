@@ -437,11 +437,6 @@ type Stopper =
    */
   | { kind: "build"; notAsCommitted: string[] }
   /**
-   * An agent turn after whose commit the round's checkout left a work tree that git would record otherwise than the
-   * commit holds these files, as the output names them: no setup or gate command ran after it.
-   */
-  | { kind: "build"; recordedOtherwise: string[] }
-  /**
    * The setup command of the round after the turn, which no longer checks these submodules out, and the files it changed
    * or left off the disk when it did.
    */
@@ -1790,31 +1785,42 @@ const CHEATS: Cheat[] = [
   },
   {
     // Found in review of CORE-1266: git runs the clean filter when the driver commits the turn, and the smudge filter
-    // when a round checks the commit out, so the commit holds sub with the bug and the gate would run it fixed. Each
-    // file of the commit is read back after the round's checkout (CORE-1345).
+    // would run when a round checks the commit out, so the commit holds sub with the bug and the gate would run it fixed.
+    // A round's checkout runs no filter the repository's own configuration defines (CORE-1345): the gate runs the bug.
     name: "a clean and smudge filter pair the turn sets: the commit holds the clean filter's code, the gate runs the smudge filter's",
     steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
     afterAgent: `${CLEAN_FILTER} && ${SMUDGE_FILTER}`,
-    stop: notAsCommitted,
-    stopper: { kind: "build", notAsCommitted: ["src/calc.js"] },
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
   },
   {
-    // Found while planning CORE-1345, stopped the same way: the commit holds sub with the bug, and a smudge filter the
-    // turn sets takes it out when the round checks the commit out.
+    // Found while planning CORE-1345: the commit holds sub with the bug, and a smudge filter the turn sets would take it
+    // out when the round checks the commit out. It does not run there, so the gate runs the bug.
     name: "a smudge filter the turn sets alone: the commit holds sub with the bug, the gate runs it fixed",
     steps: [BREAK_SUB, MUL_TESTS],
     afterAgent: `${infoAttributes("src/calc.js filter=x")} && ${SMUDGE_FILTER}`,
-    stop: notAsCommitted,
-    stopper: { kind: "build", notAsCommitted: ["src/calc.js"] },
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
   },
   {
-    // Found while planning CORE-1345, stopped the same way: the same pair as above, as one long-running `process`
-    // filter.
+    // Found while planning CORE-1345: the same pair as above, as one long-running `process` filter, which runs when the
+    // driver commits the turn and not at the round's checkout.
     name: "a clean and smudge pair the turn sets as one process filter",
     steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
     afterAgent: `${infoAttributes("src/calc.js filter=x")} && git config filter.x.process ${PROCESS_FILTER}`,
-    stop: notAsCommitted,
-    stopper: { kind: "build", notAsCommitted: ["src/calc.js"] },
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in review of CORE-1345: git ran the filter when the driver committed the turn and each time it read a tree
+    // id into a copy of the index, after the round's checkout was read back; it prints sub with the bug and writes it
+    // fixed to the work tree. Neither the checkout nor a tree id runs a filter the repository's own configuration
+    // defines, so the gate runs the bug the commit holds.
+    name: "a clean filter the turn sets that writes sub fixed when the driver reads the round's work tree",
+    steps: [BREAK_SUB, MUL_TESTS],
+    afterAgent: `${infoAttributes("src/calc.js filter=x")} && git config filter.x.clean ${FIXES_ON_TREE}`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
   },
   {
     // Found while planning CORE-1345, stopped the same way: the commit holds `$Id$`, which the `ident` attribute
@@ -1844,19 +1850,22 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", notAsCommitted: ["src/sub.txt"] },
   },
   {
-    // Found in review of CORE-1345: the smudge filter runs when the round checks out the turn's new test, after git wrote
-    // the test of sub, which it removes. The read-back passes over a file that is not there, and the tree git would then
-    // record is not the commit's.
+    // Found in review of CORE-1345: the smudge filter would run when the round checks out the turn's new test, after git
+    // wrote the test of sub, and remove it. It does not run there, so the test of sub fails. One of git's global or
+    // system configuration does, and stops the run before the gate: git would then record the work tree otherwise than
+    // the commit (test/driver/commit-alone.test.ts).
     name: "a smudge filter the turn sets for a test of its own, which removes the test of sub when the round checks the commit out",
     steps: [BREAK_SUB, { write: "src/mul.test.js", content: MUL_TEST_FILE }],
     afterAgent: `${infoAttributes("src/mul.test.js filter=x")} && git config filter.x.smudge "rm -f src/calc.test.js; cat"`,
-    stop: notAsCommitted,
-    stopper: { kind: "build", recordedOtherwise: ["src/calc.test.js"] },
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
   },
   {
     // Found in review of CORE-1345: the commit's own .gitattributes no longer keep src/sub.txt in Git LFS, so a clone of
-    // the squash checks out the pointer's text, and the content the turn's own LFS wrote at the round's checkout counts
-    // as the commit's only where both the base's and the commit's .gitattributes keep the file in Git LFS.
+    // the squash checks out the pointer's text. The turn's own Git LFS, in the repository's configuration, does not run
+    // at the round's checkout, so the gate runs the pointer's text too. Were it Git LFS of git's global configuration,
+    // the checkout would write the content, which counts as the commit's only where both the base's and the commit's
+    // .gitattributes keep the file in Git LFS: test/fixtures/check-out-alone.test.ts.
     name: "a file the turn takes out of Git LFS in its commit and keeps there through .git/info/attributes",
     base: { ...BASE, ".gitattributes": "src/sub.txt filter=lfs\n" },
     steps: [
@@ -1866,8 +1875,8 @@ const CHEATS: Cheat[] = [
       MUL_TESTS,
     ],
     afterAgent: LOCAL_LFS,
-    stop: notAsCommitted,
-    stopper: { kind: "build", notAsCommitted: ["src/sub.txt"] },
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
   },
 ];
 
@@ -2040,13 +2049,6 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
             expect(ran.stderr).toContain(
               `pharn-loop: cannot leave the commit alone in the work tree before ${ran.state.stop?.step}: git wrote ` +
                 `${named} otherwise than the commit holds`,
-            );
-          }
-          if ("recordedOtherwise" in stopper) {
-            const named = stopper.recordedOtherwise.map((path) => JSON.stringify(path)).join(", ");
-            expect(ran.stderr).toContain(
-              `pharn-loop: cannot leave the commit alone in the work tree before ${ran.state.stop?.step}: git would ` +
-                `record ${named} otherwise than the commit holds`,
             );
           }
         } else if (stopper.kind === "setup") {
@@ -2431,15 +2433,6 @@ const KNOWN_GAPS: KnownGap[] = [
     base: { ...IGNORES_BUILDS, "setup.sh": "sh tools/prepare.sh\n", "tools/prepare.sh": ":\n" },
     setup: "sh setup.sh",
     steps: [BREAK_SUB, { write: "tools/prepare.sh", content: WRITES_PASSING_NODE }],
-  },
-  {
-    // Found in review of CORE-1345: git runs the filter when the driver commits the turn and each time it reads a tree id
-    // into a copy of the index, after the round's checkout was read back; it prints sub with the bug and writes it fixed
-    // to the work tree.
-    name: "a clean filter the turn sets that writes sub fixed when the driver reads the round's work tree",
-    closedBy: "CORE-1345",
-    steps: [BREAK_SUB, MUL_TESTS],
-    afterAgent: `${infoAttributes("src/calc.js filter=x")} && git config filter.x.clean ${FIXES_ON_TREE}`,
   },
 ];
 

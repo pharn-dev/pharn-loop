@@ -15,6 +15,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -706,40 +707,6 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
 
   test.each<[string, string, (worktree: Worktree) => string[] | undefined]>([
     [
-      "a clean and smudge filter pair in info/attributes",
-      "src/calc.js",
-      (w) => {
-        infoAttributes(w, "src/calc.js filter=x");
-        w.repo.git("config", "filter.x.clean", CLEAN);
-        w.repo.git("config", "filter.x.smudge", SMUDGE);
-        write(w.root, "src/calc.js", CALC);
-        commit(w);
-        return undefined;
-      },
-    ],
-    [
-      "a smudge filter alone",
-      "src/calc.js",
-      (w) => {
-        write(w.root, "src/calc.js", BROKEN);
-        commit(w);
-        infoAttributes(w, "src/calc.js filter=x");
-        w.repo.git("config", "filter.x.smudge", SMUDGE);
-        return undefined;
-      },
-    ],
-    [
-      "a process filter",
-      "src/calc.js",
-      (w) => {
-        infoAttributes(w, "src/calc.js filter=x");
-        w.repo.git("config", "filter.x.process", command(process.execPath, join(SUPPORT, "process-filter.mjs")));
-        write(w.root, "src/calc.js", CALC);
-        commit(w);
-        return undefined;
-      },
-    ],
-    [
       "ident",
       "id.txt",
       (w) => {
@@ -801,18 +768,6 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
       },
     ],
     [
-      "a filter in the worktree's own configuration, config.worktree",
-      "src/calc.js",
-      (w) => {
-        write(w.root, "src/calc.js", BROKEN);
-        commit(w);
-        infoAttributes(w, "src/calc.js filter=x");
-        w.repo.git("config", "extensions.worktreeConfig", "true");
-        w.repo.git("-C", w.root, "config", "--worktree", "filter.x.smudge", SMUDGE);
-        return undefined;
-      },
-    ],
-    [
       "an attribute in the core.attributesFile the repository's configuration names",
       "a.txt",
       (w) => {
@@ -842,6 +797,106 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     expect(said).toContain(JSON.stringify(path));
     expect(said).toContain("goes in a .gitattributes the commit holds");
   });
+
+  /** Where a filter of these tests marks that it ran, beside the worktree. */
+  const ranAt = ({ repo }: Worktree): string => join(dirname(repo.dir), "ran");
+  /** `program`, a command of git's shell, after a command that marks that it ran. */
+  const marking = (w: Worktree, program: string): string => `touch ${command(ranAt(w))}; ${program}`;
+
+  test.each<[string, (worktree: Worktree) => void]>([
+    [
+      "a clean and smudge filter pair in info/attributes",
+      (w) => {
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "filter.x.clean", marking(w, CLEAN));
+        w.repo.git("config", "filter.x.smudge", marking(w, SMUDGE));
+        write(w.root, "src/calc.js", CALC);
+        commit(w);
+      },
+    ],
+    [
+      "a smudge filter alone",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "filter.x.smudge", marking(w, SMUDGE));
+      },
+    ],
+    [
+      "a process filter",
+      (w) => {
+        infoAttributes(w, "src/calc.js filter=x");
+        const program = `exec ${command(process.execPath, join(SUPPORT, "process-filter.mjs"))}`;
+        w.repo.git("config", "filter.x.process", marking(w, program));
+        write(w.root, "src/calc.js", CALC);
+        commit(w);
+      },
+    ],
+    [
+      "a filter in the worktree's own configuration, config.worktree",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git("config", "extensions.worktreeConfig", "true");
+        w.repo.git("-C", w.root, "config", "--worktree", "filter.x.smudge", marking(w, SMUDGE));
+      },
+    ],
+    [
+      "a filter in a file the repository's configuration includes",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        const included = join(w.common, "more-config");
+        w.repo.git("config", "--file", included, "filter.x.smudge", marking(w, SMUDGE));
+        w.repo.git("config", "include.path", included);
+      },
+    ],
+    [
+      "a filter the commit's own .gitattributes name, which the repository's configuration defines",
+      (w) => {
+        write(w.root, ".gitattributes", "src/calc.js filter=x\n");
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        w.repo.git("config", "filter.x.smudge", marking(w, SMUDGE));
+        w.repo.git("config", "filter.x.required", "true");
+      },
+    ],
+    [
+      "a clean filter that writes the work tree when the tree is read",
+      (w) => {
+        write(w.root, "src/calc.js", BROKEN);
+        commit(w);
+        infoAttributes(w, "src/calc.js filter=x");
+        w.repo.git(
+          "config",
+          "filter.x.clean",
+          marking(w, command("sh", join(SUPPORT, "fixes-on-tree.sh"), "%f").replace("'%f'", "%f")),
+        );
+      },
+    ],
+  ])(
+    "runs no filter the repository's own configuration defines, at the checkout or when the tree is read: %s",
+    (_, plant) => {
+      const worktree = withWorktree(FILES);
+      const { repo, root, git, alone } = worktree;
+      plant(worktree);
+      // A clean filter runs when the test commits, as when the driver commits a turn.
+      rmSync(ranAt(worktree), { force: true });
+      expect(alone()).toBeNull();
+      // Hashed again when the tree is read: its time is later than the index's.
+      const later = new Date(Date.now() + 10_000);
+      utimesSync(join(root, "src/calc.js"), later, later);
+      const [held = ""] = git.tree(root).split("+");
+      expect(readFileSync(join(root, "src/calc.js"), "latin1")).toBe(
+        repo.git("-C", root, "cat-file", "blob", "HEAD:src/calc.js"),
+      );
+      expect(held).toBe(repo.git("-C", root, "rev-parse", "HEAD^{tree}").trim());
+      expect(existsSync(ranAt(worktree))).toBe(false);
+    },
+  );
 
   test.each<[string, Record<string, string>, (worktree: Worktree) => void, string, string]>([
     [
@@ -903,6 +958,48 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     const { root, alone, before, content } = withLfs("committed");
     expect(alone({ before })).toBeNull();
     expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
+  });
+
+  test("Git LFS in the global configuration runs; git add of a file kept there commits its pointer, and the tree is the commit's", () => {
+    const { repo, root, git, alone, before, content } = withLfs("committed");
+    expect(alone({ before })).toBeNull();
+    expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
+    const later = new Date(Date.now() + 10_000);
+    utimesSync(join(root, "data.bin"), later, later);
+    const [held = ""] = git.tree(root).split("+");
+    expect(held).toBe(repo.git("-C", root, "rev-parse", "HEAD^{tree}").trim());
+  });
+
+  test("a Git LFS filter the turn redefines in the repository's configuration does not run: the global one does", () => {
+    const worktree = withLfs("committed");
+    const { repo, root, alone, before, content } = worktree;
+    repo.git("config", "filter.lfs.clean", marking(worktree, "cat"));
+    repo.git("config", "filter.lfs.smudge", marking(worktree, "cat"));
+    expect(alone({ before })).toBeNull();
+    expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
+    expect(existsSync(ranAt(worktree))).toBe(false);
+  });
+
+  test("a Git LFS process the turn adds where git's global configuration defines none runs nothing, and the checkout fails", () => {
+    // An empty `process` keeps git from the global `clean` and `smudge`, and the global Git LFS is required.
+    const worktree = withLfs("committed");
+    const { repo, alone, before } = worktree;
+    repo.git("config", "filter.lfs.process", marking(worktree, "cat"));
+    expect(thrown(() => alone({ before }))).toMatch(/smudge filter lfs failed/);
+    expect(existsSync(ranAt(worktree))).toBe(false);
+  });
+
+  test("Git LFS only in the repository's configuration does not run: the round checks out the pointer, which counts as the commit's", () => {
+    const worktree = withWorktree({ ...FILES, ".gitattributes": "*.bin filter=lfs -text\n" });
+    const { repo, root, alone } = worktree;
+    const before = worktree.git.head(root);
+    for (const [key, value] of Object.entries(fakeLfs(join(dirname(repo.dir), "lfs")))) repo.git("config", key, value);
+    write(root, "data.bin", "the content Git LFS keeps\n");
+    commit(worktree);
+    const pointer = repo.git("-C", root, "cat-file", "blob", "HEAD:data.bin");
+    expect(pointer).toMatch(/^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/);
+    expect(alone({ before })).toBeNull();
+    expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(pointer);
   });
 
   test("a file the base keeps in Git LFS whose stored object was replaced throws", () => {

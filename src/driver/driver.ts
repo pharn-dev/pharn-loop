@@ -66,7 +66,8 @@ import { tailText } from "./tail.js";
 // Each round after an agent turn starts from that turn's commit alone (`startsRound`): before its first step the
 // `checkOutAlone` port removes every other file from the work tree, those git ignores included, and writes every file of
 // the commit, whatever sparse checkout is set, so the gate judges what a green run delivers, and the setup command runs
-// again, as it ran before the entry round. A checkout that wrote a file of the commit otherwise than the commit holds
+// again, as it ran before the entry round. The checkout, and every tree id read from then on, runs no filter only the
+// repository's own configuration defines. A checkout that wrote a file of the commit otherwise than the commit holds
 // it, converted by a filter, an attribute or a setting the commit's own `.gitattributes` do not hold, Git LFS aside,
 // stops the run terminal (git-error) before the setup command; then the tree git would record there must be the
 // commit's, or the run stops the same way: something besides git's checkout changed the work tree, such as a program

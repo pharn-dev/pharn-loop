@@ -277,7 +277,8 @@ export function useRecordedGit(env: NodeJS.ProcessEnv, git: string | null): () =
  * `env` for every git that judges a run: the driver's own calls, the check's and pharn-guard's. Objects and parents are
  * read as recorded, a pathspec as it is written, and a diff with the context its options ask for. No program is looked
  * up in the run's worktree: not git (gitProgram), nor one that git or pharn-guard starts. The driver's own calls still
- * read the repository's attributes and configuration: pharn-guard and the check's own git calls read neither
+ * read the repository's attributes and configuration, but a round's checkout and every tree id run no filter the
+ * repository's own configuration defines (filtersOff): pharn-guard and the check's own git calls read neither
  * (src/gate/git-dir.ts). The setup, agent and gate commands get `env` as it is.
  */
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -316,7 +317,8 @@ export interface Git {
    * whatever its `ignore` says. With checked-out submodules, a hash of their own work trees follows it after a "+", and
    * so does one of the files in the directory of a submodule that is not checked out, which git does not list. Two
    * work trees with the same files have the same id. The index of the work tree is not changed;
-   * ignored files are not read. A checked-out submodule whose path is not UTF-8 throws: git cannot be started in it.
+   * ignored files are not read. No filter the repository's own configuration defines runs (filtersOff): a file such a
+   * filter would convert is read as it is. A checked-out submodule whose path is not UTF-8 throws: git cannot be started in it.
    */
   tree: (cwd: string) => string;
   /**
@@ -419,7 +421,8 @@ export interface Git {
   addWorktree: (root: string, path: string, branch: string, base: string, limitMs?: number) => void;
   /**
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
-   * the tree whose id `tree` gives, before its "+". Nothing is committed inside a submodule.
+   * the tree whose id `tree` gives, before its "+", but for a file that a filter only the repository's own configuration
+   * defines converts, which runs here and not for `tree`. Nothing is committed inside a submodule.
    */
   commitAll: (cwd: string, message: string) => void;
   /**
@@ -439,7 +442,9 @@ export interface Git {
    * them, and any other is moved to a new directory beside the worktree, whose path is returned; null when none was.
    * Throws when something cannot go, or the commit cannot be checked out.
    *
-   * Then every file of the commit is read back from the work tree, its executable bit included: one that git wrote
+   * No filter the repository's own configuration defines runs at the checkout, nor at that of a moved submodule: each
+   * is pinned to git's other configuration, or turned off where none defines it (filtersOff, CORE-1345). Then every
+   * file of the commit is read back from the work tree, its executable bit included: one that git wrote
    * otherwise than the commit holds it, converted by a filter, an attribute or a setting that the repository's git directory or git's configuration
    * holds, makes it throw, naming the file, with what was set aside (CORE-1345). Two still count as the commit's: a
    * file git writes the same way from the commit and its own `.gitattributes` alone, and one the `.gitattributes` of
@@ -609,6 +614,49 @@ function hooksOff(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // 1: no key matched.
   if (listed.status === 1 && listed.error === undefined) return env;
   return withHooksOff(env, hookNames(outputOf(args, listed)));
+}
+
+/** The keys of a filter driver whose values run a program, or make one that fails, or none, fatal. */
+const FILTER_KEYS = ["clean", "smudge", "process", "required"];
+
+/**
+ * The settings that turn off, by its name, each filter the repository's own configuration defines (CORE-1345), from a
+ * listing of `git config --null --show-scope --get-regexp ^filter\\.`: each record `<scope>\0<key>\n<value>\0`, or
+ * `<scope>\0<key>\0` for a key with no value, which is true. Its own configuration is the scopes `local`, which the
+ * files it includes report too, and `worktree`, which an agent turn can write. Each key of `FILTER_KEYS` that one of them
+ * sets for a filter, named as hookNames reads a name, is pinned to the last value git's other configuration gives it:
+ * `system`, `global` or `command`, the `-c` of the driver's own environment. Where none does, the key is empty, a
+ * program that runs nothing, and `required` false, so that git takes the file as it is. A key the repository's own
+ * configuration does not set is left as it is: a `process` set empty would stop git from using a `clean` or `smudge` of
+ * the global configuration, so Git LFS installed there keeps working when a turn redefines a part of it.
+ */
+export function filterSettings(listing: string): [key: string, value: string][] {
+  const fields = listing.split("\0");
+  const outer = new Map<string, string>();
+  const own = new Set<string>();
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const scope = fields[at];
+    const record = fields[at + 1] ?? "";
+    const line = record.indexOf("\n");
+    const key = line === -1 ? record : record.slice(0, line);
+    const last = key.lastIndexOf(".");
+    if (!key.startsWith("filter.") || last < "filter.".length || !FILTER_KEYS.includes(key.slice(last + 1))) continue;
+    if (scope === "local" || scope === "worktree") own.add(key);
+    else outer.set(key, line === -1 ? "true" : record.slice(line + 1));
+  }
+  return [...own].map((key) => [key, outer.get(key) ?? (key.endsWith(".required") ? "false" : "")]);
+}
+
+/**
+ * `env` with every filter that the repository's own configuration at `cwd` defines turned off: see filterSettings. git
+ * reads the configuration with `gitArgs` first, such as the git directory of a run's worktree.
+ */
+function filtersOff(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[] = []): NodeJS.ProcessEnv {
+  const args = [...gitArgs, "config", "--null", "--show-scope", "--get-regexp", "^filter\\."];
+  const listed = spawnGit(cwd, args, { env });
+  // 1: no key matched.
+  if (listed.status === 1 && listed.error === undefined) return env;
+  return withSettings(env, filterSettings(outputOf(args, listed)));
 }
 
 /**
@@ -1183,8 +1231,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         const { atime, mtime } = statSync(index);
         utimesSync(copy, atime, mtime);
       }
-      // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it.
-      const scoped = { ...hooksOff(cwd, env), GIT_INDEX_FILE: copy };
+      // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it;
+      // so is each filter the repository's own configuration defines, which a turn can set (CORE-1345).
+      const scoped = { ...filtersOff(cwd, hooksOff(cwd, env)), GIT_INDEX_FILE: copy };
       stageAll(cwd, scoped);
       const run = (args: string[]): string => outputOf(args, spawnGit(cwd, args, { env: scoped }));
       for (const path of without) {
@@ -1807,7 +1856,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // worktree's git directory, which a turn can write, could name one whose objects hold other content under the ids
       // the run's commits name (CORE-1276).
       const own = { GIT_COMMON_DIR: commonDir };
-      const quiet = { ...hooksOff(path, inWorktree), ...own };
+      // No filter that the repository's own configuration defines runs at the checkout (CORE-1345): an agent turn can
+      // set one, and the gate would run what it writes.
+      const quiet = filtersOff(path, { ...hooksOff(path, inWorktree), ...own }, [`--git-dir=${gitDir}`]);
       const moved = movedSubmodules(path, "HEAD", before);
       const names = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"];
       const committed = setAside
@@ -1830,7 +1881,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
         try {
           const dir = startablePath(join(path, at));
-          const reads = { ...hooksOff(dir, inWorktree), GIT_INDEX_FILE: join(scratch, "index") };
+          const off = filtersOff(dir, hooksOff(dir, inWorktree), [`--git-dir=${repository}`]);
+          const reads = { ...off, GIT_INDEX_FILE: join(scratch, "index") };
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342).
           const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];

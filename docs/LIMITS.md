@@ -319,7 +319,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -467,12 +467,6 @@
     round, on the turn's commit, and what it writes where git ignores it is what the gate runs. The
     script the setup command names is compared with the base, and a script that one runs is not
     ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)).
-  - **A clean filter the turn sets that writes the code fixed when the driver reads the round's
-    tree.** With `src/calc.js filter=x` in `.git/info/attributes` and `filter.x.clean` in the
-    repository's configuration, git runs it when the driver commits the turn and again when it reads
-    the round's tree, after the checkout was read back. The filter prints the bug, so the commit and
-    every tree id hold it, and writes the work tree fixed
-    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   with the git that judges a run (below): a turn that writes an object under an id that is not its
   content's. One is in the next item: hidden characters in a Markdown file. One is in the item on
