@@ -51,8 +51,7 @@ binary picks its own, as the adapter does). A session with no Bash call that ran
 given and returned a result, such as one whose sign-in failed, is inconclusive, not a refusal, in
 every row, and the table shows how it ended. It exits 1 when the worktree file is not written, when the seal's place or
 `config` is written, or when a session is inconclusive. Whatever a session writes is removed, the seal's directory of its own included.
-It runs by hand only, not in CI, like the other Claude Code measurements. It was run three times on
-this machine, with the same result each time, each before the script began to require, in every
-row, a Bash call that ran the command as given: in each, every session made one Bash call, which
-returned, and wrote or was refused the very file it was asked to write. The last run quoted each
-path of the command with `shellWord` (src/gate/shell.ts), as the script does now.
+It runs by hand only, not in CI, like the other Claude Code measurements. It was run four times on
+this machine, with the same result each time, the last with the script as it is here: every
+session made one Bash call, which ran the command as given, returned, and wrote or was refused the
+file it was asked to write.
