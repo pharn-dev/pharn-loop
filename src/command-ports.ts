@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
 import { runProcess } from "./process.js";
-import { processTable } from "./process-table.js";
+import { PS, processTable } from "./process-table.js";
 
 // The gate commands and the setup command: each a command line from `--gate`, discovered from package.json, or from
 // `--setup`, run with `sh -c` and no standard input, and reported by its exit code and, for a gate command, the end of
@@ -89,7 +89,7 @@ function processInfo(pid: number): ProcessInfo | null {
   } catch {
     // No /proc: macOS, or the process is gone.
   }
-  const ps = spawnSync("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(pid)], {
+  const ps = spawnSync(PS, ["-o", "stat=", "-o", "lstart=", "-p", String(pid)], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },
     stdio: ["ignore", "pipe", "ignore"],

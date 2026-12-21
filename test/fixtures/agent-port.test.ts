@@ -14,6 +14,7 @@ import type { AgentRequest } from "../../src/driver/ports.js";
 import { runProcess } from "../../src/process.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import { isolatedGitEnv } from "../support/fixture-repo.js";
+import { plantPs } from "../support/planted-ps.js";
 import { waitFor } from "../support/wait.js";
 
 function scratch(name = "pharn-loop-agent-port-"): string {
@@ -119,6 +120,36 @@ describe("the process runner", () => {
     });
     expect(await outcome).toMatchObject({ exitCode: 143, timedOut: true });
     for (const pid of [leader, ...found]) await waitFor(() => !isAlive(pid), `process ${pid} to be gone`);
+  });
+
+  // The list of processes is /bin/ps's where there is no /proc, as on macOS: a `ps` an agent turn put first on the
+  // PATH would list none of them, and the process outside the group would outlive the time limit (CORE-1358).
+  test("kills at the time limit a process outside the group that a ps first on the PATH would hide", async () => {
+    const dir = scratch();
+    const ps = plantPs();
+    const script = `echo $$ > "$1/escaped"; sh -c 'echo $$ > "$1/inner"; while :; do sleep 1; done' sh "$1" & while :; do sleep 1; done`;
+    const starts = `require("node:child_process").spawn("sh", ["-c", process.argv[2], "sh", process.argv[1]], { detached: true, stdio: "ignore" });
+      setInterval(() => {}, 1000);`;
+    let leader = 0;
+    const outcome = runProcess({
+      argv: [process.execPath, "-e", starts, dir, script],
+      cwd: dir,
+      env: isolatedGitEnv(),
+      stdin: "ignore",
+      output: () => {},
+      onStart: (pid) => {
+        leader = pid;
+      },
+      timeoutMs: 1_000,
+      ownGroup: true,
+    });
+    const found = (await pids(dir, ["escaped", "inner"])) as number[];
+    onTestFinished(() => {
+      for (const pid of found) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    expect(await outcome).toMatchObject({ exitCode: 143, timedOut: true });
+    for (const pid of [leader, ...found]) await waitFor(() => !isAlive(pid), `process ${pid} to be gone`);
+    expect(ps.ran()).toBe(false);
   });
 
   test("kills what a process left running in its group once it exits, and ends without waiting for it", async () => {

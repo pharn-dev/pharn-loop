@@ -4,6 +4,12 @@ import { readdirSync, readFileSync } from "node:fs";
 // The processes of the machine, read once at a time limit: killing a process group does not reach a process that its
 // group's leader, or a child of it, started in a session of its own. Such a process is found by its parents instead.
 
+/**
+ * By its path, as process.ts starts /bin/sh: a `ps` an agent turn or a gate command puts in a directory of the PATH
+ * would otherwise list the processes and say when each started (CORE-1358).
+ */
+export const PS = "/bin/ps";
+
 export interface ProcessEntry {
   pid: number;
   parent: number;
@@ -12,7 +18,7 @@ export interface ProcessEntry {
   start: string;
 }
 
-/** Every process that runs now, from `/proc` or, where there is none, from `ps`. Empty when neither can be read. */
+/** Every process that runs now, from `/proc` or, where there is none, from `/bin/ps`. Empty when neither can be read. */
 export function processTable(): ProcessEntry[] {
   const fromProc = procTable();
   return fromProc.length > 0 ? fromProc : psTable();
@@ -47,8 +53,8 @@ export function parseStat(text: string): ProcessEntry | null {
   return entryOf(text.slice(0, text.indexOf(" ")), fields[1], fields[2], fields[19]);
 }
 
-function psTable(): ProcessEntry[] {
-  const ps = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "lstart="], {
+export function psTable(): ProcessEntry[] {
+  const ps = spawnSync(PS, ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "lstart="], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },
     stdio: ["ignore", "pipe", "ignore"],

@@ -120,6 +120,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   finds that git through a script in the temporary directory: where no program can be started from
   it, because it is mounted `noexec` or has a `:` in its path, the run stops
   `terminal (check-error)` before any agent turn and asks for another `TMPDIR`.
+- The driver no longer starts the `ps` that the `PATH` leads to
+  ([CORE-1358](https://linear.app/pharn-dev/issue/CORE-1358)). Where `/proc` has no answer, as on macOS,
+  it reads which processes run, and when each started, from `/bin/ps`. A `ps` that an agent turn or a
+  gate command put in an earlier directory of the `PATH`, such as `~/.local/bin`, `/opt/homebrew/bin` or
+  the checkout's `node_modules/.bin`, could hide from a time limit a process that a turn started in a
+  session of its own, could make `resume`, `answer` and `clean` take the lock of a run whose driver
+  still ran, and `status` say it had ended, and could have the driver end the process group of a step
+  still running. It opened no route to a green run that [`docs/LIMITS.md`](./docs/LIMITS.md) does not
+  already name.
 - A run can no longer end green on a file a turn left that its commit does not hold
   ([CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266)), a known gap of 0.3.0. A turn could write a
   module where git ignores it, patch or install a package and not record it, put a `node` in

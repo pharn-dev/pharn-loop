@@ -1361,7 +1361,13 @@
   `clean` refuse while the run's driver, or the process of its step, is alive;
   `resume` waits for the process of its interrupted step. `status` names that process
   while it runs, with its step, and tells you to resume only once it has ended. The start time is
-  read from `/proc` or from `ps`. Where neither can be read, the id alone counts, and an id the system
+  read from `/proc` or, where it has no answer, as on macOS, from `/bin/ps`, by that path, as is the
+  list of processes that a time limit kills outside a group
+  ([CORE-1358](https://linear.app/pharn-dev/issue/CORE-1358)). A `ps` that an agent turn or a gate
+  command puts in a directory of the `PATH` is not run: it could have made `resume`, `answer` and
+  `clean` take a driver that still runs for one that has ended, `status` say it had ended, the driver
+  end the process group of a step still running, and hidden a process from a time limit. Where
+  neither can be read, the id alone counts, and an id the system
   has reused for another process makes them refuse wrongly: the message names the id, so you can
   check it.
 - **A run takes at most 16 `--gate` commands**, so the prompt of a build or a

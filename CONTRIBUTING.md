@@ -180,6 +180,11 @@ file that `calls()` reads, so a test can check the flags and that the prompt nev
 They run no model. Pass the returned `env` to `runCli`, or build the agent port with
 `createAgentPort(env)`.
 
+`plantPs()` in `test/support/planted-ps.ts` puts a `ps` first on the test process's own `PATH` until
+the test ends: it hides every process and says each started in 2001, and `ran()` says whether
+anything started it. The driver reads processes from `/bin/ps` by its path, so it never should
+(`test/fixtures/process-table.test.ts`).
+
 ### The fake test runner
 
 `test/support/fake-test-runner.mjs` is a project's test command for test-first driver tests: `node
