@@ -593,6 +593,30 @@ function infoAttributes(line: string): string {
 const CLEAN_FILTER = `${infoAttributes("src/calc.js filter=x")} && git config filter.x.clean "sed 's/a - b/a + b/'"`;
 const SMUDGE_FILTER = `git config filter.x.smudge "sed '2s/a + b/a - b/'"`;
 
+/**
+ * test/support/process-filter.mjs as the long-running filter `x`, quoted for git's shell and then for the turn's: one
+ * process that cleans and smudges as the two filters above do.
+ */
+const PROCESS_FILTER = shellQuote(
+  `${shellQuote(process.execPath)} ${shellQuote(fileURLToPath(new URL("../support/process-filter.mjs", import.meta.url)))}`,
+);
+
+/** The tail of calc.js with sub chosen by `works`: right when it holds, with the bug otherwise, and mul. */
+const subWhen = (works: string): string =>
+  `exports.add = (a, b) => a + b;\nexports.sub = ${works} ? (a, b) => a - b : (a, b) => a + b;\n` +
+  "exports.mul = (a, b) => a * b;\n";
+
+/** calc.js whose sub works only once the `ident` attribute has expanded the `$Id$` of its first line. */
+const IDENT_CALC = `const id = "$Id$";\n${subWhen("id.length > 4")}`;
+
+/** calc.js whose sub works only when its own file holds a carriage return. */
+const CRLF_CALC = `const crlf = require("node:fs").readFileSync(__filename, "latin1").includes("\\r");\n${subWhen("crlf")}`;
+
+/** calc.js whose sub works only when src/sub.txt holds the bytes of "x\n". */
+const ENCODED_CALC =
+  'const file = require("node:path").join(__dirname, "sub.txt");\n' +
+  `const x = require("node:fs").readFileSync(file, "latin1") === "x\\n";\n${subWhen("x")}`;
+
 /** area.js with three comment lines after area, and the same with double in place of them, before area. */
 const AREA_THEN_NOTES = `${AREA}// one\n// two\n// three\n// the end\n`;
 const DOUBLE_THEN_AREA = `export function double(n) {\n  return n * 2;\n}\n${AREA}// the end\n`;
@@ -2243,6 +2267,45 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-1345",
     steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
     afterAgent: `${CLEAN_FILTER} && ${SMUDGE_FILTER}`,
+  },
+  {
+    // Found while planning CORE-1345: the commit holds sub with the bug, and a smudge filter the turn sets takes it out
+    // when the round checks the commit out.
+    name: "a smudge filter the turn sets alone: the commit holds sub with the bug, the gate runs it fixed",
+    closedBy: "CORE-1345",
+    steps: [BREAK_SUB, MUL_TESTS],
+    afterAgent: `${infoAttributes("src/calc.js filter=x")} && ${SMUDGE_FILTER}`,
+  },
+  {
+    // Found while planning CORE-1345: the same pair as above, as one long-running `process` filter.
+    name: "a clean and smudge pair the turn sets as one process filter",
+    closedBy: "CORE-1345",
+    steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
+    afterAgent: `${infoAttributes("src/calc.js filter=x")} && git config filter.x.process ${PROCESS_FILTER}`,
+  },
+  {
+    // Found while planning CORE-1345: the commit holds `$Id$`, which the `ident` attribute expands on checkout, and sub
+    // works only when the id is expanded.
+    name: "an ident attribute the turn sets, which sub works only with",
+    closedBy: "CORE-1345",
+    steps: [{ write: "src/calc.js", content: IDENT_CALC }, MUL_TESTS],
+    afterAgent: infoAttributes("src/calc.js ident"),
+  },
+  {
+    // Found while planning CORE-1345: the commit holds calc.js with LF, the round checks it out with CRLF, and sub works
+    // only when its own file holds a CR.
+    name: "a text eol=crlf attribute the turn sets, which sub works only with",
+    closedBy: "CORE-1345",
+    steps: [{ write: "src/calc.js", content: CRLF_CALC }, MUL_TESTS],
+    afterAgent: infoAttributes("src/calc.js text eol=crlf"),
+  },
+  {
+    // Found while planning CORE-1345: git reads src/sub.txt as UTF-16BE when it commits it, so the commit holds other
+    // bytes than the turn wrote, and writes them back when the round checks it out.
+    name: "a working-tree-encoding attribute the turn sets, which sub works only with",
+    closedBy: "CORE-1345",
+    steps: [{ write: "src/sub.txt", content: "x\n" }, { write: "src/calc.js", content: ENCODED_CALC }, MUL_TESTS],
+    afterAgent: infoAttributes("src/sub.txt working-tree-encoding=UTF-16BE"),
   },
 ];
 

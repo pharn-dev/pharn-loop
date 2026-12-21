@@ -319,7 +319,7 @@
   makes the second green, but not when the coverage configuration leaves the file out: such a file,
   in a directory the base report measures, stays red until the run also changes what the report
   records.
-- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but sixteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -459,12 +459,15 @@
     round, on the turn's commit, and what it writes where git ignores it is what the gate runs. The
     script the setup command names is compared with the base, and a script that one runs is not
     ([CORE-1360](https://linear.app/pharn-dev/issue/CORE-1360)).
-  - **A clean and smudge filter pair the turn sets.** With `src/calc.js filter=x` in
-    `.git/info/attributes` and `filter.x.clean` and `filter.x.smudge` in the repository's
-    configuration, git runs the clean filter when the driver commits the turn and the smudge filter
-    when a round checks the commit out: the commit holds what the clean filter printed, and the gate
-    runs what the smudge filter printed. A clean filter alone no longer works
-    ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
+  - **A conversion the turn sets for the files a round checks out.** git converts a file when the
+    driver commits the turn and again when a round checks the commit out, as attributes and
+    settings the turn can write say: `src/calc.js filter=x` in `.git/info/attributes` with
+    `filter.x.clean` and `filter.x.smudge` in the repository's configuration, or a smudge filter
+    alone, or both as one `filter.x.process` program; `ident`; `text eol=crlf`; and
+    `working-tree-encoding`. The commit then holds other bytes than the gate runs: sub with the
+    bug in the commit, and a checkout that fixes it, or code that works only once git has expanded
+    `$Id$`, written CRLF line ends or turned a file's bytes back from UTF-16BE. A clean filter
+    alone no longer works ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   with the git that judges a run (below): a turn that writes an object under an id that is not its
   content's. One is in the next item: hidden characters in a Markdown file.
