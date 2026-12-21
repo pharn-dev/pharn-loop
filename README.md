@@ -188,7 +188,9 @@ command template is not an agent and is not listed.
 Nothing below keeps an agent from reading your files or your credentials, and on your own machine a
 run starts only once you accepted that ([Where a run executes](#where-a-run-executes)). Nor
 does anything below limit the gate: the driver runs the gate commands, and with them the code the
-agent wrote, as your user and in no sandbox.
+agent wrote, as your user. The gate's sandbox only keeps a gate command from moving the work tree's
+directories ([limits](./docs/LIMITS.md#the-driver-today)); it limits no read, no other write and no
+network.
 
 - **Claude Code.** It may read, edit and write files and run Bash; anything else that would ask is
   denied. Its file tools refuse to write outside the run's worktree. Every Bash command runs in
@@ -358,6 +360,27 @@ base's copy.
 - Node 24.
 - git 2.36.0 or later. `run`, `resume`, `answer`, `clean` and `host` refuse an older git before
   they change anything ([why](./docs/LIMITS.md#platforms)).
+- The gate's sandbox: on macOS `sandbox-exec`, which macOS ships; on Linux bubblewrap (`bwrap`) and
+  unprivileged user namespaces. On Ubuntu 24.04, on a host you keep, give bubblewrap alone the
+  AppArmor profile Ubuntu ships for it:
+
+  ```bash
+  sudo apt-get install -y bubblewrap apparmor-profiles
+  sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+  ```
+
+  On a GitHub-hosted runner, which is thrown away after the job, a step before the run can instead
+  lift the restriction for every program:
+
+  ```bash
+  sudo apt-get install -y bubblewrap
+  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+  ```
+
+  `run` refuses to start where it cannot start the sandbox, inside an agent's own sandbox on macOS
+  too. `"gateSandbox": false` in `.pharn/loop.json` turns it off: that is a person's decision, not an
+  agent's ([what that costs](./docs/LIMITS.md#the-driver-today)).
 - A coding agent with a headless mode. For `--agent claude-code`, Claude Code 2.1.314 or later.
   For `--agent codex`, codex-cli 0.122.0 or later, which pharn-loop does not check.
 - A test command that writes a coverage report, and a JUnit report for test-first. git must ignore

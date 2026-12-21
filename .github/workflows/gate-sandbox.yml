@@ -1,0 +1,75 @@
+name: Gate sandbox
+
+# Runs measurements/gate-directory-moves.mjs on a GitHub-hosted Linux VM: what the gate's sandbox (src/gate/sandbox.ts)
+# refuses there, where it is bubblewrap, what it costs honest commands and the start of each command, whether a command
+# run as root in it can unmount a directory it pins, and headless Chrome in it. The macOS rows are measured on a
+# workstation (measurements/gate-directory-moves.md); the required checks `CI (Linux)` and `Tests (macOS)` run the cheat
+# set, with the sandbox, on both.
+#
+# It runs on a pull request that changes the sandbox, the measurement or this file, and by hand. It is not a required
+# check: its job is not in the ruleset. Third-party actions are pinned to a commit SHA (the `Action pins` job), with the
+# version in a comment.
+
+on:
+  pull_request:
+    paths:
+      - src/gate/sandbox.ts
+      - measurements/gate-directory-moves.mjs
+      - .github/workflows/gate-sandbox.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-sandbox-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Gate sandbox (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      # docs/LIMITS.md and the README tell a host people keep to give bubblewrap the AppArmor profile Ubuntu ships for it,
+      # rather than lift the restriction on user namespaces for every program: with the restriction on, the gate's probe
+      # must start under that profile. The profile is unloaded after, so the measurement below runs as CI's own runs do.
+      - name: Check the AppArmor profile the docs give
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap apparmor-profiles
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --dev-bind / / --bind "$PWD" "$PWD" --cap-drop ALL -- /bin/sh -c :
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          sudo rm /etc/apparmor.d/bwrap-userns-restrict
+
+      # The gate's sandbox on Linux is bubblewrap, and Ubuntu 24.04 restricts the unprivileged user namespaces it needs
+      # through AppArmor unless the sysctl below is 0 (see real-run.yml).
+      - name: Set up the gate's sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          bwrap --version
+
+      - name: Build pharn-loop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Measure
+        run: node measurements/gate-directory-moves.mjs --chrome --root

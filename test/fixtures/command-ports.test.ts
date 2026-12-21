@@ -11,7 +11,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { createCommandPorts, endGroup, isAlive, processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
 import { newRunId } from "../../src/driver/run-id.js";
-import { fixturePorts, readRunLog } from "../support/driver-harness.js";
+import { fixturePorts, hostSandbox, readRunLog } from "../support/driver-harness.js";
 import { createFixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { waitFor } from "../support/wait.js";
 
@@ -395,6 +395,34 @@ describe("a command held until its process id is recorded", () => {
   });
 });
 
+describe("a gate command in the gate's sandbox", () => {
+  test("that the sandbox never started is a spawn error, and what the sandbox said is in the output", async () => {
+    const dir = scratch();
+    // As sandbox-exec on a profile it cannot compile: it says why and exits, and runs nothing.
+    const program = join(dir, "sandbox-exec");
+    writeFileSync(
+      program,
+      "#!/bin/sh\necho 'sandbox-exec: data object length 70064 exceeds maximum (65535)' >&2\nexit 65\n",
+      { mode: 0o755 },
+    );
+    const req = request("echo ran > ran.txt", dir);
+    const sandbox = { sandbox: { kind: "sandbox-exec" as const, program }, pinned: new Map<string, string>() };
+    expect(await ports.gate.run({ ...req, sandbox })).toEqual({
+      spawnError: "the gate's sandbox did not start the command: sandbox-exec exited 65, and its output says why",
+      timedOut: false,
+      tail: "",
+    });
+    expect(req.collected().output).toContain("exceeds maximum (65535)");
+    expect(existsSync(join(dir, "ran.txt"))).toBe(false);
+  });
+
+  test("that fails keeps its exit code, as outside it", async () => {
+    const req = request("exit 65", scratch());
+    const sandbox = { sandbox: hostSandbox(), pinned: new Map<string, string>() };
+    expect(await ports.gate.run({ ...req, sandbox })).toEqual({ exitCode: 65, timedOut: false, tail: "" });
+  });
+});
+
 describe("a step that cannot be spawned", () => {
   test("stops the run terminal as a gate error, and the log records the spawn error", async () => {
     const repo = createFixtureRepo();
@@ -425,6 +453,7 @@ describe("a step that cannot be spawned", () => {
         junit: [],
         watch: { scripts: [], keys: [], files: [] },
         git: null,
+        gateSandbox: null,
         checker: { version: "0.16.0", command: "pharn-guard@0.16.0 check", policy: null },
         entryTimeoutMs: 60_000,
         gateFloorMs: 120_000,

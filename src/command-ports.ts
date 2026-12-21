@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
+import { sandboxed, sandboxName } from "./gate/sandbox.js";
 import { runProcess } from "./process.js";
 import { PS, processTable } from "./process-table.js";
 
@@ -21,19 +22,48 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
     gate: {
       run: async (request) => {
         const tail = createTail(request.tailBytes);
-        const outcome = await runProcess({
-          argv: ["sh", "-c", request.command],
-          cwd: request.cwd,
-          env: withPath(env, request.cwd, request.path),
-          stdin: "ignore",
-          output: (chunk) => {
-            tail.push(chunk);
-            request.output(chunk);
-          },
-          onStart: request.onStart,
-          ownGroup: true,
-          timeoutMs: request.timeoutMs,
-        });
+        // A gate command of a run whose sandbox is on runs in it (src/gate/sandbox.ts): one that cannot be set up does
+        // not start.
+        const shell: [string, ...string[]] = ["sh", "-c", request.command];
+        const sandbox = request.sandbox ?? null;
+        const wrapped =
+          sandbox === null
+            ? { argv: shell, started: () => true, remove: () => {} }
+            : sandboxed(sandbox.sandbox, { cwd: request.cwd, pinned: sandbox.pinned, argv: shell });
+        if ("spawnError" in wrapped) return { spawnError: wrapped.spawnError, timedOut: false, tail: "" };
+        let outcome: Awaited<ReturnType<typeof runProcess>>;
+        let started = true;
+        try {
+          outcome = await runProcess({
+            argv: wrapped.argv,
+            cwd: request.cwd,
+            env: withPath(env, request.cwd, request.path),
+            stdin: "ignore",
+            output: (chunk) => {
+              tail.push(chunk);
+              request.output(chunk);
+            },
+            onStart: request.onStart,
+            ownGroup: true,
+            timeoutMs: request.timeoutMs,
+          });
+          started = wrapped.started();
+        } finally {
+          wrapped.remove();
+        }
+        // A sandbox that never started the command, such as a profile sandbox-exec cannot compile or a bind bubblewrap
+        // cannot make, exits with a code of its own, never 0: the command did not run, so the run stops on a command that
+        // could not start, not on a red one. What the sandbox said is in the output already. One past its time limit is
+        // reported as such.
+        if (sandbox !== null && "exitCode" in outcome && outcome.exitCode !== 0 && !outcome.timedOut && !started) {
+          return {
+            spawnError:
+              `the gate's sandbox did not start the command: ${sandboxName(sandbox.sandbox.kind)} exited ` +
+              `${outcome.exitCode}, and its output says why`,
+            timedOut: false,
+            tail: "",
+          };
+        }
         return "exitCode" in outcome
           ? { exitCode: outcome.exitCode, timedOut: outcome.timedOut, tail: tail.text() }
           : { spawnError: outcome.spawnError, timedOut: false, tail: "" };

@@ -22,6 +22,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     unattended: true,
     hostAccepted: false,
     git: "/usr/bin/git",
+    gateSandbox: { kind: "sandbox-exec", program: "/usr/bin/sandbox-exec" },
     gates: ["lint", "test"],
     gatePath: [],
     coverage: "coverage/lcov.info",

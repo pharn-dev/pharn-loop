@@ -26,6 +26,7 @@ import {
   fixturePorts,
   fixtureRun,
   fixtureRunsDir,
+  gateSandboxLine,
   printedRunId,
   readRunLog,
   readRunState,
@@ -566,7 +567,8 @@ describe("a squash that fails", () => {
     expect(result.code).toBe(EXIT_STOPPED);
     expect(
       result.stdout.endsWith(
-        `not squashed: pharn-loop resume ${id}\n${testIntegrityLines(state)}${configLines(state)}${testFirstLines(state)}`,
+        `not squashed: pharn-loop resume ${id}\n${testIntegrityLines(state)}${gateSandboxLine(state)}` +
+          `${configLines(state)}${testFirstLines(state)}`,
       ),
     ).toBe(true);
     expect(result.stderr).toContain(
