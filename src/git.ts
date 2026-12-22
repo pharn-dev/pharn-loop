@@ -22,16 +22,31 @@ import {
   rmSync,
   type Stats,
   statSync,
+  symlinkSync,
   utimesSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  configRecords,
+  filterKey,
+  GIT_CRYPT_HEADER,
+  gitCryptKey,
+  isGitCrypt,
+  knownFilters,
+  NO_CONVERSIONS,
+  namedFilters,
+  ownValue,
+  smudges,
+} from "./conversions.js";
 import type { SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
+import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { isNewer } from "./init/semver.js";
 import { shown } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
+import { guardOf } from "./worktree-path.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
@@ -63,6 +78,10 @@ const DRIVER_CONFIG = [
   // empty value turns it off on every version.
   "-c",
   "core.fsmonitor=",
+  // `true` makes `git add` fail on a file whose line ends git would write otherwise at a checkout, and the run's own
+  // checkouts write them as a clone does, whatever `core.autocrlf` says (CLONE_LINE_ENDS).
+  "-c",
+  "core.safecrlf=false",
 ];
 
 /**
@@ -72,6 +91,13 @@ const DRIVER_CONFIG = [
  * as they were before the command (CORE-1342).
  */
 const WHOLE_CHECKOUT = ["-c", "core.sparseCheckout=false"];
+
+/**
+ * What the two checkouts of a run's own worktree, at entry and at each round, run with besides: line ends as a clone with
+ * no `core.autocrlf` or `core.eol` of its own writes them, so a file is as the commit and its `.gitattributes` say,
+ * whatever the repository's, the user's or the system's configuration or a turn sets (CORE-1369).
+ */
+const CLONE_LINE_ENDS = ["-c", "core.autocrlf=false", "-c", "core.eol=native"];
 
 /**
  * How long the checkout of a new worktree may take: in a partial clone git fetches the files a sparse checkout left out
@@ -294,7 +320,7 @@ export function useRecordedGit(env: NodeJS.ProcessEnv, git: string | null): () =
  * read as recorded, a pathspec as it is written, and a diff with the context its options ask for. No program is looked
  * up in the run's worktree: not git (gitProgram), nor one that git or pharn-guard starts. The driver's own calls still
  * read the repository's attributes and configuration, but a round's checkout and every tree id run no filter the
- * repository's own configuration defines (filtersOff): pharn-guard and the check's own git calls read neither
+ * repository's own configuration defines, but those a run recorded (filtersOff): pharn-guard and the check's own git calls read neither
  * (src/gate/git-dir.ts). The setup, agent and gate commands get `env` as it is.
  */
 export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -336,13 +362,13 @@ export interface Git {
    * ignored files are not read. No filter the repository's own configuration defines runs (filtersOff): a file such a
    * filter would convert is read as it is. A checked-out submodule whose path is not UTF-8 throws: git cannot be started in it.
    */
-  tree: (cwd: string) => string;
+  tree: (cwd: string, conversions?: Conversions) => string;
   /**
    * The id `tree` would give for `cwd` if `paths`, each relative to it, were absent. The files stay. An ignored file,
    * or one that is not there, leaves the id unchanged. A checked-out submodule whose path is not UTF-8 throws: git cannot
    * be started in it.
    */
-  treeWithout: (cwd: string, paths: readonly string[]) => string;
+  treeWithout: (cwd: string, paths: readonly string[], conversions?: Conversions) => string;
   /**
    * The text of the file at `path`, relative to the root, in `commit`, which may be any commit or tree id, or null when
    * it has no file there. Throws when git cannot read `commit` itself: a read that fails is never taken for a file that
@@ -435,18 +461,21 @@ export interface Git {
    * Creates branch `branch` at `base` and checks it out in a new worktree at `path`, every file of it, whatever sparse
    * checkout the checkout at `root` has: in a partial clone, git fetches the contents it lacks, asking for no password,
    * and the checkout is killed after `limitMs` (WORKTREE_CHECKOUT_TIMEOUT_MS by default). The parent directory is
-   * created.
+   * created. Returns what git converts in `base` through the filters its own `.gitattributes` name, which the run
+   * records before its first step and every other call here takes (CORE-1369). Throws too, saying what to do, for a base
+   * whose checkout a round after an agent turn would not take (CORE-1370): a file that none of those filters converts and
+   * `checkOutAlone` would name, or one git would record otherwise from there. It reads every file twice.
    * When it throws, the branch it created is gone: deleted only from `base`, and only once no worktree has it checked
    * out. When it cannot be deleted, the error says the branch is kept and why. A branch of that name that was already
    * there is never deleted.
    */
-  addWorktree: (root: string, path: string, branch: string, base: string, limitMs?: number) => void;
+  addWorktree: (root: string, path: string, branch: string, base: string, limitMs?: number) => Conversions;
   /**
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
    * the tree whose id `tree` gives, before its "+", but for a file that a filter only the repository's own configuration
    * defines converts, which runs here and not for `tree`. Nothing is committed inside a submodule.
    */
-  commitAll: (cwd: string, message: string) => void;
+  commitAll: (cwd: string, message: string, conversions?: Conversions) => void;
   /**
    * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
    * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
@@ -468,10 +497,13 @@ export interface Git {
    * Throws when something cannot go, or the commit cannot be checked out.
    *
    * No filter the repository's own configuration defines runs at the checkout, nor at that of a moved submodule: each
-   * is pinned to git's other configuration, or turned off where none defines it (filtersOff, CORE-1345). Then every
+   * is pinned to git's other configuration, or turned off where none defines it (filtersOff, CORE-1345), but for those
+   * of `conversions`, which run as recorded before the run's first step (CORE-1369). Then every
    * file of the commit is read back from the work tree, its executable bit included: one that git wrote
    * otherwise than the commit holds it, converted by a filter, an attribute or a setting that the repository's git directory or git's configuration
-   * holds, makes it throw, naming the file, with what was set aside (CORE-1345). Two still count as the commit's: a
+   * holds, makes it throw, naming the file, with what was set aside (CORE-1345); so does one the run changed under a
+   * filter of `conversions` that cannot be judged (readBack says which). Two still count as the commit's, besides a file
+   * `conversions` records: a
    * file git writes the same way from the commit and its own `.gitattributes` alone, and one the `.gitattributes` of
    * `before` and those of the commit both keep in Git LFS that holds the content its pointer names. A file a sparse checkout left out is not
    * counted, nor what a submodule holds.
@@ -479,13 +511,19 @@ export interface Git {
   checkOutAlone: (
     root: string,
     path: string,
-    request: { keep: readonly string[]; before: string; setAside: boolean; objects?: string },
+    request: {
+      keep: readonly string[];
+      before: string;
+      setAside: boolean;
+      objects?: string;
+      conversions?: Conversions;
+    },
   ) => string | null;
   /**
    * True when every file the work tree at `cwd` holds that git does not ignore is as `commit` holds it, though some may
    * be missing: what `checkOutAlone` leaves when it is cut short. What its submodules hold is not read.
    */
-  holdsOnly: (cwd: string, commit: string) => boolean;
+  holdsOnly: (cwd: string, commit: string, conversions?: Conversions) => boolean;
   /**
    * Replaces the branch's iterations, `base..tip`, with one commit that holds the tree of `tip`, and points `ref` at
    * `tip`. Returns the new commit. Done again after it was done, it changes nothing and returns the same commit; on a
@@ -641,47 +679,58 @@ function hooksOff(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return withHooksOff(env, hookNames(outputOf(args, listed)));
 }
 
-/** The keys of a filter driver whose values run a program, or make one that fails, or none, fatal. */
-const FILTER_KEYS = ["clean", "smudge", "process", "required"];
-
 /**
  * The settings that turn off, by its name, each filter the repository's own configuration defines (CORE-1345), from a
- * listing of `git config --null --show-scope --get-regexp ^filter\\.`: each record `<scope>\0<key>\n<value>\0`, or
- * `<scope>\0<key>\0` for a key with no value, which is true. Its own configuration is the scopes `local`, which the
- * files it includes report too, and `worktree`, which an agent turn can write. Each key of `FILTER_KEYS` that one of them
- * sets for a filter, named as hookNames reads a name, is pinned to the last value git's other configuration gives it:
- * `system`, `global` or `command`, the `-c` of the driver's own environment. Where none does, the key is empty, a
- * program that runs nothing, and `required` false, so that git takes the file as it is. A key the repository's own
- * configuration does not set is left as it is: a `process` set empty would stop git from using a `clean` or `smudge` of
- * the global configuration, so Git LFS installed there keeps working when a turn redefines a part of it.
+ * listing of `git config --null --show-scope --get-regexp ^filter\\.` (configRecords), and that pin each setting of
+ * `recorded`, what a run recorded before its first step (CORE-1369). Its own configuration is the scopes `local`, which
+ * the files it includes report too, and `worktree`, which an agent turn can write. Each key of `FILTER_KEYS` that one of
+ * them sets for a filter, named as hookNames reads a name, and that `recorded` does not hold, is pinned to the last value
+ * git's other configuration gives it: `system`, `global` or `command`, the `-c` of the driver's own environment. Where
+ * none does, the key is empty, a program that runs nothing, and `required` false, so that git takes the file as it is. A
+ * key neither the repository's own configuration nor `recorded` sets is left as it is: a `process` set empty would stop
+ * git from using a `clean` or `smudge` of the global configuration, so Git LFS installed there keeps working when a turn
+ * redefines a part of it. A recorded setting is pinned also when no configuration sets it any more.
  */
-export function filterSettings(listing: string): [key: string, value: string][] {
-  const fields = listing.split("\0");
+export function filterSettings(
+  listing: string,
+  recorded: Readonly<Record<string, string>> = {},
+): [key: string, value: string][] {
   const outer = new Map<string, string>();
-  const own = new Set<string>();
-  for (let at = 0; at + 1 < fields.length; at += 2) {
-    const scope = fields[at];
-    const record = fields[at + 1] ?? "";
-    const line = record.indexOf("\n");
-    const key = line === -1 ? record : record.slice(0, line);
-    const last = key.lastIndexOf(".");
-    if (!key.startsWith("filter.") || last < "filter.".length || !FILTER_KEYS.includes(key.slice(last + 1))) continue;
-    if (scope === "local" || scope === "worktree") own.add(key);
-    else outer.set(key, line === -1 ? "true" : record.slice(line + 1));
+  const ours = new Set<string>();
+  for (const { scope, key, value } of configRecords(listing)) {
+    if (filterKey(key) === null) continue;
+    if (scope === "local" || scope === "worktree") ours.add(key);
+    else outer.set(key, value);
   }
-  return [...own].map((key) => [key, outer.get(key) ?? (key.endsWith(".required") ? "false" : "")]);
+  return [
+    ...[...ours]
+      .filter((key) => !Object.hasOwn(recorded, key))
+      .map((key): [string, string] => [key, outer.get(key) ?? (key.endsWith(".required") ? "false" : "")]),
+    ...Object.entries(recorded),
+  ];
 }
 
-/**
- * `env` with every filter that the repository's own configuration at `cwd` defines turned off: see filterSettings. git
- * reads the configuration with `gitArgs` first, such as the git directory of a run's worktree.
- */
-function filtersOff(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[] = []): NodeJS.ProcessEnv {
+/** git's listing of the filters its configuration at `cwd` defines, read with `gitArgs` first: empty when it has none. */
+function filterListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[] = []): string {
   const args = [...gitArgs, "config", "--null", "--show-scope", "--get-regexp", "^filter\\."];
   const listed = spawnGit(cwd, args, { env });
   // 1: no key matched.
-  if (listed.status === 1 && listed.error === undefined) return env;
-  return withSettings(env, filterSettings(outputOf(args, listed)));
+  if (listed.status === 1 && listed.error === undefined) return "";
+  return outputOf(args, listed);
+}
+
+/**
+ * `env` with every filter that the repository's own configuration at `cwd` defines turned off, but for the settings
+ * `recorded`: see filterSettings. git reads the configuration with `gitArgs` first, such as the git directory of a run's
+ * worktree.
+ */
+function filtersOff(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  recorded: Readonly<Record<string, string>> = {},
+  gitArgs: readonly string[] = [],
+): NodeJS.ProcessEnv {
+  return withSettings(env, filterSettings(filterListing(cwd, env, gitArgs), recorded));
 }
 
 /**
@@ -768,14 +817,19 @@ export interface BatchObject {
  */
 export function readObjects(fd: number, each: (object: BatchObject) => void, block = RECORD_BLOCK): void {
   const buffer = Buffer.alloc(block);
-  let rest = Buffer.alloc(0);
+  let blocks: Buffer[] = [];
+  let held = 0;
   let open: { id: string; type: string; size: number } | null = null;
   for (let position = 0; ; ) {
     const read = readSync(fd, buffer, 0, block, position);
     if (read === 0) break;
     position += read;
     // A copy: `buffer` is read into again, and `each` may keep the content.
-    rest = Buffer.concat([rest, buffer.subarray(0, read)]);
+    blocks.push(Buffer.from(buffer.subarray(0, read)));
+    held += read;
+    // The blocks of a content are joined once, when it is whole: joined at each block, a large one is copied each time.
+    if (open !== null && held < open.size + 1) continue;
+    let rest = Buffer.concat(blocks, held);
     for (;;) {
       if (open === null) {
         const line = rest.indexOf(0x0a);
@@ -793,8 +847,10 @@ export function readObjects(fd: number, each: (object: BatchObject) => void, blo
       rest = rest.subarray(open.size + 1);
       open = null;
     }
+    blocks = [rest];
+    held = rest.length;
   }
-  if (open !== null || rest.length > 0) throw new Error("git cat-file --batch ended inside an object");
+  if (open !== null || held > 0) throw new Error("git cat-file --batch ended inside an object");
 }
 
 /**
@@ -886,7 +942,9 @@ function lines(ids: readonly string[]): Buffer {
   return Buffer.from(ids.map((id) => `${id}\n`).join(""));
 }
 
-const LFS = Buffer.from("lfs");
+const LFS_NAME = "lfs";
+
+const LFS = Buffer.from(LFS_NAME);
 
 const GITATTRIBUTES = Buffer.from(".gitattributes");
 
@@ -986,6 +1044,37 @@ export function placeOf(path: string): string {
     below.unshift(basename(dir));
     dir = parent;
   }
+}
+
+/**
+ * The directories whose entries decide what the absolute `path` leads to: the one that holds each symbolic link on the
+ * way, also one that a link leads to, and each a `..` leaves, then where `path` ends. Each has its own links resolved.
+ * Null when the way has more than MAX_LINKS links, such as a loop.
+ */
+function directoriesOnWay(path: string): string[] | null {
+  const found: string[] = [];
+  const left = path.split(sep);
+  let at: string = sep;
+  let links = 0;
+  for (let name = left.shift(); name !== undefined; name = left.shift()) {
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      found.push(at);
+      at = dirname(at);
+      continue;
+    }
+    const target = linkAt(join(at, name));
+    if (target === null) {
+      at = join(at, name);
+      continue;
+    }
+    links += 1;
+    if (links > MAX_LINKS) return null;
+    found.push(at);
+    left.unshift(...target.split(sep));
+    if (isAbsolute(target)) at = sep;
+  }
+  return [...found, at];
 }
 
 /** What the symbolic link at `path` names, or null when `path` is not one or cannot be read. */
@@ -1130,6 +1219,17 @@ export interface LfsPointer {
   size: number;
 }
 
+/** The directory of git-crypt's keys, in a git directory. */
+const GIT_CRYPT_DIR = "git-crypt";
+
+/** What `git check-attr` prints for the attribute `filter` of a file that has none. */
+const NO_FILTER: ReadonlySet<string> = new Set(["unspecified", "set", "unset"]);
+
+/** True for the path of a `.gitattributes` file. */
+function isAttributesFile(path: Buffer): boolean {
+  return path.equals(GITATTRIBUTES) || path.subarray(-GITATTRIBUTES.length - 1).equals(SLASH_GITATTRIBUTES);
+}
+
 /** The most bytes a Git LFS pointer file holds. */
 const LFS_POINTER_MAX = 1024;
 
@@ -1152,28 +1252,81 @@ export function lfsPointer(bytes: Buffer): LfsPointer | null {
 }
 
 /**
- * True when the regular file at `path`, a symbolic link there not followed, holds the content `pointer` names: its size
+ * True when the regular file at `path`, a symbolic link there not followed, holds the content `content` names: its size
  * and its SHA-256.
  */
-function holdsLfsContent(path: Buffer, pointer: LfsPointer): boolean {
+function holdsContent(path: Buffer, content: LfsPointer): boolean {
   const held = hashFileAt(path, () => createHash("sha256"));
-  return held !== null && held.size === pointer.size && held.digest === pointer.oid;
+  return held !== null && held.size === content.size && held.digest === content.oid;
 }
 
-/** The paths notAsCommitted names in its message at most: the rest are counted. */
+/** The paths a message names at most: the rest are counted. */
 const NAMED_AT_MOST = 10;
+
+/** `paths`, as pathText gives them, as a message names them, and the pronoun for them. */
+function namedPaths(paths: readonly string[]): { list: string; them: string } {
+  const named = paths.slice(0, NAMED_AT_MOST).map((path) => JSON.stringify(path));
+  const more = paths.length - named.length;
+  return {
+    list: more > 0 ? `${named.join(", ")} and ${more} more` : named.join(", "),
+    them: paths.length === 1 ? "it" : "them",
+  };
+}
 
 /** The message of a checkout that wrote `paths`, as pathText gives them, otherwise than the commit holds them. */
 export function notAsCommittedMessage(paths: readonly string[]): string {
-  const named = paths.slice(0, NAMED_AT_MOST).map((path) => JSON.stringify(path));
-  const more = paths.length - named.length;
-  const list = more > 0 ? `${named.join(", ")} and ${more} more` : named.join(", ");
-  const them = paths.length === 1 ? "it" : "them";
+  const { list, them } = namedPaths(paths);
   return (
     `git wrote ${list} otherwise than the commit holds ${them}: a filter, an attribute or a setting in the ` +
     `repository's git directory or in git's configuration converts ${them}, and a clone of the commit would not. An ` +
     "attribute the project needs goes in a .gitattributes the commit holds"
   );
+}
+
+/** The message of a commit that holds `paths`, which the run changed or added and git-crypt encrypts, not as it must. */
+function editedMessage(paths: readonly string[]): string {
+  const { list, them } = namedPaths(paths);
+  return (
+    `the run changed ${list}, which git-crypt encrypts, and what the commit holds cannot be shown to be what the gate ` +
+    `would run: the commit must hold ${them} encrypted, with the key the run started with`
+  );
+}
+
+/**
+ * Why a run cannot start from a base whose files `paths` the filters `filters`, which its own `.gitattributes` name,
+ * convert: a round runs no filter but Git LFS and git-crypt (knownFilters).
+ */
+export function unknownFilterMessage(paths: readonly string[], filters: readonly string[]): string {
+  const { list } = namedPaths(paths);
+  const named = [...new Set(filters)].sort();
+  return (
+    `git wrote ${list} with the ${named.length === 1 ? "filter" : "filters"} ${named.join(", ")}: a run takes only what ` +
+    "Git LFS and git-crypt convert, as git lfs install and git-crypt unlock set them up, since an agent turn could change " +
+    "what another filter runs. As things are, a run cannot start from this base"
+  );
+}
+
+/** Why a run cannot start from a base whose files `paths` git would record otherwise once checked out (CORE-1370). */
+export function recordedOtherwiseMessage(paths: readonly string[]): string {
+  const { list, them } = namedPaths(paths);
+  return (
+    `git would record ${list} otherwise than the base holds ${them} once checked out: an attribute, a ` +
+    `filter or a setting converts ${them}, and the base was committed without that. Commit the output of ` +
+    `git add --renormalize . and run again. When that names ${them} again, the filter does not give the same content ` +
+    "back, and a run cannot start from this base"
+  );
+}
+
+/** What readBack found: the files that are not the commit's, and what it recorded of those a filter converts. */
+interface ReadBack {
+  /** Those git's checkout wrote otherwise than the commit holds them, as pathText gives them, in order. */
+  converted: string[];
+  /** The filter the commit's own `.gitattributes` give each file of `converted` that has one, by its path. */
+  filters: Map<string, string>;
+  /** Those the run changed that git-crypt encrypts, and that cannot be judged, in order. */
+  edited: string[];
+  /** With `record`, each file of the commit that a filter of its own `.gitattributes` converts. */
+  files: Record<string, ConvertedFile>;
 }
 
 export function createGit(inherited: NodeJS.ProcessEnv): Git {
@@ -1210,7 +1363,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
     // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
     // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
-    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], { env });
+    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], { env: indexEnv });
     const add = sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"];
     run(add);
     // From git 2.54, `git add --all` passes over a submodule that .gitmodules sets to `ignore = all`, whatever commit it
@@ -1239,9 +1392,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
   };
   /**
    * The id `Git.tree` gives, with `without` left out. With `unlisted` false, what the directory of a submodule that is not
-   * checked out holds is left out too: `unrecorded` names such a submodule itself, and not the one that holds it.
+   * checked out holds is left out too: `unrecorded` names such a submodule itself, and not the one that holds it. The
+   * filters `recorded` run for the work tree itself, and for none of its submodules.
    */
-  const tree = (cwd: string, without: readonly string[] = [], unlisted = true): string => {
+  const tree = (
+    cwd: string,
+    without: readonly string[] = [],
+    { unlisted = true, recorded = {} }: { unlisted?: boolean; recorded?: Conversions["filters"] } = {},
+  ): string => {
     // `git add --all` into a copy of the index, so the work tree's own index stays as it is. The copy keeps the
     // index's file stats, so git hashes only the files that changed. `without` is dropped from that copy before the
     // id is taken, and the work tree itself is not changed.
@@ -1258,9 +1416,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       }
       // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it;
       // so is each filter the repository's own configuration defines, which a turn can set (CORE-1345).
-      const scoped = { ...filtersOff(cwd, hooksOff(cwd, env)), GIT_INDEX_FILE: copy };
-      stageAll(cwd, scoped);
+      // but those the run recorded before its first step (CORE-1369).
+      const scoped = { ...filtersOff(cwd, hooksOff(cwd, env), recorded), GIT_INDEX_FILE: copy };
       const run = (args: string[]): string => outputOf(args, spawnGit(cwd, args, { env: scoped }));
+      stageAll(cwd, scoped);
       for (const path of without) {
         const target = removablePathInWorktree(cwd, path);
         if (target !== null)
@@ -1282,7 +1441,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         const at = join(cwd, name);
         // git cannot be started in a checked-out one whose path is not UTF-8: named as the work tree has it.
         if (existsSync(pathBytes(join(at, ".git")))) startablePath(name);
-        const held = isCheckedOut(at) ? tree(startablePath(at), [], unlisted) : unlisted ? filesId(at) : null;
+        const held = isCheckedOut(at) ? tree(startablePath(at), [], { unlisted }) : unlisted ? filesId(at) : null;
         return held === null ? [] : [Buffer.concat([path, NUL, Buffer.from(held)])];
       });
       if (submodules.length === 0) return id;
@@ -1333,7 +1492,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // The recorded commit's tree, read in the submodule's own repository: none when it does not hold that commit.
       const recorded = spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], { env });
       const recordedTree = recorded.status === 0 ? recorded.stdout.trim() : null;
-      const held = tree(dir, [], false);
+      const held = tree(dir, [], { unlisted: false });
       const plus = held.indexOf("+");
       const heldTree = plus === -1 ? held : held.slice(0, plus);
       const id = `${commit} ${held}`;
@@ -1459,6 +1618,11 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     }
     return records.filter((lines) => lines.length > 0);
   };
+  /** The path of each of those worktrees, the main one first, and whether it is a bare repository. */
+  const worktrees = (root: string): { path: string; bare: boolean }[] =>
+    worktreeRecords(root).flatMap(([first = "", ...rest]) =>
+      first.startsWith("worktree ") ? [{ path: first.slice("worktree ".length), bare: rest.includes("bare") }] : [],
+    );
   const succeeds = (cwd: string, ...args: string[]): boolean =>
     spawnGit(cwd, args, { env, stdout: "ignore" }).status === 0;
   /** The commit `name` names, or null when it names none. */
@@ -1519,33 +1683,74 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     return { gitDir: own, commonDir };
   };
   /**
-   * The files of `commit` that the work tree at `cwd` holds otherwise than the commit does, as pathText gives them, in
-   * order: a regular file with other bytes or another executable bit, a symbolic link with another target, or a file of
-   * another type. git reads the commit with `gitArgs` first, in `reads`, and fetches no object a partial clone lacks. A
+   * The SHA-256 of the key file `key` of git-crypt in the git directory `gitDir`, or null when there is none. git-crypt
+   * opens the file by its name, so a symbolic link there is followed to the file it reads.
+   */
+  const gitCryptKeyDigest = (gitDir: string, key: string): string | null => {
+    let file: string;
+    try {
+      file = realpathSync(join(gitDir, GIT_CRYPT_DIR, "keys", key));
+    } catch {
+      return null;
+    }
+    return hashFileAt(Buffer.from(file), () => createHash("sha256"))?.digest ?? null;
+  };
+  /**
+   * The files of `commit` that the work tree at `cwd` holds otherwise than the commit does: a regular file with other
+   * bytes or another executable bit, a symbolic link with another target, or a file of another type. git reads the
+   * commit through the worktree's git directory `gitDir`, in `reads`, and fetches no object a partial clone lacks. A
    * file that is not there is not counted: the checkout before the call writes every file whatever sparse checkout is set
    * (CORE-1342), so only something after it removes one, and the tree git would then record names it
    * (leaveCommitAlone in the driver). What a submodule holds is not read. Each
-   * file is read once (CORE-1345): its blob id is hashed, or, for a file that the `.gitattributes` of `before`, a commit
-   * or a tree, and the commit's own both keep in Git LFS and whose blob is a pointer, the SHA-256 the pointer names, when
-   * the file has the size the pointer names. Such a file that holds the content its pointer names counts as the
-   * commit's, and so does one that git writes the same way from the commit and its own `.gitattributes` alone, such as
-   * `*.bat text eol=crlf` or `ident`. Both are told in a git directory made for the call outside the repository, which
-   * reads the objects of `objects`, the repository's object directory, and no configuration but what `git init` writes
-   * there: not the repository's, the user's or the system's, nor an attributes file. Throws when git fails.
+   * file is read once (CORE-1345), one a filter converts twice: its blob id is hashed, or, for a file that the
+   * `.gitattributes` of `before`, a commit or a tree, and the commit's own both keep in Git LFS and whose blob is a
+   * pointer, the SHA-256 the pointer names, when the file has the size the pointer names. Such a file that holds the
+   * content its pointer names counts as the commit's, and so does one that git writes the same way from the commit and
+   * its own `.gitattributes` alone, such as `*.bat text eol=crlf` or `ident`. Both are told in a git directory made for
+   * the call outside the repository, which reads the objects of `objects`, the repository's object directory, and no
+   * configuration but what `git init` writes there: not the repository's, the user's or the system's, nor an attributes
+   * file.
+   *
+   * So do two kinds of files that a filter converts, one the commit's own `.gitattributes` name and `conversions`
+   * records from before the run's first step (CORE-1369). A file with the same blob and the same bytes as the base's
+   * checkout wrote at that path. And a file the run changed that git-crypt encrypts: the commit holds it encrypted, the
+   * key is the one recorded, and git writes the same bytes from the commit, its own `.gitattributes`, the recorded
+   * filter and that key alone. So is a file the setup command wrote there before the first turn, which `before` holds
+   * and `conversions` does not. Any other file the run changed under git-crypt, by the
+   * attributes of the commit or of `before`, is in `edited`, whatever it holds: a turn can change the key, and can keep
+   * the filter from running when it commits, also by taking it out of the commit's own `.gitattributes`.
+   *
+   * With `record`, `commit` is the base: each file a filter of `conversions` converts is returned in `files`, and counts
+   * as the commit's. Throws when git fails.
    */
-  const notAsCommitted = (
+  const readBack = (
     cwd: string,
-    gitArgs: readonly string[],
-    { commit, before, reads, objects }: { commit: string; before: string; reads: NodeJS.ProcessEnv; objects: string },
-  ): string[] => {
+    {
+      gitDir,
+      commit,
+      before,
+      reads,
+      objects,
+      conversions,
+      record = false,
+    }: {
+      gitDir: string;
+      commit: string;
+      before: string;
+      reads: NodeJS.ProcessEnv;
+      objects: string;
+      conversions: Conversions;
+      record?: boolean;
+    },
+  ): ReadBack => {
     const read = { ...reads, ...NO_FETCH };
-    const listing = [...gitArgs, "ls-tree", "-r", "-z", "--full-tree", commit];
+    const gitArgs = [`--git-dir=${gitDir}`];
+    const listing = [...gitArgs, "ls-tree", "-r", "-z", "--full-tree"];
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-checkout-"));
     try {
       const dir = join(scratch, "git");
       // Empty: git reads the attributes of a checkout from the index, then from the work tree's files.
       const work = join(scratch, "work");
-      const out = join(scratch, "out");
       mkdirSync(work);
       // No variable of git's own but these: one such as GIT_CONFIG_COUNT would set what the files no longer can.
       const own = judgeEnv({
@@ -1584,22 +1789,21 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         indexes.set(name, index);
         return index;
       };
-      /** Each entry of the commit's listing that is a file, by its mode, id and path: `<mode> <type> <id>\t<path>`. */
-      const eachFile = (each: (mode: string, id: string, path: Buffer) => void): void => {
-        eachRecord(cwd, listing, { env: read }, (entry) => {
+      /** Each entry of the listing of `treeish` that is a file, by its mode, id and path: `<mode> <type> <id>\t<path>`. */
+      const eachFile = (each: (mode: string, id: string, path: Buffer) => void, treeish = commit): void => {
+        eachRecord(cwd, [...listing, treeish], { env: read }, (entry) => {
           const tab = entry.indexOf(0x09);
           const [mode = "", type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
           // A submodule's commit, whose files are its repository's.
           if (type === "blob") each(mode, id, entry.subarray(tab + 1));
         });
       };
-      // Git LFS is read only where a `.gitattributes` of the commit names it.
+      // Attributes are read only where a `.gitattributes` of the commit names a filter that counts.
       const attributeFiles: string[] = [];
       eachFile((_, id, path) => {
-        if (path.equals(GITATTRIBUTES) || path.subarray(-GITATTRIBUTES.length - 1).equals(SLASH_GITATTRIBUTES)) {
-          attributeFiles.push(id);
-        }
+        if (isAttributesFile(path)) attributeFiles.push(id);
       });
+      let namesFilter = false;
       let namesLfs = false;
       /** Each object of `ids` as `git cat-file --batch` gives it: a missing one, which nothing fetches, too. */
       const objectsOf = (ids: readonly string[], each: (object: BatchObject) => void): void => {
@@ -1607,34 +1811,74 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
           eachObject(cwd, [...gitArgs, "cat-file", "--batch"], { env: read, input: lines(ids) }, each);
       };
       objectsOf(attributeFiles, (object) => {
+        if (object.content?.includes("filter") === true) namesFilter = true;
         if (object.content?.includes(LFS) === true) namesLfs = true;
       });
-      // Each file in Git LFS whose blob is a pointer, by its path as latin1: the blob's size and the pointer.
+      // The filters whose files a run cannot change unseen: git-crypt's.
+      const crypts = new Set<string>();
+      for (const key of Object.keys(conversions.filters)) {
+        const name = filterKey(key)?.name ?? "";
+        if (isGitCrypt(name) && smudges(conversions.filters, name)) crypts.add(name);
+      }
+      const names = (path: Buffer): string => path.toString("latin1");
+      const ids = new Map<string, string>();
+      // The filter the commit's own `.gitattributes` give each regular file that is there, by its path as latin1.
+      const filterOf = new Map<string, string>();
+      // Each file in Git LFS whose blob is a pointer: the blob's size and the pointer.
       const inLfs = new Map<string, { size: number; pointer: LfsPointer }>();
-      if (namesLfs) {
+      // Each file under git-crypt whose blob is not the one `before` holds there: the run changed or added it.
+      const changed = new Set<string>();
+      if ((namesFilter && (namesLfs || record || Object.keys(conversions.files).length > 0)) || crypts.size > 0) {
         const regular: Buffer[] = [];
-        const ids = new Map<string, string>();
         eachFile((mode, id, path) => {
           if ((mode === "100644" || mode === "100755") && lstatIfPresent(within(cwd, path)) !== undefined) {
             regular.push(path);
-            ids.set(path.toString("latin1"), id);
+            ids.set(names(path), id);
           }
         });
-        /** The paths of `paths` that the attributes of the index `at` keep in Git LFS. */
-        const keptBy = (at: () => NodeJS.ProcessEnv, paths: readonly Buffer[]): Buffer[] => {
-          const kept: Buffer[] = [];
-          if (paths.length === 0) return kept;
+        /** Calls `each` with every path of `paths` to which the attributes of the index `at` give a filter, and its name. */
+        const eachFilter = (
+          at: () => NodeJS.ProcessEnv,
+          paths: readonly Buffer[],
+          each: (path: Buffer, filter: string) => void,
+        ): void => {
+          if (paths.length === 0) return;
           const attributes = ["check-attr", "--cached", "-z", "--stdin", "filter"];
           eachAttribute(work, attributes, { env: at(), input: records(paths) }, (path, value) => {
-            if (value.equals(LFS)) kept.push(path);
+            const filter = value.toString("utf8");
+            if (!NO_FILTER.has(filter)) each(path, filter);
           });
-          return kept;
         };
-        const candidates = keptBy(
-          () => indexed("before", before),
-          keptBy(() => indexed("commit", commit), regular),
+        const kept: Buffer[] = [];
+        eachFilter(
+          () => indexed("commit", commit),
+          regular,
+          (path, filter) => {
+            filterOf.set(names(path), filter);
+            if (filter === LFS_NAME) kept.push(path);
+            if (crypts.has(filter)) changed.add(names(path));
+          },
         );
-        const candidateIds = [...new Set(candidates.map((path) => ids.get(path.toString("latin1")) ?? ""))];
+        // Under the attributes of `before` too: a turn that takes the filter out of the commit's own has the driver commit
+        // the file decrypted.
+        if (crypts.size > 0) {
+          eachFilter(
+            () => indexed("before", before),
+            regular,
+            (path, filter) => {
+              if (crypts.has(filter)) changed.add(names(path));
+            },
+          );
+        }
+        const candidates: Buffer[] = [];
+        eachFilter(
+          () => indexed("before", before),
+          kept,
+          (path, filter) => {
+            if (filter === LFS_NAME) candidates.push(path);
+          },
+        );
+        const candidateIds = [...new Set(candidates.map((path) => ids.get(names(path)) ?? ""))];
         const sizes = new Map<string, number>();
         if (candidateIds.length > 0) {
           eachRecord(
@@ -1654,30 +1898,31 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
           if (object.content !== null) pointers.set(object.id, lfsPointer(object.content));
         });
         for (const path of candidates) {
-          const id = ids.get(path.toString("latin1")) ?? "";
+          const id = ids.get(names(path)) ?? "";
           const size = sizes.get(id);
           const pointer = pointers.get(id);
-          if (size !== undefined && pointer !== undefined && pointer !== null) {
-            inLfs.set(path.toString("latin1"), { size, pointer });
-          }
+          if (size !== undefined && pointer !== undefined && pointer !== null)
+            inLfs.set(names(path), { size, pointer });
         }
       }
+      if (changed.size > 0) {
+        eachFile((_, id, path) => {
+          if (ids.get(names(path)) === id) changed.delete(names(path));
+        }, before);
+      }
       const differ: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
+      const edited: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       eachFile((mode, id, path) => {
         const at = within(cwd, path);
         const stat = lstatIfPresent(at);
         // Not there: removed after the checkout, which writes every file whatever sparse checkout is set (CORE-1342). The
         // tree git would then record names it.
         if (stat === undefined) return;
-        const lfs = inLfs.get(path.toString("latin1"));
+        const lfs = inLfs.get(names(path));
         let onDisk: string | null;
         if (lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size) {
           // The content the pointer names, or, when the blob has that size too, the blob.
-          onDisk = holdsLfsContent(at, lfs.pointer)
-            ? id
-            : lfs.size === stat.size
-              ? blobIdOnDisk(at, mode, id.length)
-              : "";
+          onDisk = holdsContent(at, lfs.pointer) ? id : lfs.size === stat.size ? blobIdOnDisk(at, mode, id.length) : "";
         } else if (lfs !== undefined && stat.isFile() && stat.size !== lfs.size) {
           // Neither the content the pointer names nor the blob: no checkout writes it.
           onDisk = "";
@@ -1685,30 +1930,196 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
           onDisk = blobIdOnDisk(at, mode, id.length);
         }
         if (onDisk === null) return;
-        if (onDisk !== id) {
-          differ.push({ path, mode, id, onDisk: lfs === undefined ? onDisk : "" });
+        if (onDisk !== id && lfs !== undefined) onDisk = "";
+        // The executable bit, which `git add` records only while `core.fileMode` is true: a turn can set it false.
+        const executable = (stat.mode & 0o100) !== 0;
+        if ((mode === "100644" || mode === "100755") && stat.isFile() && executable !== (mode === "100755")) {
+          differ.push({ path, mode, id, onDisk: "" });
           return;
         }
-        // The executable bit, which `git add` records only while `core.fileMode` is true: a turn can set it false.
-        if ((mode === "100644" || mode === "100755") && ((stat.mode & 0o100) !== 0) !== (mode === "100755")) {
-          differ.push({ path, mode, id, onDisk: "" });
+        if (changed.has(names(path))) {
+          edited.push({ path, mode, id, onDisk });
+          return;
         }
+        if (onDisk === id) return;
+        const was = ownValue(conversions.files, pathText(path));
+        const asBefore =
+          was !== undefined && was.blob === id && was.filter === filterOf.get(names(path)) && stat.size === was.size;
+        if (asBefore && holdsContent(at, { oid: was.sha256, size: was.size })) return;
+        // Written under git-crypt after the record and before the first turn, by the setup command: `before` holds the
+        // blob, so it is not in `changed`, and the record does not name it. It is judged as one the run changed.
+        if (!record && was?.blob !== id && crypts.has(filterOf.get(names(path)) ?? "")) {
+          edited.push({ path, mode, id, onDisk });
+          return;
+        }
+        differ.push({ path, mode, id, onDisk });
       });
-      // A file that git writes the same way from the commit and its own `.gitattributes` alone.
-      const written = differ.filter(({ onDisk }) => onDisk !== "");
-      if (written.length > 0) {
-        const checkout = ["checkout-index", `--prefix=${out}${sep}`, "-z", "--stdin"];
-        run(checkout, { env: indexed("commit", commit), input: records(written.map(({ path }) => path)) });
-      }
-      return differ
-        .filter(
+      /** Those of `files` that git writes otherwise, into the directory `name`, from the commit alone, with `filters`. */
+      const writtenOtherwise = <File extends { path: Buffer; mode: string; id: string; onDisk: string }>(
+        name: string,
+        files: readonly File[],
+        filters: Readonly<Record<string, string>> = {},
+      ): File[] => {
+        const written = files.filter(({ onDisk }) => onDisk !== "");
+        const out = join(scratch, name);
+        if (written.length > 0) {
+          const checkout = ["checkout-index", `--prefix=${out}${sep}`, "-z", "--stdin"];
+          const at = withSettings(indexed("commit", commit), Object.entries(filters));
+          run(checkout, { env: at, input: records(written.map(({ path }) => path)) });
+        }
+        return files.filter(
           ({ path, mode, id, onDisk }) => onDisk === "" || blobIdOnDisk(within(out, path), mode, id.length) !== onDisk,
-        )
-        .map(({ path }) => pathText(path))
-        .sort();
+        );
+      };
+      // A file that git writes the same way from the commit and its own `.gitattributes` alone is the commit's.
+      let converted = writtenOtherwise("out", differ);
+      let files: Record<string, ConvertedFile> = {};
+      if (record) {
+        const recorded = new Map<string, ConvertedFile>();
+        converted = converted.filter(({ path, id, onDisk }) => {
+          const filter = filterOf.get(names(path));
+          if (onDisk === "" || filter === undefined || !smudges(conversions.filters, filter)) return true;
+          const held = hashFileAt(within(cwd, path), () => createHash("sha256"));
+          if (held === null) return true;
+          recorded.set(pathText(path), { filter, blob: id, sha256: held.digest, size: held.size });
+          return false;
+        });
+        // Each an own entry, a path named `__proto__` included.
+        files = Object.fromEntries(recorded);
+      }
+      // What the run changed under git-crypt: encrypted in the commit, and decrypted with the key the run started with.
+      const unjudged = new Set(edited);
+      if (edited.length > 0) {
+        const encrypted = new Set<string>();
+        objectsOf([...new Set(edited.map(({ id }) => id))], ({ id, content }) => {
+          // git-crypt may leave an empty file as it is, and it holds nothing to read.
+          if (content?.length === 0 || content?.subarray(0, GIT_CRYPT_HEADER.length).equals(GIT_CRYPT_HEADER)) {
+            encrypted.add(id);
+          }
+        });
+        const keyOf = ({ path }: { path: Buffer }): string | null =>
+          gitCryptKey(conversions.filters, filterOf.get(names(path)) ?? "");
+        const sameKey = (key: string): boolean => {
+          const recorded = ownValue(conversions.keys, key);
+          return recorded !== undefined && gitCryptKeyDigest(gitDir, key) === recorded;
+        };
+        const judged = edited.filter((file) => {
+          const key = keyOf(file);
+          return encrypted.has(file.id) && key !== null && sameKey(key);
+        });
+        if (judged.length > 0) {
+          indexed("commit", commit);
+          symlinkSync(join(gitDir, GIT_CRYPT_DIR), join(dir, GIT_CRYPT_DIR));
+          const otherwise = new Set(writtenOtherwise("decrypted", judged, conversions.filters));
+          // Read again: a process left running could have put another key there meanwhile.
+          for (const file of judged) {
+            if (!otherwise.has(file) && sameKey(keyOf(file) ?? "")) unjudged.delete(file);
+          }
+        }
+      }
+      const paths = (of: Iterable<{ path: Buffer }>): string[] => [...of].map(({ path }) => pathText(path)).sort();
+      const filters = new Map<string, string>();
+      for (const { path } of converted) {
+        const filter = filterOf.get(names(path));
+        if (filter !== undefined) filters.set(pathText(path), filter);
+      }
+      return { converted: paths(converted), filters, edited: paths(unjudged), files };
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
+  };
+  /**
+   * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there, as a round
+   * reads the tree: with the filters `recorded`, and no other the repository's own configuration sets. Every file is
+   * hashed, into an index of its own that holds no file's stat: with the worktree's own index, as `tree` reads it, git passes over a file whose stat it
+   * has, and a round may name later what this did not (CORE-1390).
+   */
+  const recordedOtherwise = (
+    path: string,
+    base: string,
+    quiet: NodeJS.ProcessEnv,
+    recorded: Conversions["filters"],
+  ): string[] => {
+    const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
+    try {
+      const scoped = { ...filtersOff(path, quiet, recorded), GIT_INDEX_FILE: join(scratch, "index") };
+      const run = (args: string[]): string => outputOf(args, spawnGit(path, args, { env: scoped }));
+      run([...WHOLE_CHECKOUT, "read-tree", base]);
+      stageAll(path, scoped);
+      const held = run(["write-tree"]).trim();
+      const diff = ["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, held];
+      return split(outputOf(diff, spawnGit(path, diff, { env: scoped, bytes: true }))).map(pathText);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  };
+  /**
+   * What git converts in `base`, just checked out in the worktree at `path`, through the filters its own
+   * `.gitattributes` name: what the run records before its first step (CORE-1369). Throws, saying what to do, when a
+   * round after an agent turn would not take that checkout as the base's: `run` refuses the base then, before an agent
+   * turn is spent (CORE-1370). `quiet` is the worktree's environment with its hooks off, never the environment `run` was
+   * started with, whose GIT_DIR can name the developer's checkout.
+   */
+  const baseConversions = (root: string, path: string, base: string, quiet: NodeJS.ProcessEnv): Conversions => {
+    const ask = (...args: string[]): string => outputOf(args, spawnGit(path, args, { env: quiet })).trim();
+    const gitDir = ask("rev-parse", "--absolute-git-dir");
+    const commonDir = resolve(path, ask("rev-parse", "--git-common-dir"));
+    const objects = join(commonDir, "objects");
+    const commit = ask("rev-parse", "--verify", `${base}^{commit}`);
+    const attributeFiles: string[] = [];
+    eachRecord(path, ["ls-tree", "-r", "-z", "--full-tree", commit], { env: quiet }, (entry) => {
+      const tab = entry.indexOf(0x09);
+      const [, type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
+      if (type === "blob" && isAttributesFile(entry.subarray(tab + 1))) attributeFiles.push(id);
+    });
+    const names = new Set<string>();
+    if (attributeFiles.length > 0) {
+      eachObject(path, ["cat-file", "--batch"], { env: quiet, input: lines(attributeFiles) }, ({ content }) => {
+        for (const name of namedFilters(content?.toString("utf8") ?? "")) names.add(name);
+      });
+    }
+    // The checkout `run` was started in, the repository's git directory and each of its worktrees: a turn may write them.
+    const ours = { checkout: root, gitDir: commonDir, worktrees: worktrees(root) };
+    // The command is recorded as it is written, so no link on its way may be one a turn can replace either.
+    const isOutside = (program: string): boolean =>
+      directoriesOnWay(program)?.every((dir) => isOutsideRuns(dir) && guardOf(dir, ours) === null) ?? false;
+    // git looks a filter's program up in its own directory first, then on the PATH.
+    const find = (named: string): string | null => {
+      const inGit = `${ask("--exec-path")}/${named}`;
+      const program = isAbsolute(named) ? named : isProgram(inGit) ? inGit : programOnPath(named, quiet);
+      return program !== null && isOutside(program) ? program : null;
+    };
+    const listing = names.size === 0 ? "" : filterListing(path, quiet);
+    const filters = knownFilters([...names], listing, find);
+    const digests = new Map<string, string>();
+    for (const name of names) {
+      const key = gitCryptKey(filters, name);
+      const digest = key === null ? null : gitCryptKeyDigest(gitDir, key);
+      if (key !== null && digest !== null) digests.set(key, digest);
+    }
+    // Each an own entry: git-crypt allows a key named `__proto__`.
+    const keys = Object.fromEntries(digests);
+    const conversions = { filters, files: {}, keys: {} };
+    const read = { gitDir, commit, before: commit, reads: quiet, objects, conversions, record: true };
+    const { converted, filters: by, files } = readBack(path, read);
+    // A filter that git runs and the record leaves out is named first: its attribute is in the commit already.
+    const run = new Set(configRecords(listing).map(({ key }) => filterKey(key)?.name));
+    const unknown = [...by].filter(([, filter]) => run.has(filter) && !smudges(filters, filter));
+    if (unknown.length > 0) {
+      throw new Error(
+        unknownFilterMessage(
+          unknown.map(([file]) => file),
+          unknown.map(([, filter]) => filter),
+        ),
+      );
+    }
+    if (converted.length > 0) {
+      const how = 'commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
+      throw new Error(`${notAsCommittedMessage(converted)}: ${how}`);
+    }
+    const other = recordedOtherwise(path, commit, quiet, filters);
+    if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
+    return { filters, files, keys };
   };
   /**
    * The submodules `treeish` records, at any depth, that are checked out under `cwd` and for which `then`, a commit or a
@@ -1737,16 +2148,30 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       ];
     });
   };
+  /**
+   * Links git-crypt's directory of the repository at `root`, which holds its keys, into the git directory of the run's
+   * new worktree at `path`, when there is one. git-crypt looks its key up under `git rev-parse --git-dir`, which in a
+   * linked worktree is the worktree's own, so its required smudge filter would fail the checkout
+   * (https://github.com/AGWA/git-crypt/issues/105). `git worktree remove` removes the link, never what it names.
+   */
+  const linkGitCrypt = (root: string, path: string): void => {
+    const within = (option: string): string => resolve(root, git(root, "rev-parse", option), GIT_CRYPT_DIR);
+    const from = [within("--git-dir"), within("--git-common-dir")].find(
+      (dir) => statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true,
+    );
+    if (from === undefined) return;
+    const inWorktree = worktreeEnv(env);
+    const args = ["rev-parse", "--absolute-git-dir"];
+    const to = join(outputOf(args, spawnGit(path, args, { env: inWorktree })).trim(), GIT_CRYPT_DIR);
+    if (lstatIfPresent(Buffer.from(to)) === undefined) symlinkSync(from, to);
+  };
   return {
     missing: () => gitMissing(env),
     toplevel: (cwd) => git(cwd, "rev-parse", "--show-toplevel"),
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
     // before 2.31 does not know it and prints it back as a second line.
     commonDir: (cwd) => resolve(cwd, git(cwd, "rev-parse", "--git-common-dir")),
-    worktrees: (root) =>
-      worktreeRecords(root).flatMap(([first = "", ...rest]) =>
-        first.startsWith("worktree ") ? [{ path: first.slice("worktree ".length), bare: rest.includes("bare") }] : [],
-      ),
+    worktrees,
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => {
@@ -1758,8 +2183,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       });
       return clean;
     },
-    tree: (cwd) => tree(cwd),
-    treeWithout: (cwd, paths) => tree(cwd, paths),
+    tree: (cwd, { filters } = NO_CONVERSIONS) => tree(cwd, [], { recorded: filters }),
+    treeWithout: (cwd, paths, { filters } = NO_CONVERSIONS) => tree(cwd, paths, { recorded: filters }),
     showFile: (cwd, commit, path) => {
       // A commit or tree git cannot read throws here, so the null below means only that the path is absent.
       git(cwd, "rev-parse", "--verify", "--quiet", `${commit}^{tree}`);
@@ -1836,7 +2261,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         // otherwise hold `run` forever.
         const inWorktree = worktreeEnv(env);
         try {
-          const args = [...WHOLE_CHECKOUT, "reset", "--hard", "--quiet", "--no-recurse-submodules"];
+          linkGitCrypt(root, path);
+          const args = [...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, "reset", "--hard", "--quiet", "--no-recurse-submodules"];
           const call = { env: hooksOff(path, { ...inWorktree, ...NO_PROMPT }), timeout: limitMs };
           const checkout = spawnGit(path, args, call);
           if ((checkout.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
@@ -1846,6 +2272,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
             );
           }
           outputOf(args, checkout);
+          // Read back as each round reads its own checkout, so that a base no round would take is refused here.
+          return baseConversions(root, path, base, hooksOff(path, inWorktree));
         } catch (error) {
           spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
           throw error;
@@ -1871,12 +2299,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         throw error;
       }
     },
-    commitAll: (cwd, message) => {
-      const quiet = hooksOff(cwd, env);
+    commitAll: (cwd, message, { filters } = NO_CONVERSIONS) => {
+      // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
+      // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
+      const quiet = withSettings(hooksOff(cwd, env), Object.entries(filters));
       stageAll(cwd, quiet);
       write(cwd, quiet, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
     },
-    checkOutAlone: (root, path, { keep, before, setAside, objects }) => {
+    checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);
       const mounted = mountPointIn(path);
       if (mounted !== null) throw new Error(`another file system is mounted in the worktree, at ${mounted}`);
@@ -1886,18 +2316,18 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // The commit is read from the repository's own git directory, where the squash reads it: `commondir` in the
       // worktree's git directory, which a turn can write, could name one whose objects hold other content under the ids
       // the run's commits name (CORE-1276).
-      const own = { GIT_COMMON_DIR: commonDir };
+      const common = { GIT_COMMON_DIR: commonDir };
       // No filter that the repository's own configuration defines runs at the checkout (CORE-1345): an agent turn can
       // set one, and the gate would run what it writes. Nor is anything fetched (CORE-1344): a promisor remote, its
       // upload-pack and its transport are configuration a turn can write too.
       const quiet = {
-        ...filtersOff(path, { ...hooksOff(path, inWorktree), ...own }, [`--git-dir=${gitDir}`]),
+        ...filtersOff(path, { ...hooksOff(path, inWorktree), ...common }, conversions.filters, [`--git-dir=${gitDir}`]),
         ...NO_FETCH,
       };
       const moved = movedSubmodules(path, "HEAD", before);
       const names = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"];
       const committed = setAside
-        ? split(outputOf(names, spawnGit(path, names, { env: { ...env, ...own }, bytes: true })))
+        ? split(outputOf(names, spawnGit(path, names, { env: { ...env, ...common }, bytes: true })))
         : null;
       // Not `git clean`: it leaves a directory named `.git` inside a tracked one and what the directory of a submodule
       // holds, and lists neither.
@@ -1911,13 +2341,13 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       rmSync(join(gitDir, "index"), { force: true });
       const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
       const from = objects === undefined ? quiet : { ...quiet, GIT_OBJECT_DIRECTORY: objects };
-      write(path, from, ...WHOLE_CHECKOUT, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
+      write(path, from, ...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
       for (const { path: at, commit, repository } of moved) {
         // Into an index of its own: the `.git` of a submodule can name any repository, a person's included.
         const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
         try {
           const dir = startablePath(join(path, at));
-          const off = filtersOff(dir, hooksOff(dir, inWorktree), [`--git-dir=${repository}`]);
+          const off = filtersOff(dir, hooksOff(dir, inWorktree), {}, [`--git-dir=${repository}`]);
           const reads = { ...off, GIT_INDEX_FILE: join(scratch, "index") };
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342).
@@ -1933,7 +2363,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // From the copy too, when there is one: what the checkout wrote is read back against the objects it was written from.
       const reads = {
         ...inWorktree,
-        ...own,
+        ...common,
         ...NO_FETCH,
         ...(objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects }),
       };
@@ -1945,16 +2375,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       };
       const read = objects ?? join(commonDir, "objects");
       const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
-      const converted = notAsCommitted(path, gitArgs, { ...ids, reads, objects: read });
-      if (converted.length > 0) {
+      const { converted, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
+      if (converted.length + edited.length > 0) {
+        const said = [
+          ...(converted.length > 0 ? [notAsCommittedMessage(converted)] : []),
+          ...(edited.length > 0 ? [editedMessage(edited)] : []),
+        ];
         const moved =
           aside === null ? "" : `; what the work tree held beside the commit may be yours, and is in ${aside}`;
-        throw new Error(`${notAsCommittedMessage(converted)}${moved}`);
+        throw new Error(`${said.join("; ")}${moved}`);
       }
       return aside;
     },
-    holdsOnly: (cwd, commit) => {
-      const [held = ""] = tree(cwd).split("+");
+    holdsOnly: (cwd, commit, { filters } = NO_CONVERSIONS) => {
+      const [held = ""] = tree(cwd, [], { recorded: filters }).split("+");
       // `d` leaves out the files that are gone.
       const args = [
         "diff-tree",

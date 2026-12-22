@@ -85,6 +85,9 @@ describe("the closed lists", () => {
   });
 });
 
+/** A file of the base that a filter converts, as the state records it. */
+const CONVERTED = { filter: "git-crypt", blob: "ab".repeat(20), sha256: "cd".repeat(32), size: 6 };
+
 describe("validateState", () => {
   test("accepts a running state, one in setup and a stopped one", () => {
     expect(validateState(sampleState())).toEqual(sampleState());
@@ -158,61 +161,104 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 24/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 24/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 24/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 24/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 24/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 24/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 25/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 25/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 25/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 25/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 25/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 25/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 24/,
+      /version is 10, not 25/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 24/,
+      /version is 11, not 25/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 24/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 25/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 24/,
+      /version is 13, not 25/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 24/,
+      /version is 14, not 25/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 24/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 25/],
     [
       "version 16, from before a step recorded the files a gate command changed",
       { version: 16 },
-      /version is 16, not 24/,
+      /version is 16, not 25/,
     ],
     [
       "version 17, from before a run compared submodules with the commit that records them",
       { version: 17 },
-      /version is 17, not 24/,
+      /version is 17, not 25/,
     ],
     [
       "version 18, from before a step recorded the files a gate command wrote and put back",
       { version: 18 },
-      /version is 18, not 24/,
+      /version is 18, not 25/,
     ],
-    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 24/],
+    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 25/],
     [
       "version 20, from before a run recorded the submodules that are not checked out",
       { version: 20 },
-      /version is 20, not 24/,
+      /version is 20, not 25/,
     ],
-    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 24/],
-    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 24/],
+    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 25/],
+    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 25/],
     [
       "version 23, from before a run kept the digest of the base round's coverage report",
       { version: 23 },
-      /version is 23, not 24/,
+      /version is 23, not 25/,
+    ],
+    ["version 24, from before a run recorded the filters of its base", { version: 24 }, /version is 24, not 25/],
+    ["no conversions", { conversions: undefined }, /conversions is not an object/],
+    ["conversions with no filters", { conversions: { files: {}, keys: {} } }, /conversions\.filters is not an object/],
+    [
+      "a filter's setting that is not text",
+      { conversions: { filters: { "filter.x.clean": 1 }, files: {}, keys: {} } },
+      /conversions\.filters has an entry that is not a setting: "filter\.x\.clean"/,
+    ],
+    [
+      "a filter's setting with a NUL",
+      { conversions: { filters: { "filter.x.clean": "a\0b" }, files: {}, keys: {} } },
+      /conversions\.filters has an entry that is not a setting/,
+    ],
+    [
+      "a converted file with no path",
+      { conversions: { filters: {}, files: { "": CONVERTED }, keys: {} } },
+      /conversions\.files has an entry that is not a path: ""/,
+    ],
+    [
+      "a converted file with no filter",
+      { conversions: { filters: {}, files: { a: { ...CONVERTED, filter: null } }, keys: {} } },
+      /conversions\.files\["a"\]\.filter is not a string/,
+    ],
+    [
+      "a converted file whose blob is not an id",
+      { conversions: { filters: {}, files: { a: { ...CONVERTED, blob: "HEAD" } }, keys: {} } },
+      /conversions\.files\["a"\]\.blob is not an object id/,
+    ],
+    [
+      "a converted file whose digest is not one",
+      { conversions: { filters: {}, files: { a: { ...CONVERTED, sha256: "G".repeat(64) } }, keys: {} } },
+      /conversions\.files\["a"\]\.sha256 is not a SHA-256/,
+    ],
+    [
+      "a converted file with a negative size",
+      { conversions: { filters: {}, files: { a: { ...CONVERTED, size: -1 } }, keys: {} } },
+      /conversions\.files\["a"\]\.size is not an integer >= 0/,
+    ],
+    [
+      "a key whose digest is not one",
+      { conversions: { filters: {}, files: {}, keys: { default: "ab" } } },
+      /conversions\.keys has an entry that is not a key and a SHA-256: "default"/,
     ],
     ["a relative git", { git: "bin/git" }, /git is not null or an absolute path/],
     ["a git that is not text", { git: 7 }, /git is not null or an absolute path/],
@@ -819,6 +865,15 @@ describe("validateState", () => {
     const parsed = parseState(JSON.stringify(state));
     expect(parsed).toEqual(state);
     expect(Object.keys(parsed.notCheckedOutBeforeTurns ?? {})).toEqual(["lib", "__proto__"]);
+  });
+
+  test("accepts a run whose base has files a filter converts", () => {
+    const files = JSON.parse(`{"secret.txt":${JSON.stringify(CONVERTED)},"__proto__":${JSON.stringify(CONVERTED)}}`);
+    const filters = { "filter.git-crypt.smudge": "git-crypt smudge", "filter.git-crypt.required": "true" };
+    const state = sampleState({ conversions: { filters, files, keys: { default: "cd".repeat(32) } } });
+    const parsed = parseState(JSON.stringify(state));
+    expect(parsed).toEqual(state);
+    expect(Object.keys(parsed.conversions.files)).toEqual(["secret.txt", "__proto__"]);
   });
 
   test("accepts a run stopped on a turn that changed the gate, and a turn that changed nothing of it", () => {

@@ -1,0 +1,91 @@
+# How a run ends on a project whose checkout git converts
+
+git can write a file at a checkout otherwise than the commit holds it: through a filter, such as Git LFS
+or git-crypt, a line-end setting, or an attribute. Since
+[CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345) a round of a run takes only what a clone would
+have, so that an agent turn cannot make the gate run other code than the run delivers. This is the
+measurement of what that did to honest projects, and of what
+[CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369) and
+[CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370) changed. It was made with
+[`checkout-conversions.mjs`](./checkout-conversions.mjs) on 2026-12-21, on macOS 27.0 (arm64) with git
+2.54.0. To repeat it:
+
+```bash
+pnpm build
+node measurements/checkout-conversions.mjs
+```
+
+Each row is a fresh repository and one whole run in it, with a command as the agent and a pharn-guard
+that passes every check, so the result is what the driver and git do. The script exits 1 when a row ends
+otherwise than the last column says.
+
+## Results
+
+"Before" is `main` at 286939f. For a green run on a project with a filter, the result says what the squash
+holds of the file the filter converts.
+
+| Id | Project | Before | Now |
+| --- | --- | --- | --- |
+| L1 | Git LFS in the repository's configuration | cap (iteration-cap), 2 red gate rounds | green, `data.bin` as the base |
+| L2 | the same, a turn that changes the file in Git LFS | cap (iteration-cap), 2 red gate rounds | green, `data.bin` a new pointer |
+| G1 | git-crypt, as `git-crypt unlock` sets it up | refused at `run`: the filter fails | green, `secret.txt` as the base |
+| G2 | the same, a turn that edits the secret | refused at `run`: the filter fails | green, `secret.txt` encrypted anew |
+| G3 | the same, two agent turns | refused at `run`: the filter fails | green, 1 red gate round, `secret.txt` as the base |
+| G4 | the same, a turn that unsets the clean filter | refused at `run`: the filter fails | green, `secret.txt` as the base |
+| G5 | the same, a turn that writes `secret.txt -filter` in `.git/info/attributes` | refused at `run`: the filter fails | terminal (git-error) |
+| G6 | the same, a turn that changes nothing | refused at `run`: the filter fails | cap (iteration-cap) |
+| X1 | another encrypting filter in the repository's configuration | cap (iteration-cap), 2 red gate rounds | refused at `run`: no round runs its filter |
+| X2 | the same, two agent turns | green, 1 red gate round, `secret.txt` **encrypted twice** | refused at `run`: no round runs its filter |
+| X3 | the same, a turn that unsets the clean filter | green, `secret.txt` **in plaintext** | refused at `run`: no round runs its filter |
+| X4 | the same, a turn that writes `secret.txt -filter` in `.git/info/attributes` | green, `secret.txt` **in plaintext** | refused at `run`: no round runs its filter |
+| X5 | the same, a turn that changes nothing | green, `secret.txt` as the base | refused at `run`: no round runs its filter |
+| X6 | the same filter in the global configuration | terminal (git-error) | refused at `run`: no round runs its filter |
+| E1 | `core.autocrlf=true` | terminal (git-error) | green |
+| E2 | `core.autocrlf=input` | green | green |
+| E3 | `core.eol=crlf`, `* text=auto` committed | terminal (git-error) | green |
+| A1 | `*.bat text eol=crlf` in `.git/info/attributes` | terminal (git-error) | refused at `run`: its `.gitattributes` do not convert the file |
+| A2 | a filter that only cleans, as nbstripout's, a turn that edits its file | green, `a.ipynb` as the base | green, `a.ipynb` as the base |
+| A3 | a file committed with CRLF line ends before `* text` was | green | refused at `run`: git would record the file otherwise |
+| R1 | real Git LFS, `git lfs install --local` | not run | not run |
+| R2 | real git-crypt, `git-crypt init` | not run | not run |
+
+- **The filters are stand-ins** (`test/support/fake-lfs.mjs` and `fake-crypt.mjs`): neither git-lfs nor
+  git-crypt was installed where this was measured. R1 and R2 run the real ones where they are, and compare
+  nothing until their results are recorded here. The git-crypt one does what git-crypt's source
+  (`commands.cpp`) says of the key's place, of encrypting what is already encrypted, and of the key's versions.
+- **X5 before**: the real pharn-guard may be red on an empty change. The driver's own check (E12), which
+  runs before it, did not see that the change was empty.
+- **A3 before**: whether such a run stopped at a round depended on the times of its files.
+
+## Which projects need this
+
+Files in public repositories that GitHub's code search counts, on 2026-12-21. The counts are approximate, and
+one repository can hold several files.
+
+| Search | Files |
+| --- | ---: |
+| `filename:.gitattributes "filter=lfs"` | 176,128 |
+| `path:.github/workflows "lfs: true"` | 29,056 |
+| `filename:.gitattributes "filter=git-crypt"` | 3,040 |
+| `filename:.gitattributes "filter=nbstripout"` | 746 |
+| `filename:.gitattributes "filter=crypt"` (transcrypt) | 290 |
+| `filename:.gitattributes "filter=sops"` | 36 |
+| `path:.github/workflows "git-crypt unlock"` | 212 |
+| `path:.github/workflows "core.autocrlf true"` | 643 |
+
+actions/checkout runs `git lfs install --local` when a workflow sets `lfs: true`, so Git LFS in the
+repository's own configuration, rows L1 and L2, is by far the most common of these in CI.
+
+## What was weighed
+
+- **Recording line-end conversions too**, as the files a filter converts are, was not taken: it accepts
+  only files the run leaves as they are, and under `core.autocrlf=true` each text file a turn changes is
+  another blob. The run's checkouts write the line ends of a clone instead.
+- **Running every filter the base names as recorded** was built first and not kept. What a filter runs may be
+  a file a turn can write: a script of the repository, or one in its git directory, where transcrypt keeps
+  its own. In review of CORE-1369 such a script wrote the code fixed after the round's checkout was read back,
+  and the gate ran that code instead of the commit's. Only the commands git-lfs and git-crypt write themselves are run,
+  so rows X1 to X6 are refused, which the counts above say is rare.
+- **Trusting what git-crypt writes** was not taken: a turn can change its key in the git directory. The bytes are
+  compared with those of the base's checkout, and a file the run changed is taken only when the commit
+  holds it encrypted and the key has not changed.

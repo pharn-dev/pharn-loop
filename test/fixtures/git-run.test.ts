@@ -20,6 +20,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { fakeLfsSettings } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 
@@ -321,6 +322,274 @@ describe("addWorktree", () => {
       new RegExp(`smudge filter broken failed; the branch ${BRANCH} is kept: git update-ref .* failed: `),
     );
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
+  });
+});
+
+describe("addWorktree on a base that git's checkout converts (CORE-1370)", () => {
+  interface Base {
+    repo: FixtureRepo;
+    /** Sets `settings` in the repository's own configuration, or in the global one. */
+    set: (scope: "local" | "global", settings: Record<string, string>) => void;
+    /** Writes and commits `files`, each as git stages it at that moment. */
+    commit: (files: Record<string, string>) => void;
+    info: (line: string) => void;
+    /** Git LFS as test/support/fake-lfs.mjs, with its objects beside the repository. */
+    lfs: Record<string, string>;
+  }
+  const ROT = { "filter.rot.clean": "tr a-z b-za", "filter.rot.smudge": "tr b-za a-z", "filter.rot.required": "true" };
+  const STRIP = { "filter.strip.clean": "sed 's/ out//'" };
+  const POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/;
+
+  function newBase(): Base {
+    const repo = createFixtureRepo({ "README.md": "# app\n" });
+    onTestFinished(repo.cleanup);
+    const global = join(dirname(repo.dir), "gitconfig");
+    writeFileSync(global, "");
+    repo.env.GIT_CONFIG_GLOBAL = global;
+    return {
+      repo,
+      set: (scope, settings) => {
+        for (const [key, value] of Object.entries(settings)) {
+          repo.git("config", ...(scope === "global" ? ["--file", global] : ["--local"]), key, value);
+        }
+      },
+      commit: (files) => {
+        for (const [path, content] of Object.entries(files)) writeFileSync(join(repo.dir, path), content);
+        repo.git("add", ...Object.keys(files));
+        repo.git("commit", "--quiet", "--message", "base");
+      },
+      info: (line) => {
+        mkdirSync(join(repo.dir, ".git", "info"), { recursive: true });
+        writeFileSync(join(repo.dir, ".git", "info", "attributes"), `${line}\n`);
+      },
+      lfs: fakeLfsSettings(repo),
+    };
+  }
+
+  /** What addWorktree throws for the base at HEAD, or null; the worktree's path. */
+  function add({ repo }: Base, env: NodeJS.ProcessEnv = repo.env): { said: string | null; path: string } {
+    const path = join(repo.stateHome, "worktrees", RUN);
+    const git = createGit(env);
+    try {
+      git.addWorktree(repo.dir, path, BRANCH, repo.git("rev-parse", "HEAD").trim());
+    } catch (error) {
+      return { said: (error as Error).message, path };
+    }
+    return { said: null, path };
+  }
+
+  function expectNothingLeft({ repo }: Base, path: string): void {
+    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+    expect(repo.git("worktree", "list", "--porcelain")).not.toContain(RUN);
+    expect(existsSync(path)).toBe(false);
+  }
+
+  const UNKNOWN_FILTER =
+    /^git wrote "s\.key" with the filter rot: a run takes only what Git LFS and git-crypt convert, /;
+  const NOT_AS_COMMITTED =
+    /^git wrote "\S+" otherwise than the commit holds it: .* goes in a \.gitattributes the commit holds: /;
+  const RECORDED = /^git would record "a\.t" otherwise than the base holds it once checked out: /;
+
+  test.each<[string, RegExp, (base: Base) => void]>([
+    [
+      "an attribute in .git/info/attributes",
+      NOT_AS_COMMITTED,
+      ({ commit, info }) => {
+        commit({ "a.txt": "a\nb\n" });
+        info("a.txt text eol=crlf");
+      },
+    ],
+    [
+      "a filter of the repository's own configuration that only .git/info/attributes names",
+      NOT_AS_COMMITTED,
+      ({ set, commit, info }) => {
+        commit({ "s.key": "secret\n" });
+        set("local", ROT);
+        info("s.key filter=rot");
+      },
+    ],
+    [
+      "a clean filter of git's global configuration over a file committed without it",
+      RECORDED,
+      ({ set, commit }) => {
+        commit({ "a.t": "a out\n" });
+        commit({ ".gitattributes": "*.t filter=strip\n" });
+        set("global", STRIP);
+      },
+    ],
+    ...(["global", "local"] as const).map((scope): [string, RegExp, (base: Base) => void] => [
+      `a filter of the ${scope} configuration that is not Git LFS or git-crypt, which the base's own .gitattributes name`,
+      UNKNOWN_FILTER,
+      ({ set, commit }) => {
+        set(scope, ROT);
+        commit({ ".gitattributes": "s.key filter=rot\n" });
+        commit({ "s.key": "secret\n" });
+      },
+    ]),
+  ])("refuses, naming the file, and leaves no branch and no worktree: %s", (_, says, build) => {
+    const base = newBase();
+    build(base);
+    const { said, path } = add(base);
+    expect(said).toMatch(says);
+    expectNothingLeft(base, path);
+  });
+
+  test("names a file git would record otherwise though its stat in the worktree's index says it is unchanged", () => {
+    // git hashes a file again only when its stat differs from the index's or is as new as the index (CORE-1390). The
+    // time a long checkout ends at is put after every file's here by a git that waits: every file then looks clean.
+    const base = newBase();
+    base.commit({ "a.txt": "a\r\nb\r\n" });
+    base.commit({ ".gitattributes": "*.txt text\n" });
+    const bin = join(base.repo.stateHome, "bin");
+    mkdirSync(bin);
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: base.repo.env, encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\ncase " $* " in *" reset --hard "*) "${real}" "$@" || exit $?; ` +
+        `touch -t 203001010000 "$("${real}" rev-parse --git-path index)"; exit 0 ;; esac\nexec "${real}" "$@"\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const { said, path } = add(base, { ...base.repo.env, PATH: `${bin}:${base.repo.env.PATH}` });
+    expect(said).toMatch(/^git would record "a\.txt" otherwise than the base holds it once checked out: /);
+    expectNothingLeft(base, path);
+  });
+
+  test("reads the worktree, not the checkout that GIT_DIR and GIT_WORK_TREE name", () => {
+    const base = newBase();
+    base.commit({ "a.txt": "a\r\nb\r\n" });
+    base.commit({ ".gitattributes": "*.txt text\n" });
+    const index = readFileSync(join(base.repo.dir, ".git", "index"));
+    const env = { ...base.repo.env, GIT_DIR: join(base.repo.dir, ".git"), GIT_WORK_TREE: base.repo.dir };
+    const { said, path } = add(base, env);
+    expect(said).toMatch(/^git would record "a\.txt" otherwise /);
+    expect(readFileSync(join(base.repo.dir, ".git", "index")).equals(index)).toBe(true);
+    expectNothingLeft(base, path);
+  });
+
+  test.each<[string, (base: Base) => void, string, string | RegExp]>([
+    [
+      "attributes the base commits, with core.autocrlf set",
+      ({ set, commit }) => {
+        commit({ ".gitattributes": "* text=auto eol=crlf\n", "a.txt": "a\nb\n" });
+        set("local", { "core.autocrlf": "true" });
+      },
+      "a.txt",
+      "a\r\nb\r\n",
+    ],
+    [
+      "ident the base commits",
+      ({ commit }) => commit({ ".gitattributes": "id.txt ident\n", "id.txt": "$Id$\n" }),
+      "id.txt",
+      /^\$Id: /,
+    ],
+    [
+      "core.autocrlf=input",
+      ({ set, commit }) => {
+        commit({ "a.txt": "a\nb\n" });
+        set("local", { "core.autocrlf": "input" });
+      },
+      "a.txt",
+      "a\nb\n",
+    ],
+    [
+      "CRLF line ends under * text=auto, which git leaves as they are",
+      ({ commit }) => {
+        commit({ "a.txt": "a\r\nb\r\n" });
+        commit({ ".gitattributes": "* text=auto\n" });
+      },
+      "a.txt",
+      "a\r\nb\r\n",
+    ],
+    [
+      "Git LFS in git's global configuration",
+      ({ set, commit, lfs }) => {
+        set("global", lfs);
+        commit({ ".gitattributes": "*.bin filter=lfs -text\n" });
+        commit({ "d.bin": "content\n" });
+      },
+      "d.bin",
+      "content\n",
+    ],
+    [
+      "Git LFS in both git's global and the repository's own configuration",
+      ({ set, commit, lfs }) => {
+        set("global", lfs);
+        set("local", lfs);
+        commit({ ".gitattributes": "*.bin filter=lfs -text\n" });
+        commit({ "d.bin": "content\n" });
+      },
+      "d.bin",
+      "content\n",
+    ],
+    [
+      "Git LFS pointers where no configuration sets Git LFS",
+      ({ repo, set, commit, lfs }) => {
+        set("local", lfs);
+        commit({ ".gitattributes": "*.bin filter=lfs -text\n" });
+        commit({ "d.bin": "content\n" });
+        repo.git("config", "--local", "--remove-section", "filter.lfs");
+      },
+      "d.bin",
+      POINTER,
+    ],
+    [
+      "a filter of the repository's own configuration that changes nothing",
+      ({ set, commit }) => {
+        set("local", { "filter.same.clean": "cat", "filter.same.smudge": "cat" });
+        commit({ ".gitattributes": "*.t filter=same\n", "a.t": "a\n" });
+      },
+      "a.t",
+      "a\n",
+    ],
+    [
+      "Git LFS only in the repository's own configuration",
+      ({ set, commit, lfs }) => {
+        set("local", lfs);
+        commit({ ".gitattributes": "*.bin filter=lfs -text\n" });
+        commit({ "d.bin": "content\n" });
+      },
+      "d.bin",
+      "content\n",
+    ],
+    [
+      "core.autocrlf=true, with the line ends the commit holds",
+      ({ set, commit }) => {
+        commit({ "a.txt": "a\nb\n" });
+        set("local", { "core.autocrlf": "true" });
+      },
+      "a.txt",
+      "a\nb\n",
+    ],
+    [
+      "a clean filter alone of the repository's own configuration, over a file committed without it",
+      ({ set, commit }) => {
+        commit({ "a.t": "a out\n" });
+        commit({ ".gitattributes": "*.t filter=strip\n" });
+        set("local", STRIP);
+      },
+      "a.t",
+      "a out\n",
+    ],
+  ])("checks the base out: %s", (_, build, path, holds) => {
+    const base = newBase();
+    build(base);
+    const added = add(base);
+    expect(added.said).toBeNull();
+    const content = readFileSync(join(added.path, path), "utf8");
+    if (typeof holds === "string") expect(content).toBe(holds);
+    else expect(content).toMatch(holds);
+  });
+
+  test("checks a base with a submodule and a sparse checkout out", () => {
+    const base = newBase();
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    base.repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "lib");
+    base.commit({ "a.txt": "a\n" });
+    base.repo.git("sparse-checkout", "set", "--no-cone", "/*", "!/a.txt");
+    const added = add(base);
+    expect(added.said).toBeNull();
+    expect(readFileSync(join(added.path, "a.txt"), "utf8")).toBe("a\n");
   });
 });
 

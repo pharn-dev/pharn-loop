@@ -24,6 +24,7 @@ import {
 import { promptFor, RED_OUTPUT_BYTES, type RedFiles } from "./prompt.js";
 import {
   type Checker,
+  type Conversions,
   type GateSandbox,
   type GateWatch,
   type InFlight,
@@ -69,8 +70,10 @@ import { tailText } from "./tail.js";
 // `checkOutAlone` port removes every other file from the work tree, those git ignores included, and writes every file of
 // the commit, whatever sparse checkout is set, so the gate judges what a green run delivers, and the setup command runs
 // again, as it ran before the entry round. The checkout, and every tree id read from then on, runs no filter only the
-// repository's own configuration defines. A checkout that wrote a file of the commit otherwise than the commit holds
-// it, converted by a filter, an attribute or a setting the commit's own `.gitattributes` do not hold, Git LFS aside,
+// repository's own configuration defines, but Git LFS and git-crypt, as the command line recorded
+// them before the first step (`RunState.conversions`, CORE-1369), which every port that reads or writes the work tree
+// through git gets. A checkout that wrote a file of the commit otherwise than the commit holds
+// it, converted by a filter, an attribute or a setting the commit's own `.gitattributes` do not hold, Git LFS and those filters aside,
 // stops the run terminal (git-error) before the setup command; then the tree git would record there must be the
 // commit's, or the run stops the same way: something besides git's checkout changed the work tree, such as a program
 // git ran there (CORE-1345). Two things stay: the gate files git ignores, each held against the record by the
@@ -163,6 +166,8 @@ export interface RunOptions {
   junit: string[];
   /** What the run compares with its base after each step but the check: passed to the `gateChanges` port as it is. */
   watch: GateWatch;
+  /** What git converts in the base through the filters its own `.gitattributes` name. */
+  conversions: Conversions;
   /**
    * The git that judges the run, as the state keeps it: `resume` and `answer` run it, and `clean`'s squash. The driver
    * never reads it.
@@ -193,7 +198,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
   const state: RunState = {
     version: STATE_VERSION,
     ...options,
-    baseTree: ports.tree(options.root),
+    baseTree: ports.tree(options.root, options.conversions),
     criteria: [...options.criteria],
     gates: [...options.gates],
     gatePath: [...options.gatePath],
@@ -273,7 +278,7 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     completeLog(state, ports);
     const record = interruptedRecord(
       inFlight,
-      readWorkTree(ports, state.root),
+      readWorkTree(ports, state),
       ports.store.writtenTranscript(state.id, inFlight.seq),
     );
     state = {
@@ -399,15 +404,20 @@ export function resumeBlocker(
   // is not this run's.
   const policy = inFlight?.kind === "check" || inFlight?.kind === "check-tests" ? state.checker.policy : null;
   const read =
-    policy === null ? ports : { head: ports.head, tree: (root: string) => ports.treeWithout(root, [policy]) };
+    policy === null
+      ? ports
+      : {
+          head: ports.head,
+          tree: (root: string, conversions: Conversions) => ports.treeWithout(root, [policy], conversions),
+        };
   let now: { commit: string; tree: string };
   // The first step of a round starts by leaving the turn's commit alone in the work tree, and runs again from there: a
   // driver killed during that leaves files missing. Any other file there is not this run's, and is not removed.
   let commitOnly: boolean | null = null;
   try {
-    now = { commit: read.head(state.root), tree: read.tree(state.root) };
+    now = { commit: read.head(state.root), tree: read.tree(state.root, state.conversions) };
     if (inFlight !== null && startsRound(state, inFlight)) {
-      commitOnly = ports.holdsOnly({ root: state.root, commit: now.commit });
+      commitOnly = ports.holdsOnly({ root: state.root, commit: now.commit, conversions: state.conversions });
     }
   } catch (error) {
     // What git said: the command line shows it as text, its line breaks escaped, on the refusal's line.
@@ -444,7 +454,7 @@ function treeLeftFor(
   if (flight.pid !== null) return now === flight.workTree;
   if (now === recorded || now === flight.workTree) return true;
   try {
-    return ports.treeWithout(state.root, [state.coverage, ...state.junit]) === flight.workTree;
+    return ports.treeWithout(state.root, [state.coverage, ...state.junit], state.conversions) === flight.workTree;
   } catch {
     return false;
   }
@@ -838,11 +848,18 @@ function leaveCommitAlone(
   try {
     const keep = Object.keys(state.ignoredGateFiles ?? {});
     const before = committedTree(treeBeforeTurns(state));
-    const aside = ports.checkOutAlone({ root: state.root, keep, before, setAside, objects });
+    const aside = ports.checkOutAlone({
+      root: state.root,
+      keep,
+      before,
+      setAside,
+      objects,
+      conversions: state.conversions,
+    });
     if (aside !== null) {
       ports.output(`pharn-loop: what the work tree held beside the commit may be yours, and is now in ${aside}\n`);
     }
-    const tree = ports.tree(state.root);
+    const tree = ports.tree(state.root, state.conversions);
     const commit = state.steps.at(-1)?.commit ?? ports.head(state.root);
     const other = ports.changedFiles({ root: state.root, from: commit, to: committedTree(tree) });
     if (other.length > 0) throw new Error(recordedOtherwise(other));
@@ -1015,7 +1032,7 @@ function readNonTests(
  */
 function readReportTree(ports: Ports, state: RunState, step: Step): string | null {
   try {
-    return ports.treeWithout(state.root, [state.coverage, ...state.junit]);
+    return ports.treeWithout(state.root, [state.coverage, ...state.junit], state.conversions);
   } catch (error) {
     ports.output(
       `pharn-loop: cannot read the work tree without its reports before ${stepName(step)}: ${message(error)}\n`,
@@ -1155,7 +1172,11 @@ function readOffHistory(ports: Ports, step: Step, from: string, commit: string):
 /** Commits the work tree after an agent turn. False when the commit failed; why is written to the output. */
 function commitTurn(ports: Ports, state: RunState, step: Step): boolean {
   try {
-    ports.commit(state.root, `pharn-loop: iteration ${step.iteration} (${step.kind})\n\nPharn-Loop-Run: ${state.id}\n`);
+    ports.commit(
+      state.root,
+      `pharn-loop: iteration ${step.iteration} (${step.kind})\n\nPharn-Loop-Run: ${state.id}\n`,
+      state.conversions,
+    );
     return true;
   } catch (error) {
     ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${message(error)}\n`);
@@ -1201,16 +1222,16 @@ function message(error: unknown): string {
  * agent turn that just ran changed nothing. False when they cannot be read.
  */
 function leftAsWas(ports: Pick<Ports, "head" | "tree">, state: RunState): boolean {
-  const now = readWorkTree(ports, state.root);
+  const now = readWorkTree(ports, state);
   const last = state.steps.at(-1);
   const recorded = last === undefined ? { commit: state.base, tree: state.baseTree } : last;
   return now !== null && now.commit === recorded.commit && now.tree === recorded.tree;
 }
 
 /** HEAD and the tree id of the work tree at `root`, or null when git cannot read them. */
-function readWorkTree(ports: Pick<Ports, "head" | "tree">, root: string): { commit: string; tree: string } | null {
+function readWorkTree(ports: Pick<Ports, "head" | "tree">, state: RunState): { commit: string; tree: string } | null {
   try {
-    return { commit: ports.head(root), tree: ports.tree(root) };
+    return { commit: ports.head(state.root), tree: ports.tree(state.root, state.conversions) };
   } catch {
     return null;
   }
@@ -1219,7 +1240,7 @@ function readWorkTree(ports: Pick<Ports, "head" | "tree">, root: string): { comm
 /** HEAD and the tree id of the work tree after `step`, or null when git cannot read them: why is written to the output. */
 function readWorkTreeAfter(ports: Ports, state: RunState, step: Step): { commit: string; tree: string } | null {
   try {
-    return { commit: ports.head(state.root), tree: ports.tree(state.root) };
+    return { commit: ports.head(state.root), tree: ports.tree(state.root, state.conversions) };
   } catch (error) {
     ports.output(`pharn-loop: cannot read the work tree after ${stepName(step)}: ${message(error)}\n`);
     return null;

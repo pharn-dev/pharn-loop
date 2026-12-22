@@ -15,6 +15,7 @@ import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
 import {
   type Checker,
+  type Conversions,
   type GateSandbox,
   isAgentTurn,
   MAX_AGENT_TIMEOUT_MS,
@@ -649,10 +650,11 @@ async function run(
   let stateless = false;
   try {
     const branch = branchName(task, id);
+    let conversions: Conversions;
     // When addWorktree throws, nothing of the run is left but what its error says is kept: the branch, and a worktree
     // git still records on it.
     try {
-      git.addWorktree(root, path, branch, base);
+      conversions = git.addWorktree(root, path, branch, base);
     } catch (error) {
       stateless = true;
       return refuse(
@@ -712,6 +714,7 @@ async function run(
           coverage,
           junit: [...junit],
           watch,
+          conversions,
           git: judgingGit(context.env),
           gateSandbox: sandbox,
           checker: {
@@ -1804,7 +1807,7 @@ function whyUnfinished(
     head: git.head,
     tree: git.tree,
     treeWithout: git.treeWithout,
-    holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
+    holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
   });
   if (blocked === null) {
     return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
@@ -1849,17 +1852,17 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
       clear: clearCoverage,
     },
     store,
-    commit: (root, message) => git.commitAll(root, message),
+    commit: (root, message, conversions) => git.commitAll(root, message, conversions),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(commonDir, root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, commonDir, commits, trees),
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
-    holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
+    holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
     descends: ({ ancestor, commit }) => git.isAncestor(commonDir, ancestor, commit),
     squash: (request) => git.squash(commonDir, request),
     head: (root) => git.head(root),
-    tree: (root) => git.tree(root),
-    treeWithout: (root, paths) => git.treeWithout(root, paths),
+    tree: (root, conversions) => git.tree(root, conversions),
+    treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     unrecordedSubmodules: ({ root, treeish }) => git.unrecordedSubmodules(root, treeish),

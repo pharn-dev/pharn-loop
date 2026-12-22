@@ -27,6 +27,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     gatePath: [],
     coverage: "coverage/lcov.info",
     watch: { scripts: [], keys: [], files: [] },
+    conversions: { filters: {}, files: {}, keys: {} },
     ignoredGateFiles: null,
     baseCoverage: null,
     submodulesBeforeTurns: null,

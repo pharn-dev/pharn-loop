@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 24;
+export const STATE_VERSION = 25;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -330,6 +330,30 @@ export interface Checker {
   policy: string | null;
 }
 
+/** A file of the base that git's checkout wrote as other bytes than its blob, through a filter. */
+export interface ConvertedFile {
+  /** The filter the base's own `.gitattributes` give the file. */
+  filter: string;
+  /** The id of the file's blob. */
+  blob: string;
+  /** The SHA-256, as hex, and the size of the bytes the checkout wrote. */
+  sha256: string;
+  size: number;
+}
+
+/**
+ * What git converts in the base through the filters its own `.gitattributes` name, read before the run's first step
+ * (CORE-1369). The command line reads it; the driver passes it to the ports and never reads it.
+ */
+export interface Conversions {
+  /** Each setting of those filters that Git LFS and git-crypt set up themselves, `filter.<name>.<key>`, with its value. */
+  filters: Record<string, string>;
+  /** Each such file by its path, but one that holds the content a Git LFS pointer names. */
+  files: Record<string, ConvertedFile>;
+  /** The SHA-256, as hex, of each git-crypt key file those filters read, by the key's name. */
+  keys: Record<string, string>;
+}
+
 export interface RunState {
   version: typeof STATE_VERSION;
   id: string;
@@ -393,6 +417,8 @@ export interface RunState {
   coverage: string;
   /** What the run compares with its base after each step but the check. */
   watch: GateWatch;
+  /** The filters of the base's own `.gitattributes`, and the files they convert, as they were before the first step. */
+  conversions: Conversions;
   /**
    * The gate files git ignores in the work tree, each with a hash of its content, as they were before the run's first
    * agent turn; null until then. Each later comparison holds the work tree's against it.
@@ -623,6 +649,7 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
+  conversions(state.conversions);
   if (state.ignoredGateFiles !== null) {
     const ignored = record(state.ignoredGateFiles, "ignoredGateFiles");
     for (const [path, hash] of Object.entries(ignored)) {
@@ -867,6 +894,41 @@ function stepRecord(value: unknown, name: string): void {
     }
   }
 }
+
+/** Throws unless `value` is the record of what git converts in the base. */
+function conversions(value: unknown): void {
+  const found = record(value, "conversions");
+  const plain = (key: string): boolean => key !== "" && [...key].every((char) => char !== "\0");
+  for (const [key, setting] of Object.entries(record(found.filters, "conversions.filters"))) {
+    if (!plain(key) || typeof setting !== "string" || [...setting].some((char) => char === "\0")) {
+      throw new StateError(`conversions.filters has an entry that is not a setting: ${JSON.stringify(key)}`);
+    }
+  }
+  for (const [path, entry] of Object.entries(record(found.files, "conversions.files"))) {
+    const name = `conversions.files[${JSON.stringify(path)}]`;
+    const file = record(entry, name);
+    if (!plain(path))
+      throw new StateError(`conversions.files has an entry that is not a path: ${JSON.stringify(path)}`);
+    text(file.filter, `${name}.filter`);
+    if (!isHex(file.blob, 40) && !isDigest(file.blob)) {
+      throw new StateError(`${name}.blob is not an object id`);
+    }
+    if (!isDigest(file.sha256)) throw new StateError(`${name}.sha256 is not a SHA-256`);
+    count(file.size, `${name}.size`, 0);
+  }
+  for (const [key, digest] of Object.entries(record(found.keys, "conversions.keys"))) {
+    if (!plain(key) || !isDigest(digest)) {
+      throw new StateError(`conversions.keys has an entry that is not a key and a SHA-256: ${JSON.stringify(key)}`);
+    }
+  }
+}
+
+/** True for `length` characters, each a digit or a lower-case letter a to f. */
+function isHex(value: unknown, length: number): boolean {
+  return typeof value === "string" && value.length === length && [...value].every((char) => HEX.has(char));
+}
+
+const HEX: ReadonlySet<string> = new Set("0123456789abcdef");
 
 /** The run's test-first, with a test command that is one of its `gates` gate commands. */
 function testFirst(value: unknown, gates: number): void {

@@ -797,27 +797,6 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
       },
     ],
     [
-      "core.autocrlf in the repository's configuration",
-      "a.txt",
-      (w) => {
-        write(w.root, "a.txt", "a\nb\n");
-        commit(w);
-        w.repo.git("config", "core.autocrlf", "true");
-        return undefined;
-      },
-    ],
-    [
-      "core.eol=crlf with a committed * text=auto",
-      "a.txt",
-      (w) => {
-        write(w.root, ".gitattributes", "* text=auto\n");
-        write(w.root, "a.txt", "a\nb\n");
-        commit(w);
-        w.repo.git("config", "core.eol", "crlf");
-        return undefined;
-      },
-    ],
-    [
       "core.symlinks=false with a committed symbolic link",
       "link",
       (w) => {
@@ -857,6 +836,34 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     expect(said).toContain(JSON.stringify(path));
     expect(said).toContain("goes in a .gitattributes the commit holds");
   });
+
+  // Until CORE-1369 both stopped the round, as the rows above do: the checkout wrote CRLF where the commit holds LF. It
+  // now writes line ends as a clone does, so the gate runs the commit's own bytes.
+  test.each<[string, Record<string, string>, [key: string, value: string][]]>([
+    ["core.autocrlf", {}, [["core.autocrlf", "true"]]],
+    [
+      "core.autocrlf with core.safecrlf",
+      {},
+      [
+        ["core.autocrlf", "true"],
+        ["core.safecrlf", "true"],
+      ],
+    ],
+    ["core.eol=crlf with a committed * text=auto", { ".gitattributes": "* text=auto\n" }, [["core.eol", "crlf"]]],
+  ])(
+    "writes the line ends the commit holds, whatever the repository's configuration sets: %s",
+    (_, files, settings) => {
+      const worktree = withWorktree({ ...FILES, ...files, "a.txt": "a\nb\n" });
+      const { repo, root, git, alone } = worktree;
+      for (const [key, value] of settings) repo.git("config", key, value);
+      write(root, "a.txt", "edited\r\n");
+      expect(alone()).toBeNull();
+      expect(readFileSync(join(root, "a.txt"), "latin1")).toBe("a\nb\n");
+      const later = new Date(Date.now() + 10_000);
+      utimesSync(join(root, "a.txt"), later, later);
+      expect(git.tree(root)).toBe(repo.git("-C", root, "rev-parse", "HEAD^{tree}").trim());
+    },
+  );
 
   /** Where a filter of these tests marks that it ran, beside the worktree. */
   const ranAt = ({ repo }: Worktree): string => join(dirname(repo.dir), "ran");

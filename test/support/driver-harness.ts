@@ -189,17 +189,17 @@ export function fixturePorts(
       : gate,
     check: createCheckPort(env, GREEN_PHARN_GUARD, join(repo.dir, ".git")),
     store: fixtureStore(repo),
-    commit: (root, message) => git.commitAll(root, message),
+    commit: (root, message, conversions) => git.commitAll(root, message, conversions),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(join(repo.dir, ".git"), root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, join(repo.dir, ".git"), commits, trees),
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
-    holdsOnly: ({ root, commit }) => git.holdsOnly(root, commit),
+    holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
     descends: ({ ancestor, commit }) => git.isAncestor(join(repo.dir, ".git"), ancestor, commit),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
     head: (root) => git.head(root),
-    tree: (root) => git.tree(root),
-    treeWithout: (root, paths) => git.treeWithout(root, paths),
+    tree: (root, conversions) => git.tree(root, conversions),
+    treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     unrecordedSubmodules: ({ root, treeish }) => git.unrecordedSubmodules(root, treeish),
@@ -243,7 +243,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
   const base = git.head(repo.dir);
   const root = worktreePath(repo.env, git.commonDir(repo.dir), id);
   const branch = branchName(task, id);
-  git.addWorktree(repo.dir, root, branch, base);
+  const conversions = git.addWorktree(repo.dir, root, branch, base);
   return {
     id,
     task,
@@ -276,6 +276,7 @@ export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {
       command: checkCommand(base, TEST_COVERAGE, []),
       policy: STRICT_POLICY_FILE,
     },
+    conversions,
     testFirst: "auto",
     entryTimeoutMs: 60_000,
     gateFloorMs: 120_000,

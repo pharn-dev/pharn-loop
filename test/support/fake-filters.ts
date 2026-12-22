@@ -1,0 +1,45 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { FixtureRepo } from "./fixture-repo.js";
+
+// Stand-ins for git-lfs and git-crypt under the programs' own names, beside the fixture repository: a run takes a filter
+// only when its commands are those the two programs write themselves (src/conversions.ts).
+
+/** Writes a program `name` beside the repository that starts `script` of this directory, and returns its path. */
+function program(repo: FixtureRepo, name: string, script: string, args: string): string {
+  const path = join(dirname(repo.dir), "bin", name);
+  mkdirSync(dirname(path), { recursive: true });
+  const source = fileURLToPath(new URL(`./${script}`, import.meta.url));
+  writeFileSync(path, `#!/bin/sh\nexec '${process.execPath}' '${source}' ${args}\n`, { mode: 0o755 });
+  return path;
+}
+
+/** Where the repository keeps the key of `installFakeCrypt`. */
+export const cryptKey = (repo: FixtureRepo): string => join(repo.dir, ".git/git-crypt/keys/default");
+
+/**
+ * Sets the stand-in for git-crypt (`fake-crypt.mjs`) up in the repository as `git-crypt unlock` does, with a key in its
+ * git directory, and commits `files`, which its `.gitattributes` give the filter `git-crypt`, encrypted.
+ */
+export function installFakeCrypt(repo: FixtureRepo, files: Readonly<Record<string, string>>): void {
+  mkdirSync(dirname(cryptKey(repo)), { recursive: true });
+  writeFileSync(cryptKey(repo), "key\n");
+  const path = program(repo, "git-crypt", "fake-crypt.mjs", '"$@"');
+  repo.git("config", "filter.git-crypt.clean", `"${path}" clean`);
+  repo.git("config", "filter.git-crypt.smudge", `"${path}" smudge`);
+  repo.git("config", "filter.git-crypt.required", "true");
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(repo.dir, name), content);
+  repo.git("add", "--", ...Object.keys(files));
+  repo.git("commit", "--quiet", "--message", "encrypted");
+}
+
+/** The settings of the stand-in for Git LFS (`fake-lfs.mjs`), its objects beside the repository, as `git lfs install` sets them. */
+export function fakeLfsSettings(repo: FixtureRepo): Record<string, string> {
+  const path = program(repo, "git-lfs", "fake-lfs.mjs", `"$1" '${join(dirname(repo.dir), "lfs")}'`);
+  return {
+    "filter.lfs.clean": `"${path}" clean -- %f`,
+    "filter.lfs.smudge": `"${path}" smudge -- %f`,
+    "filter.lfs.required": "true",
+  };
+}

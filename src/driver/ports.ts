@@ -1,5 +1,5 @@
 import type { Store } from "./run-store.js";
-import type { GateSandbox, GateWatch, PersonFix, TestCounts, Usage } from "./state.js";
+import type { Conversions, GateSandbox, GateWatch, PersonFix, TestCounts, Usage } from "./state.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
 // environment: the command line builds these ports and hands them in, and tests can wrap them.
@@ -257,8 +257,11 @@ export interface Ports {
   gate: GatePort;
   check: CheckPort;
   store: Store;
-  /** Commits every change in the work tree at `root`, even when there is none. Throws when it cannot. */
-  commit: (root: string, message: string) => void;
+  /**
+   * Commits every change in the work tree at `root`, even when there is none, with the filters `conversions` recorded
+   * before the run's first step. Throws when it cannot.
+   */
+  commit: (root: string, message: string, conversions: Conversions) => void;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
    * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
@@ -270,7 +273,8 @@ export interface Ports {
    * setting outside the commit's own `.gitattributes` says, a file that the base's and the commit's `.gitattributes` both
    * keep in Git LFS that holds the content its pointer names
    * aside: the gate would run other files than a green run delivers (CORE-1345). No filter only the repository's own
-   * configuration defines runs at the checkout.
+   * configuration defines runs at the checkout, but those `conversions` recorded before the run's first step, whose
+   * files it takes as it says there (CORE-1369); it throws when the run changed one it cannot judge.
    */
   checkOutAlone: (request: {
     root: string;
@@ -278,6 +282,7 @@ export interface Ports {
     before: string;
     setAside: boolean;
     objects?: string;
+    conversions: Conversions;
   }) => string | null;
   /**
    * A copy of the objects of `commits`, each commit and every tree and blob of its tree, and of `trees`, each tree of
@@ -299,7 +304,7 @@ export interface Ports {
    * True when every file of the work tree at `root` that git does not ignore is as `commit` holds it, though some may be
    * missing: what `checkOutAlone` leaves when the driver is killed during it. Throws when git cannot read it.
    */
-  holdsOnly: (request: { root: string; commit: string }) => boolean;
+  holdsOnly: (request: { root: string; commit: string; conversions: Conversions }) => boolean;
   /**
    * True when `ancestor` is `commit` or in its history, false when it is not, read from the repository's own git
    * directory, where the squash reads the run's commits, with each commit's parents as it records them and `shallow`
@@ -318,14 +323,15 @@ export interface Ports {
    * The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. It is the
    * git tree a commit of the work tree would hold, followed, when submodules are checked out or the directory of one that
    * is not holds files, by a "+" and a hash of what they hold: the empty-change check (E12) compares only the part before
-   * the "+". No filter only the repository's own configuration defines runs while it is read.
+   * the "+". No filter only the repository's own configuration defines runs while it is read, but those
+   * `conversions` recorded before the run's first step.
    */
-  tree: (root: string) => string;
+  tree: (root: string, conversions: Conversions) => string;
   /**
    * The id `tree` would give if `paths`, relative to `root`, were absent. The files are not removed. An ignored file, or
    * one that is not there, leaves the id unchanged. Throws when it cannot be read.
    */
-  treeWithout: (root: string, paths: readonly string[]) => string;
+  treeWithout: (root: string, paths: readonly string[], conversions: Conversions) => string;
   /**
    * What the work tree at `root` changed of the gate's definition from `base`, read from `tree`, the id `tree` gave
    * after the step: each entry names a package script of `watch.scripts` or a key of `watch.keys` whose value differs, a

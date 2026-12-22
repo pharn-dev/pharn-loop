@@ -1,0 +1,160 @@
+import type { Conversions } from "./driver/state.js";
+
+// What a run records of the filters its base's own `.gitattributes` name (CORE-1369): which programs git runs for them,
+// and which files of the base its checkout wrote as other bytes. `git.ts` reads and applies the record. The functions
+// here only read text.
+//
+// Only the filters that Git LFS and git-crypt set up themselves are recorded, and so run in a round. A filter may run
+// anything, and what it runs may be a file an agent turn can write: a script of the repository, one in its git directory,
+// as transcrypt's is, or a module an interpreter finds in the work tree. Such a file could write the work tree after a
+// round's checkout was read back, and the gate would run other code than the commit holds.
+
+/** The record of a run whose base names no filter. */
+export const NO_CONVERSIONS: Conversions = { filters: {}, files: {}, keys: {} };
+
+/** The keys of a filter driver whose values run a program, or make one that fails, or none, fatal. */
+export const FILTER_KEYS = ["clean", "smudge", "process", "required"];
+
+/** The name and the last part of a `filter.<name>.<key>` whose key is one of FILTER_KEYS, or null for any other key. */
+export function filterKey(key: string): { name: string; part: string } | null {
+  const last = key.lastIndexOf(".");
+  if (!key.startsWith("filter.") || last < "filter.".length) return null;
+  const part = key.slice(last + 1);
+  return FILTER_KEYS.includes(part) ? { name: key.slice("filter.".length, last), part } : null;
+}
+
+/** One record of a listing `git config --null --show-scope --get-regexp` writes. A key with no value is true. */
+export interface ConfigRecord {
+  scope: string;
+  key: string;
+  value: string;
+}
+
+/** The records of `listing`, each `<scope>\0<key>\n<value>\0`, or `<scope>\0<key>\0` for a key with no value, in order. */
+export function configRecords(listing: string): ConfigRecord[] {
+  const fields = listing.split("\0");
+  const found: ConfigRecord[] = [];
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const record = fields[at + 1] ?? "";
+    const line = record.indexOf("\n");
+    const [key, value] = line === -1 ? [record, "true"] : [record.slice(0, line), record.slice(line + 1)];
+    found.push({ scope: fields[at] ?? "", key, value });
+  }
+  return found;
+}
+
+/**
+ * The names of the filters the text of a `.gitattributes` gives any pattern, `filter=<name>`, a macro's included. A
+ * comment names none.
+ */
+export function namedFilters(attributes: string): string[] {
+  const names = new Set<string>();
+  for (const line of attributes.split("\n")) {
+    if (line.trimStart().startsWith("#")) continue;
+    for (const [, name = ""] of line.matchAll(/(?<=\s)filter=(\S+)/g)) names.add(name);
+  }
+  return [...names];
+}
+
+/** What git-lfs writes as each setting of its filter after its program (`lfs/attribute.go`), `required` aside. */
+const LFS_COMMANDS: Readonly<Record<string, RegExp>> = {
+  clean: /^ clean (?:-- )?%f$/,
+  smudge: /^ smudge (?:--skip )?(?:-- )?%f$/,
+  process: /^ filter-process(?: --skip)?$/,
+};
+
+/** What git-crypt writes as each setting of its filter after its program (`configure_git_filters` in `commands.cpp`). */
+const GIT_CRYPT_COMMANDS: Readonly<Record<string, RegExp>> = {
+  clean: /^ clean(?: --key-name=[A-Za-z0-9_-]+)?$/,
+  smudge: /^ smudge(?: --key-name=[A-Za-z0-9_-]+)?$/,
+};
+
+/**
+ * A program at the start of a command: its name alone or its absolute path, quoted or not, with nothing a shell reads. A
+ * `%` is none of it: git writes a file's name in place of a `%f`, and inside these quotes a shell would read that name.
+ */
+const PROGRAM = /^(?:"([^"\\$`%\n]+)"|'([^'%\n]+)'|([\w./@+-]+))/;
+
+/**
+ * `value`, when it is what the program `program` sets for `part`, with the program as the absolute path `find` gives it;
+ * null for any other command, or when `find` gives none.
+ */
+function ownCommand(
+  program: string,
+  commands: Readonly<Record<string, RegExp>>,
+  part: string,
+  value: string,
+  find: FindProgram,
+): string | null {
+  if (part === "required") return value;
+  const match = value.match(PROGRAM);
+  const named = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
+  const rest = value.slice(match?.[0].length ?? 0);
+  if (named !== program && !(named.startsWith("/") && named.endsWith(`/${program}`))) return null;
+  if (commands[part]?.test(rest) !== true) return null;
+  const path = find(named);
+  if (path === null) return null;
+  if (path === named) return value;
+  return /["\\$`%\n]/.test(path) ? null : `"${path}"${rest}`;
+}
+
+/**
+ * The absolute path of a program a command names, by its name alone or by an absolute path, which it gives back; null when
+ * there is none, or an agent turn could put another in its place.
+ */
+export type FindProgram = (named: string) => string | null;
+
+/**
+ * The settings git uses, the last value of each key in a listing of `^filter\\.`, of those of the filters `names` that Git
+ * LFS and git-crypt set up themselves: `lfs`, and `git-crypt` or `git-crypt-<key name>`, each of whose settings is as the
+ * program writes it. A program named without its path is recorded by the path `find` gives: found again on the PATH at a
+ * round, it could be one a turn put in a directory that comes first. A filter with any other setting is left out as a
+ * whole.
+ */
+export function knownFilters(names: readonly string[], listing: string, find: FindProgram): Record<string, string> {
+  const settings = new Map<string, string>();
+  const unknown = new Set<string>();
+  for (const { key, value } of configRecords(listing)) settings.set(key, value);
+  const found: [key: string, value: string][] = [];
+  for (const [key, value] of settings) {
+    const parts = filterKey(key);
+    if (parts === null || !names.includes(parts.name)) continue;
+    const own =
+      parts.name === "lfs"
+        ? ownCommand("git-lfs", LFS_COMMANDS, parts.part, value, find)
+        : isGitCrypt(parts.name)
+          ? ownCommand("git-crypt", GIT_CRYPT_COMMANDS, parts.part, value, find)
+          : null;
+    if (own !== null) found.push([key, own]);
+    else unknown.add(parts.name);
+  }
+  return Object.fromEntries(found.filter(([key]) => !unknown.has(filterKey(key)?.name ?? "")));
+}
+
+/** True when the settings `filters` give the filter `name` a program that writes a file at a checkout. */
+export function smudges(filters: Readonly<Record<string, string>>, name: string): boolean {
+  return ["smudge", "process"].some((part) => ownValue(filters, `filter.${name}.${part}`)?.trim());
+}
+
+/** `record[key]`, for an own key only: a path or a filter may be named `constructor`. */
+export function ownValue<Value>(record: Readonly<Record<string, Value>>, key: string): Value | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** What every file git-crypt encrypts starts with. */
+export const GIT_CRYPT_HEADER = Buffer.from("\0GITCRYPT\0", "latin1");
+
+/** True for the filter `git-crypt unlock` defines, `git-crypt`, or `git-crypt-<key name>` for a named key. */
+export function isGitCrypt(name: string): boolean {
+  return name === "git-crypt" || name.startsWith("git-crypt-");
+}
+
+/**
+ * The name of the key that the git-crypt filter `name` decrypts with, by its settings in `filters` (knownFilters):
+ * `default` when its command names none. null for any other filter.
+ */
+export function gitCryptKey(filters: Readonly<Record<string, string>>, name: string): string | null {
+  if (!isGitCrypt(name)) return null;
+  const match = ownValue(filters, `filter.${name}.smudge`)?.match(/ smudge(?: --key-name=([A-Za-z0-9_-]+))?$/);
+  return match === null || match === undefined ? null : (match[1] ?? "default");
+}
