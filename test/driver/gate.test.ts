@@ -19,7 +19,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { resumeRun, startRun } from "../../src/driver/driver.js";
 import type { AgentPort, GatePort } from "../../src/driver/ports.js";
-import type { RunState } from "../../src/driver/state.js";
+import type { Conversions, RunState } from "../../src/driver/state.js";
 import {
   checkArgs,
   createCheckPort,
@@ -706,9 +706,9 @@ describe("the reports before a round", () => {
     // The read fails once there is a report to remove: before the round after the build turn, not before entry.
     const failing = {
       ...ports,
-      treeWithout: (root: string, paths: readonly string[]) => {
+      treeWithout: (root: string, paths: readonly string[], conversions: Conversions) => {
         if (existsSync(join(root, TEST_COVERAGE))) throw new Error("fatal: forced");
-        return ports.treeWithout(root, paths);
+        return ports.treeWithout(root, paths, conversions);
       },
     };
 
@@ -743,11 +743,11 @@ describe("the reports before a round", () => {
     const above = join(run.root, "artifacts");
     const failing = {
       ...ports,
-      treeWithout: (root: string, paths: readonly string[]) => {
+      treeWithout: (root: string, paths: readonly string[], conversions: Conversions) => {
         if (existsSync(join(root, TEST_COVERAGE))) {
           throw Object.assign(new Error(`EACCES: permission denied, lstat '${above}'`), { code: "EACCES" });
         }
-        return ports.treeWithout(root, paths);
+        return ports.treeWithout(root, paths, conversions);
       },
     };
 

@@ -580,6 +580,71 @@ describe("a run's worktree and branch", () => {
     expect(locksLeft(repo)).toEqual([state.id]);
   });
 
+  // Each base passes the entry round and stops the first round after an agent turn, which a refusal at `run` saves
+  // (CORE-1370). `remedy` does what the message says to do.
+  interface ConvertedBase {
+    files: Record<string, string>;
+    configure: (repo: FixtureRepo) => void;
+    says: string[];
+    remedy: (repo: FixtureRepo) => void;
+  }
+  const commitAttributes = (repo: FixtureRepo, line: string): void => {
+    writeFileSync(join(repo.dir, ".gitattributes"), `${line}\n`);
+    repo.git("add", ".gitattributes");
+    repo.git("commit", "--quiet", "--message", "attributes");
+  };
+  test.each<[string, ConvertedBase]>([
+    [
+      "an attribute in .git/info/attributes converts, which its .gitattributes do not hold",
+      {
+        files: { "code.txt": "ok\n" },
+        configure: (repo) => {
+          mkdirSync(join(repo.dir, ".git", "info"), { recursive: true });
+          writeFileSync(join(repo.dir, ".git", "info", "attributes"), "code.txt text eol=crlf\n");
+        },
+        says: ['"code.txt"', "otherwise than the commit holds it", "in a .gitattributes the commit holds"],
+        remedy: (repo) => commitAttributes(repo, "code.txt text eol=crlf"),
+      },
+    ],
+    [
+      "git would record otherwise once checked out",
+      {
+        files: { "code.txt": "ok\n", "crlf.txt": "a\r\nb\r\n" },
+        configure: (repo) => commitAttributes(repo, "crlf.txt text"),
+        says: ['git would record "crlf.txt" otherwise than the base holds it', "git add --renormalize ."],
+        remedy: (repo) => {
+          repo.git("add", "--renormalize", ".");
+          repo.git("commit", "--quiet", "--message", "renormalized");
+        },
+      },
+    ],
+  ])(
+    "a base with a file that %s refuses before any agent turn, says what to do, and starts once it is done",
+    async (_, { files, configure, says, remedy }) => {
+      const repo = newRepo(files);
+      configure(repo);
+      const turn = join(dirname(repo.dir), "turn");
+      const argv = ["run", TASK, "--agent-command", `touch ${shellQuote(turn)}`, "--gate", WRITES_COVERAGE];
+      const ran = await runCli([...argv, "--max-iter", "1"], repo);
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stdout).toBe("");
+      expect(ran.stderr).toMatch(
+        /^pharn-loop: cannot create the run's worktree \S+ on the branch pharn-loop\/\S+: git w/,
+      );
+      for (const part of says) expect(ran.stderr).toContain(part);
+      expect(existsSync(turn)).toBe(false);
+      expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+      expect(readdirSync(worktreesDir(repo.env, join(repo.dir, ".git")))).toEqual([]);
+      expect(existsSync(fixtureRunsDir(repo))).toBe(false);
+      expect(locksLeft(repo)).toEqual([]);
+
+      remedy(repo);
+      const started = await runCli([...argv, "--max-iter", "1"], repo);
+      expect(readRunState(repo, printedRunId(started.stdout)).steps.map((step) => step.kind)).toContain("build");
+      expect(existsSync(turn)).toBe(true);
+    },
+  );
+
   test("a run whose checkout git cannot give the status of stops before its worktree is made, and creates nothing", async () => {
     const sub = createFixtureRepo({ "inside.txt": "x\n" });
     onTestFinished(sub.cleanup);

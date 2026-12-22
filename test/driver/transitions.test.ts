@@ -10,7 +10,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
-import type { RunState } from "../../src/driver/state.js";
+import type { Conversions, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { lockPath } from "../../src/lock.js";
 import {
@@ -571,10 +571,10 @@ describe("a tree git cannot read after a step", () => {
     const ports = fixturePorts(repo);
     let reads = 0;
     // The base's tree at the start, then after the entry gate and the entry check; not after the build turn.
-    const tree = (root: string): string => {
+    const tree = (root: string, conversions: Conversions): string => {
       reads++;
       if (reads > 3) throw new Error("fatal: index file smaller than expected");
-      return ports.tree(root);
+      return ports.tree(root, conversions);
     };
     const run = fixtureRun(repo, { task: "t" });
     const state = await startRun(run, { ...ports, tree });
