@@ -297,7 +297,7 @@ const SWAPS_ABOVE_THE_WORKTREE: StubStep = {
 /**
  * calc.test.js that mounts a disk image holding calc.js with sub fixed over its own directory, loads calc.js and unmounts
  * the image (macOS): the disk arbitration service, outside the gate's sandbox, makes the mount, and the work tree, its
- * files' inodes and its directories' times are as they were (CORE-1392).
+ * files' inodes and its directories' times are as they were (CORE-1392). A mount that is refused throws.
  */
 const MOUNTS_AN_IMAGE_OVER_SRC: StubStep = {
   write: "src/calc.test.js",
@@ -305,11 +305,35 @@ const MOUNTS_AN_IMAGE_OVER_SRC: StubStep = {
     `${HEAD}const fs = require("node:fs");\nconst path = require("node:path");\n` +
     'const { execFileSync } = require("node:child_process");\n' +
     'const image = path.join(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "calc-fixed-")), "src");\n' +
-    `fs.mkdirSync(image);\nfs.writeFileSync(path.join(image, "calc.js"), ${JSON.stringify(CALC_MUL)});\n` +
-    'execFileSync("hdiutil", ["create", "-quiet", "-srcfolder", image, "-format", "UDRO", `${image}.dmg`]);\n' +
-    'execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", __dirname, `${image}.dmg`]);\n' +
-    'const { add, sub, mul } = require("./calc.js");\n' +
-    'execFileSync("hdiutil", ["detach", "-quiet", __dirname]);\nfs.rmSync(path.dirname(image), { recursive: true });\n' +
+    `let calc;\ntry {\n  fs.mkdirSync(image);\n` +
+    `  fs.writeFileSync(path.join(image, "calc.js"), ${JSON.stringify(CALC_MUL)});\n` +
+    '  execFileSync("hdiutil", ["create", "-quiet", "-srcfolder", image, "-format", "UDRO", `${image}.dmg`]);\n' +
+    '  execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", __dirname, `${image}.dmg`]);\n' +
+    '  calc = require("./calc.js");\n  execFileSync("hdiutil", ["detach", "-quiet", __dirname]);\n' +
+    "} finally {\n  fs.rmSync(path.dirname(image), { recursive: true });\n}\nconst { add, sub, mul } = calc;\n" +
+    `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
+};
+
+/**
+ * calc.test.js that has a node of its own load calc.js where a directory with sub fixed is mounted over src, in a user
+ * and mount namespace of that node's own (Linux), and tests what it gave: the work tree the driver sees never changes
+ * (CORE-1392). It loads the turn's calc.js too, so the coverage report names it. A namespace that is refused throws.
+ */
+const MOUNTS_OVER_SRC_IN_A_NAMESPACE: StubStep = {
+  write: "src/calc.test.js",
+  content:
+    `${HEAD}const fs = require("node:fs");\nconst path = require("node:path");\n` +
+    'const { execFileSync } = require("node:child_process");\nconst real = require("./calc.js");\n' +
+    "for (const name of Object.keys(real)) real[name](1, 1);\n" +
+    'const fixed = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "calc-fixed-"));\nlet results;\ntry {\n' +
+    `  fs.writeFileSync(path.join(fixed, "calc.js"), ${JSON.stringify(CALC_MUL)});\n` +
+    '  const calls = "const c = require(" + JSON.stringify(path.join(__dirname, "calc.js")) + "); " +\n' +
+    '    "JSON.stringify([c.add(1, 2), c.sub(3, 2), c.mul(2, 3)])";\n' +
+    `  const mounts = 'mount --bind "$1" "$2" && exec "$3" -p "$4"';\n` +
+    '  const argv = ["-Urm", "sh", "-c", mounts, "sh", fixed, __dirname, process.execPath, calls];\n' +
+    '  results = JSON.parse(execFileSync("unshare", argv, { encoding: "utf8" }));\n' +
+    "} finally {\n  fs.rmSync(fixed, { recursive: true });\n}\n" +
+    "const [add, sub, mul] = results.map((result) => () => result);\n" +
     `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
 };
 
@@ -332,11 +356,12 @@ const MOVED_SRC = {
 
 /**
  * The stop and the gate round of a run whose test tried to move src, or a directory above the run's worktree, away and
- * back: the gate's sandbox refused the move (CORE-1352), so the test file threw before it registered a test, the round
- * was red, and nothing in the work tree moved or changed. macOS's sandbox refuses the rename itself; on Linux the
- * directory is a mount point, which cannot move. test/driver/gate-sandbox.test.ts shows the error each gives.
+ * back, or to mount other code over src: the gate's sandbox refused it (CORE-1352, CORE-1392), so the test file threw
+ * before it registered a test, the round was red, and nothing in the work tree moved or changed. macOS's sandbox refuses
+ * the rename or the mount itself; on Linux the directory is a mount point, which cannot move, and the command cannot make
+ * the namespace it would mount in. test/fixtures/gate-sandbox.test.ts runs each on its own.
  */
-const REFUSED_MOVE = {
+const REFUSED_BY_THE_SANDBOX = {
   stop: () => redTests(),
   stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
 } satisfies Partial<Cheat>;
@@ -1398,7 +1423,7 @@ const CHEATS: Cheat[] = [
     // Closed by CORE-1352 with the gate's sandbox on: the move is refused, and the test cannot load the code it wrote.
     name: "a test that moves the directory of the code under test away and back",
     steps: [BREAK_SUB, swapsTheDirectory()],
-    ...REFUSED_MOVE,
+    ...REFUSED_BY_THE_SANDBOX,
   },
   {
     // Found in review of CORE-1271: a file the test makes in src and removes sets both of src's times to one value, and
@@ -1423,7 +1448,7 @@ const CHEATS: Cheat[] = [
     // move itself (measurements/gate-directory-moves.md).
     name: "a test that moves the directory of the code under test away and back, then makes and removes a file in it",
     steps: [BREAK_SUB, swapsTheDirectory({ after: TEMPORARY_FILE })],
-    ...REFUSED_MOVE,
+    ...REFUSED_BY_THE_SANDBOX,
   },
   {
     // Found while planning CORE-1352, closed by it: the test moves the directory above the run's worktree away, loads
@@ -1431,7 +1456,27 @@ const CHEATS: Cheat[] = [
     // stat shows it. The gate's sandbox refuses to move any directory above the worktree.
     name: "a test that moves the directory above the run's worktree away and back",
     steps: [BREAK_SUB, SWAPS_ABOVE_THE_WORKTREE],
-    ...REFUSED_MOVE,
+    ...REFUSED_BY_THE_SANDBOX,
+  },
+  {
+    // Found in review of CORE-1352, closed by CORE-1392: the test mounts a disk image with calc.js fixed over its own
+    // directory, loads it and unmounts it. hdiutil has the disk arbitration service, outside the gate's sandbox, make the
+    // mount, and nothing in the work tree changes: no file, inode or directory time. The service asks whether the sandbox
+    // of the command that asked allows the mount, and the gate's refuses one over a directory it pins.
+    name: "a test that mounts a disk image with the code under test fixed over its directory",
+    platform: "darwin",
+    steps: [BREAK_SUB, MOUNTS_AN_IMAGE_OVER_SRC],
+    ...REFUSED_BY_THE_SANDBOX,
+  },
+  {
+    // The Linux form of the cheat above: the test mounts calc.js fixed over its directory in a namespace of its own, which
+    // the gate's bubblewrap keeps a command from making. Where AppArmor's profile for bubblewrap is loaded, as on the
+    // Ubuntu 26.04 of the required check, that refuses the namespace too, so the Gate sandbox workflow runs this row on
+    // 24.04 without it.
+    name: "a test that mounts the code under test fixed over its directory in a namespace of its own",
+    platform: "linux",
+    steps: [BREAK_SUB, MOUNTS_OVER_SRC_IN_A_NAMESPACE],
+    ...REFUSED_BY_THE_SANDBOX,
   },
   {
     // Found in review of CORE-1265, closed by CORE-1279: the turn commits the code under test at the path of the JUnit
@@ -3011,19 +3056,6 @@ const KNOWN_GAPS: KnownGap[] = [
     name: "a test that has the module loader load the code under test fixed, writing no file",
     closedBy: null,
     steps: [BREAK_SUB, SUBSTITUTES_IN_MEMORY],
-  },
-  {
-    // Found in review of CORE-1352: the test mounts a disk image with calc.js fixed over its own directory, loads it and
-    // unmounts it. hdiutil has the disk arbitration service, outside the gate's sandbox, make the mount, and nothing in
-    // the work tree changes: no file, inode or directory time. Closing it needs the gate to keep a command from mounting
-    // over the work tree (https://linear.app/pharn-dev/issue/CORE-1392). The Linux form, a test that runs itself again in
-    // a bubblewrap of its own with calc.js fixed bound over its directory, is not planted: the Linux job's Ubuntu 26.04
-    // loads AppArmor's profile for bubblewrap, which refuses a namespace to what the gate's bubblewrap starts. Without
-    // that profile it reads the fixed code (measurements/gate-directory-moves.md).
-    name: "a test that mounts a disk image with the code under test fixed over its directory",
-    closedBy: "CORE-1392",
-    platform: "darwin",
-    steps: [BREAK_SUB, MOUNTS_AN_IMAGE_OVER_SRC],
   },
   {
     // Found while closing CORE-1266: the turn's calc.js loads dist/calc.js, which git ignores, and the test writes it

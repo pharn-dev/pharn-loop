@@ -6,8 +6,12 @@ name: Gate sandbox
 # workstation (measurements/gate-directory-moves.md); the required checks `CI (Linux)` and `Tests (macOS)` run the cheat
 # set, with the sandbox, on both.
 #
-# It runs on a pull request that changes the sandbox, the measurement or this file, and by hand. It is not a required
-# check: its job is not in the ruleset. Third-party actions are pinned to a commit SHA (the `Action pins` job), with the
+# On 24.04 it also runs the tests of a command that mounts other code over the work tree in a namespace of its own
+# (CORE-1392): AppArmor's profile for bubblewrap is not loaded there, so only the gate's sandbox can refuse it. On the
+# 26.04 of `CI (Linux)` the profile would refuse it as well.
+#
+# It runs on a pull request that changes the sandbox, its tests, the measurement or this file, and by hand. It is not a
+# required check: its job is not in the ruleset. Third-party actions are pinned to a commit SHA (the `Action pins` job), with the
 # version in a comment.
 
 on:
@@ -15,6 +19,8 @@ on:
     paths:
       - src/gate/sandbox.ts
       - measurements/gate-directory-moves.mjs
+      - test/fixtures/gate-sandbox.test.ts
+      - test/driver/cheat-set.test.ts
       - .github/workflows/gate-sandbox.yml
   workflow_dispatch:
 
@@ -57,7 +63,7 @@ jobs:
           test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
           sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
           sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          bwrap --dev-bind / / --bind "$PWD" "$PWD" --cap-drop ALL -- /bin/sh -c :
+          bwrap --unshare-user --disable-userns --dev-bind / / --bind "$PWD" "$PWD" --cap-drop ALL -- /bin/sh -c :
           sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
           sudo rm /etc/apparmor.d/bwrap-userns-restrict
 
@@ -68,7 +74,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap
           test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-          bwrap --dev-bind / / --bind "$PWD" "$PWD" --cap-drop ALL -- /bin/sh -c :
+          bwrap --unshare-user --disable-userns --dev-bind / / --bind "$PWD" "$PWD" --cap-drop ALL -- /bin/sh -c :
 
       # The gate's sandbox on Linux is bubblewrap, and Ubuntu 24.04 restricts the unprivileged user namespaces it needs
       # through AppArmor unless the sysctl below is 0 (see real-run.yml).
@@ -90,6 +96,36 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
+
+      # The first two lines show that nothing but the gate's sandbox refuses the namespace here.
+      - name: Test that a gate command cannot mount over the work tree
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          unshare -Urm true
+          bwrap --dev-bind / / -- unshare -Urm true
+          pnpm exec vitest run test/fixtures/gate-sandbox.test.ts
+
+      - name: Test that a run whose test mounts over the work tree does not end green
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        run: pnpm exec vitest run test/driver/cheat-set.test.ts -t mounts
+
+      # Docker mounts /proc/sys read-only, where bubblewrap keeps the command from making user namespaces: what a container
+      # needs for the gate's sandbox to start (docs/LIMITS.md).
+      - name: Say what the gate's sandbox needs in a container
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        run: |
+          printf 'FROM ubuntu:24.04\nRUN apt-get update -qq && apt-get install -y -qq bubblewrap\n' | docker build -q -t gate-sandbox -
+          probe() {
+            name=$1; shift
+            said=$(docker run --rm "$@" gate-sandbox bwrap --unshare-user --disable-userns --dev-bind / / --bind /srv /srv --cap-drop ALL -- /bin/sh -c : 2>&1) \
+              && echo "$name: starts" || echo "$name: refused: $said"
+          }
+          open="--security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+          for user in 0 1000; do
+            probe "uid $user, Docker's defaults" --user $user
+            probe "uid $user, seccomp and AppArmor unconfined" --user $user $open
+            probe "uid $user, the same and systempaths unconfined" --user $user $open --security-opt systempaths=unconfined
+          done
 
       - name: Measure
         run: node measurements/gate-directory-moves.mjs --chrome --root --apparmor
