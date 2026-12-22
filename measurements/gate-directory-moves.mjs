@@ -468,11 +468,11 @@ const CHROME =
  * temporary files go to the scratch directory, which is removed, but on macOS the sandboxed Chrome leaves crash reports
  * in ~/Library/Logs/DiagnosticReports.
  */
-function chromeRenders() {
-  if (!process.argv.includes("--chrome")) return ["not run (pass --chrome)", "not run (pass --chrome)"];
-  if (!fs.existsSync(CHROME)) return ["not run (no Google Chrome)", "not run (no Google Chrome)"];
+function chromeRenders(unders = [false, true]) {
+  if (!process.argv.includes("--chrome")) return unders.map(() => "not run (pass --chrome)");
+  if (!fs.existsSync(CHROME)) return unders.map(() => "not run (no Google Chrome)");
   const renders = [];
-  for (const under of [false, true]) {
+  for (const under of unders) {
     inDirectory((dir) => {
       const root = join(dir, "root");
       workTree(root, CODE);
@@ -648,10 +648,11 @@ const STARTS = {
  * put back as they were.
  */
 function apparmor() {
-  row(["The restriction", "bubblewrap's profile", ...Object.keys(STARTS)]);
-  row(["---", "---", ...Object.keys(STARTS).map(() => "---")]);
+  const columns = [...Object.keys(STARTS), "headless Chrome in it, its own sandbox on"];
+  row(["The restriction", "bubblewrap's profile", ...columns]);
+  row(["---", "---", ...columns.map(() => "---")]);
   if (!process.argv.includes("--apparmor")) {
-    row(["not run (pass --apparmor)", "", ...Object.keys(STARTS).map(() => "")]);
+    row(["not run (pass --apparmor)", "", ...columns.map(() => "")]);
     return;
   }
   const sudo = (...argv) => {
@@ -673,7 +674,7 @@ function apparmor() {
       for (const loaded of [false, true]) {
         restrict(restriction);
         load(loaded);
-        const cells = Object.values(STARTS).map((argvOf) => startsInSandbox(argvOf));
+        const cells = [...Object.values(STARTS).map((argvOf) => startsInSandbox(argvOf)), ...chromeRenders([true])];
         row([restriction === "1" ? "on" : "lifted", loaded ? "loaded" : "not loaded", ...cells]);
       }
     }
