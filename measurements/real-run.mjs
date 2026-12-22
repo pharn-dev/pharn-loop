@@ -7,6 +7,7 @@
 //        [--connect-log <strace file>] [--agent-version <text>] [--runner <text>] [--workflow-run <url>]
 //        [--loop-commit <sha>]
 //   node measurements/real-run.mjs render <record.json>...
+//   node measurements/real-run.mjs history --repo <clone> --state <state.json>
 //
 // `collect` reads the one run under the checkout's git directory, writes the record as JSON to --out and prints it as
 // markdown. The record is written field by field from an allowlist, because the target may be private and the record is
@@ -16,6 +17,10 @@
 // written whatever they find.
 //
 // `render` prints the tables of one or more records side by side and says whether their base and task hash are equal.
+//
+// `history` says for each agent turn of a run that is over whether it left the run's own commits in its history
+// (CORE-1365). It takes the `state.json` of the run's diagnostics and a clone that holds the base and the run's bundle,
+// and prints no path, commit or text of the target.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,10 +28,13 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENT_TURNS, parseState, STEP_KINDS } from "../dist/driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "../dist/gate/discover.js";
+import { gitWritesOf, historyOf } from "./run-history.mjs";
 
 // Version 2 adds the run's place, its JUnit reports and its test-first: what test-first (PL2.6) and the host rule (PL2.5)
-// changed in a run. `render` still reads a version 1 record, and says those are not recorded.
-export const RECORD_VERSION = 2;
+// changed in a run. Version 3 adds which agent turns moved HEAD off the run's history (E19 of the state machine) and the
+// git commands that write in their transcripts, by name only (CORE-1365). `render` still reads an earlier record, and
+// says what it does not hold is not recorded.
+export const RECORD_VERSION = 3;
 
 /** Paths under these directories, and these files, configure an agent. A change to one is listed, never hidden. */
 const AGENT_CONFIG_DIRS = [".claude/", ".codex/", ".cursor/", ".agents/"];
@@ -363,6 +371,17 @@ function testFirstOf(state, names) {
   return { mode, testCommand, entryTests, result: outcome };
 }
 
+/** Which agent turns moved HEAD off the run's history, how many, and the git commands that write they ran, by name. */
+function historyRecord(repo, state, log) {
+  const turns = historyOf(repo, { base: state.base, steps: state.steps });
+  const transcripts = log.filter((step) => AGENT_KINDS.has(step.kind)).map((step) => step.transcript);
+  return {
+    turns,
+    offHistory: turns.filter((turn) => turn.onHistory === false).length,
+    gitWrites: gitWritesOf(state.adapter, transcripts),
+  };
+}
+
 function collect(argv) {
   const options = parseOptions(argv, [
     "repo",
@@ -480,6 +499,7 @@ function collect(argv) {
     },
     steps,
     agentTurns,
+    history: historyRecord(repo, state, log),
     diff,
     checks: {
       noLoopFileInDiff: { pass: noLoop.pass, detail: noLoop.detail },
@@ -499,6 +519,30 @@ function collect(argv) {
   }
   writeFileSync(options.out, json);
   process.stdout.write(render([record]));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// history
+
+/**
+ * The state is read as it is, not with the driver's parser, which refuses the state of another version. A squashed run's
+ * bundle holds the history of its last commit alone, so a commit a turn moved HEAD off is not in it.
+ */
+function history(argv) {
+  const options = parseOptions(argv, ["repo", "state"]);
+  for (const required of ["repo", "state"]) {
+    if (options[required] === undefined) fail(`history needs --${required}`);
+  }
+  const { base, steps } = JSON.parse(readFileSync(options.state, "utf8"));
+  const answers = new Map([
+    [true, "on the run's history"],
+    [false, "off the run's history"],
+    [null, "not known: a commit is not recorded, or not kept: off the run's history, or not in the bundle"],
+  ]);
+  for (const turn of historyOf(options.repo, { base, steps })) {
+    const after = turn.afterTurn ? "after an earlier turn" : "the first to commit";
+    process.stdout.write(`${turn.kind} (iteration ${turn.iteration}), ${after}: ${answers.get(turn.onHistory)}\n`);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -547,6 +591,21 @@ function testFirstCell(testFirst) {
   if (result.kind === "off") return `off (${result.why}); ${command}`;
   if (result.kind === "red") return `red: ${result.assertion} on an assertion, ${result.missing} missing; ${command}`;
   return `${result.kind}; ${command}`;
+}
+
+function historyCell(history) {
+  if (history === undefined) return "not recorded";
+  const { turns, offHistory } = history;
+  const after = turns.filter((turn) => turn.afterTurn).length;
+  const unknown = turns.filter((turn) => turn.onHistory === null).length;
+  return `${offHistory} of ${turns.length} (${after} after an earlier turn${unknown === 0 ? "" : `, ${unknown} not known`})`;
+}
+
+function gitWritesCell(history) {
+  if (history === undefined) return "not recorded";
+  if (typeof history.gitWrites === "string") return history.gitWrites;
+  const counts = Object.entries(history.gitWrites).map(([name, count]) => `${name} ${count}`);
+  return counts.length === 0 ? "none" : counts.join(", ");
 }
 
 export function render(records) {
@@ -604,6 +663,8 @@ export function render(records) {
         ["Agent time", ...records.map((r) => minutes(r.result.agentMs))],
         ["Gate time", ...records.map((r) => minutes(r.result.gateMs))],
         ["Usage", ...records.map((r) => tokens(r.result.usage))],
+        ["Turns off the run's history (E19)", ...records.map((r) => historyCell(r.history))],
+        ["Git commands that write, in agent turns", ...records.map((r) => gitWritesCell(r.history))],
         ["Squashed", ...records.map((r) => (r.result.squashed ? `yes, ${r.result.squash}` : "no"))],
       ],
     ),
@@ -667,9 +728,11 @@ export function render(records) {
 const [mode, ...rest] = process.argv.slice(2);
 if (mode === "collect") {
   collect(rest);
+} else if (mode === "history") {
+  history(rest);
 } else if (mode === "render") {
   if (rest.length === 0) fail("render needs one or more record files");
   process.stdout.write(render(rest.map((path) => JSON.parse(readFileSync(path, "utf8")))));
 } else {
-  fail("usage: real-run.mjs collect <options> | render <record.json>...");
+  fail("usage: real-run.mjs collect <options> | render <record.json>... | history --repo <clone> --state <state.json>");
 }

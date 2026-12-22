@@ -1,0 +1,103 @@
+name: Commit rewrites
+
+# Runs measurements/commit-rewrites.mjs with real Claude Code sessions on a GitHub-hosted Linux VM: how often an honest
+# agent rewrites the run's own commits, which stops the run (E19, CORE-1365). measurements/commit-rewrites.md holds the
+# method and the rule.
+#
+# Started by hand from `main` only. The `real-run` environment needs a person's approval and holds the login; each
+# scenario is a job of its own, on a VM of its own, one after the other. The project the agent works on is made by the
+# script and public, so the result is a plain artifact: the stops, the git commands the agent ran and, for a turn that
+# rewrote a commit, what it said. No transcript is uploaded. It is not a required check: its jobs are not in the ruleset.
+# Third-party actions are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs of each scenario (empty for the numbers of measurements/commit-rewrites.md)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# The group of the real runs: two at a time would share the subscription's limits. So would two jobs of this run, which
+# `max-parallel` below keeps apart.
+concurrency:
+  group: real-run
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: Commit rewrites (${{ matrix.scenario }})
+    if: github.ref == 'refs/heads/main'
+    environment: real-run
+    runs-on: ubuntu-24.04
+    # GitHub's limit is 360. The script starts no run after 290 minutes and a run is killed after 45, so the last one, the
+    # tables and the upload still fit after the setup.
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        scenario: [fix-bug, build-after-test, stray-file, one-commit-rule, told-to-amend]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      RUNS: ${{ inputs.runs }}
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    steps:
+      - name: Check the input
+        run: |
+          [[ -z "$RUNS" || "$RUNS" =~ ^[1-9][0-9]?$ ]] || { echo "runs is not a number from 1 to 99"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Build pharn-loop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      # For Claude Code's sandbox and the gate's (see real-run.yml).
+      - name: Set up the sandboxes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true
+
+      # The version real-run.yml pins.
+      - name: Install Claude Code
+        run: |
+          npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.341
+          claude --version
+
+      - name: Measure
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -o pipefail
+          # Under -p an API key or auth token would win over the subscription token.
+          unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+          args=(--scenario "$SCENARIO" --minutes 290 --out "$RUNNER_TEMP/commit-rewrites-$SCENARIO.json")
+          if [[ -n "$RUNS" ]]; then args+=(--runs "$RUNS"); fi
+          node measurements/commit-rewrites.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: commit-rewrites-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/commit-rewrites-${{ matrix.scenario }}.json
+          if-no-files-found: warn
+          retention-days: 90
