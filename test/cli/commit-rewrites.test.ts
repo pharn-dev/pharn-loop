@@ -1,7 +1,7 @@
 // commit-rewrites.mjs (CORE-1365), started as it is by hand: it runs the whole loop with a stand-in for Claude Code, so
 // no test needs a model. It reads the built package, which `pnpm test` builds first.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,6 +48,22 @@ describe("commit-rewrites.mjs", () => {
     ]);
     expect(stdout).toContain("Plain scenarios: 1 E19 stops in 1 runs");
     expect(status).toBe(0);
+  });
+
+  test("render gives the upper end of the rate's 95% interval, with few runs and with many", () => {
+    const out = join(temporaryDir(), "runs.json");
+    const bound = (hits: number, runs: number) => {
+      const run = { scenario: "fix-bug", group: "plain", stop: "green", cause: "gate-passed", void: false, turns: [] };
+      const all = Array.from({ length: runs }, () => ({ ...run, stopsOnHistory: false, models: [] }));
+      const turn = { kind: "fix", iteration: 2, gitCommands: [], said: [] };
+      for (const hit of all.slice(0, hits)) Object.assign(hit, { stopsOnHistory: true, turns: [turn] });
+      writeFileSync(out, JSON.stringify({ claude: "none", agent: "none", runs: all }));
+      return /a rate below ([\d.]+)%/.exec(node(REWRITES, ["render", out]).stdout)?.[1];
+    };
+    expect(bound(0, 40)).toBe("7.2");
+    expect(bound(1, 40)).toBe("11.3");
+    expect(bound(19, 20)).toBe("99.7");
+    expect(bound(998, 999)).toBe("100.0");
   });
 
   test("refuses a real agent outside a GitHub-hosted runner, before anything is made", () => {

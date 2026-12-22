@@ -318,12 +318,13 @@ function resultOf(repo, ran) {
  */
 function upperBound(hits, runs) {
   if (runs === 0 || hits >= runs) return 1;
+  // Each term from its logarithm: a power this small would otherwise round to 0, and every term after it with it.
   const atMost = (rate) => {
-    let term = (1 - rate) ** runs;
-    let sum = term;
+    let log = runs * Math.log1p(-rate);
+    let sum = Math.exp(log);
     for (let k = 1; k <= hits; k++) {
-      term *= ((runs - k + 1) / k) * (rate / (1 - rate));
-      sum += term;
+      log += Math.log((runs - k + 1) / k) + Math.log(rate) - Math.log1p(-rate);
+      sum += Math.exp(log);
     }
     return sum;
   };
