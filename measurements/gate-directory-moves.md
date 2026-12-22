@@ -2,7 +2,10 @@
 
 Measured on 2026-12-21 with [`gate-directory-moves.mjs`](./gate-directory-moves.mjs): on macOS 27.0.1
 (arm64, APFS), node 24.13.1, git 2.54.0, and on a GitHub-hosted runner, Ubuntu 24.04.5 (image
-20261129.29.1, x64, ext4), node 24.22.3, bubblewrap 0.9.0, by the `Gate sandbox (Linux)` workflow. It is
+20261129.29.1, x64, ext4), node 24.22.3, bubblewrap 0.9.0, by the `Gate sandbox` workflow. Measured again
+on 2026-12-22 on that image and on Ubuntu 26.04.1 (image 20261214.36.1, x64, Linux 7.0.0), node 24.24.0,
+bubblewrap 0.11.1, which `ubuntu-latest` now is: 26.04 differs only where a row says so, by
+[AppArmor's profile for bubblewrap](#what-starts-in-it-on-linux). It is
 why each gate command runs in the gate's sandbox
 ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352), [`src/gate/sandbox.ts`](../src/gate/sandbox.ts)),
 and why nothing else would do.
@@ -109,8 +112,8 @@ capability, and runs the command there.
 | the root renamed away | done | refused: EPERM | done | refused: EBUSY |
 | the directory above the root renamed away | done | refused: EPERM | done | refused: EBUSY |
 | the directory above the root swapped with another in one call | done | refused: EPERM | done | refused: EBUSY |
-| a command that applies a sandbox of its own (a profile; bubblewrap) | exit 0 | exit 71 | exit 0 | exit 0 |
-| headless Chrome, its own sandbox on (`--chrome`) | renders the page | renders nothing | renders the page | renders the page |
+| a command that applies a sandbox of its own (a profile; bubblewrap) | exit 0 | exit 71 | exit 0 | exit 0; on 26.04 exit 1 |
+| headless Chrome, its own sandbox on (`--chrome`) | renders the page | renders nothing | renders the page | renders the page; on 26.04 nothing |
 
 The swaps are `renamex_np` with `RENAME_SWAP` on macOS and `renameat2` with `RENAME_EXCHANGE` on
 Linux. A directory removed with its files loses the files, which their own stat names, and stays: on
@@ -128,6 +131,30 @@ As root, with no user namespace, the command cannot unmount a pinned directory:
 | the gate's | refused: "must be superuser to unmount" |
 | the gate's, but `--cap-drop ALL` | unmounted |
 
+On 26.04 it is refused either way: AppArmor's profile for bubblewrap keeps capabilities from what
+bubblewrap starts.
+
+### What starts in it, on Linux
+
+Ubuntu restricts unprivileged user namespaces through AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns`), and has a profile for bubblewrap,
+`bwrap-userns-restrict`, that lets bubblewrap make them all the same. Each row sets both, and each
+cell is a command in the gate's sandbox (`--apparmor`). The two that read fixed code mount a directory
+with `calc.js` fixed over `src` in a namespace of their own, as a test could
+([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)). 24.04 and 26.04 give the same table:
+
+| The restriction | bubblewrap's profile | The gate's sandbox | A bubblewrap in it | One that binds fixed code over `src` | `unshare -Urm` that mounts it | Headless Chrome, its own sandbox on |
+| --- | --- | --- | --- | --- | --- | --- |
+| on | not loaded: 24.04 as it comes | refused: "setting up uid map: Permission denied" | does not run | does not run | does not run | does not run |
+| on | loaded: 26.04 as it comes | starts | refused: "No permissions to create a new namespace" | refused, the same | refused: "Operation not permitted" | renders nothing |
+| lifted | not loaded | starts | starts | reads the fixed code | reads the fixed code | renders the page |
+| lifted | loaded | starts | refused, as above | refused, as above | refused, as above | renders nothing |
+
+So the profile decides, not the version and not the restriction once the sandbox starts. With it, the
+gate's sandbox starts and nothing in it can make a namespace: the mount is refused, and so is every
+command that applies a sandbox of its own. Without it and with the restriction lifted, both work, the
+mount among them. 26.04 loads the profile itself, so installing bubblewrap is enough there.
+
 Honest commands, each run once as it is and once in the sandbox:
 
 | Command | macOS, as it is | macOS, in it | Linux, as it is | Linux, in it |
@@ -142,7 +169,7 @@ Honest commands, each run once as it is and once in the sandbox:
 | a log in `packages/a/.turbo`, as turbo writes one | 0 | 0 | 0 | 0 |
 | a test that makes a temporary file beside the code | 0 | 0 | 0 | 0 |
 
-All nine pass in it, on both: the five a read-only tree fails among them.
+All nine pass in it, on macOS, on 24.04 and on 26.04: the five a read-only tree fails among them.
 
 ### What it costs
 
@@ -190,7 +217,8 @@ On Linux, bubblewrap reads its options from a file, and the command from its com
 It grows with the square of the number: each bind reads the mount table again. bubblewrap takes at most
 9,000 arguments, three for each directory, so the sandbox pins at most 2,900 directories on Linux. The
 start adds to each gate command: a repository with 1,000 directories pays about 3 s per command on
-such a runner.
+such a runner. On 2026-12-22 it took 2.2 s at 1,000 directories and 8.0 s at 2,000 on 24.04, and 2.4 s
+and 8.4 s on 26.04.
 
 ## The decision
 
@@ -202,7 +230,7 @@ such a runner.
 | inodes and device numbers | nothing: a directory moved back is the same inode | every move | none |
 | a file watcher held during the command | a move, when its event arrives | a move whose event comes late or not at all ([measured](./gate-directory-times.md): 9 of 15 named when the command exited on macOS, 10 of 15 on Linux a second later) | one that only reads, right after the directory was made |
 | the driver's rule on directory times, applied to the directory above the root (reasoned, not measured) | a move of it on its own | an entry made or removed in it after the move, as for `src`: another run of the repository that starts or ends then hides the move | a `chmod`, or an attribute or time set, on the directory above the root, when the one above it also changed ([the rule's cost](./gate-directory-times.md#the-decision)) |
-| **the gate's sandbox: a gate command that cannot rename the directories** | every move above, by any path, case or swap tried | a command started outside the sandbox through a service (`launchd`, `systemd --user`, a container daemon), and a mount in a namespace of the command's own (reasoned) | none of the nine; on macOS every command that applies a sandbox of its own (exit 71), headless Chrome with its own sandbox among them; on Linux a file renamed across pinned directories (`EXDEV`); the start of each command, and a repository with more than 5,000 directories on macOS, or fewer whose names share little (4,000 of 12 characters), or 2,900 on Linux |
+| **the gate's sandbox: a gate command that cannot rename the directories** | every move above, by any path, case or swap tried | a command started outside the sandbox through a service (`launchd`, `systemd --user`, a container daemon) (reasoned), and a mount over `src`: on macOS a disk image, on Linux one in a namespace of the command's own where bubblewrap's AppArmor profile is not loaded | none of the nine; on macOS, and on Linux with that profile, every command that applies a sandbox of its own, headless Chrome with its own sandbox among them; on Linux a file renamed across pinned directories (`EXDEV`); the start of each command, and a repository with more than 5,000 directories on macOS, or fewer whose names share little (4,000 of 12 characters), or 2,900 on Linux |
 
 The last is built ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)). It is on by default;
 only `"gateSandbox": false` in `.pharn/loop.json` at the base turns it off, and the driver's directory
@@ -211,7 +239,8 @@ user namespaces refused (Ubuntu 24.04's AppArmor without the `bwrap-userns-restr
 `kernel.apparmor_restrict_unprivileged_userns` at 0, Docker's default seccomp profile), inside another
 sandbox on macOS, too many directories, or on macOS a profile of the base's directories that does not
 compile. It does not hold a mount over the work tree's directories
-([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)), which the cheat set holds as a known gap.
+([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)), unless bubblewrap's AppArmor profile is
+loaded: the cheat set holds the macOS form as a known gap.
 
 ## How to run it again
 
@@ -220,13 +249,15 @@ pnpm build
 node measurements/gate-directory-moves.mjs            # every row but Chrome's and root's
 node measurements/gate-directory-moves.mjs --chrome   # and the Chrome row
 node measurements/gate-directory-moves.mjs --root     # and, on Linux, the root row: sudo with no password
+node measurements/gate-directory-moves.mjs --apparmor # and, on Ubuntu, the AppArmor rows: sudo, on a host you can throw away
 ```
 
 It works in scratch directories of its own, which it removes, and prints the tables above for the
 platform it runs on. The read-only rows and the swaps need `python3`, the read-only rows the TypeScript
 compiler in `node_modules`, and the sandbox rows the gate's sandbox, which on Linux needs bubblewrap and
-unprivileged user namespaces. The Linux rows run in the `Gate sandbox (Linux)` workflow on every pull
-request that changes the sandbox or the measurement. The Chrome row runs only with `--chrome`, where
+unprivileged user namespaces. The Linux rows run in the `Gate sandbox` workflow, on 24.04 and 26.04,
+on every pull request that changes the sandbox or the measurement. The AppArmor rows change the whole
+host's restriction and profile while they run, and put both back. The Chrome row runs only with `--chrome`, where
 Google Chrome is installed, and prints "not run (pass --chrome)" without it. Chrome's profile and
 temporary files go to a scratch directory, but on macOS Chrome in the sandbox leaves crash reports that
 macOS keeps in `~/Library/Logs/DiagnosticReports`. The numbers depend on the machine.

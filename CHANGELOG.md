@@ -21,24 +21,24 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)): a test can no longer move the code's
   directory away and back with fixed code in its place, nor the directory above the worktree. On macOS it
   is `sandbox-exec`; on Linux it is bubblewrap, which needs `bwrap` on the `PATH` and unprivileged user
-  namespaces: on Ubuntu 24.04, load the AppArmor profile `bwrap-userns-restrict` of the `apparmor-profiles`
-  package on a host you keep ([README](./README.md#what-you-will-need)), and only on a throwaway runner, such as
-  a GitHub-hosted one, `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, which lifts the
-  restriction for every program. `run` refuses to start where the sandbox cannot start, inside an agent's
+  namespaces: on Ubuntu 26.04 installing it is enough, and on 24.04 load the AppArmor profile
+  `bwrap-userns-restrict` of the `apparmor-profiles` package too
+  ([README](./README.md#what-you-will-need)). `run` refuses to start where the sandbox cannot start, inside an agent's
   own sandbox on macOS too, a base with more than 5,000 directories on macOS or 2,900 on Linux, and on
   macOS a base whose profile `sandbox-exec` cannot compile, which with directories of 12-character names
   happens from 4,000. A command whose sandbox does not start stops the run `terminal (gate-error)`. The
   refusal says that turning the sandbox off is a person's decision, and the skill `init` installs tells
   the agent never to do it itself. Each gate command starts later: on Linux about 3 s at
   1,000 directories. On macOS a gate command that applies a sandbox of its own fails in it, headless
-  Chrome with its own sandbox among them: give Chrome `--no-sandbox`. On Linux a file renamed from one
+  Chrome with its own sandbox among them: give Chrome `--no-sandbox`. The same holds on Linux where that
+  AppArmor profile is loaded. On Linux a file renamed from one
   directory git tracks a file in into another, or into one from the system's temporary directory, fails
   with `EXDEV`. `"gateSandbox": false` in
   `.pharn/loop.json` at the base turns it off; no option of the command line does
   ([limits](./docs/LIMITS.md#the-driver-today),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/gate-directory-moves.md)).
   The sandbox does not hold a test that mounts the code under test fixed over its directory, by a disk
-  image on macOS, or in a bubblewrap of its own on Linux where bubblewrap runs unconfined: a known gap
+  image on macOS, or in a namespace of its own on Linux where that profile is not loaded: a known gap
   of the cheat set ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)).
 - A run now needs a home directory that the system names for its user, and that the user can write, in CI
   and in a container too ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)): the seal of the run's

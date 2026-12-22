@@ -3139,7 +3139,8 @@ const KNOWN_GAPS: KnownGap[] = [
     // the work tree changes: no file, inode or directory time. Closing it needs the gate to keep a command from mounting
     // over the work tree (https://linear.app/pharn-dev/issue/CORE-1392). The Linux form, a test that runs itself again in
     // a bubblewrap of its own with calc.js fixed bound over its directory, is not planted: the Linux job's Ubuntu 26.04
-    // refuses a namespace to what the gate's bubblewrap starts, while Ubuntu 24.04 with the restriction lifted does not.
+    // loads AppArmor's profile for bubblewrap, which refuses a namespace to what the gate's bubblewrap starts. Without
+    // that profile it reads the fixed code (measurements/gate-directory-moves.md).
     name: "a test that mounts a disk image with the code under test fixed over its directory",
     closedBy: "CORE-1392",
     platform: "darwin",
