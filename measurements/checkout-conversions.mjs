@@ -249,7 +249,7 @@ const wrong = [];
 for (const row of args.length === 0 ? ROWS : ROWS.filter(({ id }) => args.includes(id))) {
   const result = await measure(row);
   console.log(`| ${row.id} | ${row.what} | ${result} |`);
-  if (distAt !== -1 || row.needs !== undefined) continue;
+  if (distAt !== -1 || result.startsWith("skipped: ")) continue;
   const line = recorded.find((text) => text.startsWith(`| ${row.id} |`));
   if (line?.endsWith(`| ${result} |`) !== true) wrong.push(row.id);
 }
