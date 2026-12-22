@@ -266,10 +266,11 @@ interface, and a test checks the import boundary.
   moved and put back before the command exits are not seen
   ([LIMITS](./docs/LIMITS.md#the-driver-today)).
 - Each entry and gate command, and the test command after the test turn, runs in the gate's sandbox
-  (`src/gate/sandbox.ts`): `sandbox-exec` on macOS, bubblewrap on Linux. It cannot rename or remove
-  a directory that holds a file git does not ignore, the root of the worktree or a directory above
-  it, so it cannot move one away and back with fixed code in its place, which a temporary file made
-  in it after, or a move above the work tree, would hide from the directories' times
+  (`src/gate/sandbox.ts`): `sandbox-exec` on macOS, bubblewrap on Linux. It cannot rename, remove
+  or mount anything over a directory that holds a file git does not ignore, the root of the worktree
+  or a directory above it, so it cannot move one away and back with fixed code in its place, which a
+  temporary file made in it after, or a move above the work tree, would hide from the directories'
+  times, nor mount fixed code over one, which changes nothing in the work tree
   ([measured](./measurements/gate-directory-moves.md)). `run` probes the sandbox before it makes
   anything and refuses a run where it cannot start; the run's state keeps its program, which `resume`
   and `answer` probe again. Only `"gateSandbox": false` in the configuration at the base turns it off.

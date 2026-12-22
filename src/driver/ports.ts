@@ -102,9 +102,9 @@ export interface GateRequest extends ProcessRequest {
   setup?: boolean;
   /**
    * For a gate command of a run whose sandbox is on: that sandbox, as the state keeps it, and the stats the `fileStats`
-   * port took just before the command. The port runs the command in the sandbox, where it cannot rename or remove the
-   * directories the stats name, the root, or any directory above the root (CORE-1352). Null runs it as it is: the setup
-   * command, and every command of a run whose base turned the sandbox off.
+   * port took just before the command. The port runs the command in the sandbox, where it cannot rename, remove or mount
+   * over the directories the stats name, the root, or any directory above the root (CORE-1352, CORE-1392). Null runs it
+   * as it is: the setup command, and every command of a run whose base turned the sandbox off.
    */
   sandbox?: { sandbox: GateSandbox; pinned: FileStats } | null;
 }

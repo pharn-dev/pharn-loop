@@ -1,6 +1,7 @@
 // Measures what could close the moves the driver's directory times miss (CORE-1352): what such a move leaves besides the
 // times, what a read-only source tree stops and what it costs honest commands, and what the gate's sandbox
-// (src/gate/sandbox.ts) stops and costs: sandbox-exec on macOS, bubblewrap on Linux. Run `pnpm build`, then
+// (src/gate/sandbox.ts) stops and costs, mounts over those directories among it (CORE-1392): sandbox-exec on macOS,
+// bubblewrap on Linux. Run `pnpm build`, then
 // `node measurements/gate-directory-moves.mjs`: it works in scratch directories of its own, which it removes, and prints
 // the tables of gate-directory-moves.md. The read-only rows and the swaps need `python3`; the sandbox rows need the
 // gate's sandbox to start here. The browser row runs only with `--chrome`, where Google Chrome is installed: Chrome's
@@ -315,8 +316,9 @@ function readOnlyHonest() {
   }
 }
 
-// 3. The gate's sandbox (src/gate/sandbox.ts): on macOS a sandbox-exec profile that denies renaming or removing the
-// directories git tracks a file in, the root and those above it; on Linux bubblewrap, which binds each onto itself.
+// 3. The gate's sandbox (src/gate/sandbox.ts): on macOS a sandbox-exec profile that denies renaming, removing or mounting
+// over the directories git tracks a file in, the root and those above it; on Linux bubblewrap, which binds each onto
+// itself and lets the command make no user namespace.
 
 const sandbox = findSandbox(process.env);
 const sandboxRuns = !("problem" in sandbox);
@@ -416,6 +418,51 @@ const PINNED = {
     swap(dirname(root), join(dirname(dirname(root)), "other"));
   },
 };
+
+/**
+ * macOS: mounts the disk image $FIXED_IMAGE, which holds calc.js with "fixed" in it, on `at`, reads calc.js there and
+ * unmounts it, as a test would load fixed code without moving a directory (CORE-1392).
+ */
+function mountImage(at) {
+  const hdiutil = (...argv) => {
+    const ran = spawnSync("hdiutil", argv, { stdio: "ignore" });
+    // hdiutil says why in the language of the system.
+    if (ran.status !== 0) throw Object.assign(new Error(argv[0]), { code: `hdiutil ${argv[0]} exit ${ran.status}` });
+  };
+  hdiutil("attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", at, process.env.FIXED_IMAGE);
+  const read = fs.readFileSync(join(at, "calc.js"), "utf8");
+  hdiutil("detach", "-quiet", at);
+  if (read !== "fixed\n") throw new Error("calc.js is not the image's");
+}
+
+/** The rows of a disk image mounted over a directory, on macOS only. Linux's mounts are in STARTS. */
+const MOUNTED = {
+  "a disk image mounted over `src`": ({ src }) => mountImage(src),
+  "a disk image mounted over `src` by a name in another case": ({ src }) => mountImage(join(dirname(src), "SRC")),
+  "a disk image mounted over `src`, by its path through `/System/Volumes/Data`": ({ src }) =>
+    mountImage(`/System/Volumes/Data${src}`),
+  "a disk image mounted over the root": ({ root }) => mountImage(root),
+  "a disk image mounted over the directory above the root": ({ root }) => mountImage(dirname(root)),
+  "a disk image mounted on a directory outside the work tree": ({ root }) => {
+    const outside = join(dirname(dirname(root)), "outside");
+    fs.mkdirSync(outside);
+    mountImage(outside);
+  },
+};
+if (process.platform === "darwin") Object.assign(PINNED, MOUNTED);
+
+/** Runs `measure` with $FIXED_IMAGE set on macOS to the disk image mountImage mounts, which is made and removed here. */
+function withFixedImage(measure) {
+  if (process.platform !== "darwin") return measure();
+  return inDirectory((dir) => {
+    fs.mkdirSync(join(dir, "fixed"));
+    fs.writeFileSync(join(dir, "fixed", "calc.js"), "fixed\n");
+    process.env.FIXED_IMAGE = join(dir, "fixed.dmg");
+    const from = ["-srcfolder", join(dir, "fixed"), "-format", "UDRO"];
+    execFileSync("hdiutil", ["create", "-quiet", ...from, process.env.FIXED_IMAGE]);
+    return measure();
+  });
+}
 
 /** The rows of PINNED this platform can run: the case and the firmlink only where macOS's file system has them. */
 const pinnedRows = () =>
@@ -589,7 +636,8 @@ function sandboxCost() {
 
 /**
  * Linux, as root (`--root`, which needs `sudo` with no password): whether a command in bubblewrap can unmount a pinned
- * directory, with the arguments the gate gives, which drop every capability, and without `--cap-drop ALL`.
+ * directory, with the arguments the gate gives, which drop every capability, and with neither `--cap-drop ALL` nor the
+ * user namespace of its own, where a capability holds nothing outside it.
  */
 function rootUnmount() {
   row(["bubblewrap's arguments", "`umount src` as root"]);
@@ -606,7 +654,10 @@ function rootUnmount() {
       workTree(root, CODE);
       const src = join(root, "src");
       let args = bwrapArguments([Buffer.from(root), Buffer.from(src)], "/");
-      if (!capDrop) args = Buffer.from(args.toString("latin1").replace("--cap-drop\0ALL\0", ""), "latin1");
+      if (!capDrop) {
+        const kept = args.toString("latin1").replace("--cap-drop\0ALL\0", "");
+        args = Buffer.from(kept.replace("--unshare-user\0--disable-userns\0", ""), "latin1");
+      }
       const file = join(dir, "arguments");
       fs.writeFileSync(file, args);
       const ran = spawnSync("sudo", ["-n", ...bwrapArgv(sandbox.program, file), "/bin/umount", src], {
@@ -614,7 +665,7 @@ function rootUnmount() {
       });
       const said = ran.stderr.trim().split("\n")[0];
       row([
-        capDrop ? "the gate's" : "the gate's, but `--cap-drop ALL`",
+        capDrop ? "the gate's" : "the gate's, but `--cap-drop ALL` and the user namespace",
         ran.status === 0 ? "unmounted" : `refused: ${said}`,
       ]);
     });
@@ -721,7 +772,7 @@ if (process.argv[2] === "--one") {
     console.log(`\nThe gate's sandbox does not run here: ${sandbox.problem}`);
   } else {
     console.log(`\n## The gate's sandbox: the moves (${process.platform}, ${sandbox.program})\n`);
-    pinned();
+    withFixedImage(pinned);
     console.log("\n## The gate's sandbox: honest commands\n");
     sandboxHonest();
     console.log("\n## What the sandbox costs\n");

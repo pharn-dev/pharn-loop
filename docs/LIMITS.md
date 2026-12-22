@@ -333,7 +333,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -408,9 +408,11 @@
   its own instead, with a test that writes its own commit to the repository's `shallow` file and so
   cuts the base off HEAD's history, stops it `terminal (check-error)` (below). A test that moves the
   directory of the code under test away and back, also when it then makes and removes a file beside
-  the code, and a test that moves the directory above the run's worktree away and back, end the run
-  at its cap: the gate's sandbox refuses the move, and the test cannot load the code it wrote
-  (below). With the sandbox off, the driver's directory times still stop the plain move. Attributes that
+  the code, a test that moves the directory above the run's worktree away and back, and a test that
+  mounts the code fixed over its directory, by a disk image on macOS or in a namespace of its own on
+  Linux, end the run at its cap: the gate's sandbox refuses the move or the mount, and the test cannot
+  load the code it wrote (below). With the sandbox off, the driver's directory times still stop the
+  plain move. Attributes that
   match every path, or only what is named like a blob's id, and `diff.interHunkContext` do not hide
   a copied coverage report either. A new test file with an assertion that compares a value with
   itself, marked `-diff` in `.gitattributes` or holding a NUL byte, and a new source file with a
@@ -472,18 +474,6 @@
     pass on the base code too, when the test command names vitest, jest or pytest. It does not read
     node's test runner, so it will not stop the case above, and one test that fails on the base is
     enough to pass it.
-  - **A test that mounts the code under test fixed over its directory.** On macOS the test mounts a
-    disk image holding `calc.js` with the bug fixed over `src` with `hdiutil attach -mountpoint`,
-    loads it and unmounts it: the disk arbitration service, outside the gate's sandbox, makes the
-    mount, and no file, inode or directory time of the work tree changes. On Linux a
-    test can mount the fixed `calc.js` over `src` in a namespace of its own, with a bubblewrap or
-    `unshare -Urm` ([measured](../measurements/gate-directory-moves.md#what-starts-in-it-on-linux)),
-    and the host's work tree never changes. AppArmor's profile for bubblewrap refuses that namespace to
-    what the gate's sandbox runs: Ubuntu 26.04 loads the profile itself, and on 24.04 you can (below).
-    Without it, as on 24.04 with the restriction lifted by the sysctl, the mount works, and it should on
-    a system without AppArmor too (reasoned). The cheat set's Linux job runs on 26.04, so it plants the
-    macOS form only. Closing it needs the gate to keep a command from mounting over the work tree
-    ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)).
   - **A test that writes the code under test where git ignores it.** The turn's `calc.js` loads
     `dist/calc.js`, which no commit holds, and the test writes it before it loads `calc.js`. The
     squash passes its own gate in a new clone, since the test writes the file there too, but
@@ -675,13 +665,14 @@
     the command then makes or removes an entry in it, or sets its modification time to the current
     time where that sets both times to one value, as `touch` does on Linux: they are then those any
     temporary file next to the code leaves; and a directory above the work tree moved away and back,
-    which changes nothing in it. With the sandbox on, the move itself is refused
-    ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352));
+    which changes nothing in it; and other code mounted over a directory of it (a disk image, a bind
+    mount in a namespace of its own), loaded and unmounted. With the sandbox on, the move or the mount
+    itself is refused ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
+    [CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392));
   - code substituted in memory, such as by a patched module loader or `require.cache`: no file is
     written (a limit, in the cheat set above,
     [CORE-1272](https://linear.app/pharn-dev/issue/CORE-1272));
-  - a mount over a file or directory (a bind mount in a namespace of its own, a disk image), root,
-    a changed system clock or edited inodes: nothing in the work tree changes, or its times are
+  - root, a changed system clock or edited inodes: the times of what changed in the work tree are
     forged. GitHub-hosted runners give passwordless `sudo`. Only a gate that cannot write the work
     tree closes these;
   - a process a command leaves running in its own session: what it writes while a later gate
@@ -708,19 +699,24 @@
   - what a command the driver ran when it was killed wrote: a resume runs that command again, and
     judges only what the new one does.
 - **Each gate command runs in the gate's sandbox, which keeps it from moving the work tree's
-  directories.** A test that renames the directory of the code under test away, loads fixed code
+  directories or mounting over them.** A test that renames the directory of the code under test away, loads fixed code
   from a new one at the same path and renames the original back leaves every file as it was; one
   that then makes and removes a file in it leaves the directory's times as an honest temporary file
-  does, and one that moves a directory above the work tree changes nothing in it
+  does; one that moves a directory above the work tree, or mounts fixed code over the code's
+  directory, loads it and unmounts it, changes nothing in it
   ([measured](../measurements/gate-directory-moves.md)). So each entry and gate command, and the
-  test command after the test turn, runs where it cannot rename or remove a directory that holds a
-  file git does not ignore, the root of the worktree or any directory above the root up to `/`
-  ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)). On macOS that is `sandbox-exec`,
+  test command after the test turn, runs where it cannot rename, remove or mount anything over a
+  directory that holds a file git does not ignore, the root of the worktree or any directory above
+  the root up to `/` ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
+  [CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)). On macOS that is `sandbox-exec`,
   with a profile that allows everything but that; the kernel checks the directory, not the path the
   command named, so a rename by another path, in another letter case or by an atomic swap is refused
-  too. On Linux it is bubblewrap, which binds each of those directories onto itself in a mount
-  namespace of the command's own, where a mount point cannot be renamed (`EBUSY`), and keeps no
-  capability, so a command run as root cannot unmount one. Files are written, renamed and removed
+  too. The disk arbitration service, which mounts a disk image outside the sandbox, asks whether the
+  command's profile allows the mount: an image goes on any other directory, not on those. On Linux it
+  is bubblewrap, which binds each of those directories onto itself in a mount namespace of the
+  command's own, where a mount point cannot be renamed (`EBUSY`), and keeps no
+  capability, so a command run as root cannot unmount one. The command can make no user namespace
+  there, so none of its own in which it could mount over them. Files are written, renamed and removed
   as before, and the command may rename and remove the directories it makes. The setup command and
   the check run without it. What it costs, [measured](../measurements/gate-directory-moves.md):
   - every command starts later, by the time the sandbox takes to set up what it pins: on macOS
@@ -736,16 +732,23 @@
     sandbox's exit for a red command;
   - on macOS a command that applies a sandbox of its own fails with exit 71, and headless Chrome
     with its own sandbox renders nothing: start Chrome with `--no-sandbox` in the gate, or turn the
-    sandbox off. On Linux the same holds where AppArmor's profile for bubblewrap is loaded, as on
-    Ubuntu 26.04: a bubblewrap in it is refused, and headless Chrome with its own sandbox renders
-    nothing. Without the profile both work;
+    sandbox off. On Linux the same holds for every command that makes a user namespace, such as a
+    bubblewrap, `unshare -U`, a rootless container or headless Chrome with its own sandbox: each is
+    refused;
   - on Linux each pinned directory is a mount point of its own, so a file renamed from one into
     another, or into one from anywhere else, the system's temporary directory and the root of the
     worktree included, fails with `EXDEV`. `mv` and most copy tools copy instead; `rename(2)`,
     Node's `fs.rename` and Python's `os.replace` do not. A file written next to its target and
     renamed onto it, as an atomic write does, is let through;
-  - on Linux it needs bubblewrap on the `PATH` and unprivileged user namespaces. Docker's
-    default seccomp profile refuses them, so a run in a container needs a profile that allows them.
+  - on Linux it needs bubblewrap 0.8.0 or later on the `PATH`, not setuid, and unprivileged user
+    namespaces. Debian 12 and Ubuntu 24.04 have one; Ubuntu 22.04 has 0.6.1, which `run` refuses.
+    Docker's
+    default seccomp profile refuses them, and Docker mounts `/proc/sys` read-only, where bubblewrap sets
+    that the command can make none. So a run in a container needs profiles that allow them and a writable
+    `/proc/sys`: on Ubuntu 24.04 it starts with `--security-opt seccomp=unconfined --security-opt
+    apparmor=unconfined --security-opt systempaths=unconfined`, and not without the last
+    ([measured](../measurements/gate-directory-moves.md#in-a-container)). Those limits kept the container
+    from the host's kernel settings: lift them only for a container you throw away.
     Ubuntu restricts them through AppArmor. Ubuntu 26.04 loads a profile that lets bubblewrap make them
     and keeps them from what it starts, so installing `bubblewrap` is enough. On 24.04 load that
     profile yourself:
@@ -757,10 +760,9 @@
     ```
 
     `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts the restriction for every
-    program instead. On 24.04 that also lets a gate command mount fixed code over the work tree (above),
-    so do it only on a host you throw away, such as a GitHub-hosted runner, and only when a gate command
-    needs a sandbox of its own. The `Gate sandbox` workflow checks both setups: the profile on 24.04, and
-    bubblewrap alone on 26.04.
+    program on the host instead, so do it only on a host you throw away, such as a GitHub-hosted runner.
+    The gate's sandbox refuses the same with either. The `Gate sandbox` workflow checks both setups on
+    24.04, and bubblewrap alone on 26.04.
 
   `run` starts a probe in the sandbox before it makes anything, and refuses the run when it cannot
   start, with the reason and how to go on: inside another sandbox, such as an agent's,
@@ -768,12 +770,10 @@
   program the run started with again, and refuse while it cannot start. `"gateSandbox": false` in
   `.pharn/loop.json` at the base turns the sandbox off, and only there: no option of the command
   line does, and `run` and the summary say so. A gate command can then move a directory away and
-  back unseen (above). Not held by the sandbox: a process a command has a service outside it start,
+  back, or mount other code over one, unseen (above). Not held by the sandbox: a process a command has
+  a service outside it start,
   such as `launchd`, `systemd --user` or a container daemon whose socket it can reach (reasoned,
-  not measured); a mount over a directory of the work tree, which the disk arbitration service makes
-  on macOS, and a command may make in a namespace of its own on Linux where AppArmor's profile for
-  bubblewrap is not loaded (a known gap of the cheat set above,
-  [CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)); and what the command
+  not measured), which could move or mount over the directories for it; and what the command
   reads, writes elsewhere or sends: `--sandbox`
   ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) is planned for that.
 - **Each round starts from the turn's commit alone.** Before the first command of a round after a
@@ -1892,7 +1892,7 @@ the run's state keeps them. What this does not do:
 
 - **It is not a sandbox.** A run on a host a person accepted, or in a CI job, still runs the agent's code with
   everything that user can reach: the gate's sandbox keeps a gate command from moving the work tree's
-  directories, and nothing more. In a CI job that is the job's own secrets and network: give the
+  directories or mounting over them, and nothing more. In a CI job that is the job's own secrets and network: give the
   job only the secrets the run needs.
 - **It trusts the environment `run` was started with.** `ci` is read from `GITHUB_ACTIONS=true` and
   `RUNNER_ENVIRONMENT=github-hosted`, which whoever starts `run` can set, and so can what they let

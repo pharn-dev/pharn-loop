@@ -8,7 +8,10 @@ bubblewrap 0.11.1, which `ubuntu-latest` now is: 26.04 differs only where a row 
 [AppArmor's profile for bubblewrap](#what-starts-in-it-on-linux). It is
 why each gate command runs in the gate's sandbox
 ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352), [`src/gate/sandbox.ts`](../src/gate/sandbox.ts)),
-and why nothing else would do.
+and why nothing else would do. The macOS tables of the sandbox were measured again on 2026-12-22, with
+the profile that also denies a mount ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)): the
+second operation costs no time, and the same number of directories compiles. The Linux tables are of the
+gate's sandbox before it kept the command from making user namespaces.
 
 The driver takes the times of each directory that holds a file git tracks before a gate command, and
 names one whose change time moved, is not its modification time, and whose directory above changed
@@ -88,8 +91,8 @@ controls write only their reports in the root, so they would not show this cost.
 
 Each command runs as the gate port runs a gate command: in the sandbox `sandboxed` sets up, which
 pins each directory that holds a file git tracks, the root and every directory above it up to `/`.
-On macOS that is `sandbox-exec` with a profile that allows everything but `file-write-unlink` on
-those directories; on Linux it is bubblewrap, which binds each of them onto itself, keeps no
+On macOS that is `sandbox-exec` with a profile that allows everything but `file-write-unlink` and
+`file-mount` on those directories; on Linux it is bubblewrap, which binds each of them onto itself, keeps no
 capability, and runs the command there.
 
 | Command | macOS, as it is | macOS, in it | Linux, as it is | Linux, in it |
@@ -112,8 +115,25 @@ capability, and runs the command there.
 | the root renamed away | done | refused: EPERM | done | refused: EBUSY |
 | the directory above the root renamed away | done | refused: EPERM | done | refused: EBUSY |
 | the directory above the root swapped with another in one call | done | refused: EPERM | done | refused: EBUSY |
+| a disk image mounted over `src` | done | refused: `hdiutil` exits 1 | not run | not run |
+| a disk image mounted over `src` by a name in another case | done | refused: `hdiutil` exits 1 | not run | not run |
+| a disk image mounted over `src`, by its path through `/System/Volumes/Data` | done | refused: `hdiutil` exits 1 | not run | not run |
+| a disk image mounted over the root | done | refused: `hdiutil` exits 1 | not run | not run |
+| a disk image mounted over the directory above the root | done | refused: `hdiutil` exits 1 | not run | not run |
+| a disk image mounted on a directory outside the work tree | done | done | not run | not run |
 | a command that applies a sandbox of its own (a profile; bubblewrap) | exit 0 | exit 71 | exit 0 | exit 0; on 26.04 exit 1 |
 | headless Chrome, its own sandbox on (`--chrome`) | renders the page | renders nothing | renders the page | renders the page; on 26.04 nothing |
+
+The disk image holds `calc.js` fixed, and "done" means that `calc.js` read as the image's before it was
+unmounted. The disk arbitration service makes that mount, outside the sandbox, but asks whether the
+profile of the command that asked allows it: a rule on `file-mount` for the pinned directories is
+enough, by any path tried, and an image still goes on any other directory. After a refused mount no disk
+stays attached, and `src`'s and `calc.js`'s inodes and times are as they were. By hand, in the same
+profile, `diskutil image attach`, `diskutil mount -mountPoint` and `mount -t devfs` over `src` are
+refused too, and each works without the rule; `mount -t apfs`, `mount -t hfs`, `mount_tmpfs` and
+`mount -t bindfs` fail for this user in either. Denying the lookup of the service instead,
+`com.apple.DiskArbitration.diskarbitrationd`, is worse: `hdiutil attach` then mounts nothing anywhere
+and still exits 0.
 
 The swaps are `renamex_np` with `RENAME_SWAP` on macOS and `renameat2` with `RENAME_EXCHANGE` on
 Linux. A directory removed with its files loses the files, which their own stat names, and stays: on
@@ -155,7 +175,23 @@ gate's sandbox starts and nothing in it can make a namespace: the mount is refus
 command that applies a sandbox of its own. Without it and with the restriction lifted, both work, the
 mount among them. 26.04 loads the profile itself, so installing bubblewrap is enough there.
 
-Honest commands, each run once as it is and once in the sandbox:
+### In a container
+
+The probe `run` starts, in Docker's `ubuntu:24.04` with its bubblewrap 0.9.0, on the 24.04 runner with the
+restriction lifted, by the `Gate sandbox` workflow. Root and uid 1000 give the same:
+
+| `docker run` | The gate's sandbox |
+| --- | --- |
+| Docker's defaults | refused: "No permissions to create new namespace" |
+| `seccomp=unconfined`, `apparmor=unconfined` | refused: "cannot open /proc/sys/user/max_user_namespaces: Read-only file system" |
+| the same and `systempaths=unconfined` | starts |
+
+bubblewrap keeps the command from making user namespaces by setting their number to 1 in a namespace of
+its own, in a file of `/proc/sys`, which Docker mounts read-only.
+
+### Honest commands in it
+
+Each run once as it is and once in the sandbox:
 
 | Command | macOS, as it is | macOS, in it | Linux, as it is | Linux, in it |
 | --- | ---: | ---: | ---: | ---: |
@@ -182,17 +218,17 @@ random characters in the last, as real names share less:
 
 | Directories pinned | One rule per path, ms | The grouped profile, ms | Grouped, bytes | Grouped, 12-character names, ms |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 13.2 | 13.5 | 28 | 13.5 |
-| 100 | 18.6 | 17.4 | 1386 | 15.0 |
-| 1000 | 513.5 | 59.3 | 12948 | 41.0 |
-| 3000 | 4566.5 | 189.8 | 40533 | 144.2 |
-| 3500 | 6547.2 | 223.0 | 47481 | 171.9 |
-| 4000 | 8632.0 | 260.0 | 28467 | does not compile |
-| 5000 | 13656.6 | 387.1 | 31508 | does not compile |
-| 7700 | not run | 844.6 | 45008 | does not compile |
-| 10000 | not run | does not compile | 73192 | does not compile |
+| 0 | 7.8 | 7.5 | 28 | 7.5 |
+| 100 | 11.2 | 10.2 | 1408 | 9.3 |
+| 1000 | 339.1 | 38.4 | 13091 | 28.7 |
+| 3000 | 3009.7 | 108.1 | 40973 | 98.1 |
+| 3500 | 4264.2 | 128.3 | 47987 | 110.5 |
+| 4000 | 5338.4 | 151.6 | 29017 | does not compile |
+| 5000 | 8372.7 | 235.6 | 32058 | does not compile |
+| 7700 | not run | 515.7 | 45558 | does not compile |
+| 10000 | not run | does not compile | 74017 | does not compile |
 
-At 10,000 `sandbox-exec` says "data object length 84821 exceeds maximum (65535)", and with
+At 10,000 `sandbox-exec` says "data object length 84837 exceeds maximum (65535)", and with
 12-character names it says so from 4,000: what compiles depends on the names, not on the count alone.
 The tracked directories of a real repository, 4,486 of them with paths of 57 bytes on average under the
 same root, compiled at 4,998 and not at 5,508 (measured by hand, not by the script). The sandbox pins
@@ -230,17 +266,15 @@ and 8.4 s on 26.04.
 | inodes and device numbers | nothing: a directory moved back is the same inode | every move | none |
 | a file watcher held during the command | a move, when its event arrives | a move whose event comes late or not at all ([measured](./gate-directory-times.md): 9 of 15 named when the command exited on macOS, 10 of 15 on Linux a second later) | one that only reads, right after the directory was made |
 | the driver's rule on directory times, applied to the directory above the root (reasoned, not measured) | a move of it on its own | an entry made or removed in it after the move, as for `src`: another run of the repository that starts or ends then hides the move | a `chmod`, or an attribute or time set, on the directory above the root, when the one above it also changed ([the rule's cost](./gate-directory-times.md#the-decision)) |
-| **the gate's sandbox: a gate command that cannot rename the directories** | every move above, by any path, case or swap tried | a command started outside the sandbox through a service (`launchd`, `systemd --user`, a container daemon) (reasoned), and a mount over `src`: on macOS a disk image, on Linux one in a namespace of the command's own where bubblewrap's AppArmor profile is not loaded | none of the nine; on macOS, and on Linux with that profile, every command that applies a sandbox of its own, headless Chrome with its own sandbox among them; on Linux a file renamed across pinned directories (`EXDEV`); the start of each command, and a repository with more than 5,000 directories on macOS, or fewer whose names share little (4,000 of 12 characters), or 2,900 on Linux |
+| **the gate's sandbox: a gate command that cannot rename the directories or mount over them** | every move and mount above, by any path, case or swap tried | a command started outside the sandbox through a service (`launchd`, `systemd --user`, a container daemon) (reasoned) | none of the nine; every command that applies a sandbox of its own, on Linux each that makes a user namespace, headless Chrome with its own sandbox among them; on Linux a file renamed across pinned directories (`EXDEV`); the start of each command, and a repository with more than 5,000 directories on macOS, or fewer whose names share little (4,000 of 12 characters), or 2,900 on Linux |
 
 The last is built ([CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352)). It is on by default;
 only `"gateSandbox": false` in `.pharn/loop.json` at the base turns it off, and the driver's directory
-times then still name the plain move. `run` refuses where the sandbox cannot start: bubblewrap missing,
-user namespaces refused (Ubuntu 24.04's AppArmor without the `bwrap-userns-restrict` profile or
+times then still name the plain move. `run` refuses where the sandbox cannot start: bubblewrap missing or
+older than 0.8.0, user namespaces refused (Ubuntu 24.04's AppArmor without the `bwrap-userns-restrict` profile or
 `kernel.apparmor_restrict_unprivileged_userns` at 0, Docker's default seccomp profile), inside another
 sandbox on macOS, too many directories, or on macOS a profile of the base's directories that does not
-compile. It does not hold a mount over the work tree's directories
-([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)), unless bubblewrap's AppArmor profile is
-loaded: the cheat set holds the macOS form as a known gap.
+compile.
 
 ## How to run it again
 
