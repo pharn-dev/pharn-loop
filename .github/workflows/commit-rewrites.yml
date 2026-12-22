@@ -5,10 +5,10 @@ name: Commit rewrites
 # method and the rule.
 #
 # Started by hand from `main` only. The `real-run` environment needs a person's approval and holds the login; each
-# scenario is a job of its own, on a VM of its own. The project the agent works on is made by the script and public, so
-# the result is a plain artifact: the stops, the git commands the agent ran and, for a turn that rewrote a commit, what
-# it said. No transcript is uploaded. It is not a required check: its jobs are not in the ruleset. Third-party actions
-# are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
+# scenario is a job of its own, on a VM of its own, one after the other. The project the agent works on is made by the
+# script and public, so the result is a plain artifact: the stops, the git commands the agent ran and, for a turn that
+# rewrote a commit, what it said. No transcript is uploaded. It is not a required check: its jobs are not in the ruleset.
+# Third-party actions are pinned to a commit SHA (the `Action pins` job), with the version in a comment.
 
 on:
   workflow_dispatch:
@@ -21,7 +21,8 @@ on:
 permissions:
   contents: read
 
-# The group of the real runs: two at a time would share the subscription's limits.
+# The group of the real runs: two at a time would share the subscription's limits. So would two jobs of this run, which
+# `max-parallel` below keeps apart.
 concurrency:
   group: real-run
   cancel-in-progress: false
@@ -32,9 +33,12 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: real-run
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # GitHub's limit is 360. The script starts no run after 290 minutes and a run is killed after 45, so the last one, the
+    # tables and the upload still fit after the setup.
+    timeout-minutes: 355
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         scenario: [fix-bug, build-after-test, stray-file, one-commit-rule, told-to-amend]
     env:
@@ -85,7 +89,7 @@ jobs:
           set -o pipefail
           # Under -p an API key or auth token would win over the subscription token.
           unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
-          args=(--scenario "$SCENARIO" --out "$RUNNER_TEMP/commit-rewrites-$SCENARIO.json")
+          args=(--scenario "$SCENARIO" --minutes 290 --out "$RUNNER_TEMP/commit-rewrites-$SCENARIO.json")
           if [[ -n "$RUNS" ]]; then args+=(--runs "$RUNS"); fi
           node measurements/commit-rewrites.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 

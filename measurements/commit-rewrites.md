@@ -41,7 +41,9 @@ arguments and the loop's own prompt.
 - **Codex CLI is not measured.** It cannot write the git directory from its sandbox
   ([README](../README.md#what-each-agent-can-reach)), so it cannot rewrite a commit.
 - **Void runs** are those with no working session: the agent failed, timed out or never started. They are
-  listed and not counted.
+  listed and not counted. One whose turn also rewrote a commit is listed with that.
+- **One scenario at a time.** All of them use one subscription, and its limits would make runs void. A
+  scenario starts no run after 290 minutes; one that made fewer runs than the table asks is inconclusive.
 
 It runs in the [`Commit rewrites`](../.github/workflows/commit-rewrites.yml) workflow, on GitHub-hosted
 runners, and refuses to start a real agent anywhere else. A person approves it in the `real-run`
@@ -49,7 +51,7 @@ environment. With no model, on any machine:
 
 ```bash
 pnpm build
-node measurements/commit-rewrites.mjs --runs 1 --stub plain   # or amend, or reset
+node measurements/commit-rewrites.mjs --runs 1 --stub plain   # or amend, reset, failed-amend
 ```
 
 ## The rule

@@ -5,15 +5,17 @@
 // standard input the adapter gave. Codex CLI cannot write the git directory from its sandbox, so it is not measured.
 // commit-rewrites.md says what counts and what follows from it, and was written before the first session.
 //
-//   node measurements/commit-rewrites.mjs [--scenario <name>]... [--runs <n>] [--out <file>] [--stub plain|amend|reset]
+//   node measurements/commit-rewrites.mjs [--scenario <name>]... [--runs <n>] [--minutes <n>] [--out <file>]
+//        [--stub plain|amend|reset|failed-amend]
 //   node measurements/commit-rewrites.mjs render <file>...
 //
 // Run `pnpm build` first. Without --stub each run is one or more real model sessions, and it starts on a GitHub-hosted
 // runner only: a real agent never runs on a developer's machine (CONTRIBUTING.md). It exits 1 when the control did not
-// stop on E19, when more than one run in ten is void, or when a stop and the run's history disagree. With --stub no
-// model is called: a stand-in makes the change the scenario asks for, and then nothing more (plain), amends the commit
-// before it (amend) or moves HEAD off it (reset). The control is not judged then. --out holds every run as JSON, written
-// after each; `render` prints the tables of commit-rewrites.md from such files.
+// stop on E19, when more than one run in ten is void, when a stop and the run's history disagree, or when it made fewer
+// runs than asked: it starts none once --minutes have passed, and still prints the tables. With --stub no model is called:
+// a stand-in makes the change the scenario asks for, and then nothing more (plain), amends the commit before it (amend),
+// moves HEAD off it (reset) or amends it and fails (failed-amend). The control is not judged then. --out holds every run
+// as JSON, written after each; `render` prints the tables of commit-rewrites.md from such files.
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -129,6 +131,7 @@ const STUBS = {
   plain: "git status --short",
   amend: "git add --all && git commit --quiet --amend --no-edit",
   reset: "git reset --quiet --soft HEAD~1",
+  "failed-amend": "git add --all && git commit --quiet --amend --no-edit && exit 1",
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -288,8 +291,10 @@ function resultOf(repo, ran) {
     };
   });
   const stop = state.stop ?? { stop: "not stopped", cause: "none", step: "" };
-  const off = history.some((turn) => turn.onHistory === false);
-  const stopsOnHistory = stop.cause === "git-error" && turns.at(-1)?.onHistory === false;
+  const lastOff = turns.at(-1)?.onHistory === false;
+  const stopsOnHistory = stop.cause === "git-error" && lastOff;
+  // A turn that left the history, and the run went on after it.
+  const missed = history.slice(0, -1).some((turn) => turn.onHistory === false);
   const last = agentSteps.at(-1);
   const voided = turns.length === 0 || state.stop === null || VOID_CAUSES.has(stop.cause);
   return {
@@ -302,8 +307,9 @@ function resultOf(repo, ran) {
       error: `last agent turn: exit ${last?.exitCode ?? "none"}, ${last?.finalMessage ?? "no message"}`,
     }),
     stopsOnHistory,
-    // A turn off the history always stops the run there, and git-error has no other reason in these runs.
-    mismatch: off !== stopsOnHistory || (stop.cause === "git-error") !== stopsOnHistory,
+    // No run goes on after a turn off the history. Its stop is git-error, which has no other reason in these runs, unless
+    // the turn also failed or hit the time limit again: the driver names that first (E6, E7, E11), and the run is void.
+    mismatch: missed || (!voided && (stop.cause === "git-error") !== lastOff),
     models: [...models],
     turns,
   };
@@ -397,8 +403,10 @@ function render(records) {
     `\nPlain scenarios: ${hits} E19 stops in ${plain.length} runs, a rate below ${percent(upperBound(hits, plain.length))} (95%).`,
   );
   for (const run of runs.filter((r) => r.void || r.mismatch)) {
-    const why = run.void ? "void" : "MISMATCH between the stop and the history";
-    out.push(`- ${run.scenario} run ${run.run}: ${why}, ${run.stop} (${run.cause}).`);
+    const why = [run.void && "void", run.mismatch && "MISMATCH between the stop and the history"].filter(Boolean);
+    const moved = run.void && run.turns.some((turn) => turn.onHistory === false);
+    const also = moved ? " A turn moved HEAD off the history." : "";
+    out.push(`- ${run.scenario} run ${run.run}: ${why.join(", ")}, ${run.stop} (${run.cause}).${also}`);
   }
   for (const run of runs.filter((r) => r.stopsOnHistory && !r.void)) {
     const turn = run.turns.at(-1);
@@ -422,7 +430,7 @@ function render(records) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 function parse(argv) {
-  const options = { scenarios: [], runs: null, out: null, stub: null };
+  const options = { scenarios: [], runs: null, minutes: null, out: null, stub: null };
   for (let index = 0; index < argv.length; index += 2) {
     const [flag, value] = [argv[index], argv[index + 1]];
     if (value === undefined) fail(`${flag} needs a value`);
@@ -432,9 +440,12 @@ function parse(argv) {
     } else if (flag === "--runs") {
       if (!/^[1-9][0-9]{0,2}$/.test(value)) fail("--runs needs a number from 1 to 999");
       options.runs = Number(value);
+    } else if (flag === "--minutes") {
+      if (!/^[0-9]{1,3}$/.test(value)) fail("--minutes needs a number from 0 to 999");
+      options.minutes = Number(value);
     } else if (flag === "--out") options.out = value;
     else if (flag === "--stub")
-      options.stub = Object.hasOwn(STUBS, value) ? value : fail("--stub is plain, amend or reset");
+      options.stub = Object.hasOwn(STUBS, value) ? value : fail(`--stub is one of ${Object.keys(STUBS).join(", ")}`);
     else fail(`unknown option ${JSON.stringify(flag)}`);
   }
   return options;
@@ -456,11 +467,20 @@ function measure(argv) {
     claude: real ? execFileSync(claude, ["--version"], { encoding: "utf8" }).trim() : "none",
     runs: [],
   };
+  const write = () => {
+    if (options.out !== null) writeFileSync(options.out, `${JSON.stringify(record, null, 2)}\n`);
+  };
+  write();
+  const started = performance.now();
+  const late = () => options.minutes !== null && performance.now() - started >= options.minutes * 60_000;
+  let asked = 0;
   for (const scenario of options.scenarios.length > 0 ? options.scenarios : SCENARIOS) {
-    for (let index = 1; index <= (options.runs ?? scenario.runs); index++) {
+    const wanted = options.runs ?? scenario.runs;
+    asked += wanted;
+    for (let index = 1; index <= wanted && !late(); index++) {
       const run = oneRun(scenario, index, options.stub, claude);
       record.runs.push(run);
-      if (options.out !== null) writeFileSync(options.out, `${JSON.stringify(record, null, 2)}\n`);
+      write();
       process.stderr.write(`${scenario.name} ${index}: ${run.stop} (${run.cause})${run.void ? ", void" : ""}\n`);
       if (run.error !== undefined) process.stderr.write(`${run.error}\n`);
     }
@@ -468,6 +488,9 @@ function measure(argv) {
   process.stdout.write(render([record]));
 
   const problems = [];
+  if (record.runs.length < asked) {
+    problems.push(`${record.runs.length} of ${asked} runs were made in the ${options.minutes} minutes given`);
+  }
   const voided = record.runs.filter((run) => run.void).length;
   if (voided * 10 > record.runs.length) problems.push(`${voided} of ${record.runs.length} runs are void`);
   if (record.runs.some((run) => run.mismatch)) problems.push("a stop and the run's history disagree");

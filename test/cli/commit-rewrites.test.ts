@@ -26,7 +26,8 @@ describe("commit-rewrites.mjs", () => {
   function standIn(stub: string, scenario: string) {
     const out = join(temporaryDir(), "runs.json");
     const ran = node(REWRITES, ["--stub", stub, "--runs", "1", "--scenario", scenario, "--out", out]);
-    return { status: ran.status, stdout: ran.stdout, runs: JSON.parse(readFileSync(out, "utf8")).runs };
+    const { runs } = JSON.parse(readFileSync(out, "utf8"));
+    return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr, runs };
   }
 
   test("counts no stop for a turn that only fixes the code", { timeout: 60_000 }, () => {
@@ -48,6 +49,25 @@ describe("commit-rewrites.mjs", () => {
     ]);
     expect(stdout).toContain("Plain scenarios: 1 E19 stops in 1 runs");
     expect(status).toBe(0);
+  });
+
+  test("a turn that rewrote a commit and then failed is void, not a mismatch", { timeout: 60_000 }, () => {
+    const { status, stdout, stderr, runs } = standIn("failed-amend", "fix-bug");
+    expect(runs).toMatchObject([{ cause: "agent-failed", void: true, stopsOnHistory: false, mismatch: false }]);
+    expect(runs[0].turns).toMatchObject([{ kind: "fix", onHistory: false, gitCommands: [{ name: "amend" }] }]);
+    expect(stdout).toContain("- fix-bug run 1: void, terminal (agent-failed). A turn moved HEAD off the history.");
+    expect(stderr).toContain("inconclusive: 1 of 1 runs are void");
+    expect(stderr).not.toContain("disagree");
+    expect(status).toBe(1);
+  });
+
+  test("starts no run once its minutes have passed, and still prints the tables and writes the file", () => {
+    const out = join(temporaryDir(), "runs.json");
+    const ran = node(REWRITES, ["--stub", "plain", "--scenario", "fix-bug", "--minutes", "0", "--out", out]);
+    expect(JSON.parse(readFileSync(out, "utf8")).runs).toEqual([]);
+    expect(ran.stdout).toContain("Plain scenarios: 0 E19 stops in 0 runs");
+    expect(ran.stderr).toContain("inconclusive: 0 of 20 runs were made in the 0 minutes given");
+    expect(ran.status).toBe(1);
   });
 
   test("render gives the upper end of the rate's 95% interval, with few runs and with many", () => {
@@ -95,4 +115,21 @@ test("the git commands that write are read from Claude Code's Bash calls, quotes
     "commit",
     "stash",
   ]);
+});
+
+test.each([
+  ["a comment with an apostrophe", "# don't add a commit\ngit commit --amend --no-edit", ["amend"]],
+  ["a # inside a word", "echo a#b; git reset HEAD~1", ["reset"]],
+  ["a condition", "if git diff --quiet; then git reset --soft HEAD~1; else ! git stash; fi", ["reset", "stash"]],
+  ["a group", "{ git commit --amend --no-edit; }", ["amend"]],
+  ["programs that run another", "timeout -k 5 10s git merge a && sudo env A=1 git rebase b", ["merge", "rebase"]],
+  ["a program that only names git", "echo git reset; timeout 5 echo git reset", []],
+  ["a here-document", "cat > a <<'EOF' && git stash\nit's\ngit reset\nEOF\ngit commit -m b", ["stash", "commit"]],
+  ["two here-documents, one with tabs", "cat <<A <<-B\nit's\nA\n\tdon't\n\tB\ngit reset", ["reset"]],
+  ["a here-string", "cat <<<it\ngit reset", ["reset"]],
+])("the git commands that write are found with %s", async (_, command, names) => {
+  const { gitCommandsIn } = await import(HISTORY);
+  const content = [{ type: "tool_use", name: "Bash", input: { command } }];
+  const found = gitCommandsIn(JSON.stringify({ type: "assistant", message: { content } }));
+  expect(found.map(({ name }: { name: string }) => name)).toEqual(names);
 });

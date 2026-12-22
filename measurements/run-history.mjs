@@ -49,16 +49,35 @@ const WRITES = new Set([
 /** git's own options that take the next word as their value. */
 const WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
 
+/** The start of a here-document: whether its lines may be indented with tabs, and its end, quoted or not. */
+const HERE_DOCUMENT = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][\w-]*))/y;
+
+/** Where the line after the here-document that starts at `from` starts: the end of `text` when nothing ends it. */
+function afterHereDocument(text, from, { tabs, end }) {
+  let at = from;
+  while (at < text.length) {
+    const newline = text.indexOf("\n", at);
+    const stop = newline === -1 ? text.length : newline;
+    const line = text.slice(at, stop);
+    at = stop + 1;
+    if ((tabs ? line.replace(/^\t+/, "") : line) === end) break;
+  }
+  return Math.min(at, text.length);
+}
+
 /**
- * The simple commands of a shell command line, each as its words. Quotes and backslashes are read, so a separator in a
- * commit message splits nothing. It is no shell: a here-document outside quotes is read as commands, and a command
- * substitution in double quotes is not looked into. That is enough for a count that decides nothing.
+ * The simple commands of a shell command line, each as its words. Quotes, backslashes, comments and here-documents are
+ * read, so a separator in a commit message splits nothing, and an apostrophe in a comment or a here-document opens no
+ * quote. It is no shell: a here-document's text is left out, also when a shell reads it, and neither a command
+ * substitution in double quotes nor the argument of `sh -c` is looked into. That is enough for a count that decides
+ * nothing.
  */
 function simpleCommands(line) {
   const commands = [];
   let words = [];
   let word = null;
   let quote = null;
+  let documents = [];
   const endWord = () => {
     if (word !== null) words.push(word);
     word = null;
@@ -80,6 +99,24 @@ function simpleCommands(line) {
     } else if (char === "\\" && index + 1 < line.length) {
       const next = line[++index];
       if (next !== "\n") word = (word ?? "") + next;
+    } else if (char === "#" && word === null) {
+      const newline = line.indexOf("\n", index);
+      index = (newline === -1 ? line.length : newline) - 1;
+    } else if (line.startsWith("<<<", index)) {
+      endWord();
+      index += 2;
+    } else if (line.startsWith("<<", index)) {
+      endWord();
+      HERE_DOCUMENT.lastIndex = index;
+      const match = HERE_DOCUMENT.exec(line);
+      if (match !== null) documents.push({ tabs: match[1] === "-", end: match[2] ?? match[3] ?? match[4] });
+      index += (match?.[0].length ?? 2) - 1;
+    } else if (char === "\n" && documents.length > 0) {
+      endCommand();
+      let next = index + 1;
+      for (const document of documents) next = afterHereDocument(line, next, document);
+      documents = [];
+      index = next - 1;
     } else if (";&|()`\n".includes(char)) endCommand();
     else if (/\s/.test(char)) endWord();
     else word = (word ?? "") + char;
@@ -88,10 +125,22 @@ function simpleCommands(line) {
   return commands;
 }
 
+/** The words of the shell that can stand before a command. */
+const KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"]);
+
+/** Programs that run the command after them, and what they can take before it: an option, a number or a duration. */
+const WRAPPERS = new Set(["command", "env", "exec", "nice", "nohup", "sudo", "timeout", "xargs"]);
+const WRAPPER_ARGUMENT = /^(?:-.*|[0-9.]+[smhd]?)$/;
+
 /** The git command of `words`: its name in the count, or null when it is not git or not one that is counted. */
 function writeOf(words) {
   let at = 0;
-  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[at] ?? "")) at++;
+  for (let wrapped = false; at < words.length; at++) {
+    const word = words[at];
+    if (WRAPPERS.has(word)) wrapped = true;
+    else if (!KEYWORDS.has(word) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) && !(wrapped && WRAPPER_ARGUMENT.test(word)))
+      break;
+  }
   const program = words[at] ?? "";
   if (program !== "git" && !program.endsWith("/git")) return null;
   at++;
