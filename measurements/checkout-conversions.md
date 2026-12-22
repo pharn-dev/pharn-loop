@@ -46,12 +46,12 @@ holds of the file the filter converts.
 | A1 | `*.bat text eol=crlf` in `.git/info/attributes` | terminal (git-error) | refused at `run`: its `.gitattributes` do not convert the file |
 | A2 | a filter that only cleans, as nbstripout's, a turn that edits its file | green, `a.ipynb` as the base | green, `a.ipynb` as the base |
 | A3 | a file committed with CRLF line ends before `* text` was | green | refused at `run`: git would record the file otherwise |
-| R1 | real Git LFS, `git lfs install --local` | not run | not run |
-| R2 | real git-crypt, `git-crypt init` | not run | not run |
+| R1 | real Git LFS, `git lfs install --local` | cap (iteration-cap), 2 red gate rounds | green, `data.bin` as the base |
+| R2 | real git-crypt, `git-crypt init` | refused at `run`: the filter fails | green, `secret.txt` as the base |
 
-- **The filters are stand-ins** (`test/support/fake-lfs.mjs` and `fake-crypt.mjs`): neither git-lfs nor
-  git-crypt was installed where this was measured. R1 and R2 run the real ones where they are, and compare
-  nothing until their results are recorded here. The git-crypt one does what git-crypt's source
+- **The filters are stand-ins but for R1 and R2** (`test/support/fake-lfs.mjs` and `fake-crypt.mjs`). R1 and R2 ran the
+  real git-lfs 3.8.1 and git-crypt 0.8.0 on 2026-12-22, on the same system, and end as L1 and G1 do. They are skipped
+  where the program is not installed. The git-crypt stand-in does what git-crypt's source
   (`commands.cpp`) says of the key's place, of encrypting what is already encrypted, and of the key's versions.
 - **X5 before**: the real pharn-guard may be red on an empty change. The driver's own check (E12), which
   runs before it, did not see that the change was empty.

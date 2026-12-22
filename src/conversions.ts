@@ -43,6 +43,89 @@ export function configRecords(listing: string): ConfigRecord[] {
   return found;
 }
 
+/** What `git config --get-regexp` is asked for: each setting filterSettings, lfsSettings and transportSettings read. */
+export const PROGRAM_SETTINGS = "^(filter\\.|lfs\\.|credential\\.|core\\.(sshcommand|askpass)$)";
+
+/** True for a scope that is the repository's own configuration, which an agent turn can write. */
+export const isOwnScope = (scope: string): boolean => scope === "local" || scope === "worktree";
+
+/** The program of a Git LFS extension, which git-lfs starts for each file it cleans, or whose pointer names it. */
+const LFS_EXTENSION = /^lfs\.extension\.(.+)\.(?:clean|smudge)$/i;
+
+/** The settings of git-lfs that name a program it downloads a missing object with, or say to use one. */
+const LFS_TRANSFER = /^lfs\.(?:customtransfer\..+|(?:.+\.)?standalonetransferagent)$/i;
+
+/** The settings of git that name a program git-lfs starts to reach a server, but the credential helpers. */
+const TRANSPORT = /^core\.(?:sshcommand|askpass)$/i;
+
+const CREDENTIAL_HELPER = /^credential\.(?:.+\.)?helper$/i;
+
+/**
+ * Each key of `listing` that `pins` holds of and the repository's own configuration sets, with the last value git's other
+ * configuration gives it, or `none`.
+ */
+function pinned(listing: string, pins: (key: string) => boolean, none: (key: string) => string): [string, string][] {
+  const outer = new Map<string, string>();
+  const own = new Set<string>();
+  for (const { scope, key, value } of configRecords(listing)) {
+    if (!pins(key)) continue;
+    if (isOwnScope(scope)) own.add(key);
+    else outer.set(key, value);
+  }
+  return [...own].map((key) => [key, outer.get(key) ?? none(key)]);
+}
+
+/**
+ * The settings that keep git-lfs from starting a program only the repository's own configuration names, which an agent
+ * turn can set (CORE-1380), from a listing of PROGRAM_SETTINGS (configRecords): each is pinned to git's other
+ * configuration, as filterSettings pins a filter. Where that has none, an extension runs `copy`, a program that prints
+ * what it reads, so git-lfs writes the pointer it writes with no extension, and a custom transfer agent is none.
+ */
+export function lfsSettings(listing: string, copy: string): [key: string, value: string][] {
+  return pinned(
+    listing,
+    (key) => LFS_EXTENSION.test(key) || LFS_TRANSFER.test(key),
+    (key) => (LFS_EXTENSION.test(key) ? copy : ""),
+  );
+}
+
+/**
+ * The settings that keep git-lfs, when it downloads an object the repository lacks, from starting the ssh, the askpass or
+ * the credential helper only the repository's own configuration names (CORE-1380). An empty helper drops those before it,
+ * so git's other ones follow it.
+ */
+export function transportSettings(listing: string): [key: string, value: string][] {
+  const settings = pinned(
+    listing,
+    (key) => TRANSPORT.test(key),
+    () => "",
+  );
+  const helpers = configRecords(listing).filter(({ key }) => CREDENTIAL_HELPER.test(key));
+  if (!helpers.some(({ scope }) => isOwnScope(scope))) return settings;
+  const outer = helpers.filter(({ scope }) => !isOwnScope(scope));
+  return [...settings, ["credential.helper", ""], ...outer.map(({ key, value }): [string, string] => [key, value])];
+}
+
+/** The Git LFS extensions whose program only the repository's own configuration names in `listing`: no round runs it. */
+export function ownLfsExtensions(listing: string): string[] {
+  const names = lfsSettings(listing, "").flatMap(([key, value]) =>
+    value === "" ? [LFS_EXTENSION.exec(key)?.[1]] : [],
+  );
+  return [...new Set(names.filter((name) => name !== undefined))].sort();
+}
+
+/**
+ * The filters that write a file at a checkout, by the repository's own configuration in `listing`, and that `recorded`
+ * leaves out: no round runs them (filterSettings).
+ */
+export function ownFiltersOff(listing: string, recorded: Readonly<Record<string, string>>): Set<string> {
+  const own = new Map<string, string>();
+  for (const { scope, key, value } of configRecords(listing)) if (isOwnScope(scope)) own.set(key, value);
+  const settings = Object.fromEntries(own);
+  const names = [...own.keys()].flatMap((key) => filterKey(key)?.name ?? []);
+  return new Set(names.filter((name) => smudges(settings, name) && !smudges(recorded, name)));
+}
+
 /**
  * The names of the filters the text of a `.gitattributes` gives any pattern, `filter=<name>`, a macro's included. A
  * comment names none.

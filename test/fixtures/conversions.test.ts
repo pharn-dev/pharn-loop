@@ -20,7 +20,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { createGit } from "../../src/git.js";
-import { cryptKey, installFakeCrypt } from "../support/fake-filters.js";
+import { cryptKey, fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 const PLAIN = "plain\n";
@@ -516,6 +516,29 @@ describe("a base no round could judge is refused (CORE-1370)", () => {
     runsThrough(repo, other);
     expect(() => startRun(repo)).toThrow(/^git wrote "secret\.txt" with the filter git-crypt: /);
   });
+
+  // The checkout wrote what the pointer names, so only what git would record differs, and that the filter is off is why.
+  test.each<[string, (command: string) => string]>([
+    ["a command git-lfs does not write itself", (command) => command.replace(" -- ", "  -- ")],
+    [
+      "a program in the repository",
+      (command) => command.replace(/^"[^"]*"/, (program) => program.replace("/bin/", "/repo/tools/")),
+    ],
+  ])(
+    "Git LFS set up in the repository's configuration with %s: the filter is named, and no renormalizing",
+    (_, change) => {
+      const repo = createFixtureRepo({ "code.txt": "ok\n", ".gitattributes": "*.bin filter=lfs -text\n" });
+      onTestFinished(repo.cleanup);
+      const settings = Object.entries(fakeLfsSettings(repo));
+      mkdirSync(join(repo.dir, "tools"));
+      copyFileSync(join(dirname(repo.dir), "bin/git-lfs"), join(repo.dir, "tools/git-lfs"));
+      for (const [key, value] of settings) repo.git("config", key, key.endsWith(".required") ? value : change(value));
+      writeFileSync(join(repo.dir, "data.bin"), "content\n");
+      repo.git("add", "data.bin");
+      repo.git("commit", "--quiet", "--message", "in Git LFS");
+      expect(() => startRun(repo)).toThrow(/^git wrote "data\.bin" with the filter lfs: a run takes only what /);
+    },
+  );
 
   test("git-crypt found through a link that stays outside the repository starts", () => {
     const repo = cryptRepo();

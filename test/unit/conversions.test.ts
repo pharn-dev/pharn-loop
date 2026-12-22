@@ -1,7 +1,18 @@
 // What a run reads in its base's `.gitattributes` and in git's listing of the configuration to record the filters that
 // convert the base (CORE-1369): text only.
 import { describe, expect, test } from "vitest";
-import { configRecords, filterKey, gitCryptKey, knownFilters, namedFilters, smudges } from "../../src/conversions.js";
+import {
+  configRecords,
+  filterKey,
+  gitCryptKey,
+  knownFilters,
+  lfsSettings,
+  namedFilters,
+  ownFiltersOff,
+  ownLfsExtensions,
+  smudges,
+  transportSettings,
+} from "../../src/conversions.js";
 
 test("configRecords reads a value with a line break or an equals sign, and a key with no value as true", () => {
   expect(configRecords("local\0filter.a.clean\nx = 1\ny\0global\0filter.b.required\0")).toEqual([
@@ -153,4 +164,94 @@ describe("gitCryptKey", () => {
     const filters = Object.fromEntries(Object.entries(parts).map(([part, value]) => [`filter.${name}.${part}`, value]));
     expect(gitCryptKey(filters, name)).toBe(key);
   });
+});
+
+/** A listing of git's configuration, each record a scope, a key and its value. */
+const listed = (...records: [scope: string, key: string, value: string][]): string =>
+  records.map(([scope, key, value]) => `${scope}\0${key}\n${value}\0`).join("");
+
+describe("what git-lfs may start of the repository's own configuration (CORE-1380)", () => {
+  test.each<[string, string, [string, string][]]>([
+    [
+      "an extension copies its input",
+      listed(["local", "lfs.extension.x.clean", "evil"], ["worktree", "lfs.extension.x.smudge", "evil"]),
+      [
+        ["lfs.extension.x.clean", "/bin/cat"],
+        ["lfs.extension.x.smudge", "/bin/cat"],
+      ],
+    ],
+    [
+      "an extension of the global configuration runs as set there",
+      listed(["global", "lfs.extension.x.clean", "good %f"], ["local", "lfs.extension.x.clean", "evil"]),
+      [["lfs.extension.x.clean", "good %f"]],
+    ],
+    [
+      "a custom transfer agent is none, in any letter case and for one server too",
+      listed(
+        ["local", "lfs.CustomTransfer.x.path", "evil"],
+        ["local", "lfs.customtransfer.x.args", "evil"],
+        ["local", "lfs.standalonetransferagent", "x"],
+        ["local", "lfs.https://a.example/x.git.standalonetransferagent", "x"],
+      ),
+      [
+        ["lfs.CustomTransfer.x.path", ""],
+        ["lfs.customtransfer.x.args", ""],
+        ["lfs.standalonetransferagent", ""],
+        ["lfs.https://a.example/x.git.standalonetransferagent", ""],
+      ],
+    ],
+    [
+      "a setting that names no program, and the global configuration's own, stay",
+      listed(
+        ["local", "lfs.url", "https://a.example"],
+        ["local", "lfs.storage", "/store"],
+        ["local", "lfs.extension.x.priority", "0"],
+        ["global", "lfs.standalonetransferagent", "x"],
+      ),
+      [],
+    ],
+  ])("lfsSettings: %s", (_, listing, settings) => {
+    expect(lfsSettings(listing, "/bin/cat")).toEqual(settings);
+  });
+
+  test("transportSettings pins ssh and askpass, and drops the repository's credential helpers but keeps git's other ones", () => {
+    const listing = listed(
+      ["global", "credential.helper", "osxkeychain"],
+      ["global", "credential.https://a.example.helper", "store"],
+      ["global", "core.sshcommand", "ssh -4"],
+      ["local", "core.sshcommand", "evil"],
+      ["local", "core.askpass", "evil"],
+      ["local", "credential.https://a.example.helper", "evil"],
+    );
+    expect(transportSettings(listing)).toEqual([
+      ["core.sshcommand", "ssh -4"],
+      ["core.askpass", ""],
+      ["credential.helper", ""],
+      ["credential.helper", "osxkeychain"],
+      ["credential.https://a.example.helper", "store"],
+    ]);
+    expect(transportSettings(listed(["global", "credential.helper", "store"]))).toEqual([]);
+  });
+
+  test("ownLfsExtensions names each extension only the repository's configuration sets, once", () => {
+    const listing = listed(
+      ["local", "lfs.extension.b.clean", "b"],
+      ["local", "lfs.extension.b.smudge", "b"],
+      ["local", "lfs.extension.a.clean", "a"],
+      ["global", "lfs.extension.c.clean", "c"],
+      ["local", "lfs.extension.c.clean", "c2"],
+      ["local", "lfs.customtransfer.x.path", "x"],
+    );
+    expect(ownLfsExtensions(listing)).toEqual(["a", "b"]);
+  });
+});
+
+test("ownFiltersOff names the filters of the repository's configuration that write a file and are not recorded", () => {
+  const listing = listed(
+    ["local", "filter.lfs.smudge", "tools/git-lfs smudge -- %f"],
+    ["local", "filter.git-crypt.smudge", "git-crypt smudge"],
+    ["local", "filter.strip.clean", "strip"],
+    ["global", "filter.up.smudge", "up"],
+  );
+  expect(ownFiltersOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs"]));
 });

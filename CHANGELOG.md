@@ -129,6 +129,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   `git prune` removes those that earlier versions left.
 - `run` works in a repository unlocked with git-crypt: git-crypt found no key in a linked worktree, so the checkout of
   the run's worktree failed ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)).
+- An agent turn can no longer have Git LFS start a program of its own in a gate round
+  ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)). Of the repository's own configuration, a round's checkout and the
+  tree ids the driver reads now run no Git LFS extension or custom transfer agent, and a download at that checkout uses
+  no `core.sshCommand`, `core.askPass` or credential helper. `run` refuses a base with files in Git LFS whose extension
+  only that configuration sets: set it in your global configuration.
+- `run` names the filter when it refuses a base whose Git LFS is set up in the repository's configuration with a command
+  no round runs. It said to commit the output of `git add --renormalize .`, which changed nothing.
 - An agent turn that removes or rewrites the base round's coverage report, which the check at entry keeps
   in the run's directory under the git directory, can no longer turn the check of a copied coverage report
   off ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)). With the kept report gone, the check had
@@ -300,7 +307,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   command, naming the files, unless git writes the file so from the commit and its own `.gitattributes`
   with no configuration, or both the base's and the commit's `.gitattributes` keep it in Git LFS and it
   holds the content its pointer names. The read-back fetches nothing in a partial clone, and reads each
-  file once. Not covered: Git LFS's own settings ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), a process a turn or its filter left
+  file once. Not covered: a process a turn or its filter left
   running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), a fetch a partial clone makes at the round's checkout ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)), and what a
   submodule holds ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
 
