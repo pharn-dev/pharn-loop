@@ -28,7 +28,7 @@ const CHANGE = "printf 'changed\\n' > code.txt";
 const SECRET = { "secret.txt": "plain\n" };
 const READS_SECRET = "grep -qx plain secret.txt";
 const TOUCH = "touch -t 203001010000 secret.txt";
-const quoted = (...parts) => parts.map((part) => `'${part}'`).join(" ");
+const quoted = (...parts) => parts.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
 
 /** A filter's settings by name: its clean and smudge commands, both required. */
 const filter = (name, clean, smudge) => ({

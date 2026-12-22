@@ -3,6 +3,7 @@
 // filter is test/support/fake-crypt.mjs, which reads its key and encrypts as git-crypt does.
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,7 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import type { Conversions } from "../../src/driver/state.js";
@@ -115,6 +116,26 @@ describe("what a run records before its first step", () => {
     run.commit();
     expect(run.round()).toBeNull();
     expect(read(run, "__proto__")).toBe(PLAIN);
+  });
+
+  test("the digest of a git-crypt key named __proto__ too, and a round takes a file edited under it", () => {
+    const repo = cryptRepo({
+      configure: ({ git, dir }) => {
+        const [program, option] = [join(dirname(dir), "bin/git-crypt"), "--key-name=__proto__"];
+        writeFileSync(join(dir, ".git/git-crypt/keys/__proto__"), "key\n");
+        for (const part of ["clean", "smudge"]) {
+          git("config", `filter.git-crypt-__proto__.${part}`, `"${program}" ${part} ${option}`);
+        }
+        writeFileSync(join(dir, ".gitattributes"), "*secret.txt filter=git-crypt-__proto__\n");
+        git("commit", "--quiet", "--all", "--message", "named key");
+      },
+    });
+    const run = startRun(repo);
+    expect(Object.keys(run.conversions.keys)).toEqual(["__proto__"]);
+    write(run, "secret.txt", "edited\n");
+    run.commit();
+    expect(run.round()).toBeNull();
+    expect(read(run)).toBe("edited\n");
   });
 
   test("nothing for a base that names no filter, nor for one only .git/info/attributes names", () => {
@@ -366,6 +387,56 @@ describe("a base no round could judge is refused (CORE-1370)", () => {
     onTestFinished(repo.cleanup);
     configure(repo);
     expect(() => startRun(repo)).toThrow(said);
+  });
+
+  /** Puts the program of the repository's git-crypt filter at `path`, which leads to the stand-in, in its settings. */
+  function runsThrough(repo: FixtureRepo, path: string): void {
+    for (const part of ["clean", "smudge"]) repo.git("config", `filter.git-crypt.${part}`, `"${path}" ${part}`);
+  }
+  /** Where installFakeCrypt puts the stand-in, outside the repository. */
+  const standIn = (repo: FixtureRepo): string => join(dirname(repo.dir), "bin/git-crypt");
+  /** A symbolic link at `path` to `target`, the directories above it made. */
+  function link(target: string, path: string): string {
+    mkdirSync(dirname(path), { recursive: true });
+    symlinkSync(target, path);
+    return path;
+  }
+
+  // A turn can put another program where any of these links is.
+  test.each<[string, (repo: FixtureRepo) => string]>([
+    ["a link in the repository", (repo) => link(standIn(repo), join(repo.dir, "tools/git-crypt"))],
+    ["a link in its git directory", (repo) => link(standIn(repo), join(repo.dir, ".git/tools/git-crypt"))],
+    [
+      "a directory link in the repository",
+      (repo) => join(link(dirname(standIn(repo)), join(repo.dir, "tools")), "git-crypt"),
+    ],
+    [
+      "a link outside to a link in the repository",
+      (repo) =>
+        link(link(standIn(repo), join(repo.dir, "tools/git-crypt")), join(dirname(repo.dir), "links/git-crypt")),
+    ],
+  ])("git-crypt whose program is outside but found through %s", (_, place) => {
+    const repo = cryptRepo();
+    runsThrough(repo, place(repo));
+    expect(() => startRun(repo)).toThrow(/^git wrote "secret\.txt" with the filter git-crypt: /);
+  });
+
+  test("git-crypt whose program is in the repository, by a path in other letter case", ({ skip }) => {
+    const repo = cryptRepo();
+    const program = join(repo.dir, "tools/git-crypt");
+    mkdirSync(dirname(program));
+    copyFileSync(standIn(repo), program);
+    const other = join(dirname(repo.dir), basename(repo.dir).toUpperCase(), "tools/git-crypt");
+    skip(!existsSync(other), "the file system tells letter case apart");
+    runsThrough(repo, other);
+    expect(() => startRun(repo)).toThrow(/^git wrote "secret\.txt" with the filter git-crypt: /);
+  });
+
+  test("git-crypt found through a link that stays outside the repository starts", () => {
+    const repo = cryptRepo();
+    const path = link("../bin/git-crypt", join(dirname(repo.dir), "links/git-crypt"));
+    runsThrough(repo, path);
+    expect(startRun(repo).conversions.filters["filter.git-crypt.smudge"]).toBe(`"${path}" smudge`);
   });
 
   test("names ten files at most, and counts the rest", () => {

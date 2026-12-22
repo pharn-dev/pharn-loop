@@ -77,6 +77,8 @@ describe("knownFilters", () => {
     ["a program inside the repository", "git-crypt", { ...CRYPT, clean: '"/repo/tools/git-crypt" clean' }],
     ["a program of another name", "git-crypt", { ...CRYPT, clean: '"/opt/not-git-crypt" clean' }],
     ["a program found by a command", "git-crypt", { ...CRYPT, clean: '"$(git rev-parse --git-dir)/git-crypt" clean' }],
+    ["a double-quoted path git writes a file's name into", "lfs", { ...LFS, clean: '"/opt/%f/git-lfs" clean -- %f' }],
+    ["a single-quoted path git writes a file's name into", "lfs", { ...LFS, clean: "'/opt/%f/git-lfs' clean -- %f" }],
     ["a second command", "lfs", { ...LFS, clean: "git-lfs clean -- %f; sh x.sh" }],
     ["a key file elsewhere", "git-crypt", { ...CRYPT, smudge: "git-crypt smudge --key-file=/k" }],
     ["a process git-crypt does not set", "git-crypt", { ...CRYPT, process: "git-crypt process" }],

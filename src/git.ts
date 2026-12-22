@@ -46,6 +46,7 @@ import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { isNewer } from "./init/semver.js";
 import { shown } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
+import { guardOf } from "./worktree-path.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
@@ -816,14 +817,19 @@ export interface BatchObject {
  */
 export function readObjects(fd: number, each: (object: BatchObject) => void, block = RECORD_BLOCK): void {
   const buffer = Buffer.alloc(block);
-  let rest = Buffer.alloc(0);
+  let blocks: Buffer[] = [];
+  let held = 0;
   let open: { id: string; type: string; size: number } | null = null;
   for (let position = 0; ; ) {
     const read = readSync(fd, buffer, 0, block, position);
     if (read === 0) break;
     position += read;
     // A copy: `buffer` is read into again, and `each` may keep the content.
-    rest = Buffer.concat([rest, buffer.subarray(0, read)]);
+    blocks.push(Buffer.from(buffer.subarray(0, read)));
+    held += read;
+    // The blocks of a content are joined once, when it is whole: joined at each block, a large one is copied each time.
+    if (open !== null && held < open.size + 1) continue;
+    let rest = Buffer.concat(blocks, held);
     for (;;) {
       if (open === null) {
         const line = rest.indexOf(0x0a);
@@ -841,8 +847,10 @@ export function readObjects(fd: number, each: (object: BatchObject) => void, blo
       rest = rest.subarray(open.size + 1);
       open = null;
     }
+    blocks = [rest];
+    held = rest.length;
   }
-  if (open !== null || rest.length > 0) throw new Error("git cat-file --batch ended inside an object");
+  if (open !== null || held > 0) throw new Error("git cat-file --batch ended inside an object");
 }
 
 /**
@@ -1036,6 +1044,37 @@ export function placeOf(path: string): string {
     below.unshift(basename(dir));
     dir = parent;
   }
+}
+
+/**
+ * The directories whose entries decide what the absolute `path` leads to: the one that holds each symbolic link on the
+ * way, also one that a link leads to, and each a `..` leaves, then where `path` ends. Each has its own links resolved.
+ * Null when the way has more than MAX_LINKS links, such as a loop.
+ */
+function directoriesOnWay(path: string): string[] | null {
+  const found: string[] = [];
+  const left = path.split(sep);
+  let at: string = sep;
+  let links = 0;
+  for (let name = left.shift(); name !== undefined; name = left.shift()) {
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      found.push(at);
+      at = dirname(at);
+      continue;
+    }
+    const target = linkAt(join(at, name));
+    if (target === null) {
+      at = join(at, name);
+      continue;
+    }
+    links += 1;
+    if (links > MAX_LINKS) return null;
+    found.push(at);
+    left.unshift(...target.split(sep));
+    if (isAbsolute(target)) at = sep;
+  }
+  return [...found, at];
 }
 
 /** What the symbolic link at `path` names, or null when `path` is not one or cannot be read. */
@@ -2007,18 +2046,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       });
     }
     // The checkout `run` was started in, the main one, and the repository's git directory: a turn may write each of them.
-    const ours = [root, basename(commonDir) === ".git" ? dirname(commonDir) : commonDir].map(placeOf);
-    const isOutside = (program: string): boolean => {
-      const place = realpathIfPresent(program) ?? placeOf(program);
-      return isOutsideRuns(place) && ours.every((dir) => place !== dir && !place.startsWith(`${dir}${sep}`));
-    };
+    const main = { path: dirname(commonDir), bare: basename(commonDir) !== ".git" };
+    const ours = { checkout: root, gitDir: commonDir, worktrees: [main, { path, bare: false }] };
+    // The command is recorded as it is written, so no link on its way may be one a turn can replace either.
+    const isOutside = (program: string): boolean =>
+      directoriesOnWay(program)?.every((dir) => isOutsideRuns(dir) && guardOf(dir, ours) === null) ?? false;
     const filters = names.size === 0 ? {} : knownFilters([...names], filterListing(path, quiet), isOutside);
-    const keys: Record<string, string> = {};
+    const digests = new Map<string, string>();
     for (const name of names) {
       const key = gitCryptKey(filters, name);
       const digest = key === null ? null : digestOf(gitCryptKeyFile(gitDir, key));
-      if (key !== null && digest !== null) keys[key] = digest;
+      if (key !== null && digest !== null) digests.set(key, digest);
     }
+    // Each an own entry: git-crypt allows a key named `__proto__`.
+    const keys = Object.fromEntries(digests);
     const conversions = { filters, files: {}, keys: {} };
     const read = { gitDir, commit, before: commit, reads: quiet, objects, conversions, record: true };
     const { converted, filters: by, files } = readBack(path, read);

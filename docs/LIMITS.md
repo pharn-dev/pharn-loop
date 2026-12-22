@@ -810,7 +810,8 @@
     1. **Of the filters the repository's own configuration defines, a round runs only Git LFS and git-crypt,
        as they were before the run's first step.** Before any step, `run` records the settings of these two
        that the base's own `.gitattributes` name, when each is as `git lfs install` or `git-crypt unlock`
-       writes it and its program is found by its name or outside the repository. The round's checkout,
+       writes it and its program is found by its name or outside the repository, through no symbolic link
+       in the repository. The round's checkout,
        each tree id the driver reads and its commit of a turn run them as recorded, whatever a turn
        rewrites or unsets ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)). So Git LFS installed
        with `git lfs install --local`, as actions/checkout does with `lfs: true`, and git-crypt convert

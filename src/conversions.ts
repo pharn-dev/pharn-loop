@@ -69,8 +69,11 @@ const GIT_CRYPT_COMMANDS: Readonly<Record<string, RegExp>> = {
   smudge: /^ smudge(?: --key-name=[A-Za-z0-9_-]+)?$/,
 };
 
-/** A program at the start of a command: its name alone or its absolute path, quoted or not, with nothing a shell reads. */
-const PROGRAM = /^(?:"([^"\\$`\n]+)"|'([^'\n]+)'|([\w./@+-]+))/;
+/**
+ * A program at the start of a command: its name alone or its absolute path, quoted or not, with nothing a shell reads. A
+ * `%` is none of it: git writes a file's name in place of a `%f`, and inside these quotes a shell would read that name.
+ */
+const PROGRAM = /^(?:"([^"\\$`%\n]+)"|'([^'%\n]+)'|([\w./@+-]+))/;
 
 /** True when `value` is what the program `program` sets for `part`, one it is found by its name or outside the repository. */
 function isOwnCommand(

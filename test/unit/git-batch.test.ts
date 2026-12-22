@@ -4,7 +4,7 @@
 import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { type BatchObject, readAttributes, readObjects, readRecords } from "../../src/git.js";
 
 /** A file that holds `bytes`, open for reading. */
@@ -40,6 +40,18 @@ describe("readObjects", () => {
         { id: EMPTY, type: "blob", content: Buffer.alloc(0) },
       ]);
     }
+  });
+
+  test("copies a content of many blocks a few times at most, not once per block", () => {
+    const content = Buffer.alloc(4 * 1024 * 1024, "x");
+    const fd = fileOf(Buffer.concat([Buffer.from(`${BLOB} blob ${content.length}\n`), content, Buffer.from("\n")]));
+    const concat = vi.spyOn(Buffer, "concat");
+    onTestFinished(() => concat.mockRestore());
+    const read: BatchObject[] = [];
+    readObjects(fd, (object) => read.push(object));
+    const copied = concat.mock.results.reduce((sum, { value }) => sum + (value as Buffer).length, 0);
+    expect(read.map((object) => object.content?.equals(content))).toEqual([true]);
+    expect(copied).toBeLessThan(3 * content.length);
   });
 
   test("throws when the output ends inside an object", () => {
