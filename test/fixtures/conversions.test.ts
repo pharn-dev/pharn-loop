@@ -439,6 +439,14 @@ describe("a base no round could judge is refused (CORE-1370)", () => {
   // A turn can put another program where any of these links is.
   test.each<[string, (repo: FixtureRepo) => string]>([
     ["a link in the repository", (repo) => link(standIn(repo), join(repo.dir, "tools/git-crypt"))],
+    [
+      "a link in another worktree of it",
+      (repo) => {
+        const other = join(dirname(repo.dir), "other");
+        repo.git("worktree", "add", "--quiet", "--no-checkout", "--detach", other);
+        return link(standIn(repo), join(other, "tools/git-crypt"));
+      },
+    ],
     ["a link in its git directory", (repo) => link(standIn(repo), join(repo.dir, ".git/tools/git-crypt"))],
     [
       "a directory link in the repository",

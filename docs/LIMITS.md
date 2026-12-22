@@ -887,7 +887,9 @@
     round, and stops it there, though honest: a file a run moves into Git LFS under a pattern the base lacks,
     and what this list names when a turn brings it.
 
-    Not covered: what git-lfs, git-crypt and a filter of your global or system configuration do, which a
+    Not covered: a git-lfs or git-crypt program inside the main checkout, when `run` starts in a linked
+    worktree and the repository's git directory is kept apart from that checkout (`--separate-git-dir`),
+    since git then does not say where it is; what git-lfs, git-crypt and a filter of your global or system configuration do, which a
     turn can change by writing outside the worktree, such as in your home directory
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)). A filter of your global or system
     configuration whose command names a file of the repository, or loads one, such as

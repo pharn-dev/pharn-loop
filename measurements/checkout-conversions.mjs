@@ -164,6 +164,14 @@ function held(git, path, base, tip) {
   return once.startsWith("\0GITCRYPT\0") ? "**encrypted twice**" : "encrypted anew";
 }
 
+/** Why `run` refused, by what it says; any other refusal, such as of a busy lock, is printed as it is and matches no row. */
+const REFUSALS = [
+  [/filter \S+ failed/, "the filter fails"],
+  [/a run takes only what Git LFS and git-crypt convert/, "no round runs its filter"],
+  [/git would record .* otherwise than the base holds/, "git would record the file otherwise"],
+  [/git wrote .* otherwise than the commit holds/, "its `.gitattributes` do not convert the file"],
+];
+
 async function measure(row) {
   if (row.needs !== undefined && spawnSync("sh", ["-c", `command -v ${row.needs[0]}`]).status !== 0) {
     return `skipped: ${row.needs[0]} is not installed`;
@@ -217,7 +225,8 @@ async function measure(row) {
     const id = (existsSync(runs) ? readdirSync(runs) : []).find((name) => existsSync(join(runs, name, "state.json")));
     if (id === undefined) {
       const branches = git("branch", "--list", "pharn-loop/*").trim();
-      return `refused at \`run\`${branches === "" ? "" : ", branch left"}${said.includes("filter") && said.includes("failed") ? ": the filter fails" : ""}`;
+      const [, why = said.trim()] = REFUSALS.find(([text]) => text.test(said)) ?? [];
+      return `refused at \`run\`${branches === "" ? "" : ", branch left"}: ${why}`;
     }
     const state = JSON.parse(readFileSync(join(runs, id, "state.json"), "utf8"));
     const red = state.steps.filter(({ kind, exitCode }) => kind === "gate" && exitCode !== 0).length;

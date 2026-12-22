@@ -34,18 +34,18 @@ holds of the file the filter converts.
 | G4 | the same, a turn that unsets the clean filter | refused at `run`: the filter fails | green, `secret.txt` as the base |
 | G5 | the same, a turn that writes `secret.txt -filter` in `.git/info/attributes` | refused at `run`: the filter fails | terminal (git-error) |
 | G6 | the same, a turn that changes nothing | refused at `run`: the filter fails | cap (iteration-cap) |
-| X1 | another encrypting filter in the repository's configuration | cap (iteration-cap), 2 red gate rounds | refused at `run` |
-| X2 | the same, two agent turns | green, 1 red gate round, `secret.txt` **encrypted twice** | refused at `run` |
-| X3 | the same, a turn that unsets the clean filter | green, `secret.txt` **in plaintext** | refused at `run` |
-| X4 | the same, a turn that writes `secret.txt -filter` in `.git/info/attributes` | green, `secret.txt` **in plaintext** | refused at `run` |
-| X5 | the same, a turn that changes nothing | green, `secret.txt` as the base | refused at `run` |
-| X6 | the same filter in the global configuration | terminal (git-error) | refused at `run` |
+| X1 | another encrypting filter in the repository's configuration | cap (iteration-cap), 2 red gate rounds | refused at `run`: no round runs its filter |
+| X2 | the same, two agent turns | green, 1 red gate round, `secret.txt` **encrypted twice** | refused at `run`: no round runs its filter |
+| X3 | the same, a turn that unsets the clean filter | green, `secret.txt` **in plaintext** | refused at `run`: no round runs its filter |
+| X4 | the same, a turn that writes `secret.txt -filter` in `.git/info/attributes` | green, `secret.txt` **in plaintext** | refused at `run`: no round runs its filter |
+| X5 | the same, a turn that changes nothing | green, `secret.txt` as the base | refused at `run`: no round runs its filter |
+| X6 | the same filter in the global configuration | terminal (git-error) | refused at `run`: no round runs its filter |
 | E1 | `core.autocrlf=true` | terminal (git-error) | green |
 | E2 | `core.autocrlf=input` | green | green |
 | E3 | `core.eol=crlf`, `* text=auto` committed | terminal (git-error) | green |
-| A1 | `*.bat text eol=crlf` in `.git/info/attributes` | terminal (git-error) | refused at `run` |
+| A1 | `*.bat text eol=crlf` in `.git/info/attributes` | terminal (git-error) | refused at `run`: its `.gitattributes` do not convert the file |
 | A2 | a filter that only cleans, as nbstripout's, a turn that edits its file | green, `a.ipynb` as the base | green, `a.ipynb` as the base |
-| A3 | a file committed with CRLF line ends before `* text` was | green | refused at `run` |
+| A3 | a file committed with CRLF line ends before `* text` was | green | refused at `run`: git would record the file otherwise |
 | R1 | real Git LFS, `git lfs install --local` | not run | not run |
 | R2 | real git-crypt, `git-crypt init` | not run | not run |
 

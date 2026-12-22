@@ -1618,6 +1618,11 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     }
     return records.filter((lines) => lines.length > 0);
   };
+  /** The path of each of those worktrees, the main one first, and whether it is a bare repository. */
+  const worktrees = (root: string): { path: string; bare: boolean }[] =>
+    worktreeRecords(root).flatMap(([first = "", ...rest]) =>
+      first.startsWith("worktree ") ? [{ path: first.slice("worktree ".length), bare: rest.includes("bare") }] : [],
+    );
   const succeeds = (cwd: string, ...args: string[]): boolean =>
     spawnGit(cwd, args, { env, stdout: "ignore" }).status === 0;
   /** The commit `name` names, or null when it names none. */
@@ -2058,9 +2063,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         for (const name of namedFilters(content?.toString("utf8") ?? "")) names.add(name);
       });
     }
-    // The checkout `run` was started in, the main one, and the repository's git directory: a turn may write each of them.
-    const main = { path: dirname(commonDir), bare: basename(commonDir) !== ".git" };
-    const ours = { checkout: root, gitDir: commonDir, worktrees: [main, { path, bare: false }] };
+    // The checkout `run` was started in, the repository's git directory and each of its worktrees: a turn may write them.
+    const ours = { checkout: root, gitDir: commonDir, worktrees: worktrees(root) };
     // The command is recorded as it is written, so no link on its way may be one a turn can replace either.
     const isOutside = (program: string): boolean =>
       directoriesOnWay(program)?.every((dir) => isOutsideRuns(dir) && guardOf(dir, ours) === null) ?? false;
@@ -2152,10 +2156,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
     // before 2.31 does not know it and prints it back as a second line.
     commonDir: (cwd) => resolve(cwd, git(cwd, "rev-parse", "--git-common-dir")),
-    worktrees: (root) =>
-      worktreeRecords(root).flatMap(([first = "", ...rest]) =>
-        first.startsWith("worktree ") ? [{ path: first.slice("worktree ".length), bare: rest.includes("bare") }] : [],
-      ),
+    worktrees,
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     isClean: (cwd) => {
