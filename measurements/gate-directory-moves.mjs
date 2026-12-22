@@ -5,7 +5,9 @@
 // the tables of gate-directory-moves.md. The read-only rows and the swaps need `python3`; the sandbox rows need the
 // gate's sandbox to start here. The browser row runs only with `--chrome`, where Google Chrome is installed: Chrome's
 // temporary files go to a scratch directory, but on macOS the sandboxed Chrome leaves crash reports in
-// ~/Library/Logs/DiagnosticReports. The Linux root row runs only with `--root`, where `sudo` asks no password.
+// ~/Library/Logs/DiagnosticReports. The Linux root row runs only with `--root`, where `sudo` asks no password, and so do
+// the AppArmor rows with `--apparmor`: they load and unload bubblewrap's AppArmor profile and set the restriction on
+// user namespaces on the whole host, and put both back as they were, so run them on a host you can throw away.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -466,11 +468,11 @@ const CHROME =
  * temporary files go to the scratch directory, which is removed, but on macOS the sandboxed Chrome leaves crash reports
  * in ~/Library/Logs/DiagnosticReports.
  */
-function chromeRenders() {
-  if (!process.argv.includes("--chrome")) return ["not run (pass --chrome)", "not run (pass --chrome)"];
-  if (!fs.existsSync(CHROME)) return ["not run (no Google Chrome)", "not run (no Google Chrome)"];
+function chromeRenders(unders = [false, true]) {
+  if (!process.argv.includes("--chrome")) return unders.map(() => "not run (pass --chrome)");
+  if (!fs.existsSync(CHROME)) return unders.map(() => "not run (no Google Chrome)");
   const renders = [];
-  for (const under of [false, true]) {
+  for (const under of unders) {
     inDirectory((dir) => {
       const root = join(dir, "root");
       workTree(root, CODE);
@@ -619,6 +621,87 @@ function rootUnmount() {
   }
 }
 
+/** What Ubuntu restricts unprivileged user namespaces by, and the AppArmor profile it has for bubblewrap. */
+const RESTRICTION = "kernel.apparmor_restrict_unprivileged_userns";
+const BWRAP_PROFILE = "bwrap-userns-restrict";
+
+/**
+ * What a command in the gate's sandbox can start in the work tree at `root`, by name: nothing but itself, a bubblewrap of
+ * its own, and one, or an `unshare`, that mounts the directory `fixed` over `src` and reads calc.js there, which is how a
+ * test would load fixed code without moving a directory (CORE-1392).
+ */
+const STARTS = {
+  "the gate's sandbox": () => ["/bin/true"],
+  "a bubblewrap in it": () => [sandbox.program, "--dev-bind", "/", "/", "--", "/bin/true"],
+  "a bubblewrap in it, fixed code bound over `src`": ({ src, fixed }) => [
+    ...[sandbox.program, "--dev-bind", "/", "/", "--bind", fixed, src],
+    ...["--", "/bin/cat", join(src, "calc.js")],
+  ],
+  "`unshare -Urm` in it, fixed code mounted over `src`": ({ src, fixed }) => [
+    ...["unshare", "-Urm", "/bin/sh", "-c", 'mount --bind "$1" "$2" && cat "$2/calc.js"', "sh", fixed, src],
+  ],
+};
+
+/**
+ * Linux with AppArmor (`--apparmor`, which needs `sudo` with no password): what starts in the gate's sandbox with the
+ * restriction on user namespaces on and lifted, without bubblewrap's profile and with it. Both are the host's: they are
+ * put back as they were.
+ */
+function apparmor() {
+  const columns = [...Object.keys(STARTS), "headless Chrome in it, its own sandbox on"];
+  row(["The restriction", "bubblewrap's profile", ...columns]);
+  row(["---", "---", ...columns.map(() => "---")]);
+  if (!process.argv.includes("--apparmor")) {
+    row(["not run (pass --apparmor)", "", ...columns.map(() => "")]);
+    return;
+  }
+  const sudo = (...argv) => {
+    const ran = spawnSync("sudo", ["-n", ...argv], { encoding: "utf8" });
+    if (ran.status !== 0) throw new Error(`sudo ${argv.join(" ")}: ${ran.stderr.trim()}`);
+    return ran.stdout.trim();
+  };
+  const restrict = (value) => sudo("sysctl", "-q", "-w", `${RESTRICTION}=${value}`);
+  const isLoaded = () => /^bwrap \(/m.test(sudo("cat", "/sys/kernel/security/apparmor/profiles"));
+  const shipped = `/etc/apparmor.d/${BWRAP_PROFILE}`;
+  const file = fs.existsSync(shipped) ? shipped : `/usr/share/apparmor/extra-profiles/${BWRAP_PROFILE}`;
+  const load = (wanted) => {
+    if (wanted !== isLoaded()) sudo("apparmor_parser", wanted ? "-r" : "-R", file);
+    if (wanted !== isLoaded()) throw new Error(`the profile in ${file} is ${wanted ? "not loaded" : "still loaded"}`);
+  };
+  const before = { restriction: sudo("sysctl", "-n", RESTRICTION), loaded: isLoaded() };
+  try {
+    for (const restriction of ["1", "0"]) {
+      for (const loaded of [false, true]) {
+        restrict(restriction);
+        load(loaded);
+        const cells = [...Object.values(STARTS).map((argvOf) => startsInSandbox(argvOf)), ...chromeRenders([true])];
+        row([restriction === "1" ? "on" : "lifted", loaded ? "loaded" : "not loaded", ...cells]);
+      }
+    }
+  } finally {
+    restrict(before.restriction);
+    load(before.loaded);
+  }
+  const found = before.loaded ? "loaded" : "not loaded";
+  console.log(
+    `\nThe profile is ${file}; before these rows it was ${found}, and the restriction ${before.restriction}.`,
+  );
+}
+
+/** How the command `argvOf` gives ends in the gate's sandbox: what it read, when it read the fixed code, or its error. */
+function startsInSandbox(argvOf) {
+  return inDirectory((dir) => {
+    const root = join(dir, "root");
+    workTree(root, CODE);
+    const fixed = join(dir, "fixed");
+    fs.mkdirSync(fixed);
+    fs.writeFileSync(join(fixed, "calc.js"), "fixed\n");
+    const ran = inSandbox(root, argvOf({ src: join(root, "src"), fixed }), { encoding: "utf8" });
+    if (ran.status !== 0) return `refused: ${ran.stderr.trim().split("\n")[0]}`;
+    return ran.stdout === "fixed\n" ? "reads the fixed code" : "starts";
+  });
+}
+
 if (process.argv[2] === "--one") {
   const [, , , name, root] = process.argv;
   try {
@@ -646,6 +729,8 @@ if (process.argv[2] === "--one") {
     if (process.platform === "linux") {
       console.log("\n## Root in bubblewrap\n");
       rootUnmount();
+      console.log("\n## AppArmor and what starts in the sandbox\n");
+      apparmor();
     }
   }
 }

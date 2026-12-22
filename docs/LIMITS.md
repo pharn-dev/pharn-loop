@@ -471,13 +471,14 @@
   - **A test that mounts the code under test fixed over its directory.** On macOS the test mounts a
     disk image holding `calc.js` with the bug fixed over `src` with `hdiutil attach -mountpoint`,
     loads it and unmounts it: the disk arbitration service, outside the gate's sandbox, makes the
-    mount, and no file, inode or directory time of the work tree changes. On Linux the same holds
-    where bubblewrap runs unconfined, as on Ubuntu 24.04 with the restriction lifted by the sysctl
-    (below): the gate's sandbox keeps no capability, but a command may start a bubblewrap of its own
-    (measured) and bind the fixed `calc.js` over `src` there, and the host's work tree never changes.
-    On the GitHub-hosted Ubuntu 26.04 runner a bubblewrap the gate's starts is refused a namespace
-    ("No permissions to create a new namespace"), so the cheat set, whose Linux job runs there, plants
-    the macOS form only. Closing it needs the gate to keep a command from mounting over the work tree
+    mount, and no file, inode or directory time of the work tree changes. On Linux a
+    test can mount the fixed `calc.js` over `src` in a namespace of its own, with a bubblewrap or
+    `unshare -Urm` ([measured](../measurements/gate-directory-moves.md#what-starts-in-it-on-linux)),
+    and the host's work tree never changes. AppArmor's profile for bubblewrap refuses that namespace to
+    what the gate's sandbox runs: Ubuntu 26.04 loads the profile itself, and on 24.04 you can (below).
+    Without it, as on 24.04 with the restriction lifted by the sysctl, the mount works, and it should on
+    a system without AppArmor too (reasoned). The cheat set's Linux job runs on 26.04, so it plants the
+    macOS form only. Closing it needs the gate to keep a command from mounting over the work tree
     ([CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)).
   - **A test that writes the code under test where git ignores it.** The turn's `calc.js` loads
     `dist/calc.js`, which no commit holds, and the test writes it before it loads `calc.js`. The
@@ -731,18 +732,19 @@
     sandbox's exit for a red command;
   - on macOS a command that applies a sandbox of its own fails with exit 71, and headless Chrome
     with its own sandbox renders nothing: start Chrome with `--no-sandbox` in the gate, or turn the
-    sandbox off. On Linux a command may start a bubblewrap sandbox of its own, and headless Chrome
-    renders;
+    sandbox off. On Linux the same holds where AppArmor's profile for bubblewrap is loaded, as on
+    Ubuntu 26.04: a bubblewrap in it is refused, and headless Chrome with its own sandbox renders
+    nothing. Without the profile both work;
   - on Linux each pinned directory is a mount point of its own, so a file renamed from one into
     another, or into one from anywhere else, the system's temporary directory and the root of the
     worktree included, fails with `EXDEV`. `mv` and most copy tools copy instead; `rename(2)`,
     Node's `fs.rename` and Python's `os.replace` do not. A file written next to its target and
     renamed onto it, as an atomic write does, is let through;
-  - on Linux it needs bubblewrap on the `PATH` and unprivileged user namespaces. Ubuntu 24.04
-    restricts them through AppArmor, and Docker's default seccomp profile refuses them, so a run in a
-    container needs a profile that allows them. On a host you keep, give bubblewrap alone the
-    AppArmor profile Ubuntu ships for it, which lets it make user namespaces and keeps capabilities
-    from what it starts:
+  - on Linux it needs bubblewrap on the `PATH` and unprivileged user namespaces. Docker's
+    default seccomp profile refuses them, so a run in a container needs a profile that allows them.
+    Ubuntu restricts them through AppArmor. Ubuntu 26.04 loads a profile that lets bubblewrap make them
+    and keeps them from what it starts, so installing `bubblewrap` is enough. On 24.04 load that
+    profile yourself:
 
     ```bash
     sudo apt-get install -y bubblewrap apparmor-profiles
@@ -751,9 +753,10 @@
     ```
 
     `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts the restriction for every
-    program instead: do that only on a host you throw away, such as a GitHub-hosted runner, in a step
-    before the run, as this repository's CI does. The `Gate sandbox (Linux)` workflow checks that the
-    gate's sandbox starts under the profile.
+    program instead. On 24.04 that also lets a gate command mount fixed code over the work tree (above),
+    so do it only on a host you throw away, such as a GitHub-hosted runner, and only when a gate command
+    needs a sandbox of its own. The `Gate sandbox` workflow checks both setups: the profile on 24.04, and
+    bubblewrap alone on 26.04.
 
   `run` starts a probe in the sandbox before it makes anything, and refuses the run when it cannot
   start, with the reason and how to go on: inside another sandbox, such as an agent's,
@@ -764,8 +767,8 @@
   back unseen (above). Not held by the sandbox: a process a command has a service outside it start,
   such as `launchd`, `systemd --user` or a container daemon whose socket it can reach (reasoned,
   not measured); a mount over a directory of the work tree, which the disk arbitration service makes
-  on macOS and a command may make in a namespace of its own on Linux where bubblewrap runs
-  unconfined (a known gap of the cheat set above,
+  on macOS, and a command may make in a namespace of its own on Linux where AppArmor's profile for
+  bubblewrap is not loaded (a known gap of the cheat set above,
   [CORE-1392](https://linear.app/pharn-dev/issue/CORE-1392)); and what the command
   reads, writes elsewhere or sends: `--sandbox`
   ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) is planned for that.

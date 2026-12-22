@@ -361,8 +361,9 @@ base's copy.
 - git 2.36.0 or later. `run`, `resume`, `answer`, `clean` and `host` refuse an older git before
   they change anything ([why](./docs/LIMITS.md#platforms)).
 - The gate's sandbox: on macOS `sandbox-exec`, which macOS ships; on Linux bubblewrap (`bwrap`) and
-  unprivileged user namespaces. On Ubuntu 24.04, on a host you keep, give bubblewrap alone the
-  AppArmor profile Ubuntu ships for it:
+  unprivileged user namespaces. On Ubuntu 26.04, which GitHub's `ubuntu-latest` runner is,
+  `sudo apt-get install -y bubblewrap` is enough. On Ubuntu 24.04, load the AppArmor profile Ubuntu has
+  for bubblewrap too:
 
   ```bash
   sudo apt-get install -y bubblewrap apparmor-profiles
@@ -370,13 +371,11 @@ base's copy.
   sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
   ```
 
-  On a GitHub-hosted runner, which is thrown away after the job, a step before the run can instead
-  lift the restriction for every program:
-
-  ```bash
-  sudo apt-get install -y bubblewrap
-  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-  ```
+  With that profile, on either version, a gate command cannot start a sandbox of its own: give headless
+  Chrome `--no-sandbox`. On 24.04, lifting the restriction for every program instead of loading the
+  profile (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`) lets it, and also lets a
+  gate command mount other code over yours ([limits](./docs/LIMITS.md#the-driver-today)): do that only
+  on a runner you throw away.
 
   `run` refuses to start where it cannot start the sandbox, inside an agent's own sandbox on macOS
   too. `"gateSandbox": false` in `.pharn/loop.json` turns it off: that is a person's decision, not an
