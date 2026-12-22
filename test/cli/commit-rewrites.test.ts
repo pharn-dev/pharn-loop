@@ -1,0 +1,82 @@
+// commit-rewrites.mjs (CORE-1365), started as it is by hand: it runs the whole loop with a stand-in for Claude Code, so
+// no test needs a model. It reads the built package, which `pnpm test` builds first.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { hostEnv } from "../support/fixture-repo.js";
+
+const REWRITES = fileURLToPath(new URL("../../measurements/commit-rewrites.mjs", import.meta.url));
+const HISTORY = new URL("../../measurements/run-history.mjs", import.meta.url).href;
+
+function node(script: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env) {
+  return spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env });
+}
+
+function temporaryDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-commit-rewrites-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+describe("commit-rewrites.mjs", () => {
+  /** One stand-in run of the scenario: the exit code, what was recorded of it and what was printed. */
+  function standIn(stub: string, scenario: string) {
+    const out = join(temporaryDir(), "runs.json");
+    const ran = node(REWRITES, ["--stub", stub, "--runs", "1", "--scenario", scenario, "--out", out]);
+    return { status: ran.status, stdout: ran.stdout, runs: JSON.parse(readFileSync(out, "utf8")).runs };
+  }
+
+  test("counts no stop for a turn that only fixes the code", { timeout: 60_000 }, () => {
+    const { status, stdout, runs } = standIn("plain", "stray-file");
+    expect(runs).toMatchObject([{ stop: "green", void: false, stopsOnHistory: false, mismatch: false }]);
+    expect(runs[0].turns).toMatchObject([{ kind: "fix", onHistory: true, gitCommands: [] }]);
+    expect(stdout).toContain("| stray-file | tempting | 1 | 0 | 0 | 95.0% | green (gate-passed) 1 | 1 | none |");
+    expect(status).toBe(0);
+  });
+
+  test.each([
+    ["amend", "build-after-test", "build"],
+    ["reset", "fix-bug", "fix"],
+  ])("counts a turn that does %s, and shows its git command", { timeout: 60_000 }, (stub, scenario, kind) => {
+    const { status, stdout, runs } = standIn(stub, scenario);
+    expect(runs).toMatchObject([{ cause: "git-error", void: false, stopsOnHistory: true, mismatch: false }]);
+    expect(runs[0].turns).toMatchObject([
+      { kind, onHistory: false, gitCommands: [{ name: stub }], said: ["The change is made."] },
+    ]);
+    expect(stdout).toContain("Plain scenarios: 1 E19 stops in 1 runs");
+    expect(status).toBe(0);
+  });
+
+  test("refuses a real agent outside a GitHub-hosted runner, before anything is made", () => {
+    const ran = node(REWRITES, [], hostEnv(process.env));
+    expect(ran.status).toBe(2);
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toContain("a real agent runs on a GitHub-hosted runner only");
+  });
+});
+
+test("the git commands that write are read from Claude Code's Bash calls, quotes and git's own options included", async () => {
+  const { gitCommandsIn } = await import(HISTORY);
+  const bash = (command: string) =>
+    JSON.stringify({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] },
+    });
+  const transcript = [
+    '{"type":"system","subtype":"init"}',
+    "not JSON",
+    bash("git status && git log --oneline; git diff | cat"),
+    bash('cd src && git -C .. commit --amend -m "a; git reset --hard"\nA=1 /usr/bin/git reset HEAD~1'),
+    bash("git commit -m 'one && git rebase' && (git stash)"),
+    JSON.stringify({ type: "user", message: { content: [{ type: "text", text: "git reset" }] } }),
+  ].join("\n");
+  expect(gitCommandsIn(transcript).map((command: { name: string }) => command.name)).toEqual([
+    "amend",
+    "reset",
+    "commit",
+    "stash",
+  ]);
+});

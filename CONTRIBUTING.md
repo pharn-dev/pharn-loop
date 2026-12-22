@@ -85,7 +85,14 @@ entry; for a `junit` report that no gate command writes there, it stops after an
 Test-first needs the JUnit report the test command writes: the `junit` input names it, and
 `junit-variable` names a variable the target reads for that path, when it writes the report only
 then (pharn-app: `VITEST_JUNIT_OUTPUT`). `test-first` passes `--test-first`. The record says where
-the run executed, its `--junit` and `--test-first`, and how test-first ended.
+the run executed, its `--junit` and `--test-first`, and how test-first ended. It also says for each
+agent turn whether it stayed on the run's history.
+
+The `Commit rewrites` workflow (`.github/workflows/commit-rewrites.yml`) runs real Claude Code sessions
+too, on a small project of its own, to count how often an agent rewrites the run's own commits
+([`measurements/commit-rewrites.md`](./measurements/commit-rewrites.md)). It is started by hand from
+`main`, waits for approval in the same environment and reads `CLAUDE_CODE_OAUTH_TOKEN` alone.
+`node measurements/commit-rewrites.mjs --stub plain` runs it with no model.
 
 ### Fixture repositories
 
