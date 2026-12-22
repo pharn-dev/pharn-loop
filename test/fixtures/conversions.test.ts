@@ -8,6 +8,8 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -241,6 +243,26 @@ describe("what a round takes from the record", () => {
     expect([read(run), read(run, "new-secret.txt")]).toEqual(["edited\n", "added\n"]);
   });
 
+  /** Keeps the key of `repo` outside it, with a symbolic link to it in git-crypt's directory. Returns where it is kept. */
+  function linkKey(repo: FixtureRepo): string {
+    const kept = join(dirname(repo.dir), "kept-key");
+    renameSync(cryptKey(repo), kept);
+    symlinkSync(kept, cryptKey(repo));
+    return kept;
+  }
+
+  test("a file a turn changes is judged when the key file is a symbolic link, by the key it leads to", () => {
+    const run = startRun(cryptRepo({ configure: linkKey }));
+    // printf 'key\n' | shasum -a 256
+    expect(run.conversions.keys).toEqual({
+      default: "a7998f247bd965694ff227fa325c81169a07471a8b6808d3e002a486c4e65975",
+    });
+    write(run, "secret.txt", "edited\n");
+    run.commit();
+    expect(run.round()).toBeNull();
+    expect(read(run)).toBe("edited\n");
+  });
+
   /** What a round does not take: what the turn did, what it left to happen once it was committed, and what the round says. */
   test.each<[string, Asked, (run: Run) => void, string, ((run: Run) => void)?]>([
     [
@@ -255,6 +277,27 @@ describe("what a round takes from the record", () => {
       {},
       (run) => {
         writeFileSync(cryptKey(run.repo), "other\n");
+        write(run, "secret.txt", "edited\n");
+      },
+      'the run changed "secret.txt"',
+    ],
+    [
+      "a turn put another key where the key's symbolic link leads",
+      { configure: linkKey },
+      (run) => {
+        writeFileSync(realpathSync(cryptKey(run.repo)), "other\n");
+        write(run, "secret.txt", "edited\n");
+      },
+      'the run changed "secret.txt"',
+    ],
+    [
+      "a turn put a symbolic link to another key in the key's place",
+      {},
+      (run) => {
+        const other = join(dirname(run.repo.dir), "other-key");
+        writeFileSync(other, "other\n");
+        rmSync(cryptKey(run.repo));
+        symlinkSync(other, cryptKey(run.repo));
         write(run, "secret.txt", "edited\n");
       },
       'the run changed "secret.txt"',

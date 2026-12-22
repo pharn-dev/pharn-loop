@@ -689,6 +689,44 @@ describe("a project whose checkout git converts through its configuration (CORE-
     expect(blobAt(ran.repo, ran.state.squash, "secret.txt")).toBe(blobAt(ran.repo, ran.state.base, "secret.txt"));
   });
 
+  test("a file the setup command writes under git-crypt, or writes over, is read decrypted in the round after a turn", async () => {
+    const ran = await run({
+      files: { ".gitattributes": "*secret.txt filter=git-crypt\n" },
+      setup: "echo made > made-secret.txt; echo other > secret.txt",
+      configure: crypt,
+      gates: ["grep -qx made made-secret.txt", "grep -qx other secret.txt"],
+      turns: [{ steps: [CHANGE] }],
+    });
+    expect(ran.state.stop?.stop).toBe("green");
+    for (const path of ["made-secret.txt", "secret.txt"]) {
+      expect(ran.repo.git("cat-file", "blob", `${ran.state.squash}:${path}`)).toMatch(/^\0GITCRYPT\0/);
+    }
+  });
+
+  test("a turn that swaps the key is stopped at a file the setup command wrote under git-crypt", async () => {
+    const ran = await run({
+      files: { ".gitattributes": "made-secret.txt filter=git-crypt\n" },
+      setup: "echo made > made-secret.txt",
+      configure: (repo) => {
+        installFakeCrypt(repo, { "made-secret.txt": "base\n" });
+        repo.git("rm", "--quiet", "made-secret.txt");
+        repo.git("commit", "--quiet", "--message", "no secret");
+      },
+      gates: ["true"],
+      turns: [{ steps: [CHANGE] }],
+      ports: (built) => ({
+        commit: (...call) => {
+          built.commit(...call);
+          const [root] = call;
+          const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: root, encoding: "utf8" });
+          writeFileSync(join(gitDir.trim(), "git-crypt/keys/default"), "other\n");
+        },
+      }),
+    });
+    expect(ran.state.stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+    expect(ran.output).toContain('the run changed "made-secret.txt", which git-crypt encrypts');
+  });
+
   test("a turn that changes nothing is red without the gate when the base holds such a file", async () => {
     const ran = await run({ ...SECRET, configure: crypt, gates: [READS_SECRET], turns: [{ steps: [] }], cap: 1 });
     expect(ran.state.stop).toMatchObject({

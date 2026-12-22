@@ -1682,11 +1682,19 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
     return { gitDir: own, commonDir };
   };
-  /** The SHA-256 of the regular file at `path`, or null when there is none. A link there is not followed. */
-  const digestOf = (path: string): string | null =>
-    hashFileAt(Buffer.from(path), () => createHash("sha256"))?.digest ?? null;
-  /** The key file `key` of git-crypt in the git directory `gitDir`. */
-  const gitCryptKeyFile = (gitDir: string, key: string): string => join(gitDir, GIT_CRYPT_DIR, "keys", key);
+  /**
+   * The SHA-256 of the key file `key` of git-crypt in the git directory `gitDir`, or null when there is none. git-crypt
+   * opens the file by its name, so a symbolic link there is followed to the file it reads.
+   */
+  const gitCryptKeyDigest = (gitDir: string, key: string): string | null => {
+    let file: string;
+    try {
+      file = realpathSync(join(gitDir, GIT_CRYPT_DIR, "keys", key));
+    } catch {
+      return null;
+    }
+    return hashFileAt(Buffer.from(file), () => createHash("sha256"))?.digest ?? null;
+  };
   /**
    * The files of `commit` that the work tree at `cwd` holds otherwise than the commit does: a regular file with other
    * bytes or another executable bit, a symbolic link with another target, or a file of another type. git reads the
@@ -1707,7 +1715,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
    * records from before the run's first step (CORE-1369). A file with the same blob and the same bytes as the base's
    * checkout wrote at that path. And a file the run changed that git-crypt encrypts: the commit holds it encrypted, the
    * key is the one recorded, and git writes the same bytes from the commit, its own `.gitattributes`, the recorded
-   * filter and that key alone. Any other file the run changed under git-crypt, by the
+   * filter and that key alone. So is a file the setup command wrote there before the first turn, which `before` holds
+   * and `conversions` does not. Any other file the run changed under git-crypt, by the
    * attributes of the commit or of `before`, is in `edited`, whatever it holds: a turn can change the key, and can keep
    * the filter from running when it commits, also by taking it out of the commit's own `.gitattributes`.
    *
@@ -1937,6 +1946,12 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         const asBefore =
           was !== undefined && was.blob === id && was.filter === filterOf.get(names(path)) && stat.size === was.size;
         if (asBefore && holdsContent(at, { oid: was.sha256, size: was.size })) return;
+        // Written under git-crypt after the record and before the first turn, by the setup command: `before` holds the
+        // blob, so it is not in `changed`, and the record does not name it. It is judged as one the run changed.
+        if (!record && was?.blob !== id && crypts.has(filterOf.get(names(path)) ?? "")) {
+          edited.push({ path, mode, id, onDisk });
+          return;
+        }
         differ.push({ path, mode, id, onDisk });
       });
       /** Those of `files` that git writes otherwise, into the directory `name`, from the commit alone, with `filters`. */
@@ -1986,7 +2001,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
           gitCryptKey(conversions.filters, filterOf.get(names(path)) ?? "");
         const sameKey = (key: string): boolean => {
           const recorded = ownValue(conversions.keys, key);
-          return recorded !== undefined && digestOf(gitCryptKeyFile(gitDir, key)) === recorded;
+          return recorded !== undefined && gitCryptKeyDigest(gitDir, key) === recorded;
         };
         const judged = edited.filter((file) => {
           const key = keyOf(file);
@@ -2079,7 +2094,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     const digests = new Map<string, string>();
     for (const name of names) {
       const key = gitCryptKey(filters, name);
-      const digest = key === null ? null : digestOf(gitCryptKeyFile(gitDir, key));
+      const digest = key === null ? null : gitCryptKeyDigest(gitDir, key);
       if (key !== null && digest !== null) digests.set(key, digest);
     }
     // Each an own entry: git-crypt allows a key named `__proto__`.

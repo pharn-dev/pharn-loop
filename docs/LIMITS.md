@@ -851,7 +851,8 @@
     recorded, never the key), and git must write the same bytes from the commit with that key and the
     recorded filter alone. This holds for each file that the `.gitattributes` of the commit or those from
     before the first agent turn give git-crypt, so a turn that empties `.gitattributes` does not get one
-    delivered in plaintext. Otherwise the run stops `terminal (git-error)`, naming the file. Not seen: what
+    delivered in plaintext, and for a file the setup command writes under git-crypt before that turn. A key
+    file that is a symbolic link is read where it leads, as git-crypt reads it. Otherwise the run stops `terminal (git-error)`, naming the file. Not seen: what
     a turn copies out of such a file, or moves, to a path that neither gives git-crypt, since the agent
     reads the files decrypted. Read the diff before you publish it.
 
