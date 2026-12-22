@@ -1530,7 +1530,11 @@
     sandboxed command wrote the run's directory, and was refused the seal's place and the git
     directory's `config` ("operation not permitted"); not measured on Linux. The same holds for the base
     round's coverage report the check at entry keeps there: a check whose kept report is gone or
-    another is not judged.
+    another is not judged. The run's other files there are written anew and read without following a
+    link, and none is opened while the run's directory, or one above it under the git directory, is a
+    symbolic link. That is checked just before each use, not by the open itself, since Node offers no
+    `openat`: a link put in place of one of those directories between the check and the open is not
+    caught.
   - Not covered: a command that writes outside the worktree as your user, as a gate command, a
     command template, an agent in no sandbox, or a command your user's or managed settings exclude
     from Claude Code's sandbox can. So can a Claude Code turn whose user's or managed settings let

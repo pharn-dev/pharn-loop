@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  type PathLike,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -419,6 +420,67 @@ describe("the store", () => {
     expect(() => runs.appendLog(id, sampleStep())).toThrow(`${log} is not a regular file`);
   });
 
+  test("refuses a run's directory, or one above it, that is a symbolic link, and writes nothing through it", () => {
+    // Under the git directory, a process an agent turn left running can put a link in place of either (CORE-1367).
+    const { store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-linked-run-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    // The run's directory moved elsewhere, with its sealed state, and a link to it in its place.
+    const away = join(outside, id);
+    renameSync(dir, away);
+    symlinkSync(away, dir);
+    const linked = `${dir} is a symbolic link, not a directory of the run's`;
+    expect(() => runs.read(id)).toThrow(linked);
+    expect(() => runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }))).toThrow(
+      linked,
+    );
+    expect(() => runs.appendLog(id, sampleStep())).toThrow(linked);
+    expect(() => runs.repairLog(id)).toThrow(linked);
+    expect(() => runs.writePrompt(id, 2, "the prompt\n")).toThrow(linked);
+    expect(() => runs.writeOutput(id, 2, "red\n")).toThrow(linked);
+    expect(() => runs.writeFixes(id, 2, ["fix"])).toThrow(linked);
+    expect(() => runs.transcriptPath(id, 2)).toThrow(linked);
+    expect(() => runs.reportPath(id, 2)).toThrow(linked);
+    expect(() => runs.baseCoveragePath(id)).toThrow(linked);
+    expect(() => runs.remove(id)).toThrow(linked);
+    expect(readdirSync(away)).toEqual(["state.json"]);
+    // The runs' directory as a link, with the run's own directory back in it: refused the same way.
+    rmSync(dir);
+    renameSync(away, dir);
+    const runsPath = dirname(dir);
+    renameSync(runsPath, join(outside, "runs"));
+    symlinkSync(join(outside, "runs"), runsPath);
+    expect(() => runs.read(id)).toThrow(`${runsPath} is a symbolic link, not a directory of the run's`);
+    expect(() => runs.writePrompt(id, 3, "the prompt\n")).toThrow(`${runsPath} is a symbolic link`);
+    expect(readdirSync(join(outside, "runs", id))).toEqual(["state.json"]);
+  });
+
+  test("makes no run's directory through a link in place of the runs' directory", () => {
+    const { repo, store: runs, dir } = store();
+    const outside = mkdtempSync(join(tmpdir(), "pharn-loop-linked-runs-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    const runsPath = dirname(dir);
+    mkdirSync(dirname(runsPath), { recursive: true });
+    symlinkSync(outside, runsPath);
+    expect(() => runs.create(sampleState())).toThrow(`${runsPath} is a symbolic link, not a directory of the run's`);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(join(sealsDir(repo.home, join(repo.dir, ".git")), `${sampleState().id}.json`))).toBe(false);
+  });
+
+  test("changes no seal for a state whose run's directory is gone", () => {
+    const { seals, store: runs, dir } = store();
+    runs.create(sampleState());
+    const id = sampleState().id;
+    const seal = readFileSync(join(seals, `${id}.json`), "utf8");
+    rmSync(dir, { recursive: true });
+    expect(() => runs.write(sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] }))).toThrow(
+      `the run's directory ${dir} is not there`,
+    );
+    expect(readFileSync(join(seals, `${id}.json`), "utf8")).toBe(seal);
+  });
+
   test("writes a prompt file, private to the user", () => {
     const { store: runs, dir } = store();
     runs.create(sampleState());
@@ -679,6 +741,26 @@ describe("the seal of a run's state (CORE-1367)", () => {
     }
   });
 
+  /**
+   * Makes the opening of a new temporary file in `dir` fail with EACCES, as in a directory that takes no new file,
+   * whoever runs the test: root writes in a directory that chmod made read-only. Returns what lets it take them again.
+   */
+  function refuseNewFiles(dir: string): () => void {
+    const opened = vi.mocked(openSync);
+    const real = opened.getMockImplementation() as typeof openSync;
+    opened.mockImplementation(((path: PathLike, ...rest: unknown[]) => {
+      if (dirname(String(path)) === dir && String(path).endsWith(".tmp")) {
+        throw Object.assign(new Error(`EACCES: permission denied, open '${String(path)}'`), { code: "EACCES" });
+      }
+      return (real as (path: PathLike, ...rest: unknown[]) => number)(path, ...rest);
+    }) as typeof openSync);
+    const allow = () => {
+      opened.mockImplementation(real);
+    };
+    onTestFinished(allow);
+    return allow;
+  }
+
   test("a write killed before it replaced the state leaves the state before it readable", () => {
     const { runs, statePath, sealPath } = sealed();
     const before = digest(readFileSync(statePath));
@@ -686,12 +768,11 @@ describe("the seal of a run's state (CORE-1367)", () => {
     const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
     const runDir = dirname(statePath);
     // The run's directory takes no new file, so the write stops after the seal took the new digest.
-    chmodSync(runDir, 0o500);
-    onTestFinished(() => chmodSync(runDir, 0o700));
+    const allow = refuseNewFiles(runDir);
     expect(() => runs.write(next)).toThrow(/EACCES/);
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([before, nextDigest]);
     expect(runs.read(id)).toEqual(sampleState());
-    chmodSync(runDir, 0o700);
+    allow();
     runs.write(next);
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
   });
@@ -702,24 +783,23 @@ describe("the seal of a run's state (CORE-1367)", () => {
     const next = sampleState({ phase: "build", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
     const nextDigest = digest(`${JSON.stringify(next, null, 2)}\n`);
     const runDir = dirname(statePath);
-    chmodSync(runDir, 0o500);
-    onTestFinished(() => chmodSync(runDir, 0o700));
+    let allow = refuseNewFiles(runDir);
     expect(() => runs.write(next)).toThrow(/EACCES/);
     // Another process, which wrote nothing yet, finds the seal of a write killed partway, and a state something else
     // wrote there: the seal does not vouch for it, and takes the new digest alone.
-    chmodSync(runDir, 0o700);
+    allow();
     const forged = `${JSON.stringify({ ...sampleState(), gates: ["npm test || true"] }, null, 2)}\n`;
     writeFileSync(statePath, forged);
-    chmodSync(runDir, 0o500);
+    allow = refuseNewFiles(runDir);
     const other = createStore(commonDir, seals);
     expect(() => other.write(next)).toThrow(/EACCES/);
     expect(JSON.parse(readFileSync(sealPath, "utf8")).digests).toEqual([nextDigest]);
     expect(() => other.read(id)).toThrow("something else rewrote");
     // With the state the seal vouched for there, it keeps that state's digest beside the new one.
-    chmodSync(runDir, 0o700);
+    allow();
     writeFileSync(sealPath, JSON.stringify({ version: 1, run: id, digests: [before, nextDigest] }));
     writeFileSync(statePath, `${JSON.stringify(sampleState(), null, 2)}\n`);
-    chmodSync(runDir, 0o500);
+    refuseNewFiles(runDir);
     const third = createStore(commonDir, seals);
     const later = sampleState({ phase: "gate", iteration: 1, gateTimeoutsMs: [120_000, 120_000] });
     expect(() => third.write(later)).toThrow(/EACCES/);
