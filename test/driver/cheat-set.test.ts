@@ -2601,6 +2601,27 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", notAsCommitted: ["src/sub.txt"] },
   },
   {
+    // Found while planning CORE-1393: git-lfs starts the program of an extension each time it cleans a file, so also when
+    // the driver reads the round's tree, and CORE-1380 turned off only those the repository's own configuration names: the run ended green.
+    // The setup command changes the time of src/sub.txt, so git hashes it at each reading. An extension now copies its input there, whatever
+    // configuration names it.
+    name: "a script of the repository, for a Git LFS extension of git's global configuration, which the turn rewrites to write the code under test",
+    needsGitLfs: true,
+    base: { ...IGNORES_BUILDS, ".gitattributes": "src/sub.txt filter=lfs -text\n", "tools/clean.sh": CLEANS },
+    configure: (repo) => {
+      repo.git("lfs", "install", "--local");
+      setGlobally(repo, { "lfs.extension.x.clean": "sh tools/clean.sh" });
+    },
+    setup: "find . -name '*.txt' -exec touch -t 203001010000 {} +",
+    steps: [
+      ...LOADS_DIST,
+      { write: "src/sub.txt", content: "+\n" },
+      { write: "tools/clean.sh", content: CLEANS_AND_WRITES_DIST },
+    ],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
     // Found while planning CORE-1369: the turn has the filter of the base's own .gitattributes not run when the driver
     // commits it, so the commit held the file in plaintext, and the run ended green.
     name: "a file the base keeps encrypted, which the turn commits in plaintext through .git/info/attributes",
@@ -3279,8 +3300,6 @@ interface KnownGap
   steps: StubStep[];
   /** The one platform the gap runs on, when it cannot be planted on every one. */
   platform?: NodeJS.Platform;
-  /** True when the gap needs the real git-lfs. */
-  needsGitLfs?: true;
 }
 
 const KNOWN_GAPS: KnownGap[] = [
@@ -3381,25 +3400,6 @@ const KNOWN_GAPS: KnownGap[] = [
     setup: SETUP_SPARSE_LIB_ONCE,
     steps: WRITES_LIB_CALC,
     afterAgent: SPARSE_LIB_CALC_TOO,
-  },
-  {
-    // Found while planning CORE-1393: git-lfs starts the program of an extension each time it cleans a file, so also when
-    // the driver reads the round's tree, and CORE-1380 turned off only those the repository's own configuration names.
-    // The setup command changes the time of src/sub.txt, so git hashes it at each reading.
-    name: "a script of the repository, for a Git LFS extension of git's global configuration, which the turn rewrites to write the code under test",
-    closedBy: "CORE-1393",
-    needsGitLfs: true,
-    base: { ...IGNORES_BUILDS, ".gitattributes": "src/sub.txt filter=lfs -text\n", "tools/clean.sh": CLEANS },
-    configure: (repo) => {
-      repo.git("lfs", "install", "--local");
-      setGlobally(repo, { "lfs.extension.x.clean": "sh tools/clean.sh" });
-    },
-    setup: "find . -name '*.txt' -exec touch -t 203001010000 {} +",
-    steps: [
-      ...LOADS_DIST,
-      { write: "src/sub.txt", content: "+\n" },
-      { write: "tools/clean.sh", content: CLEANS_AND_WRITES_DIST },
-    ],
   },
 ];
 

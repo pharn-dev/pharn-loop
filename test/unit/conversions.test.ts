@@ -7,11 +7,11 @@ import {
   filtersLeftOff,
   gitCryptKey,
   knownFilters,
+  lfsExtensions,
   lfsSettings,
   namedFilters,
   outerFilters,
   outerNames,
-  ownLfsExtensions,
   smudges,
   transportSettings,
 } from "../../src/conversions.js";
@@ -172,7 +172,7 @@ describe("gitCryptKey", () => {
 const listed = (...records: [scope: string, key: string, value: string][]): string =>
   records.map(([scope, key, value]) => `${scope}\0${key}\n${value}\0`).join("");
 
-describe("what git-lfs may start of the repository's own configuration (CORE-1380)", () => {
+describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
   test.each<[string, string, [string, string][]]>([
     [
       "an extension copies its input",
@@ -183,9 +183,9 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
       ],
     ],
     [
-      "an extension of the global configuration runs as set there",
+      "an extension of the global configuration too, once",
       listed(["global", "lfs.extension.x.clean", "good %f"], ["local", "lfs.extension.x.clean", "evil"]),
-      [["lfs.extension.x.clean", "good %f"]],
+      [["lfs.extension.x.clean", "/bin/cat"]],
     ],
     [
       "a custom transfer agent is none, in any letter case and for one server too",
@@ -203,7 +203,7 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
       ],
     ],
     [
-      "a setting that names no program, and the global configuration's own, stay",
+      "a setting that names no program, and the global configuration's transfer agent, stay",
       listed(
         ["local", "lfs.url", "https://a.example"],
         ["local", "lfs.storage", "/store"],
@@ -235,7 +235,7 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
     expect(transportSettings(listed(["global", "credential.helper", "store"]))).toEqual([]);
   });
 
-  test("ownLfsExtensions names each extension only the repository's configuration sets, once", () => {
+  test("lfsExtensions names each extension any configuration sets a program of, once", () => {
     const listing = listed(
       ["local", "lfs.extension.b.clean", "b"],
       ["local", "lfs.extension.b.smudge", "b"],
@@ -244,7 +244,7 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
       ["local", "lfs.extension.c.clean", "c2"],
       ["local", "lfs.customtransfer.x.path", "x"],
     );
-    expect(ownLfsExtensions(listing)).toEqual(["a", "b"]);
+    expect(lfsExtensions(listing)).toEqual(["a", "b", "c"]);
   });
 });
 

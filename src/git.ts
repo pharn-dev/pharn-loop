@@ -35,12 +35,12 @@ import {
   gitCryptKey,
   isGitCrypt,
   knownFilters,
+  lfsExtensions,
   lfsSettings,
   NO_CONVERSIONS,
   namedFilters,
   outerFilters,
   outerNames,
-  ownLfsExtensions,
   ownValue,
   PROGRAM_SETTINGS,
   smudges,
@@ -522,8 +522,7 @@ export interface Git {
   /**
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
    * the tree whose id `tree` gives with the same `conversions`, before its "+", but for a file that another filter
-   * converts, which runs here and not for `tree`. So does a Git LFS extension set
-   * in the repository's own configuration. Nothing is committed inside a submodule.
+   * converts, which runs here and not for `tree`. So does a Git LFS extension. Nothing is committed inside a submodule.
    */
   commitAll: (cwd: string, message: string, conversions?: Conversions) => void;
   /**
@@ -762,17 +761,16 @@ function programListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly s
 }
 
 /**
- * The program an extension of Git LFS is pinned to when no configuration but the repository's own names one: it prints
- * what it reads. By its path, since a turn may put another in a directory of the PATH. Where it is not there, git-lfs
- * fails on the empty command, and the run stops.
+ * The program an extension of Git LFS is pinned to: it prints what it reads. By its path, since a turn may put another in
+ * a directory of the PATH. Where it is not there, git-lfs fails on the empty command, and the run stops.
  */
 const COPY = existsSync("/bin/cat") ? "/bin/cat" : "";
 
 /**
  * `env` with every filter turned off that git's configuration at `cwd` defines, but for the settings `recorded`: see
  * filterSettings. When `cwd` is a `submodule`, only those of `recorded` count that git's configuration outside it defines
- * too (outerFilters). So is each program the repository's own configuration has git-lfs start (lfsSettings), and with
- * `checkout`, where git-lfs downloads an object the repository lacks, those it reaches a server with (transportSettings).
+ * too (outerFilters). So is each Git LFS extension, and each transfer agent the repository's own configuration names
+ * (lfsSettings), and with `checkout`, where git-lfs downloads an object the repository lacks, those it reaches a server with (transportSettings).
  * git reads the configuration with `gitArgs` first, such as the git directory of a run's worktree.
  */
 function filtersOff(
@@ -1367,15 +1365,15 @@ export function unknownFilterMessage(paths: readonly string[], filters: readonly
 }
 
 /**
- * Why a run cannot start from a base that keeps files in Git LFS while the repository's own configuration sets the
- * extensions `names` of it: no round runs their programs (lfsSettings).
+ * Why a run cannot start from a base that keeps files in Git LFS while git's configuration sets the extensions `names` of
+ * it: no round runs their programs (lfsSettings).
  */
 export function lfsExtensionMessage(names: readonly string[]): string {
   const many = names.length > 1;
   return (
-    `the repository's configuration sets the Git LFS ${many ? "extensions" : "extension"} ${names.join(", ")}: a run ` +
-    `does not run ${many ? "their programs" : "its program"}, since an agent turn could change what it runs. Set ` +
-    `${many ? "them" : "it"} in your global configuration instead, or remove ${many ? "them" : "it"}, and run again`
+    `git's configuration sets the Git LFS ${many ? "extensions" : "extension"} ${names.join(", ")}: a run does not run ` +
+    `${many ? "their programs" : "its program"}, since an agent turn could change what it runs. Remove ` +
+    `${many ? "them" : "it"} from the configuration and run again. A project that needs ${many ? "them" : "it"} cannot run`
   );
 }
 
@@ -2311,7 +2309,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const how = 'commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
       throw new Error(`${notAsCommittedMessage(converted)}: ${how}`);
     }
-    const extensions = ownLfsExtensions(listing);
+    const extensions = lfsExtensions(listing);
     if (extensions.length > 0 && run.has(LFS_NAME) && [...by.values()].includes(LFS_NAME)) {
       throw new Error(lfsExtensionMessage(extensions));
     }

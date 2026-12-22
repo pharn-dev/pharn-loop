@@ -150,9 +150,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   the run's worktree failed ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)).
 - An agent turn can no longer have Git LFS start a program of its own in a gate round
   ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)). Of the repository's own configuration, a round's checkout and the
-  tree ids the driver reads now run no Git LFS extension or custom transfer agent, and a download at that checkout uses
-  no `core.sshCommand`, `core.askPass` or credential helper. `run` refuses a base with files in Git LFS whose extension
-  only that configuration sets: set it in your global configuration.
+  tree ids the driver reads now run no custom transfer agent, and of any configuration no Git LFS extension
+  ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)), and a download at that checkout uses
+  no `core.sshCommand`, `core.askPass` or credential helper. `run` refuses a base with files in Git LFS when
+  git's configuration sets an extension.
 - `run` names the filter when it refuses a base whose Git LFS is set up in the repository's configuration with a command
   no round runs. It said to commit the output of `git add --renormalize .`, which changed nothing.
 - An agent turn that removes or rewrites the base round's coverage report, which the check at entry keeps

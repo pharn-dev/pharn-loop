@@ -63,7 +63,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
    that the directory is the run's own worktree, as `clean` does. The checkout runs no filter but Git LFS and
    git-crypt, as the run recorded them before its first step, whatever configuration defines another, has
-   Git LFS start no program that only the repository's own configuration names, and
+   Git LFS start no extension, nor another program that only the repository's own configuration names, and
    writes line ends as a clone does. A submodule the run
    moved or added stays checked out, at its recorded commit. Then it reads every file of the commit back, and checks that git would record
    the commit's tree there: a file git wrote otherwise than the commit holds it, through an

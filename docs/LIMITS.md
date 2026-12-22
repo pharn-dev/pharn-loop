@@ -379,8 +379,8 @@
   works only once the turn's rewrite of a filter the base names runs, or of a script that filter runs. So
   is code that a filter of your global configuration writes where git ignores it
   ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)): through a script of the repository the
-  turn rewrites, a Python module it adds that `python3 -m nbstripout` loads, or a `git-lfs` it puts first
-  on the `PATH`.
+  turn rewrites, also as a Git LFS extension, a Python module it adds that `python3 -m nbstripout` loads, or
+  a `git-lfs` it puts first on the `PATH`.
   `ident`,
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
   the commit holds code with a bug and the round's checkout code that works, stop the run
@@ -839,10 +839,11 @@
        and the round checks that out.
 
        Git LFS starts programs of its own settings too, and a turn can write those
-       ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)). Those that only the repository's own
-       configuration names do not run at a round's checkout or when the driver reads a tree id: an extension
-       (`lfs.extension.*`) copies its input, and there is no custom transfer agent (`lfs.customtransfer.*`,
-       `lfs.standalonetransferagent`). When a round's checkout downloads an object the repository lacks, git-lfs
+       ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), or change what they run. At a round's
+       checkout and when the driver reads a tree id, an extension (`lfs.extension.*`) copies its input,
+       whatever configuration names it, and there is no custom transfer agent
+       (`lfs.customtransfer.*`, `lfs.standalonetransferagent`) that only the repository's own configuration
+       names. When a round's checkout downloads an object the repository lacks, git-lfs
        uses the `core.sshCommand`, `core.askPass` and credential helpers of your global or system
        configuration only, so a download that needs the repository's own fails and stops the run
        `terminal (git-error)`. `run` downloads the base's objects before the first step with all of them,
@@ -894,8 +895,9 @@
        example, cannot run. A filter that only cleans, such as nbstripout's, converts nothing at a
        checkout and is not refused. Set up in your global or system configuration, it is when the base
        holds a file it would change, such as a notebook with its outputs (3 below): the driver's commit
-       would change it too, though no turn did. Nor can a base with files in Git LFS whose extension only the
-       repository's own configuration sets: set it in your global configuration;
+       would change it too, though no turn did. Set up in the repository's own configuration, as
+       `nbstripout --install` does, such a base is taken, and the run's commit can hold that file changed. Nor can a base with files in Git LFS while any
+       configuration sets a Git LFS extension;
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
        attribute in `.gitattributes`. So are two paths that differ in letter case only and hold other

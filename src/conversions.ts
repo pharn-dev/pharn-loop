@@ -64,9 +64,9 @@ const CREDENTIAL_HELPER = /^credential\.(?:.+\.)?helper$/i;
 
 /**
  * Each key of `listing` that `pins` holds of and the repository's own configuration sets, with the last value git's other
- * configuration gives it, or `none`.
+ * configuration gives it, or an empty one.
  */
-function pinned(listing: string, pins: (key: string) => boolean, none: (key: string) => string): [string, string][] {
+function pinned(listing: string, pins: (key: string) => boolean): [string, string][] {
   const outer = new Map<string, string>();
   const own = new Set<string>();
   for (const { scope, key, value } of configRecords(listing)) {
@@ -74,21 +74,22 @@ function pinned(listing: string, pins: (key: string) => boolean, none: (key: str
     if (isOwnScope(scope)) own.add(key);
     else outer.set(key, value);
   }
-  return [...own].map((key) => [key, outer.get(key) ?? none(key)]);
+  return [...own].map((key) => [key, outer.get(key) ?? ""]);
 }
 
 /**
- * The settings that keep git-lfs from starting a program only the repository's own configuration names, which an agent
- * turn can set (CORE-1380), from a listing of PROGRAM_SETTINGS (configRecords): each is pinned to git's other
- * configuration, as filterSettings pins a filter. Where that has none, an extension runs `copy`, a program that prints
- * what it reads, so git-lfs writes the pointer it writes with no extension, and a custom transfer agent is none.
+ * The settings that keep git-lfs from starting a program an agent turn can set or change, from a listing of
+ * PROGRAM_SETTINGS (configRecords). An extension, whatever configuration names it, runs `copy`, a program that prints what
+ * it reads, so git-lfs writes the pointer it writes with no extension: git-lfs starts one each time it cleans a file, and
+ * what it runs may be a file of the work tree, as a filter's may (CORE-1393). A custom transfer agent only the repository's
+ * own configuration names is none (CORE-1380).
  */
 export function lfsSettings(listing: string, copy: string): [key: string, value: string][] {
-  return pinned(
-    listing,
-    (key) => LFS_EXTENSION.test(key) || LFS_TRANSFER.test(key),
-    (key) => (LFS_EXTENSION.test(key) ? copy : ""),
-  );
+  const keys = new Set(configRecords(listing).map(({ key }) => key));
+  return [
+    ...[...keys].filter((key) => LFS_EXTENSION.test(key)).map((key): [string, string] => [key, copy]),
+    ...pinned(listing, (key) => LFS_TRANSFER.test(key)),
+  ];
 }
 
 /**
@@ -97,23 +98,17 @@ export function lfsSettings(listing: string, copy: string): [key: string, value:
  * so git's other ones follow it.
  */
 export function transportSettings(listing: string): [key: string, value: string][] {
-  const settings = pinned(
-    listing,
-    (key) => TRANSPORT.test(key),
-    () => "",
-  );
+  const settings = pinned(listing, (key) => TRANSPORT.test(key));
   const helpers = configRecords(listing).filter(({ key }) => CREDENTIAL_HELPER.test(key));
   if (!helpers.some(({ scope }) => isOwnScope(scope))) return settings;
   const outer = helpers.filter(({ scope }) => !isOwnScope(scope));
   return [...settings, ["credential.helper", ""], ...outer.map(({ key, value }): [string, string] => [key, value])];
 }
 
-/** The Git LFS extensions whose program only the repository's own configuration names in `listing`: no round runs it. */
-export function ownLfsExtensions(listing: string): string[] {
-  const names = lfsSettings(listing, "").flatMap(([key, value]) =>
-    value === "" ? [LFS_EXTENSION.exec(key)?.[1]] : [],
-  );
-  return [...new Set(names.filter((name) => name !== undefined))].sort();
+/** The Git LFS extensions git's configuration sets a program of in `listing`: no round runs it (lfsSettings). */
+export function lfsExtensions(listing: string): string[] {
+  const names = configRecords(listing).flatMap(({ key }) => LFS_EXTENSION.exec(key)?.[1] ?? []);
+  return [...new Set(names)].sort();
 }
 
 /**
