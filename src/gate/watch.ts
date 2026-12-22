@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
-import { type Git, pathBytes, startablePath, type TreeFiles } from "../git.js";
+import { type Git, pathBytes, ReadTimeLimitError, startablePath, type TreeFiles } from "../git.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -523,7 +523,8 @@ export interface SetupBase {
  * listed once, and its package.json files. A file inside a submodule the base records is read from the submodule
  * checked out at `root`, at the commit the base records: undefined when it is not checked out there or git cannot read
  * that commit in it. A file larger than git's output may be read whole (64 MiB) is undefined too. Throws with git's
- * error when git cannot read or fetch a file that is there: what the setup command reaches cannot be told then.
+ * error when git cannot read or fetch a file that is there, and when a listing or a read is killed at its time limit:
+ * what the setup command reaches cannot be told then.
  */
 export function setupBaseOf(git: Pick<Git, "filesOf" | "gitlinks">, root: string, base: string): SetupBase {
   const files = git.filesOf(root, base);
@@ -539,8 +540,9 @@ export function setupBaseOf(git: Pick<Git, "filesOf" | "gitlinks">, root: string
     if (existsSync(pathBytes(join(dir, ".git")))) {
       try {
         held = git.filesOf(startablePath(dir), link.commit);
-      } catch {
-        // Its repository lacks the commit, or git cannot be started in it.
+      } catch (error) {
+        // Its repository lacks the commit, or git cannot be started in it. A listing killed at its time limit says neither.
+        if (error instanceof ReadTimeLimitError) throw error;
       }
     }
     inSubmodules.set(link.path, held);

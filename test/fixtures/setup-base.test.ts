@@ -45,7 +45,7 @@ function reach(repo: FixtureRepo, setup = "npm ci"): ReturnType<typeof setupReac
 }
 
 /** Points the remote of `clone` at a script that writes what git was told about prompts, and then does not answer. */
-function stall(clone: PartialClone): { said: string } {
+function stall(clone: Pick<PartialClone, "stateHome" | "git">): { said: string } {
   const said = join(clone.stateHome, "env.txt");
   const remote = join(clone.stateHome, "remote.sh");
   writeFileSync(remote, `printf '%s %s\\n' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE" > '${said}'\nexec sleep 10\n`);
@@ -124,6 +124,22 @@ describe("what an install as the setup command reaches", () => {
     expect(reached.files).toHaveLength(3 * PACKAGES);
     // build.sh, load.js and last.js of every package.
     expect(clone.fetches()).toBe(3);
+  });
+
+  test("a submodule whose files cannot be listed within the time limit is an error, not one that is not followed", () => {
+    const lib = newRepo(workspace());
+    lib.git("config", "uploadpack.allowFilter", "true");
+    const repo = newRepo({ "package.json": "{}\n" });
+    mkdirSync(join(repo.dir, "vendor"));
+    // Without the trees too: listing the files is a fetch.
+    repo.git("clone", "--quiet", "--filter=tree:0", "--no-checkout", `file://${lib.dir}`, "vendor/lib");
+    repo.git("-c", "advice.addEmbeddedRepo=false", "add", "vendor/lib");
+    repo.git("commit", "--quiet", "--message", "a submodule");
+    stall({ stateHome: repo.stateHome, git: (...args) => repo.git("-C", "vendor/lib", ...args) });
+    const git = createGit(repo.env);
+    const limited = { ...git, filesOf: (cwd: string, treeish: string) => git.filesOf(cwd, treeish, 1_500) };
+    const base = setupBaseOf(limited, repo.dir, "HEAD");
+    expect(() => setupReach("sh vendor/lib/packages/p0/tools/build.sh", null, base)).toThrow(/killed at its limit/);
   });
 });
 

@@ -1069,7 +1069,8 @@
     bare name matches the file name at any depth, as a `--gate-file` pattern does. A path inside a
     submodule the base records is one too when the commit the base records for it holds a file there,
     read from the submodule as your checkout has it, and is followed; one `run` cannot read there, the
-    submodule not being checked out, is one whatever it holds, and is not followed. It is compared
+    submodule not being checked out or its clone lacking that commit and git not fetching it, is one
+    whatever it holds, and is not followed. It is compared
     inside the checked-out submodule. A `package.json` and a
     lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
     `bun.lockb`) are never one: every install reads them, and a turn that adds a dependency changes
