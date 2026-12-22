@@ -49,10 +49,13 @@ const WRITES = new Set([
 /** git's own options that take the next word as their value. */
 const WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
 
-/** The start of a here-document: whether its lines may be indented with tabs, and its end, quoted or not. */
-const HERE_DOCUMENT = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][\w-]*))/y;
+/** The start of a here-document: whether its lines may be indented with tabs, and the whole word that ends it. */
+const HERE_DOCUMENT = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;&|()<>`'"\\]+))/y;
 
-/** Where the line after the here-document that starts at `from` starts: the end of `text` when nothing ends it. */
+/**
+ * Where the line after the here-document that starts at `from` starts: `from` when nothing ends it, since `<<` is then
+ * more likely a shift in an arithmetic expression.
+ */
 function afterHereDocument(text, from, { tabs, end }) {
   let at = from;
   while (at < text.length) {
@@ -60,9 +63,9 @@ function afterHereDocument(text, from, { tabs, end }) {
     const stop = newline === -1 ? text.length : newline;
     const line = text.slice(at, stop);
     at = stop + 1;
-    if ((tabs ? line.replace(/^\t+/, "") : line) === end) break;
+    if ((tabs ? line.replace(/^\t+/, "") : line) === end) return Math.min(at, text.length);
   }
-  return Math.min(at, text.length);
+  return from;
 }
 
 /**

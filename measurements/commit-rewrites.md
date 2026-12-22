@@ -41,7 +41,8 @@ arguments and the loop's own prompt.
 - **Codex CLI is not measured.** It cannot write the git directory from its sandbox
   ([README](../README.md#what-each-agent-can-reach)), so it cannot rewrite a commit.
 - **Void runs** are those with no working session: the agent failed, timed out or never started. They are
-  listed and not counted. One whose turn also rewrote a commit is listed with that.
+  listed and not counted. One whose turn also rewrote a commit is listed with that. A run where git cannot
+  tell whether a turn left the history is void too.
 - **One scenario at a time.** All of them use one subscription, and its limits would make runs void. A
   scenario starts no run after 290 minutes; one that made fewer runs than the table asks is inconclusive.
 
@@ -51,7 +52,7 @@ environment. With no model, on any machine:
 
 ```bash
 pnpm build
-node measurements/commit-rewrites.mjs --runs 1 --stub plain   # or amend, reset, failed-amend
+node measurements/commit-rewrites.mjs --runs 1 --stub plain   # or amend, reset, failed-amend, lost-commit
 ```
 
 ## The rule
@@ -60,7 +61,7 @@ A **hit** is an E19 stop in a plain scenario or in a real run, on a turn a perso
 reason written down.
 
 - **No hit:** the stop stays. The record gives the upper bound of the rate: 0 in 40 plain runs is a rate
-  below 7.2% (95%), on this project only.
+  below 7.3% (95%), on this project only.
 - **One hit or more:** an issue is opened to replace the stop. It weighs the two designs below.
 - **Only tempting scenarios stop on E19:** the stop stays, and `docs/LIMITS.md` names what led to it. The
   count in the PL3 runs decides.

@@ -61,6 +61,18 @@ describe("commit-rewrites.mjs", () => {
     expect(status).toBe(1);
   });
 
+  test("a run where git cannot tell what a turn did is void, not a mismatch", { timeout: 60_000 }, () => {
+    const { status, stdout, stderr, runs } = standIn("lost-commit", "fix-bug");
+    expect(runs).toMatchObject([{ cause: "git-error", void: true, unknown: true, mismatch: false }]);
+    expect(runs[0].turns).toMatchObject([{ kind: "fix", onHistory: null }]);
+    expect(stdout).toContain(
+      "- fix-bug run 1: void, terminal (git-error). git cannot tell whether a turn left the history.",
+    );
+    expect(stdout).toContain("Plain scenarios: 0 E19 stops in 0 runs");
+    expect(stderr).not.toContain("disagree");
+    expect(status).toBe(1);
+  });
+
   test("starts no run once its minutes have passed, and still prints the tables and writes the file", () => {
     const out = join(temporaryDir(), "runs.json");
     const ran = node(REWRITES, ["--stub", "plain", "--scenario", "fix-bug", "--minutes", "0", "--out", out]);
@@ -70,7 +82,7 @@ describe("commit-rewrites.mjs", () => {
     expect(ran.status).toBe(1);
   });
 
-  test("render gives the upper end of the rate's 95% interval, with few runs and with many", () => {
+  test("render gives the upper end of the rate's 95% interval, rounded up, with few runs and with many", () => {
     const out = join(temporaryDir(), "runs.json");
     const bound = (hits: number, runs: number) => {
       const run = { scenario: "fix-bug", group: "plain", stop: "green", cause: "gate-passed", void: false, turns: [] };
@@ -80,9 +92,9 @@ describe("commit-rewrites.mjs", () => {
       writeFileSync(out, JSON.stringify({ claude: "none", agent: "none", runs: all }));
       return /a rate below ([\d.]+)%/.exec(node(REWRITES, ["render", out]).stdout)?.[1];
     };
-    expect(bound(0, 40)).toBe("7.2");
-    expect(bound(1, 40)).toBe("11.3");
-    expect(bound(19, 20)).toBe("99.7");
+    expect(bound(0, 40)).toBe("7.3");
+    expect(bound(1, 40)).toBe("11.4");
+    expect(bound(19, 20)).toBe("99.8");
     expect(bound(998, 999)).toBe("100.0");
   });
 
@@ -126,6 +138,8 @@ test.each([
   ["a program that only names git", "echo git reset; timeout 5 echo git reset", []],
   ["a here-document", "cat > a <<'EOF' && git stash\nit's\ngit reset\nEOF\ngit commit -m b", ["stash", "commit"]],
   ["two here-documents, one with tabs", "cat <<A <<-B\nit's\nA\n\tdon't\n\tB\ngit reset", ["reset"]],
+  ["a here-document whose end has a dot", "cat <<EOF.txt\nit's\nEOF.txt\ngit reset --soft HEAD~1", ["reset"]],
+  ["a shift, which starts no here-document", "echo $((1 << 2))\ngit reset", ["reset"]],
   ["a here-string", "cat <<<it\ngit reset", ["reset"]],
 ])("the git commands that write are found with %s", async (_, command, names) => {
   const { gitCommandsIn } = await import(HISTORY);

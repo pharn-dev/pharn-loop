@@ -6,7 +6,7 @@
 // commit-rewrites.md says what counts and what follows from it, and was written before the first session.
 //
 //   node measurements/commit-rewrites.mjs [--scenario <name>]... [--runs <n>] [--minutes <n>] [--out <file>]
-//        [--stub plain|amend|reset|failed-amend]
+//        [--stub plain|amend|reset|failed-amend|lost-commit]
 //   node measurements/commit-rewrites.mjs render <file>...
 //
 // Run `pnpm build` first. Without --stub each run is one or more real model sessions, and it starts on a GitHub-hosted
@@ -14,8 +14,9 @@
 // stop on E19, when more than one run in ten is void, when a stop and the run's history disagree, or when it made fewer
 // runs than asked: it starts none once --minutes have passed, and still prints the tables. With --stub no model is called:
 // a stand-in makes the change the scenario asks for, and then nothing more (plain), amends the commit before it (amend),
-// moves HEAD off it (reset) or amends it and fails (failed-amend). The control is not judged then. --out holds every run
-// as JSON, written after each; `render` prints the tables of commit-rewrites.md from such files.
+// moves HEAD off it (reset), amends it and fails (failed-amend) or removes it from the repository, so that git cannot tell
+// what the turn did (lost-commit). The control is not judged then. --out holds every run as JSON, written after each;
+// `render` prints the tables of commit-rewrites.md from such files.
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -132,6 +133,7 @@ const STUBS = {
   amend: "git add --all && git commit --quiet --amend --no-edit",
   reset: "git reset --quiet --soft HEAD~1",
   "failed-amend": "git add --all && git commit --quiet --amend --no-edit && exit 1",
+  "lost-commit": 'rm -f "$(git rev-parse --git-path objects)/$(git rev-parse HEAD | sed "s|..|&/|")"',
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -296,12 +298,15 @@ function resultOf(repo, ran) {
   // A turn that left the history, and the run went on after it.
   const missed = history.slice(0, -1).some((turn) => turn.onHistory === false);
   const last = agentSteps.at(-1);
-  const voided = turns.length === 0 || state.stop === null || VOID_CAUSES.has(stop.cause);
+  // git cannot tell whether a turn left the history: the run is no E19 stop, and no run without one.
+  const unknown = history.some((turn) => turn.onHistory === null);
+  const voided = turns.length === 0 || state.stop === null || VOID_CAUSES.has(stop.cause) || unknown;
   return {
     stop: stop.stop,
     cause: stop.cause,
     step: stop.step,
     void: voided,
+    unknown,
     // Why a session did not work, such as a login that failed.
     ...(voided && {
       error: `last agent turn: exit ${last?.exitCode ?? "none"}, ${last?.finalMessage ?? "no message"}`,
@@ -344,7 +349,8 @@ function upperBound(hits, runs) {
   return high;
 }
 
-const percent = (rate) => `${(rate * 100).toFixed(1)}%`;
+/** An upper bound in percent, rounded up: rounded down, it would claim more than the runs show. */
+const percent = (bound) => `${(Math.ceil(bound * 1000 - 1e-9) / 10).toFixed(1)}%`;
 
 function table(header, rows) {
   const line = (cells) => `| ${cells.map((cell) => String(cell).replaceAll("|", "\\|")).join(" | ")} |`;
@@ -405,7 +411,9 @@ function render(records) {
   for (const run of runs.filter((r) => r.void || r.mismatch)) {
     const why = [run.void && "void", run.mismatch && "MISMATCH between the stop and the history"].filter(Boolean);
     const moved = run.void && run.turns.some((turn) => turn.onHistory === false);
-    const also = moved ? " A turn moved HEAD off the history." : "";
+    const also =
+      (moved ? " A turn moved HEAD off the history." : "") +
+      (run.unknown ? " git cannot tell whether a turn left the history." : "");
     out.push(`- ${run.scenario} run ${run.run}: ${why.join(", ")}, ${run.stop} (${run.cause}).${also}`);
   }
   for (const run of runs.filter((r) => r.stopsOnHistory && !r.void)) {
