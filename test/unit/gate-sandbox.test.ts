@@ -24,13 +24,13 @@ function rulesOf(profile: string): string[] {
 }
 
 describe("the sandbox-exec profile", () => {
-  test("allows everything, and denies renaming or removing each directory, whole paths only", () => {
+  test("allows everything, and denies renaming, removing or mounting over each directory, whole paths only", () => {
     const rules = rulesOf(sandboxProfile(["/w/root", "/w/root/src", "/w", "/w/root/src/deep"]));
-    expect(rules).toEqual(['(deny file-write-unlink (regex "^/w(|/root|/root/src|/root/src/deep)$"))']);
+    expect(rules).toEqual(['(deny file-write-unlink file-mount (regex "^/w(|/root|/root/src|/root/src/deep)$"))']);
   });
 
   test("a lone path is a literal", () => {
-    expect(rulesOf(sandboxProfile(["/only"]))).toEqual(['(deny file-write-unlink (literal "/only"))']);
+    expect(rulesOf(sandboxProfile(["/only"]))).toEqual(['(deny file-write-unlink file-mount (literal "/only"))']);
     expect(rulesOf(sandboxProfile([]))).toEqual([]);
   });
 
@@ -38,7 +38,7 @@ describe("the sandbox-exec profile", () => {
     const odd = '/w/a"b\\c d.e(f)[g]{h}|i^$*+?';
     const rules = rulesOf(sandboxProfile([odd, "/w/plain"]));
     expect(rules).toEqual([
-      '(deny file-write-unlink (regex "^/w/(a\\"b\\\\\\\\c d\\\\.e\\\\(f\\\\)\\\\[g\\\\]\\\\{h\\\\}\\\\|i\\\\^\\\\$\\\\*\\\\+\\\\?|plain)$"))',
+      '(deny file-write-unlink file-mount (regex "^/w/(a\\"b\\\\\\\\c d\\\\.e\\\\(f\\\\)\\\\[g\\\\]\\\\{h\\\\}\\\\|i\\\\^\\\\$\\\\*\\\\+\\\\?|plain)$"))',
     ]);
   });
 
@@ -56,24 +56,26 @@ describe("the sandbox-exec profile", () => {
   test("a path too long for a regular expression is a literal", () => {
     const long = `/a/${"y".repeat(1010)}`;
     expect(rulesOf(sandboxProfile([long, "/a/z"]))).toEqual([
-      `(deny file-write-unlink (literal "${long}"))`,
-      '(deny file-write-unlink (literal "/a/z"))',
+      `(deny file-write-unlink file-mount (literal "${long}"))`,
+      '(deny file-write-unlink file-mount (literal "/a/z"))',
     ]);
   });
 
   test("a common prefix never ends inside a character of two code units", () => {
     const rules = rulesOf(sandboxProfile(["/w/\u{1F600}a", "/w/\u{1F601}b"]));
-    expect(rules).toEqual(['(deny file-write-unlink (regex "^/w/(\u{1F600}a|\u{1F601}b)$"))']);
+    expect(rules).toEqual(['(deny file-write-unlink file-mount (regex "^/w/(\u{1F600}a|\u{1F601}b)$"))']);
   });
 });
 
 describe("bubblewrap's arguments", () => {
-  test("bind the host whole, each directory onto itself in order, keep no capability, and go to the directory", () => {
+  test("let the command make no user namespace, bind the host whole, each directory onto itself in order, keep no capability, and go to the directory", () => {
     const notUtf8 = Buffer.from([0x2f, 0x77, 0x2f, 0x63, 0x61, 0x66, 0xff]);
     const args = bwrapArguments([Buffer.from("/w"), notUtf8], "/w");
     expect(args.at(-1)).toBe(0);
     const parts = args.subarray(0, -1).toString("latin1").split("\0");
     expect(parts).toEqual([
+      "--unshare-user",
+      "--disable-userns",
       "--dev-bind",
       "/",
       "/",
@@ -165,15 +167,16 @@ describe("finding the sandbox", () => {
 describe("the refusal", () => {
   const optOut =
     'A person, not an agent, may instead set "gateSandbox": false in .pharn/loop.json at the base commit, which lets ' +
-    "a gate command move the work tree's directories away and back unseen";
+    "a gate command move the work tree's directories away and back, or mount other code over them, unseen";
 
   test("names the problem, the fix for the platform, and the key that turns the sandbox off, which is a person's", () => {
     expect(sandboxRefusal("bubblewrap exited 1", "linux")).toBe(
-      "the gate's sandbox cannot start: bubblewrap exited 1. To run, install bubblewrap and let it create " +
-        "unprivileged user namespaces: on Ubuntu 24.04, on a host you keep, load the AppArmor profile " +
+      "the gate's sandbox cannot start: bubblewrap exited 1. To run, install bubblewrap 0.8.0 or later and let it " +
+        "create unprivileged user namespaces: on Ubuntu 24.04, on a host you keep, load the AppArmor profile " +
         "bwrap-userns-restrict of the apparmor-profiles package (docs/LIMITS.md), and only on a throwaway CI runner " +
         "lift the restriction for every program with sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; " +
-        `in a container, bubblewrap needs a seccomp profile that allows them. ${optOut}`,
+        "in a container, bubblewrap needs a seccomp profile that allows them and a /proc/sys it can write " +
+        `(docs/LIMITS.md). ${optOut}`,
     );
     expect(sandboxRefusal("sandbox-exec exited 71", "darwin")).toBe(
       "the gate's sandbox cannot start: sandbox-exec exited 71. To run, start pharn-loop outside any other sandbox, " +

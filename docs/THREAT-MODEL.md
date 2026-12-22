@@ -46,7 +46,8 @@
 - An agent that obeys planted text inside its own session. The gate judges the result, not the
   session.
 - Code the gate runs that writes outside git or calls the network: the gate's sandbox keeps a gate
-  command from moving the work tree's directories and those above it, and limits nothing else.
+  command from moving the work tree's directories and those above it or mounting over them, and
+  limits nothing else.
   `--sandbox` is planned.
 - A credential that the run can read being sent out by code the gate runs. The planned sandbox, with
   a limited network, narrows this.

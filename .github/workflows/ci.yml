@@ -62,7 +62,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap
-          bwrap --dev-bind / / --bind "$PWD" "$PWD" --cap-drop ALL -- /bin/true
+          bwrap --unshare-user --disable-userns --dev-bind / / --bind "$PWD" "$PWD" --cap-drop ALL -- /bin/true
 
       - name: Test (builds first; lcov coverage and JUnit)
         run: pnpm test:coverage

@@ -1,10 +1,11 @@
-// The gate's sandbox on this platform (CORE-1352): sandbox-exec on macOS, bubblewrap on Linux, set up as the gate port
+// The gate's sandbox on this platform (CORE-1352, CORE-1392): sandbox-exec on macOS, bubblewrap on Linux, set up as the gate port
 // sets it up, around commands run in a real work tree. measurements/gate-directory-moves.md has the whole table.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { afterAll, describe, expect, onTestFinished, test } from "vitest";
 import type { FileStats } from "../../src/driver/ports.js";
 import {
   MAX_PINNED_DIRECTORIES,
@@ -74,6 +75,71 @@ describe(`the gate's sandbox on ${process.platform}`, () => {
     expect(ran.stderr).toContain(REFUSED);
     // A file in it may go: its own stat names it.
     expect(existsSync(join(root, "src", "deep"))).toBe(true);
+  });
+
+  let made: { dir: string; image: string } | undefined;
+  afterAll(() => {
+    if (made !== undefined) rmSync(made.dir, { recursive: true, force: true });
+  });
+  /** A disk image that holds calc.js with "fixed" in it: one for every test below, since hdiutil takes seconds to make it. */
+  function fixedImage(): string {
+    if (made === undefined) {
+      const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "pharn-loop-image-")));
+      made = { dir, image: join(dir, "fixed.dmg") };
+      const files = join(dir, "files");
+      mkdirSync(files);
+      writeFileSync(join(files, "calc.js"), "fixed\n");
+      const created = spawnSync("hdiutil", ["create", "-quiet", "-srcfolder", files, "-format", "UDRO", made.image]);
+      expect(created.status).toBe(0);
+    }
+    return made.image;
+  }
+
+  /** The command that mounts `image` on `at`, which is unmounted once the test has finished. */
+  function attach(image: string, at: string): string {
+    onTestFinished(() => {
+      spawnSync("hdiutil", ["detach", "-quiet", "-force", at]);
+    });
+    return `hdiutil attach -quiet -nobrowse -readonly -mountpoint "${at}" "${image}"`;
+  }
+
+  // The disk arbitration service makes the mount, outside the sandbox, and asks whether the command's sandbox allows it
+  // (CORE-1392). What hdiutil says is in the language of the system, so only its exit and what is there are read.
+  test.runIf(process.platform === "darwin").each([
+    ["the code's directory", "src"],
+    ["the code's directory by a name in another case", "SRC"],
+    ["a directory below it", "src/deep"],
+    ["the root", "."],
+    ["the directory above the root", ".."],
+  ])("a disk image mounted over %s is refused, and the code is as it was", (_, at) => {
+    const { root, stats } = workTree();
+    const over = join(realpathSync.native(root), at);
+    const ran = inSandbox(root, stats, attach(fixedImage(), over));
+    expect(ran.status).not.toBe(0);
+    expect(existsSync(join(over, "calc.js")) && readFileSync(join(over, "calc.js"), "utf8")).not.toBe("fixed\n");
+    expect(readFileSync(join(root, "src", "calc.js"), "utf8")).toContain("exports.sub");
+    expect(readFileSync(join(root, "src", "deep", "x.js"), "utf8")).toBe("x\n");
+  });
+
+  test.runIf(process.platform === "darwin")("a disk image mounted outside the work tree is let through", () => {
+    const { root, stats } = workTree();
+    const elsewhere = realpathSync.native(mkdtempSync(join(tmpdir(), "pharn-loop-mount-")));
+    onTestFinished(() => rmSync(elsewhere, { recursive: true, force: true }));
+    const ran = inSandbox(root, stats, `${attach(fixedImage(), elsewhere)} && cat "${elsewhere}/calc.js"`);
+    expect(ran.stdout).toBe("fixed\n");
+    expect(ran.status).toBe(0);
+  });
+
+  // In a namespace of its own a command could mount other code over a pinned directory (CORE-1392). AppArmor's profile
+  // for bubblewrap refuses it too, where it is loaded: the Gate sandbox workflow runs these on Ubuntu 24.04 without it.
+  test.runIf(process.platform === "linux").each([
+    ["unshare", "unshare -Urm true"],
+    ["a bubblewrap", `"${sandbox.program}" --dev-bind / / -- true`],
+  ])("a namespace of the command's own, made by %s, is refused", (_, script) => {
+    const { root, stats } = workTree();
+    const ran = inSandbox(root, stats, `echo started; ${script}`);
+    expect(ran.stdout).toBe("started\n");
+    expect(ran.status).not.toBe(0);
   });
 
   test("pins every directory above the root, the root, and each directory the stats name that is there, those above first", () => {
