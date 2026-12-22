@@ -87,7 +87,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   whatever sparse checkout your checkout has ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)).
   Your own checkout stays sparse. In a partial clone, git fetches the contents of the files your sparse
   checkout leaves out when `run` makes the worktree, asking for no password and within 30 minutes, and `run`
-  refuses with git's error when it cannot. It is one fetch, of 45 to 103 MB in three large repositories
+  refuses with git's error when it cannot. That is one fetch, of 45 to 103 MB in three large repositories. What
+  `run` reads before it, `.pharn/loop.json` and, with an install as `--setup`, the `package.json` files and what
+  their install scripts name, is fetched one file at a time: about 3,200 fetches and 42 minutes in one of them
   ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/sparse-partial-clone.md)).
   A gate command that passes only on the files your sparse checkout keeps can be red at entry, and paths your sparse

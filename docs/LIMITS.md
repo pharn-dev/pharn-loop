@@ -804,8 +804,8 @@
     setup and removal in four projects, 16 s in one with 79,000 files under `node_modules`, with no
     download, against rounds of 4 s to 10 minutes
     ([measured](../measurements/clean-rounds.md)). In a sparse checkout each round writes every file
-    of the commit, as in a full one: 8 to 59 s of the driver's own work in repositories of 12,000 to
-    70,000 files, on a busy laptop
+    of the commit, as in a full one, and takes about as long: 7 to 25 s of the driver's own work in
+    repositories of 12,000 to 70,000 files, on a laptop, against 7 to 23 s in a full clone
     ([measured](../measurements/sparse-partial-clone.md)).
   - **What git writes is what the commit holds.** git converts a file when it checks the commit out, as
     filters, attributes and settings say, and an agent turn can write them where no commit holds them:
@@ -1307,13 +1307,19 @@
   the disk could be written by a test, loaded and removed again, unseen, and the squash would hold
   the file the gate never ran on ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). Your
   own checkout stays sparse. In a partial clone, git fetches the contents of the files your sparse
-  checkout leaves out when `run` makes the worktree: once, in one fetch, of 45 to 103 MB in 6 to 22 s
+  checkout leaves out when `run` makes the worktree, in one fetch: 45 to 103 MB in 5 to 26 s
   for repositories of 12,000 to 70,000 files ([measured](../measurements/sparse-partial-clone.md)).
   `run` does so rather than refuse ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)), and
-  prints nothing while it fetches. A base with more directories than the gate's sandbox pins (above) is
-  refused before anything is fetched. When git cannot
-  fetch them, `run` refuses with git's error and leaves no worktree and no branch. git asks for no
-  password there (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`): a remote that needs one your
+  prints nothing while it fetches. What `run` reads of the base before that, and your clone lacks, git
+  fetches one file at a time, with no time limit, and it can ask for a password there:
+  `.pharn/loop.json`, and with an install as `--setup` every `package.json` and each file their install
+  scripts name, to any depth. That was 72 more fetches and
+  a start about a minute longer in one repository, and about 3,200 fetches and 42 minutes in another, where
+  the packs they left made the next run slower too. With such a setup command, run in a clone made with no
+  `--filter`. A base with more directories than the gate's sandbox pins (above) is refused before the
+  worktree's files are fetched, but after those reads. When git cannot fetch the worktree's files, `run`
+  refuses with git's error and leaves no worktree and no branch. git asks for no
+  password at that checkout (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`): a remote that needs one your
   credential helper does not give makes `run` refuse with git's error, and a checkout that takes
   longer than 30 minutes is killed and `run` refuses, saying so. A helper that asks in a window of its
   own, as `GIT_ASKPASS` or `ssh` can, still asks until then. The time limit kills git itself, not the
