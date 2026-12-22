@@ -271,6 +271,7 @@ try {
     row.push(`${megabytes(Math.max(...of("first", ({ fetched }) => [fetched.bytes])))}`);
     row.push(shown(of("first", ({ fetched }) => [fetched.seconds])));
     row.push(shown(of("first", ({ start }) => [start])), shown(of("second", ({ start }) => [start])));
+    row.push(shown(of("full", ({ start }) => [start])));
     row.push(shown(of("first", ({ rounds }) => rounds)), shown(of("second", ({ rounds }) => rounds)));
     row.push(shown(of("full", ({ rounds }) => rounds)));
     console.log(`| ${row.join(" | ")} |`);
