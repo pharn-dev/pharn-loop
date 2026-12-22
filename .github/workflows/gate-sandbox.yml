@@ -48,7 +48,7 @@ jobs:
 
       # docs/LIMITS.md and the README tell a host people keep to give bubblewrap the AppArmor profile Ubuntu ships for it,
       # rather than lift the restriction on user namespaces for every program: with the restriction on, the gate's probe
-      # must start under that profile. The profile is unloaded after, so the measurement below runs as CI's own runs do.
+      # must start under that profile. The profile is unloaded after, so 24.04 is measured without it, as it comes.
       - name: Check the AppArmor profile the docs give
         if: matrix.os == 'ubuntu-24.04'
         run: |
