@@ -237,7 +237,7 @@ export function hostSandbox(): GateSandbox {
 }
 
 export function fixtureRun(repo: FixtureRepo, overrides: Partial<RunOptions> = {}): RunOptions {
-  const git = createGit(repo.env);
+  const git = createGit(repo.env, { fetches: true });
   const id = newRunId();
   const task = overrides.task ?? "Remove the bug";
   const base = git.head(repo.dir);

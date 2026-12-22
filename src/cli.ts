@@ -505,7 +505,9 @@ async function run(
   const givenPairing = cli["agent-command"] === undefined ? null : templateModelProblem(cli, (flag) => `--${flag}`);
   if (givenPairing !== null) return usageError(io, givenPairing);
 
-  const git = createGit(context.env);
+  // It may fetch: in a partial clone the base is read, and the worktree made, before any agent turn. The driver's own git
+  // (`ports`) and every other command's fetch nothing.
+  const git = createGit(context.env, { fetches: true });
   // git's version is read before git is asked anything else: no run starts on a git older than the driver needs.
   const oldGit = gitVersionProblem(context.env);
   if (oldGit !== null) return refuse(io, oldGit);
@@ -734,7 +736,8 @@ async function run(
       stateless = undoStart(git, store, io, { root, path, branch, base, id });
       throw error;
     }
-    return report(io, state, git, root);
+    // Agent turns have run: the report reads with a git that fetches nothing.
+    return report(io, state, createGit(context.env), root);
   } finally {
     lock.release();
     if (stateless) removeLockDir(lockPath(commonDir, id));
