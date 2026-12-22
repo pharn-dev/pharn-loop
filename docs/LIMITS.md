@@ -829,6 +829,16 @@
        the round checks out the bytes the commit holds. A `process` the turn adds where the record
        has none turns a required filter off, so its checkout fails and the run stops
        `terminal (git-error)`. The driver's commit of a turn still runs the filters a turn defines.
+
+       Git LFS starts programs of its own settings too, and a turn can write those
+       ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)). Those that only the repository's own
+       configuration names do not run at a round's checkout or when the driver reads a tree id: an extension
+       (`lfs.extension.*`) copies its input, and there is no custom transfer agent (`lfs.customtransfer.*`,
+       `lfs.standalonetransferagent`). When a round's checkout downloads an object the repository lacks, git-lfs
+       uses the `core.sshCommand`, `core.askPass` and credential helpers of your global or system
+       configuration only, so a download that needs the repository's own fails and stops the run
+       `terminal (git-error)`. `run` downloads the base's objects before the first step with all of them,
+       and Git LFS keeps what a turn commits, so a round downloads only what was deleted since.
     2. **Every file of the commit is read back after the checkout**: its bytes, a symbolic link's
        target, its type and its executable bit. One that differs stops the run `terminal (git-error)`
        before the setup command, and the output names it, unless one of these holds:
@@ -874,7 +884,8 @@
     1. when a filter other than Git LFS and git-crypt, or one of these two set up another way, such as
        git-crypt with `--key-file`, converts a file. Such a project, one that uses transcrypt for
        example, cannot run. A filter that only cleans, such as nbstripout's, converts nothing at a
-       checkout and is not refused;
+       checkout and is not refused. Nor can a base with files in Git LFS whose extension only the
+       repository's own configuration sets: set it in your global configuration;
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
        attribute in `.gitattributes`. So are two paths that differ in letter case only and hold other
@@ -898,10 +909,7 @@
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)). A filter of your global or system
     configuration whose command names a file of the repository, or loads one, such as
     `sh tools/clean.sh`, a turn can change by editing that file: it can then write the work tree after
-    the read-back, and the gate runs other code than the commit holds. Not covered either: the
-    programs Git LFS itself reads from the repository's configuration, such as `lfs.extension.*` and a
-    custom transfer agent ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), now also when Git LFS
-    is installed with `--local`; a fetch a partial clone makes when the driver reads the
+    the read-back, and the gate runs other code than the commit holds. Not covered either: a fetch a partial clone makes when the driver reads the
     work tree after the round's checkout, through a transport the repository's configuration names
     ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)): the checkout and the read-back fetch
     nothing ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)); a process a turn or its

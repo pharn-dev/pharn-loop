@@ -7,7 +7,7 @@
 // what is measured is which files the gate gets and what the squash holds. The filters are stand-ins
 // (test/support/fake-lfs.mjs, fake-crypt.mjs); rows R1 and R2 run the real git-lfs and git-crypt, and are skipped where
 // they are not installed. It prints the table of checkout-conversions.md, and exits 1 when a row differs from that
-// file's last column. Row ids given as arguments (`L1 X2`) run alone. `--dist <dir>` runs another build, such as main's,
+// file's last column, or no row has an id given. Row ids given as arguments (`L1 X2`) run alone. `--dist <dir>` runs another build, such as main's,
 // and compares nothing. Rows run one at a time.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -242,6 +242,11 @@ async function measure(row) {
   }
 }
 
+const unknownIds = args.filter((arg) => !ROWS.some(({ id }) => id === arg));
+if (unknownIds.length > 0) {
+  console.error(`no row has the id ${unknownIds.join(", ")}: the rows are ${ROWS.map(({ id }) => id).join(", ")}`);
+  process.exit(1);
+}
 const recorded = existsSync(join(here, "checkout-conversions.md"))
   ? readFileSync(join(here, "checkout-conversions.md"), "utf8").split("\n")
   : [];

@@ -33,11 +33,17 @@ import {
   GIT_CRYPT_HEADER,
   gitCryptKey,
   isGitCrypt,
+  isOwnScope,
   knownFilters,
+  lfsSettings,
   NO_CONVERSIONS,
   namedFilters,
+  ownFiltersOff,
+  ownLfsExtensions,
   ownValue,
+  PROGRAM_SETTINGS,
   smudges,
+  transportSettings,
 } from "./conversions.js";
 import type { SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
@@ -359,8 +365,10 @@ export interface Git {
    * whatever its `ignore` says. With checked-out submodules, a hash of their own work trees follows it after a "+", and
    * so does one of the files in the directory of a submodule that is not checked out, which git does not list. Two
    * work trees with the same files have the same id. The index of the work tree is not changed;
-   * ignored files are not read. No filter the repository's own configuration defines runs (filtersOff): a file such a
-   * filter would convert is read as it is. A checked-out submodule whose path is not UTF-8 throws: git cannot be started in it.
+   * ignored files are not read. No filter the repository's own configuration defines runs but those of `conversions`, as
+   * recorded (filtersOff): a file another would convert is read as it is. Without `conversions`, a file that git-crypt or
+   * a Git LFS set up there converts is read, and written to the repository's objects, as it is on disk. A checked-out
+   * submodule whose path is not UTF-8 throws: git cannot be started in it.
    */
   tree: (cwd: string, conversions?: Conversions) => string;
   /**
@@ -472,8 +480,9 @@ export interface Git {
   addWorktree: (root: string, path: string, branch: string, base: string, limitMs?: number) => Conversions;
   /**
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
-   * the tree whose id `tree` gives, before its "+", but for a file that a filter only the repository's own configuration
-   * defines converts, which runs here and not for `tree`. Nothing is committed inside a submodule.
+   * the tree whose id `tree` gives with the same `conversions`, before its "+", but for a file that another filter only the
+   * repository's own configuration defines converts, which runs here and not for `tree`. So does a Git LFS extension set
+   * there. Nothing is committed inside a submodule.
    */
   commitAll: (cwd: string, message: string, conversions?: Conversions) => void;
   /**
@@ -681,7 +690,7 @@ function hooksOff(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 /**
  * The settings that turn off, by its name, each filter the repository's own configuration defines (CORE-1345), from a
- * listing of `git config --null --show-scope --get-regexp ^filter\\.` (configRecords), and that pin each setting of
+ * listing of PROGRAM_SETTINGS (configRecords), and that pin each setting of
  * `recorded`, what a run recorded before its first step (CORE-1369). Its own configuration is the scopes `local`, which
  * the files it includes report too, and `worktree`, which an agent turn can write. Each key of `FILTER_KEYS` that one of
  * them sets for a filter, named as hookNames reads a name, and that `recorded` does not hold, is pinned to the last value
@@ -699,7 +708,7 @@ export function filterSettings(
   const ours = new Set<string>();
   for (const { scope, key, value } of configRecords(listing)) {
     if (filterKey(key) === null) continue;
-    if (scope === "local" || scope === "worktree") ours.add(key);
+    if (isOwnScope(scope)) ours.add(key);
     else outer.set(key, value);
   }
   return [
@@ -710,9 +719,9 @@ export function filterSettings(
   ];
 }
 
-/** git's listing of the filters its configuration at `cwd` defines, read with `gitArgs` first: empty when it has none. */
-function filterListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[] = []): string {
-  const args = [...gitArgs, "config", "--null", "--show-scope", "--get-regexp", "^filter\\."];
+/** git's listing of PROGRAM_SETTINGS in its configuration at `cwd`, read with `gitArgs` first: empty when it has none. */
+function programListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[] = []): string {
+  const args = [...gitArgs, "config", "--null", "--show-scope", "--get-regexp", PROGRAM_SETTINGS];
   const listed = spawnGit(cwd, args, { env });
   // 1: no key matched.
   if (listed.status === 1 && listed.error === undefined) return "";
@@ -720,17 +729,30 @@ function filterListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly st
 }
 
 /**
+ * The program an extension of Git LFS is pinned to when no configuration but the repository's own names one: it prints
+ * what it reads. By its path, since a turn may put another in a directory of the PATH. Where it is not there, git-lfs
+ * fails on the empty command, and the run stops.
+ */
+const COPY = existsSync("/bin/cat") ? "/bin/cat" : "";
+
+/**
  * `env` with every filter that the repository's own configuration at `cwd` defines turned off, but for the settings
- * `recorded`: see filterSettings. git reads the configuration with `gitArgs` first, such as the git directory of a run's
- * worktree.
+ * `recorded`: see filterSettings. So is each program that configuration has git-lfs start (lfsSettings), and with
+ * `checkout`, where git-lfs downloads an object the repository lacks, those it reaches a server with (transportSettings).
+ * git reads the configuration with `gitArgs` first, such as the git directory of a run's worktree.
  */
 function filtersOff(
   cwd: string,
   env: NodeJS.ProcessEnv,
   recorded: Readonly<Record<string, string>> = {},
-  gitArgs: readonly string[] = [],
+  { gitArgs = [], checkout = false }: { gitArgs?: readonly string[]; checkout?: boolean } = {},
 ): NodeJS.ProcessEnv {
-  return withSettings(env, filterSettings(filterListing(cwd, env, gitArgs), recorded));
+  const listing = programListing(cwd, env, gitArgs);
+  return withSettings(env, [
+    ...filterSettings(listing, recorded),
+    ...lfsSettings(listing, COPY),
+    ...(checkout ? transportSettings(listing) : []),
+  ]);
 }
 
 /**
@@ -1306,6 +1328,19 @@ export function unknownFilterMessage(paths: readonly string[], filters: readonly
   );
 }
 
+/**
+ * Why a run cannot start from a base that keeps files in Git LFS while the repository's own configuration sets the
+ * extensions `names` of it: no round runs their programs (lfsSettings).
+ */
+export function lfsExtensionMessage(names: readonly string[]): string {
+  const many = names.length > 1;
+  return (
+    `the repository's configuration sets the Git LFS ${many ? "extensions" : "extension"} ${names.join(", ")}: a run ` +
+    `does not run ${many ? "their programs" : "its program"}, since an agent turn could change what it runs. Set ` +
+    `${many ? "them" : "it"} in your global configuration instead, or remove ${many ? "them" : "it"}, and run again`
+  );
+}
+
 /** Why a run cannot start from a base whose files `paths` git would record otherwise once checked out (CORE-1370). */
 export function recordedOtherwiseMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
@@ -1321,7 +1356,7 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
 interface ReadBack {
   /** Those git's checkout wrote otherwise than the commit holds them, as pathText gives them, in order. */
   converted: string[];
-  /** The filter the commit's own `.gitattributes` give each file of `converted` that has one, by its path. */
+  /** With `record`, the filter the commit's own `.gitattributes` give each file that has one, by its path. */
   filters: Map<string, string>;
   /** Those the run changed that git-crypt encrypts, and that cannot be judged, in order. */
   edited: string[];
@@ -1415,8 +1450,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         utimesSync(copy, atime, mtime);
       }
       // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it;
-      // so is each filter the repository's own configuration defines, which a turn can set (CORE-1345).
-      // but those the run recorded before its first step (CORE-1369).
+      // so is each filter the repository's own configuration defines, which a turn can set (CORE-1345), but those the run
+      // recorded before its first step (CORE-1369).
       const scoped = { ...filtersOff(cwd, hooksOff(cwd, env), recorded), GIT_INDEX_FILE: copy };
       const run = (args: string[]): string => outputOf(args, spawnGit(cwd, args, { env: scoped }));
       stageAll(cwd, scoped);
@@ -2019,9 +2054,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       }
       const paths = (of: Iterable<{ path: Buffer }>): string[] => [...of].map(({ path }) => pathText(path)).sort();
       const filters = new Map<string, string>();
-      for (const { path } of converted) {
-        const filter = filterOf.get(names(path));
-        if (filter !== undefined) filters.set(pathText(path), filter);
+      if (record) {
+        for (const [path, filter] of filterOf) filters.set(pathText(Buffer.from(path, "latin1")), filter);
       }
       return { converted: paths(converted), filters, edited: paths(unjudged), files };
     } finally {
@@ -2089,7 +2123,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const program = isAbsolute(named) ? named : isProgram(inGit) ? inGit : programOnPath(named, quiet);
       return program !== null && isOutside(program) ? program : null;
     };
-    const listing = names.size === 0 ? "" : filterListing(path, quiet);
+    const listing = names.size === 0 ? "" : programListing(path, quiet);
     const filters = knownFilters([...names], listing, find);
     const digests = new Map<string, string>();
     for (const name of names) {
@@ -2102,22 +2136,32 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     const conversions = { filters, files: {}, keys: {} };
     const read = { gitDir, commit, before: commit, reads: quiet, objects, conversions, record: true };
     const { converted, filters: by, files } = readBack(path, read);
-    // A filter that git runs and the record leaves out is named first: its attribute is in the commit already.
-    const run = new Set(configRecords(listing).map(({ key }) => filterKey(key)?.name));
-    const unknown = [...by].filter(([, filter]) => run.has(filter) && !smudges(filters, filter));
-    if (unknown.length > 0) {
+    /** Refuses the base for the files of `paths` whose filter is one of `among`, when there are any. */
+    const refuseFor = (paths: readonly string[], among: ReadonlySet<string | undefined>): void => {
+      const unknown = paths.filter((file) => by.has(file) && among.has(by.get(file)));
+      if (unknown.length === 0) return;
       throw new Error(
         unknownFilterMessage(
-          unknown.map(([file]) => file),
-          unknown.map(([, filter]) => filter),
+          unknown,
+          unknown.map((file) => by.get(file) ?? ""),
         ),
       );
-    }
+    };
+    // A filter that git runs and the record leaves out is named first: its attribute is in the commit already.
+    const run = new Set(configRecords(listing).map(({ key }) => filterKey(key)?.name));
+    refuseFor(converted, new Set([...run].filter((name) => name !== undefined && !smudges(filters, name))));
     if (converted.length > 0) {
       const how = 'commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
       throw new Error(`${notAsCommittedMessage(converted)}: ${how}`);
     }
+    const extensions = ownLfsExtensions(listing);
+    if (extensions.length > 0 && run.has(LFS_NAME) && [...by.values()].includes(LFS_NAME)) {
+      throw new Error(lfsExtensionMessage(extensions));
+    }
     const other = recordedOtherwise(path, commit, quiet, filters);
+    // A file that holds what its Git LFS pointer names is not in `converted`, and is recorded as it is when no round runs
+    // the filter.
+    refuseFor(other, ownFiltersOff(listing, filters));
     if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
     return { filters, files, keys };
   };
@@ -2321,7 +2365,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // set one, and the gate would run what it writes. Nor is anything fetched (CORE-1344): a promisor remote, its
       // upload-pack and its transport are configuration a turn can write too.
       const quiet = {
-        ...filtersOff(path, { ...hooksOff(path, inWorktree), ...common }, conversions.filters, [`--git-dir=${gitDir}`]),
+        ...filtersOff(path, { ...hooksOff(path, inWorktree), ...common }, conversions.filters, {
+          gitArgs: [`--git-dir=${gitDir}`],
+          checkout: true,
+        }),
         ...NO_FETCH,
       };
       const moved = movedSubmodules(path, "HEAD", before);
@@ -2347,7 +2394,12 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
         try {
           const dir = startablePath(join(path, at));
-          const off = filtersOff(dir, hooksOff(dir, inWorktree), {}, [`--git-dir=${repository}`]);
+          const off = filtersOff(
+            dir,
+            hooksOff(dir, inWorktree),
+            {},
+            { gitArgs: [`--git-dir=${repository}`], checkout: true },
+          );
           const reads = { ...off, GIT_INDEX_FILE: join(scratch, "index") };
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342).

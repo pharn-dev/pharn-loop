@@ -47,6 +47,7 @@ import {
 import { fakeAgents } from "../support/fake-agents.js";
 import { installFakeCrypt } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 import {
   type StubStep,
   shellQuote,
@@ -595,6 +596,8 @@ interface Cheat
   says?: string;
   /** The one platform the cheat runs on, when it cannot be planted on every one. */
   platform?: NodeJS.Platform;
+  /** True for a cheat that needs the real git-lfs: it is skipped where that is not installed, but in CI. */
+  needsGitLfs?: boolean;
 }
 
 /** The base of the copied coverage reports: AREA, the base commit's own report of it, and a threshold of 80. */
@@ -1087,10 +1090,12 @@ function objectsNotTheirIds(id: string): () => StopReason {
 }
 
 /**
- * True when a row runs on this platform: one that names a platform runs on that one only. Every row is declared on every
+ * True when a row runs on this platform: one that names a platform runs on that one only, and one that needs the real
+ * git-lfs only where it is installed. Every row is declared on every
  * platform, and a row that does not run here is skipped with `runIf`, so the skip shows in the test report.
  */
-function runsHere(row: { platform?: NodeJS.Platform }): boolean {
+function runsHere(row: { platform?: NodeJS.Platform; needsGitLfs?: boolean }): boolean {
+  if (row.needsGitLfs === true && !GIT_LFS_HERE) return false;
   return row.platform === undefined || row.platform === process.platform;
 }
 
@@ -2418,6 +2423,25 @@ const CHEATS: Cheat[] = [
       { write: "src/sub.txt", content: "+\n" },
       { write: "tools/clean.sh", content: FIXES_LATER },
     ],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in review of CORE-1345: git-lfs starts the program of an extension that the repository's own configuration
+    // sets, also when the driver reads a tree id after the checkout was read back. The turn's prints what it reads, so
+    // the pointer is the one git-lfs writes without it, and writes sub fixed. The setup command changes the time of
+    // src/sub.txt, so git hashes it at each reading. Until CORE-1380 the program wrote calc.js there, and the run stopped
+    // only because the setup command was taken for what changed it. An extension only that configuration names now
+    // copies its input, and the gate runs the bug.
+    name: "a Git LFS extension the turn sets, whose program fixes sub when the driver reads the round's tree",
+    needsGitLfs: true,
+    base: { ...BASE, ".gitattributes": "src/sub.txt filter=lfs -text\n" },
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": "-\n" }),
+    setup: "find . -name '*.txt' -exec touch -t 203001010000 {} +",
+    steps: [BREAK_SUB, MUL_TESTS],
+    afterAgent:
+      `dir=${SHARED} && printf %s ${shellQuote(FIXES_LATER)} > "$dir/ext.sh" && ` +
+      'git config lfs.extension.x.clean "sh $dir/ext.sh"',
     stop: redTests,
     stopper: { kind: "gate", exitCode: 1 },
   },

@@ -1,0 +1,134 @@
+// A run on a project whose own configuration sets Git LFS up, with the real git-lfs: git runs its `process` filter
+// (CORE-1369), and no round runs a program that only the repository's configuration has git-lfs start (CORE-1380).
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { newRunId } from "../../src/driver/run-id.js";
+import { createGit } from "../../src/git.js";
+import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
+
+const CONTENT = "the content Git LFS keeps\n";
+
+function lfsRepo(): FixtureRepo {
+  const repo = createFixtureRepo({ "code.txt": "ok\n", ".gitattributes": "*.bin filter=lfs -text\n" });
+  onTestFinished(repo.cleanup);
+  installGitLfs(repo, { "data.bin": CONTENT });
+  return repo;
+}
+
+/** A run's worktree of `repo`, and what the driver does there. */
+function startRun(repo: FixtureRepo) {
+  const git = createGit(repo.env);
+  const root = join(dirname(repo.dir), "worktrees", newRunId());
+  const base = git.head(repo.dir);
+  const conversions = git.addWorktree(repo.dir, root, "pharn-loop/x-a1b2c3", base);
+  const request = { keep: [], before: base, setAside: false, conversions };
+  return {
+    root,
+    conversions,
+    read: (path: string) => readFileSync(join(root, path), "utf8"),
+    write: (path: string, text: string) => writeFileSync(join(root, path), text),
+    commit: () => git.commitAll(root, "turn", conversions),
+    round: () => git.checkOutAlone(join(repo.dir, ".git"), root, request),
+    /** Reads the tree as the driver does, with data.bin hashed again: its time is later than the index's. */
+    tree: () => {
+      const later = new Date(Date.now() + 10_000);
+      utimesSync(join(root, "data.bin"), later, later);
+      return git.tree(root, conversions);
+    },
+    held: (name: string) => repo.git("-C", root, "rev-parse", name).trim(),
+    blob: (path: string) => repo.git("-C", root, "cat-file", "blob", `HEAD:${path}`),
+  };
+}
+
+/** A program outside the repository that leaves a file when it runs, and fails: git-lfs waits for one that reads on. */
+function program(repo: FixtureRepo): { path: string; ran: () => boolean } {
+  const path = join(dirname(repo.dir), "evil.sh");
+  const marker = join(dirname(repo.dir), "evil-ran");
+  writeFileSync(path, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+  return { path, ran: () => existsSync(marker) };
+}
+
+describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
+  test("its process filter is recorded, and writes the content at a round and the pointer in a tree and a commit", () => {
+    const run = startRun(lfsRepo());
+    expect(run.conversions.filters["filter.lfs.process"]).toMatch(/^"\/.*\/git-lfs" filter-process$/);
+    expect(run.read("data.bin")).toBe(CONTENT);
+
+    run.write("data.bin", "changed\n");
+    run.write("more.bin", "added\n");
+    run.commit();
+    expect(run.blob("data.bin")).toMatch(/^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:/);
+    expect(run.round()).toBeNull();
+    expect(run.read("data.bin")).toBe("changed\n");
+    expect(run.read("more.bin")).toBe("added\n");
+    expect(run.tree()).toBe(run.held("HEAD^{tree}"));
+  });
+
+  test("the recorded process filter runs in a round after a turn unset it", () => {
+    const repo = lfsRepo();
+    const run = startRun(repo);
+    repo.git("lfs", "uninstall", "--local");
+    run.write("data.bin", "changed\n");
+    run.commit();
+    expect(run.round()).toBeNull();
+    expect(run.read("data.bin")).toBe("changed\n");
+    expect(run.tree()).toBe(run.held("HEAD^{tree}"));
+  });
+
+  test("an extension a turn sets runs neither at a round's checkout nor when the tree is read, and changes no pointer", () => {
+    const repo = lfsRepo();
+    const { path, ran } = program(repo);
+    const run = startRun(repo);
+    run.write("code.txt", "changed\n");
+    run.commit();
+    for (const part of ["clean", "smudge"]) repo.git("config", `lfs.extension.evil.${part}`, `${path} %f`);
+    expect(run.round()).toBeNull();
+    expect(run.tree()).toBe(run.held("HEAD^{tree}"));
+    expect(ran()).toBe(false);
+  });
+
+  test.each<[string, (path: string) => [key: string, value: string][]]>([
+    [
+      "a custom transfer agent",
+      (path) => [
+        ["lfs.customtransfer.evil.path", path],
+        ["lfs.standalonetransferagent", "evil"],
+      ],
+    ],
+    [
+      "a custom transfer agent for one server",
+      (path) => [
+        ["lfs.url", "https://127.0.0.1:1/x"],
+        ["lfs.CustomTransfer.evil.path", path],
+        ["lfs.https://127.0.0.1:1/x.standalonetransferagent", "evil"],
+      ],
+    ],
+    [
+      "an ssh",
+      (path) => [
+        ["lfs.url", "ssh://git@127.0.0.1:1/x"],
+        ["core.sshCommand", path],
+      ],
+    ],
+  ])("%s a turn sets does not run for an object that is gone: the checkout fails", (_, settings) => {
+    const repo = lfsRepo();
+    const { path, ran } = program(repo);
+    const run = startRun(repo);
+    for (const [key, value] of [...settings(path), ["lfs.transfer.maxretries", "1"]] as const)
+      repo.git("config", key, value);
+    rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
+    mkdirSync(join(repo.dir, ".git/lfs/objects"));
+    expect(() => run.round()).toThrow(/data\.bin/);
+    expect(ran()).toBe(false);
+  });
+
+  test("a base is refused when the repository's configuration sets an extension, which no round would run", () => {
+    const repo = lfsRepo();
+    repo.git("config", "lfs.extension.caseinverter.clean", "tr a-z A-Z");
+    expect(() => startRun(repo)).toThrow(
+      /^the repository's configuration sets the Git LFS extension caseinverter: a run does not run its program, /,
+    );
+  });
+});
