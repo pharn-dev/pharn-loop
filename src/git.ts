@@ -113,8 +113,14 @@ const CLONE_LINE_ENDS = ["-c", "core.autocrlf=false", "-c", "core.eol=native"];
 export const WORKTREE_CHECKOUT_TIMEOUT_MS = 30 * 60_000;
 
 /**
- * What that checkout runs with: git and Git Credential Manager ask for no password in the terminal, so a remote that
- * needs one the credential helper does not give fails at once rather than waiting for an answer nobody gives.
+ * How long the reads of a base's files before that checkout may take together, in one repository (`filesOf`), and one
+ * read of a file (`showFile`): in a partial clone they fetch from the same remote, so the limit is the checkout's.
+ */
+export const BASE_READ_TIMEOUT_MS = WORKTREE_CHECKOUT_TIMEOUT_MS;
+
+/**
+ * What that checkout and those reads run with: git and Git Credential Manager ask for no password in the terminal, so a
+ * remote that needs one the credential helper does not give fails at once rather than waiting for an answer nobody gives.
  */
 const NO_PROMPT = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
 
@@ -340,6 +346,22 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
+/** The files of a commit or a tree, read many at a time (`filesOf`). */
+export interface TreeFiles {
+  /**
+   * The paths of the files, symbolic links included and submodules not, relative to the repository root. One that is not
+   * UTF-8 is left out: git cannot be asked for it by a text.
+   */
+  paths: ReadonlySet<string>;
+  /**
+   * The text of each file of `paths` that is there, by its path, or undefined for one of more than `largest` bytes, by
+   * default the most a git call may print. In a partial clone, the contents of all of them the clone lacks are fetched
+   * together, in one fetch. Throws with git's error when a content cannot be read or fetched, and when the time limit
+   * is reached.
+   */
+  texts: (paths: Iterable<string>, largest?: number) => Map<string, string | undefined>;
+}
+
 export interface Git {
   /** Why git cannot be found, as `gitVersionProblem` says it, or null when it can. Starts no process. */
   missing: () => string | null;
@@ -379,10 +401,17 @@ export interface Git {
   treeWithout: (cwd: string, paths: readonly string[], conversions?: Conversions) => string;
   /**
    * The text of the file at `path`, relative to the root, in `commit`, which may be any commit or tree id, or null when
-   * it has no file there. Throws when git cannot read `commit` itself: a read that fails is never taken for a file that
-   * is absent.
+   * it has no file there. Throws when git cannot read `commit` itself, or the file, such as one a partial clone cannot
+   * fetch: a read that fails is never taken for a file that is absent. Asks for no password, and is killed at
+   * BASE_READ_TIMEOUT_MS.
    */
   showFile: (cwd: string, commit: string, path: string) => string | null;
+  /**
+   * The files `treeish`, a commit or tree id, holds, listed once, to read many of them in few git calls (TreeFiles).
+   * Every call asks for no password, and git is killed once they have taken `limitMs` together, BASE_READ_TIMEOUT_MS by
+   * default. Throws when git cannot read `treeish`.
+   */
+  filesOf: (cwd: string, treeish: string, limitMs?: number) => TreeFiles;
   /**
    * The paths, relative to the repository root, that differ between `from` and `to`, commits or trees, and match one of
    * `pathspecs`: added, removed or changed. A rename is both its paths, so a file moved into or out of a pathspec is
@@ -1499,6 +1528,112 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     });
     return links;
   };
+  /** The files `treeish` holds, and the reader of their texts (`filesOf`). */
+  const filesOf = (cwd: string, treeish: string, limitMs = BASE_READ_TIMEOUT_MS): TreeFiles => {
+    const reads = { ...env, ...NO_PROMPT };
+    const started = performance.now();
+    /** `run` with the time that is left of the limit, which 0 would turn off. */
+    const limited = <Result>(run: (timeout: number) => Result): Result => {
+      try {
+        return run(Math.max(1, Math.ceil(limitMs - (performance.now() - started))));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
+        throw new Error(
+          `reading the files of ${treeish} was killed at its limit of ${limitMs / 1000}s: in a partial clone git ` +
+            "fetches the files it lacks from your remote, and the fetch did not end",
+        );
+      }
+    };
+    const ids = new Map<string, string>();
+    limited((timeout) =>
+      eachRecord(cwd, ["ls-tree", "-r", "-z", "--full-tree", treeish], { env: reads, timeout }, (entry) => {
+        const tab = entry.indexOf(0x09);
+        const [, type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
+        const path = entry.subarray(tab + 1);
+        if (type === "blob" && isUtf8(path)) ids.set(path.toString("utf8"), id);
+      }),
+    );
+    /**
+     * The contents of `treeish` the repository lacks, listed once, before the first read. `--missing=print` turns git's
+     * own fetch off, and is what git's documentation of partial clones names to find what to fetch in bulk. In a
+     * repository that is not a partial clone nothing is missing, and no later call is made for it.
+     */
+    let missing: Set<string> | null = null;
+    const lacking = (): Set<string> => {
+      if (missing !== null) return missing;
+      const lacked = new Set<string>();
+      const args = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", treeish];
+      limited((timeout) =>
+        eachRecord(
+          cwd,
+          args,
+          { env: reads, timeout },
+          (line) => {
+            if (line[0] === 0x3f) lacked.add(line.toString("latin1", 1));
+          },
+          0x0a,
+        ),
+      );
+      missing = lacked;
+      return lacked;
+    };
+    /**
+     * Fetches `wanted`, blobs the repository lacks, together. `git cat-file` fetches each object it lacks on its own;
+     * `git pack-objects`, since git 2.29, asks the promisor remotes for all it is given and lacks in one fetch, the one
+     * git makes for a missing object, whichever remotes and settings the repository has. The pack it writes is not kept:
+     * the fetch has put the objects in the repository.
+     */
+    const fetchTogether = (wanted: readonly string[]): void => {
+      const args = ["pack-objects", "--stdout", "--quiet", "--window=0"];
+      const quiet = hooksOff(cwd, reads);
+      limited((timeout) => {
+        const packed = spawnGit(cwd, args, { env: quiet, timeout, input: lines(wanted), stdout: "ignore" });
+        outputOf(args, packed);
+      });
+      for (const id of wanted) lacking().delete(id);
+    };
+    return {
+      paths: new Set(ids.keys()),
+      texts: (paths, largest = GIT_BUFFER) => {
+        const asked = new Map<string, string>();
+        for (const path of paths) {
+          const id = ids.get(path);
+          if (id !== undefined) asked.set(path, id);
+        }
+        const wanted = [...new Set(asked.values())];
+        if (wanted.length === 0) return new Map();
+        const lacked = wanted.filter((id) => lacking().has(id));
+        if (lacked.length > 0) fetchTogether(lacked);
+        // What is still missing is an error: read with no fetch of its own, one object at a time.
+        const held = { ...reads, ...NO_FETCH };
+        const small: string[] = [];
+        const check = ["cat-file", "--batch-check"];
+        limited((timeout) =>
+          eachRecord(
+            cwd,
+            check,
+            { env: held, timeout, input: lines(wanted) },
+            (line) => {
+              const [id = "", type, size] = line.toString("latin1").split(" ");
+              if (type !== "blob") throw new Error(`git cannot read the object ${id} of ${treeish}`);
+              if (Number(size) <= largest) small.push(id);
+            },
+            0x0a,
+          ),
+        );
+        const texts = new Map<string, string>();
+        if (small.length > 0) {
+          limited((timeout) =>
+            eachObject(cwd, ["cat-file", "--batch"], { env: held, timeout, input: lines(small) }, (object) => {
+              if (object.content === null) throw new Error(`git cannot read the object ${object.id} of ${treeish}`);
+              texts.set(object.id, object.content.toString("utf8"));
+            }),
+          );
+        }
+        return new Map([...asked].map(([path, id]) => [path, texts.get(id)]));
+      },
+    };
+  };
   /** The directories `treeish` holds at any depth, a submodule counted as one (`directories`). */
   const directories = (cwd: string, treeish: string): string[] => {
     const paths: string[] = [];
@@ -2230,14 +2365,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     tree: (cwd, { filters } = NO_CONVERSIONS) => tree(cwd, [], { recorded: filters }),
     treeWithout: (cwd, paths, { filters } = NO_CONVERSIONS) => tree(cwd, paths, { recorded: filters }),
     showFile: (cwd, commit, path) => {
-      // A commit or tree git cannot read throws here, so the null below means only that the path is absent.
-      git(cwd, "rev-parse", "--verify", "--quiet", `${commit}^{tree}`);
-      const object = `${commit}:${path}`;
-      const type = spawnGit(cwd, ["cat-file", "-t", object], { env });
-      if (type.status !== 0 || type.stdout.trim() !== "blob") return null;
-      const blob = ["cat-file", "blob", object];
-      return outputOf(blob, spawnGit(cwd, blob, { env }));
+      const call = { env: { ...env, ...NO_PROMPT }, timeout: BASE_READ_TIMEOUT_MS };
+      // Whether the file is there is read from the trees: a commit or tree git cannot read throws here, and a content a
+      // partial clone cannot fetch throws below, so the null means only that the path is absent or no file.
+      const listing = ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path];
+      for (const entry of split(outputOf(listing, spawnGit(cwd, listing, { ...call, bytes: true })))) {
+        const tab = entry.indexOf(0x09);
+        const [, type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
+        if (type !== "blob" || pathText(entry.subarray(tab + 1)) !== path) continue;
+        const blob = ["cat-file", "blob", id];
+        return outputOf(blob, spawnGit(cwd, blob, call));
+      }
+      return null;
     },
+    filesOf,
     changedPaths: (cwd, from, to, pathspecs) => {
       if (pathspecs.length === 0) return [];
       // The empty tree's id depends on the repository's object format, so git computes it.

@@ -1312,7 +1312,13 @@
   password there (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`): a remote that needs one your
   credential helper does not give makes `run` refuse with git's error, and a checkout that takes
   longer than 30 minutes is killed and `run` refuses, saying so. A helper that asks in a window of its
-  own, as `GIT_ASKPASS` or `ssh` can, still asks until then. The time limit kills git itself, not the
+  own, as `GIT_ASKPASS` or `ssh` can, still asks until then. What `run` reads of the base before that
+  checkout, and your clone lacks, git fetches the same way: with no password asked for, and at most 30
+  minutes for `.pharn/loop.json`, for the root `package.json`, and for all that a setup command reaches
+  in one repository, after which, or when a fetch fails, `run` refuses with the error and makes
+  nothing. Those files are fetched together, once for each level they are named at: with an install as
+  `--setup`, the `package.json` files, then the files their install scripts name, then those such files
+  name, and so on. `run` prints nothing meanwhile. The time limit kills git itself, not the
   fetch it started: a transport or helper that git ran, such as `ssh`, can keep running after `run`
   refuses, with no run left for `clean` ([CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)).
   The driver's later git calls, such as the

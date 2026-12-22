@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { GateWatch } from "../driver/state.js";
-import { type Git, pathBytes, startablePath } from "../git.js";
+import { type Git, pathBytes, startablePath, type TreeFiles } from "../git.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -508,6 +508,12 @@ export interface SetupBase {
    * submodule the base records, the text at the commit it records, or undefined when that cannot be read here.
    */
   read: (path: string) => string | null | undefined;
+  /**
+   * Reads those of `paths` the base holds together, before `read` is asked for each: in a partial clone that is one
+   * fetch rather than one for each file. `read` gives a file of more than `largest` bytes as undefined then. What an
+   * earlier call read is dropped. `read` gives the same without it, but for `largest`.
+   */
+  ahead?: (paths: Iterable<string>, largest?: number) => void;
   /** The paths of the package.json files the base holds, at any depth. */
   manifests: readonly string[];
 }
@@ -516,38 +522,62 @@ export interface SetupBase {
  * What the setup command can reach of the base commit `base` of the repository at `root`, for setupReach: its files,
  * listed once, and its package.json files. A file inside a submodule the base records is read from the submodule
  * checked out at `root`, at the commit the base records: undefined when it is not checked out there or git cannot read
- * that commit in it.
+ * that commit in it. A file larger than git's output may be read whole (64 MiB) is undefined too. Throws with git's
+ * error when git cannot read or fetch a file that is there: what the setup command reaches cannot be told then.
  */
-export function setupBaseOf(
-  git: Pick<Git, "changedPaths" | "showFile" | "gitlinks">,
-  root: string,
-  base: string,
-): SetupBase {
-  const files = new Set(git.changedPaths(root, null, base, [":(top,glob)**"]));
+export function setupBaseOf(git: Pick<Git, "filesOf" | "gitlinks">, root: string, base: string): SetupBase {
+  const files = git.filesOf(root, base);
   const links = git.gitlinks(root, base);
-  const inSubmodule = (path: string): string | null | undefined => {
-    const link = links.find((candidate) => path.startsWith(`${candidate.path}/`));
-    if (link === undefined) return null;
+  // The files of each submodule a path was asked for in, null when they cannot be read here.
+  const inSubmodules = new Map<string, TreeFiles | null>();
+  const submodule = (link: { path: string; commit: string }): TreeFiles | null => {
+    const known = inSubmodules.get(link.path);
+    if (known !== undefined) return known;
     const dir = join(root, link.path);
+    let held: TreeFiles | null = null;
     // Without its own .git, git would read the repository above it.
-    if (!existsSync(pathBytes(join(dir, ".git")))) return undefined;
-    try {
-      return git.showFile(startablePath(dir), link.commit, path.slice(link.path.length + 1));
-    } catch {
-      return undefined;
+    if (existsSync(pathBytes(join(dir, ".git")))) {
+      try {
+        held = git.filesOf(startablePath(dir), link.commit);
+      } catch {
+        // Its repository lacks the commit, or git cannot be started in it.
+      }
     }
+    inSubmodules.set(link.path, held);
+    return held;
   };
+  /** The files that hold `path`, null when they cannot be read here, and its path in them; undefined when none do. */
+  const holderOf = (path: string): { of: TreeFiles | null; at: string } | undefined => {
+    if (files.paths.has(path)) return { of: files, at: path };
+    const link = links.find((candidate) => path.startsWith(`${candidate.path}/`));
+    if (link === undefined) return undefined;
+    const of = submodule(link);
+    const at = path.slice(link.path.length + 1);
+    return of === null || of.paths.has(at) ? { of, at } : undefined;
+  };
+  let read = new Map<string, string | undefined>();
   return {
     read: (path) => {
-      if (!files.has(path)) return inSubmodule(path);
-      try {
-        return git.showFile(root, base, path);
-      } catch {
-        // A file larger than git's output may be read whole (64 MiB): named, and not followed.
-        return undefined;
+      if (read.has(path)) return read.get(path);
+      const holder = holderOf(path);
+      if (holder === undefined) return null;
+      return holder.of?.texts([holder.at]).get(holder.at);
+    },
+    manifests: [...files.paths].filter((path) => posix.basename(path).toLowerCase() === "package.json"),
+    ahead: (paths, largest) => {
+      read = new Map();
+      // By the files that hold them, each path as the run names it by its path there.
+      const asked = new Map<TreeFiles, Map<string, string>>();
+      for (const path of paths) {
+        const holder = holderOf(path);
+        if (holder === undefined || holder.of === null) continue;
+        const names = asked.get(holder.of) ?? new Map<string, string>();
+        asked.set(holder.of, names.set(holder.at, path));
+      }
+      for (const [of, names] of asked) {
+        for (const [at, text] of of.texts(names.keys(), largest)) read.set(names.get(at) ?? at, text);
       }
     },
-    manifests: [...files].filter((path) => posix.basename(path).toLowerCase() === "package.json"),
   };
 }
 
@@ -698,10 +728,21 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
   // `dir` is the directory of the text's file, from which its words are taken as well as from the root; `cwd` the one
   // it runs in: the root, but for a package.json's install scripts, which an install runs in that package's directory.
   const queue: { text: string; dir: string; cwd: string }[] = [{ text: setup, dir: "", cwd: "" }];
+  base.ahead?.(PACKAGE_MANAGER_SETTINGS);
   for (const path of PACKAGE_MANAGER_SETTINGS) {
     const text = base.read(path);
     if (typeof text === "string") queue.push({ text, dir: "", cwd: "" });
   }
+  /** The paths the words of `texts` name that are not named yet: what following them reads. */
+  function* wordsOf(texts: readonly { text: string; dir: string }[]): Generator<string> {
+    for (const { text, dir } of texts) {
+      for (const word of new Set(text.split(WORD_SEPARATORS))) {
+        for (const path of pathsOf(word, dir)) if (isFollowable(path)) yield path;
+      }
+    }
+  }
+  const isFollowable = (path: string): boolean =>
+    !named.has(path) && !DEPENDENCY_FILES.has(posix.basename(path).toLowerCase());
   const seeded = new Set<string>();
   let installs = false;
   for (;;) {
@@ -714,6 +755,7 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
     }
     if (!installs && reached.some((name) => INSTALL_LIFECYCLE.has(name))) {
       installs = true;
+      base.ahead?.(base.manifests);
       for (const path of base.manifests) {
         if (path === "package.json") continue;
         const scripts = scriptsOf(base.read(path) ?? null) ?? {};
@@ -725,24 +767,31 @@ export function setupReach(setup: string, manifest: string | null, base: SetupBa
       }
     }
     if (queue.length === 0) break;
-    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-      const runs = runWordsOf(next.text);
-      for (const word of next.text.split(WORD_SEPARATORS)) {
-        for (const path of pathsOf(word, next.dir)) {
-          if (named.has(path) || DEPENDENCY_FILES.has(posix.basename(path).toLowerCase())) continue;
-          const text = base.read(path);
-          if (text === null) {
-            // A program the text runs that the base does not hold (`[ -f tools/local.sh ] && sh tools/local.sh`): a turn
-            // that adds it has the setup command run it. Taken from the directory the text runs in alone.
-            if (runs.has(word) && path === runPathOf(word, next.cwd)) named.add(path);
-            continue;
+    // The texts found so far, then those they name, and so on: each such level is read together, so in a partial clone
+    // a run fetches as many times as the files are deep, not once for each.
+    while (queue.length > 0) {
+      const level = queue.splice(0);
+      base.ahead?.(wordsOf(level), FOLLOWED_BYTES);
+      for (const next of level) {
+        const runs = runWordsOf(next.text);
+        // Each word once: a second one in the same text names nothing the first did not.
+        for (const word of new Set(next.text.split(WORD_SEPARATORS))) {
+          for (const path of pathsOf(word, next.dir)) {
+            if (!isFollowable(path)) continue;
+            const text = base.read(path);
+            if (text === null) {
+              // A program the text runs that the base does not hold (`[ -f tools/local.sh ] && sh tools/local.sh`): a turn
+              // that adds it has the setup command run it. Taken from the directory the text runs in alone.
+              if (runs.has(word) && path === runPathOf(word, next.cwd)) named.add(path);
+              continue;
+            }
+            named.add(path);
+            if (text === undefined || followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES) continue;
+            if (text.includes("\0")) continue;
+            followed.add(path);
+            commands.push(...scriptCommandsOf(text));
+            queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path), cwd: "" });
           }
-          named.add(path);
-          if (text === undefined || followed.has(path) || Buffer.byteLength(text) > FOLLOWED_BYTES) continue;
-          if (text.includes("\0")) continue;
-          followed.add(path);
-          commands.push(...scriptCommandsOf(text));
-          queue.push({ text, dir: posix.dirname(path) === "." ? "" : posix.dirname(path), cwd: "" });
         }
       }
     }
@@ -762,12 +811,16 @@ function wordPath(word: string): string | null {
   return path;
 }
 
+/** An empty, `.` or `..` part of a path. */
+const UNPLAIN_PART = /(?:^|\/)\.{0,2}(?:\/|$)/u;
+
 /** True when `path` has no empty, `.` or `..` part. */
-const plainPath = (path: string): boolean =>
-  !path.split("/").some((part) => part === "" || part === "." || part === "..");
+const plainPath = (path: string): boolean => !UNPLAIN_PART.test(path);
 
 /** `path` from the directory `dir` below the root, relative to the root, or null when it leaves the root. */
 function joinedPath(dir: string, path: string): string | null {
+  // Most words of a large base: nothing to normalize.
+  if (plainPath(path)) return `${dir}/${path}`;
   const joined = posix.normalize(posix.join(dir, path));
   return plainPath(joined) ? joined : null;
 }
