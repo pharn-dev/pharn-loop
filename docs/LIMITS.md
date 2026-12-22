@@ -509,11 +509,8 @@
     whatever its sparse checkout leaves out, and the setup command's checkout follows the turn's
     patterns. Recording what it left out before the first turn
     ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)) closes it.
-- **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
-  in the next item: hidden characters in a Markdown file. One is in the item on rounds that start
-  from the turn's commit alone: an attribute or a setting a turn sets in a submodule's own git
-  directory, and a filter there that the setup command's checkout runs
-  ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
+- **A known gap that the cheat fixture set does not hold yet.** A run can end green on it. It is in the
+  next item: hidden characters in a Markdown file.
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
@@ -915,10 +912,37 @@
     ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)): the checkout and the read-back fetch
     nothing ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)); a process a turn or its
     filter left running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); the
-    files of a submodule, the one the run moved and the one the setup command checks out, whose git
-    directory a turn can write too, and in which no filter of its own configuration runs
-    ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)); and a setup command that checks files out
-    again. How each kind of project ends is [measured](../measurements/checkout-conversions.md).
+    files a checked-out submodule holds beside those of its commit (next paragraph); and a setup command
+    that checks files out again. How each kind of project ends is [measured](../measurements/checkout-conversions.md).
+
+    **The files of a submodule are read back too** ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)). An agent turn can write a
+    submodule's own git directory, under `.git/worktrees/<id>/modules/`, and a smudge filter, `ident`,
+    `eol` or `working-tree-encoding` set there converts its files at a checkout, while git shows no change
+    in it. So the driver compares the bytes of every file with the commit recorded for the submodule, at
+    any depth, at two moments:
+    1. **after the round's checkout, one the run moved or added**: a file that differs stops the run
+       `terminal (git-error)`, naming it by its path from the root. No filter of the submodule's own
+       configuration runs at that checkout, and its line ends are those of a clone;
+    2. **after a later round's setup command, every checked-out one**: one that holds a file otherwise
+       makes the round red. The red line, and the next turn's prompt, say that the submodule holds files the
+       run's commits do not record. Not counted: a submodule whose files that differ, and their bytes and
+       permission bits, are what they were just before the first agent turn, at the same recorded commit,
+       such as CRLF line ends that your global `core.autocrlf=true` gives it at every checkout, or a file
+       the setup command patches the same way each time.
+
+    As for the project's own files, one git writes so from the submodule's commit and its own
+    `.gitattributes` alone counts as the commit's, and so does one that these keep in Git LFS and that
+    holds the content its pointer names. This reads every file of each checked-out submodule once before
+    the first agent turn and once per round, and those of a moved one once more; the time is not measured.
+
+    What this costs an honest run: a setup command that writes a tracked file of a submodule another way
+    each time, such as with a timestamp, makes every round red. So does one that patches or decrypts a file
+    of a submodule the run also moves, since the record is of the commit from before. And a run that moves
+    a submodule whose files a filter of your global or system configuration other than Git LFS converts
+    stops `terminal (git-error)`. Not compared: a file the setup command, a hook or a filter it runs there
+    adds to a submodule, or removes from it ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375); one marked
+    skip-worktree and removed makes the round red, above), and the content of the submodule's own git
+    objects ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)).
   - **The gate files git ignores stay**, since each is held against a record taken before the first
     agent turn (below).
   - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
@@ -959,10 +983,10 @@
     runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
     they read a build's output (known gaps above); a hook an agent turn writes in a git directory the
     setup command's git runs hooks from, such as a submodule's under `.git/worktrees/<id>/modules/`,
-    which `git submodule update` runs after its checkout: it can change what the submodule holds, and
-    what the setup command leaves in a submodule is not compared with its recorded commit
-    ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); one that marks a file skip-worktree
-    and removes it makes the round red (above); and the test command after the test turn, which
+    which `git submodule update` runs after its checkout: it can add a file to the submodule or remove
+    one, and the driver compares only the files of its recorded commit that are there
+    ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); one that rewrites such a file, or marks it
+    skip-worktree and removes it, makes the round red (above); and the test command after the test turn, which
     runs in the worktree as that turn left it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`

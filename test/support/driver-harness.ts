@@ -203,6 +203,7 @@ export function fixturePorts(
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     unrecordedSubmodules: ({ root, treeish }) => git.unrecordedSubmodules(root, treeish),
+    alteredSubmodules: ({ root, treeish }) => git.alteredSubmodules(root, treeish),
     notCheckedOut: ({ root, treeish, before, leftOut }) => git.notCheckedOut(root, treeish, before, leftOut),
     leftOutFiles: ({ root }) => git.leftOut(root),
     now: () => new Date().toISOString(),

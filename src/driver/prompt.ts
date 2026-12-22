@@ -229,11 +229,11 @@ export function redResult(state: RunState, files: RedFiles): string {
 
 /**
  * True for a gate command or a check that was not green, and for a setup command before the gate that failed, left files
- * the turn's commit does not hold or no longer checks a submodule out.
+ * the turn's commit does not hold, no longer checks a submodule out or leaves one with other files than its commit's.
  */
 function isRed(step: StepRecord): boolean {
   if (step.kind === "setup") {
-    const left = [...(step.changedFiles ?? []), ...(step.notCheckedOut ?? [])];
+    const left = [...(step.changedFiles ?? []), ...(step.unrecordedSubmodules ?? []), ...(step.notCheckedOut ?? [])];
     return step.timedOut || step.exitCode !== 0 || left.length > 0;
   }
   if (step.kind !== "gate" && step.kind !== "check" && step.kind !== "check-tests") return false;
@@ -252,8 +252,9 @@ function redLine(state: RunState, step: StepRecord): string {
   if (step.timedOut) return `- ${command} timed out`;
   const changed = step.kind === "setup" && step.exitCode === 0 ? (step.changedFiles ?? []) : [];
   if (changed.length > 0) return `- ${command}: ${namedEntries(changed, CHANGED_BY_COMMAND)}, so not in the commit`;
-  const missing = step.kind === "setup" && step.exitCode === 0 ? submodulesLine([], step.notCheckedOut ?? []) : null;
-  if (missing !== null) return `- ${command}: ${missing}`;
+  const setup = step.kind === "setup" && step.exitCode === 0;
+  const submodules = setup ? submodulesLine(step.unrecordedSubmodules ?? [], step.notCheckedOut ?? []) : null;
+  if (submodules !== null) return `- ${command}: ${submodules}`;
   return `- ${command} exited ${step.exitCode}`;
 }
 

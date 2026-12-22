@@ -161,63 +161,68 @@ describe("validateState", () => {
   });
 
   test.each([
-    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 25/],
-    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 25/],
-    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 25/],
-    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 25/],
-    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 25/],
-    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 25/],
+    ["version 1, from before runs had a worktree", { version: 1 }, /version is 1, not 26/],
+    ["version 5, from before a step recorded what was red", { version: 5 }, /version is 5, not 26/],
+    ["version 6, from before a run named JUnit files", { version: 6 }, /version is 6, not 26/],
+    ["version 7, from before a run kept its task's acceptance criteria", { version: 7 }, /version is 7, not 26/],
+    ["version 8, from before a build turn could ask questions", { version: 8 }, /version is 8, not 26/],
+    ["version 9, from before a run kept the model it asks for", { version: 9 }, /version is 9, not 26/],
     [
       "version 10, from before a run could stop on an agent it does not start",
       { version: 10 },
-      /version is 10, not 25/,
+      /version is 10, not 26/,
     ],
     [
       "version 11, from before a run compared the gate's definition with its base",
       { version: 11 },
-      /version is 11, not 25/,
+      /version is 11, not 26/,
     ],
-    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 25/],
+    ["version 12, from before a run recorded where it executes", { version: 12 }, /version is 12, not 26/],
     [
       "version 13, from before the check ran test integrity in block mode with a policy",
       { version: 13 },
-      /version is 13, not 25/,
+      /version is 13, not 26/,
     ],
     [
       "version 14, from before a check held the coverage report against the base round's",
       { version: 14 },
-      /version is 14, not 25/,
+      /version is 14, not 26/,
     ],
-    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 25/],
+    ["version 15, from before a run could write its tests first", { version: 15 }, /version is 15, not 26/],
     [
       "version 16, from before a step recorded the files a gate command changed",
       { version: 16 },
-      /version is 16, not 25/,
+      /version is 16, not 26/,
     ],
     [
       "version 17, from before a run compared submodules with the commit that records them",
       { version: 17 },
-      /version is 17, not 25/,
+      /version is 17, not 26/,
     ],
     [
       "version 18, from before a step recorded the files a gate command wrote and put back",
       { version: 18 },
-      /version is 18, not 25/,
+      /version is 18, not 26/,
     ],
-    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 25/],
+    ["version 19, from before a run could stop on a report it cannot remove", { version: 19 }, /version is 19, not 26/],
     [
       "version 20, from before a run recorded the submodules that are not checked out",
       { version: 20 },
-      /version is 20, not 25/,
+      /version is 20, not 26/,
     ],
-    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 25/],
-    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 25/],
+    ["version 21, from before each round started from the commit alone", { version: 21 }, /version is 21, not 26/],
+    ["version 22, from before a run kept the git it started with", { version: 22 }, /version is 22, not 26/],
     [
       "version 23, from before a run kept the digest of the base round's coverage report",
       { version: 23 },
-      /version is 23, not 25/,
+      /version is 23, not 26/,
     ],
-    ["version 24, from before a run recorded the filters of its base", { version: 24 }, /version is 24, not 25/],
+    ["version 24, from before a run recorded the filters of its base", { version: 24 }, /version is 24, not 26/],
+    [
+      "version 25, from before a run recorded the submodules whose files are not as committed",
+      { version: 25 },
+      /version is 25, not 26/,
+    ],
     ["no conversions", { conversions: undefined }, /conversions is not an object/],
     ["conversions with no filters", { conversions: { files: {}, keys: {} } }, /conversions\.filters is not an object/],
     [
@@ -313,6 +318,21 @@ describe("validateState", () => {
       "a submodule from before the first turn with an empty path",
       { submodulesBeforeTurns: { "": "files:ab12" } },
       /submodulesBeforeTurns has an entry that is not a path and an id: ""/,
+    ],
+    [
+      "altered submodules from before the first turn that are a list",
+      { alteredSubmodulesBeforeTurns: [] },
+      /alteredSubmodulesBeforeTurns is not an object/,
+    ],
+    [
+      "an altered submodule from before the first turn with no id",
+      { alteredSubmodulesBeforeTurns: { lib: "" } },
+      /alteredSubmodulesBeforeTurns has an entry that is not a path and an id: "lib"/,
+    ],
+    [
+      "no record of the altered submodules from before the first turn",
+      { alteredSubmodulesBeforeTurns: undefined },
+      /alteredSubmodulesBeforeTurns is not an object/,
     ],
     [
       "submodules not checked out before the first turn that are a list",
@@ -770,6 +790,11 @@ describe("validateState", () => {
       /unrecordedSubmodules is set, and the step is not a build or fix turn/,
     ],
     [
+      "unrecorded submodules on the setup command at entry",
+      { kind: "setup", iteration: 0, unrecordedSubmodules: [] },
+      /unrecordedSubmodules is set, and the step is not a build or fix turn or a later setup command/,
+    ],
+    [
       "no unrecorded submodules field",
       { unrecordedSubmodules: undefined },
       /steps\[0\]\.unrecordedSubmodules is not null or a list/,
@@ -841,9 +866,11 @@ describe("validateState", () => {
       phase: "stopped",
       // A path named __proto__ is an own entry, as JSON.parse makes it, never the record's prototype.
       submodulesBeforeTurns: JSON.parse('{"lib":"files:ab12","__proto__":"0123+cd34"}'),
+      alteredSubmodulesBeforeTurns: { lib: "0123 4567 89ab" },
       steps: [
         sampleStep({ kind: "build", iteration: 1, unrecordedSubmodules: [] }),
-        sampleStep({ seq: 2, kind: "fix", iteration: 2, unrecordedSubmodules: ["lib", "lib/vendor"] }),
+        sampleStep({ seq: 2, kind: "setup", iteration: 1, unrecordedSubmodules: ["lib"] }),
+        sampleStep({ seq: 3, kind: "fix", iteration: 2, unrecordedSubmodules: ["lib", "lib/vendor"] }),
       ],
       stop: { stop: "cap", cause: "iteration-cap", step: 'fix (iteration 2): the submodules "lib", "lib/vendor" x' },
     });

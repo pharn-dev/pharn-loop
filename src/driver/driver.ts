@@ -93,7 +93,11 @@ import { tailText } from "./tail.js";
 // submodules the turn's commit records that are not checked out, or whose repository sets a sparse checkout: no gate
 // command would run on the commit recorded for them, or not on every file of it, so a turn that moved, added or emptied
 // one, or set a sparse checkout in one, is red in the same way, judged against the port's answer from the same
-// moment. Such a submodule after the test turn is a change that is not a test (T2).
+// moment. Such a submodule after the test turn is a change that is not a test (T2). After a later round's setup command
+// the `alteredSubmodules` port names the checked-out submodules that hold a file otherwise than their recorded commit
+// does, by the bytes on disk, which git does not show where a filter or an attribute a turn set in the submodule's own
+// git directory converts it: the gate would run other files than the squash delivers, so the round is red. One that
+// held the same just before the first agent turn is not counted (CORE-1368).
 // After a committed test, build or fix turn, the `descends` port says whether the turn's commit descends from the commit
 // the step before it left: one that does not moved HEAD off the run's history, so the run's commits would no longer
 // hold every commit a step judged, and the run stops terminal (git-error) (E19), as it does when git cannot say.
@@ -207,6 +211,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     ignoredGateFiles: null,
     baseCoverage: null,
     submodulesBeforeTurns: null,
+    alteredSubmodulesBeforeTurns: null,
     notCheckedOutBeforeTurns: null,
     checker: { ...options.checker },
     testFirst: { mode: options.testFirst, command: null, entryTests: null, result: null },
@@ -480,8 +485,9 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const step = currentStep(state);
     // Before the run's first agent turn, what the work tree holds that git ignores is recorded: from then on a gate file
     // the run adds and git ignores is a change too, though no commit or tree holds it. So are the submodules that then
-    // hold files the work tree's commit does not record, and those that are not checked out: what the setup command left
-    // there, or did not check out, is not a turn's. The three are written at once.
+    // hold files the work tree's commit does not record, those that hold a file otherwise than their recorded commit, and
+    // those that are not checked out: what the setup command left there, or did not check out, is not a turn's. All are
+    // written at once.
     if (isAgentTurn(step.kind) && (state.ignoredGateFiles === null || state.submodulesBeforeTurns === null)) {
       const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, state, step);
       const submodules = ignored === null ? null : readSubmodulesBeforeTurns(ports, state, step);
@@ -704,8 +710,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         ? readNonTests(ports, state, step, workTree)
         : null;
     // A committed build or fix turn: the submodules that hold files its commit does not record, and those it records that
-    // are not checked out (E18). After a later setup command, only the second: one it checked out at entry and no longer
-    // does would leave the gate to run without it (S7).
+    // are not checked out (E18). After a later setup command, the second, since one it checked out at entry and no longer
+    // does would leave the gate to run without it, and those whose files are not as their recorded commit holds them (S7).
     const submodules =
       (step.kind === "build" || step.kind === "fix" || laterSetup) && compared && workTree !== null
         ? readUnrecorded(ports, state, step, workTree.commit)
@@ -747,7 +753,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       nonTests: nonTests === "unreadable" ? null : nonTests,
       gateChanges: gateChanges === "unreadable" ? null : gateChanges,
       changedFiles: changedFiles === "unreadable" ? null : changedFiles,
-      unrecordedSubmodules: submodules === "unreadable" || laterSetup ? null : (submodules?.unrecorded ?? null),
+      unrecordedSubmodules: submodules === "unreadable" ? null : (submodules?.unrecorded ?? null),
       notCheckedOut: submodules === "unreadable" ? null : (submodules?.notCheckedOut ?? null),
       writtenFiles: writtenFiles === "unreadable" ? null : writtenFiles,
     };
@@ -1094,8 +1100,9 @@ function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record
 }
 
 /**
- * The submodules that hold files the work tree's commit would not record, and those that are not checked out, just
- * before the run's first agent turn, or null when they cannot be read: why is written out. They are read against the tree
+ * The submodules that hold files the work tree's commit would not record, those that hold a file otherwise than their
+ * recorded commit does, and those that are not checked out, just before the run's first agent turn, or null when they
+ * cannot be read: why is written out. They are read against the tree
  * that commit would hold (`treeBeforeTurns`), so a submodule the setup command moved to another commit is read against
  * that commit, as the first turn's commit records it.
  */
@@ -1103,12 +1110,13 @@ function readSubmodulesBeforeTurns(
   ports: Ports,
   state: RunState,
   step: Step,
-): Pick<RunState, "submodulesBeforeTurns" | "notCheckedOutBeforeTurns"> | null {
+): Pick<RunState, "submodulesBeforeTurns" | "alteredSubmodulesBeforeTurns" | "notCheckedOutBeforeTurns"> | null {
   const { root } = state;
   const treeish = committedTree(treeBeforeTurns(state));
   try {
     return {
       submodulesBeforeTurns: ports.unrecordedSubmodules({ root, treeish }),
+      alteredSubmodulesBeforeTurns: ports.alteredSubmodules({ root, treeish }),
       notCheckedOutBeforeTurns: ports.notCheckedOut({ root, treeish, before: {} }),
     };
   } catch (error) {
@@ -1130,7 +1138,9 @@ function readNotCheckedOut(ports: Ports, state: RunState, commit: string, leftOu
 /**
  * The submodules whose directory holds other files than `commit`, the turn's commit, records for them, and other than
  * they held just before the run's first agent turn, and those it records that are not checked out (`readNotCheckedOut`),
- * but the ones the first list names; or "unreadable" when a port could not say: why is written out.
+ * but the ones the first list names; or "unreadable" when a port could not say: why is written out. For `step` a later
+ * setup command, the first list is of the submodules that hold a file otherwise than their recorded commit does, but the
+ * ones the second names.
  */
 function readUnrecorded(
   ports: Ports,
@@ -1139,9 +1149,16 @@ function readUnrecorded(
   commit: string,
 ): { unrecorded: string[]; notCheckedOut: string[] } | "unreadable" {
   try {
-    // The setup command may leave what it likes in a submodule, as at entry, but a file of its commit off the disk: such
-    // a submodule counts as not checked out (CORE-1342).
-    if (step.kind === "setup") return { unrecorded: [], notCheckedOut: readNotCheckedOut(ports, state, commit, true) };
+    // The setup command may add what files it likes in a submodule, as at entry. A file of the recorded commit it leaves
+    // off the disk makes the submodule count as not checked out (CORE-1342), and one it writes otherwise than that commit
+    // holds it, and than before the first turn, is not what the squash delivers (CORE-1368).
+    if (step.kind === "setup") {
+      const notCheckedOut = readNotCheckedOut(ports, state, commit, true);
+      const altered = ports.alteredSubmodules({ root: state.root, treeish: commit });
+      const unrecorded = newlyUnrecorded(state.alteredSubmodulesBeforeTurns, altered);
+      const missing = new Set(notCheckedOut);
+      return { unrecorded: unrecorded.filter((path) => !missing.has(path)), notCheckedOut };
+    }
     const unrecorded = newlyUnrecorded(
       state.submodulesBeforeTurns,
       ports.unrecordedSubmodules({ root: state.root, treeish: commit }),
