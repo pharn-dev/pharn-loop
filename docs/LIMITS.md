@@ -1311,24 +1311,20 @@
   for repositories of 12,000 to 70,000 files ([measured](../measurements/sparse-partial-clone.md)).
   `run` does so rather than refuse ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)), and
   prints nothing while it fetches. What `run` reads of the base before that, and your clone lacks, git
-  fetches one file at a time, with no time limit, and it can ask for a password there:
-  `.pharn/loop.json`, and with an install as `--setup` every `package.json` and each file their install
-  scripts name, to any depth. That was 72 more fetches and
-  a start about a minute longer in one repository, and about 3,200 fetches and 42 minutes in another, where
-  the packs they left made the next run slower too. With such a setup command, run in a clone made with no
-  `--filter`. A base with more directories than the gate's sandbox pins (above) is refused before the
+  fetches first: `.pharn/loop.json`, the root `package.json`, and what a setup command reaches, together
+  for each level it is named at: with an install as `--setup`, the `package.json` files, then the files
+  their install scripts name, then those such files name, and so on. That was one more fetch in one
+  repository, and 20 more in another, whose scripts reach thousands of files: `run` took 58 s to start
+  there, against 14 s with nothing to fetch. A base with more directories than the gate's sandbox pins (above) is refused before the
   worktree's files are fetched, but after those reads. When git cannot fetch the worktree's files, `run`
   refuses with git's error and leaves no worktree and no branch. git asks for no
   password at that checkout (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`): a remote that needs one your
   credential helper does not give makes `run` refuse with git's error, and a checkout that takes
   longer than 30 minutes is killed and `run` refuses, saying so. A helper that asks in a window of its
-  own, as `GIT_ASKPASS` or `ssh` can, still asks until then. What `run` reads of the base before that
-  checkout, and your clone lacks, git fetches the same way: with no password asked for, and at most 30
-  minutes for `.pharn/loop.json`, for the root `package.json`, and for all that a setup command reaches
-  in one repository, after which, or when a fetch fails, `run` refuses with the error and makes
-  nothing. Those files are fetched together, once for each level they are named at: with an install as
-  `--setup`, the `package.json` files, then the files their install scripts name, then those such files
-  name, and so on. `run` prints nothing meanwhile. The time limit kills git itself, not the
+  own, as `GIT_ASKPASS` or `ssh` can, still asks until then. The reads before
+  that checkout ask for no password either, and have at most 30 minutes for `.pharn/loop.json`, for the
+  root `package.json`, and for all that a setup command reaches in one repository: after that, or when a
+  fetch fails, `run` refuses with the error and makes nothing. The time limit kills git itself, not the
   fetch it started: a transport or helper that git ran, such as `ssh`, can keep running after `run`
   refuses, with no run left for `clean` ([CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)).
   The driver's later git calls, such as the
