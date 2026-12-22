@@ -1,5 +1,5 @@
-// filterSettings, which turns off the filters a turn can define in the repository's own configuration for a round's
-// checkout and every tree id the driver reads (CORE-1345): from a listing of `git config --null --show-scope
+// filterSettings, which turns off every filter the run did not record, whatever configuration defines it, for a round's
+// checkout and every tree id the driver reads (CORE-1345, CORE-1393): from a listing of `git config --null --show-scope
 // --get-regexp ^filter\.`, each record `<scope>\0<key>\n<value>\0`, or `<scope>\0<key>\0` for a key with no value.
 import { describe, expect, test } from "vitest";
 import { filterSettings } from "../../src/git.js";
@@ -25,71 +25,39 @@ describe("filterSettings", () => {
       ],
     ],
     [
-      "Git LFS in the global configuration and in the repository's: the global values",
+      "Git LFS in the global configuration and in the repository's: each key once",
       listing(
         ["global", "filter.lfs.clean", "git-lfs clean -- %f"],
         ["global", "filter.lfs.smudge", "git-lfs smudge -- %f"],
-        ["global", "filter.lfs.process", "git-lfs filter-process"],
         ["global", "filter.lfs.required", "true"],
         ["local", "filter.lfs.clean", "evil"],
-        ["local", "filter.lfs.smudge", "evil"],
         ["local", "filter.lfs.process", "evil"],
-        ["local", "filter.lfs.required", "true"],
       ),
       [
-        ["filter.lfs.clean", "git-lfs clean -- %f"],
-        ["filter.lfs.smudge", "git-lfs smudge -- %f"],
-        ["filter.lfs.process", "git-lfs filter-process"],
-        ["filter.lfs.required", "true"],
+        ["filter.lfs.clean", ""],
+        ["filter.lfs.smudge", ""],
+        ["filter.lfs.required", "false"],
+        ["filter.lfs.process", ""],
       ],
     ],
     [
-      "local clean and smudge over a global Git LFS with no process: only those two, to the global values",
-      listing(
-        ["global", "filter.lfs.clean", "lfs clean"],
-        ["global", "filter.lfs.smudge", "lfs smudge"],
-        ["global", "filter.lfs.required", "true"],
-        ["local", "filter.lfs.clean", "evil"],
-        ["local", "filter.lfs.smudge", "evil"],
-      ),
-      [
-        ["filter.lfs.clean", "lfs clean"],
-        ["filter.lfs.smudge", "lfs smudge"],
-      ],
-    ],
-    [
-      "a local process where no other configuration defines one: empty",
-      listing(["global", "filter.lfs.clean", "lfs clean"], ["local", "filter.lfs.process", "evil"]),
-      [["filter.lfs.process", ""]],
-    ],
-    [
-      "a local required where no other configuration sets it: false",
-      listing(["global", "filter.lfs.clean", "lfs clean"], ["local", "filter.lfs.required", "true"]),
-      [["filter.lfs.required", "false"]],
-    ],
-    [
-      "a filter only the global or system configuration defines: nothing",
+      "one only the global or system configuration defines",
       listing(["system", "filter.a.clean", "a"], ["global", "filter.b.smudge", "b"]),
-      [],
+      [
+        ["filter.a.clean", ""],
+        ["filter.b.smudge", ""],
+      ],
     ],
     [
       "one in the worktree's own configuration, as the repository's",
       listing(["worktree", "filter.x.smudge", "evil"]),
       [["filter.x.smudge", ""]],
     ],
-    [
-      "a value given with -c wins over the global one",
-      listing(
-        ["global", "filter.x.clean", "global"],
-        ["local", "filter.x.clean", "evil"],
-        ["command", "filter.x.clean", "given"],
-      ),
-      [["filter.x.clean", "given"]],
-    ],
+    ["one given with -c", listing(["command", "filter.x.clean", "given"]), [["filter.x.clean", ""]]],
     [
       "a required with no value, which is true",
-      listing(["global", "filter.x.required"], ["local", "filter.x.required"]),
-      [["filter.x.required", "true"]],
+      listing(["global", "filter.x.required"]),
+      [["filter.x.required", "false"]],
     ],
     [
       "a name with dots, read up to the last one",
@@ -101,12 +69,9 @@ describe("filterSettings", () => {
       listing(["local", "filter.clean", "evil"], ["local", "filter.x.other", "evil"]),
       [],
     ],
-  ])(
-    "pins every filter the repository's own configuration names to git's other configuration, and turns it off where none defines it: %s",
-    (_, listed, pinned) => {
-      expect(filterSettings(listed)).toEqual(pinned);
-    },
-  );
+  ])("turns every filter off that git's configuration defines: %s", (_, listed, pinned) => {
+    expect(filterSettings(listed)).toEqual(pinned);
+  });
 
   test.each<[string, string, Record<string, string>, [string, string][]]>([
     [
@@ -117,6 +82,12 @@ describe("filterSettings", () => {
         ["filter.x.process", ""],
         ["filter.x.smudge", "x smudge"],
       ],
+    ],
+    [
+      "with no process where nothing sets one, which would keep git from the recorded clean",
+      listing(["global", "filter.lfs.clean", "git-lfs clean -- %f"]),
+      { "filter.lfs.clean": '"/bin/git-lfs" clean -- %f' },
+      [["filter.lfs.clean", '"/bin/git-lfs" clean -- %f']],
     ],
     [
       "over git's other configuration too",

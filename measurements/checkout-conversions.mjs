@@ -130,6 +130,14 @@ const ROWS = [
     agent: `printf 'code\\noutput\\n' > a.ipynb; ${CHANGE}`,
   },
   {
+    id: "A4",
+    what: "the same filter in the global configuration",
+    global: () => ({ "filter.strip.clean": "sed '/output/d'", "filter.strip.smudge": "cat" }),
+    attributes: "*.ipynb filter=strip\n",
+    files: { "a.ipynb": "code\n" },
+    agent: `printf 'code\\noutput\\n' > a.ipynb; ${CHANGE}`,
+  },
+  {
     id: "A3",
     what: "a file committed with CRLF line ends before `* text` was",
     files: { "crlf.txt": "a\r\nb\r\n" },

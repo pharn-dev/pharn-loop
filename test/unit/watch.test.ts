@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { NO_CONVERSIONS } from "../../src/conversions.js";
 import {
   createGateChangesPort,
   DEFAULT_GATE_FILES,
@@ -714,6 +715,7 @@ describe("createGateChangesPort", () => {
       tree: "head+0123",
       watch: { scripts: ["test"], keys: [], files: ["vitest.config.*"] },
       ignored: null,
+      conversions: NO_CONVERSIONS,
     });
     expect(changes).toEqual(['package.json script "test"', 'file "vitest.config.ts"', 'file "a b\\nc.json"']);
     expect(asked).toEqual([
@@ -732,7 +734,14 @@ describe("createGateChangesPort", () => {
       tree: () => "t",
     });
     expect(() =>
-      port({ root: "/w", base: "b", tree: "t", watch: { scripts: ["test"], keys: [], files: [] }, ignored: null }),
+      port({
+        root: "/w",
+        base: "b",
+        tree: "t",
+        watch: { scripts: ["test"], keys: [], files: [] },
+        ignored: null,
+        conversions: NO_CONVERSIONS,
+      }),
     ).toThrow("bad object");
   });
 });

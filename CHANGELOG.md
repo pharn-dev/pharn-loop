@@ -104,12 +104,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   files of the commit off the disk, by setting a sparse checkout in the worktree or by checking files out again in one
   (`git reset --hard`, `git checkout .`), makes each round after a turn red, naming them: it cannot narrow the
   worktree.
-- A round after an agent turn runs no filter that only the repository's own configuration defines
-  (`.git/config`, `config.worktree` and the files they include) ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)), but Git LFS and
-  git-crypt, when the base's own `.gitattributes` name them, as they were before the run's first step
+- A round after an agent turn runs no filter ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)), but Git LFS and
+  git-crypt as they were before the run's first step
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): at the round's checkout
-  and whenever the driver reads a tree id, any other such filter is turned off, or pinned to your global or
-  system configuration where that defines it too. Git LFS installed with `git lfs install --local`, as
+  and whenever the driver reads a tree id, any other filter is turned off, whether the repository's own configuration or your
+  global or system one defines it ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)). A filter that only
+  cleans, such as nbstripout's, still runs when the driver commits a turn. `run` now refuses a base with files in Git LFS
+  whose command in your global configuration is not one `git lfs install` writes, such as a wrapper script. Git LFS installed with `git lfs install --local`, as
   actions/checkout does with `lfs: true`, and git-crypt keep working. A project that needs another filter, such as
   transcrypt, is refused: what such a filter runs may be a file an agent turn can write. A run that changes a file
   git-crypt encrypts stops `terminal (git-error)`, naming the file, unless the commit holds it encrypted with the key the run
@@ -134,6 +135,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 - On macOS, a gate file or an install script of a `package.json` whose path the repository stores under a decomposed
   (NFD) name, as one committed on Linux can be, is now compared with the base
   ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)): a turn could change it unseen.
+- An agent turn can no longer have a filter of your global or system configuration run its code in a gate round
+  ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)). When the filter's command ran a script of the repository, or
+  loaded a file from the work tree, as `python -m nbstripout` does, a turn could change that file so that it wrote
+  code where git ignores it, and the run ended green on code no commit holds. A turn could do the same with a `git-lfs` it put first
+  on the `PATH`, when the base did not name Git LFS.
 - A run on a project with an encrypting filter in the repository's configuration can no longer end green with the
   encrypted file damaged ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): from the second agent turn on, the squash could
   hold the file encrypted twice, and after a turn that unset the filter, or turned it off in
@@ -313,8 +319,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   `working-tree-encoding` in `.git/info/attributes`, `core.autocrlf`, `core.eol` or `core.symlinks` in
   the repository's configuration, and a file taken out of Git LFS in the commit but kept there through
   `.git/info/attributes`. The commit could hold code with a bug that the round took out, and the run
-  ended green. The round's checkout, and every tree id the driver reads, now run no filter the
-  repository's own configuration defines but Git LFS and git-crypt. After the checkout the driver reads every file of the commit
+  ended green. The round's checkout, and every tree id the driver reads, now run no filter but Git LFS
+  and git-crypt. After the checkout the driver reads every file of the commit
   back: its bytes, a symbolic link's target, its type and its executable bit. git must then record the
   work tree as the commit's tree. Either check stops the run `terminal (git-error)` before the setup
   command, naming the files, unless git writes the file so from the commit and its own `.gitattributes`

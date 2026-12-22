@@ -646,6 +646,7 @@ describe("the driver", () => {
         tree: step.tree,
         watch,
         ignored: step.kind === "entry" ? null : {},
+        conversions: state.conversions,
       })),
     );
   });

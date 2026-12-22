@@ -4,11 +4,13 @@ import { describe, expect, test } from "vitest";
 import {
   configRecords,
   filterKey,
+  filtersLeftOff,
   gitCryptKey,
   knownFilters,
   lfsSettings,
   namedFilters,
-  ownFiltersOff,
+  outerFilters,
+  outerNames,
   ownLfsExtensions,
   smudges,
   transportSettings,
@@ -246,12 +248,36 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
   });
 });
 
-test("ownFiltersOff names the filters of the repository's configuration that write a file and are not recorded", () => {
+test("filtersLeftOff names the filters of any configuration that write a file and are not recorded", () => {
   const listing = listed(
+    ["global", "filter.lfs.smudge", "git-lfs smudge -- %f"],
     ["local", "filter.lfs.smudge", "tools/git-lfs smudge -- %f"],
     ["local", "filter.git-crypt.smudge", "git-crypt smudge"],
     ["local", "filter.strip.clean", "strip"],
     ["global", "filter.up.smudge", "up"],
+    ["system", "filter.gone.smudge", "gone"],
+    ["local", "filter.gone.smudge", ""],
   );
-  expect(ownFiltersOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs"]));
+  expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
+});
+
+test("outerFilters keeps the recorded settings of the filters a configuration other than the repository's own sets", () => {
+  const listing = listed(
+    ["global", "filter.lfs.clean", "git-lfs clean -- %f"],
+    ["command", "filter.given.clean", "x"],
+    ["system", "filter.shared.smudge", "x"],
+    ["local", "filter.git-crypt.clean", "git-crypt clean"],
+    ["worktree", "filter.own.clean", "x"],
+    ["global", "core.sshcommand", "ssh"],
+  );
+  expect(outerNames(listing)).toEqual(new Set(["lfs", "given", "shared"]));
+  const recorded = {
+    "filter.lfs.clean": '"/bin/git-lfs" clean -- %f',
+    "filter.lfs.smudge": '"/bin/git-lfs" smudge -- %f',
+    "filter.git-crypt.clean": '"/bin/git-crypt" clean',
+  };
+  expect(outerFilters(listing, recorded)).toEqual({
+    "filter.lfs.clean": '"/bin/git-lfs" clean -- %f',
+    "filter.lfs.smudge": '"/bin/git-lfs" smudge -- %f',
+  });
 });

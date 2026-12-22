@@ -69,9 +69,8 @@ import { tailText } from "./tail.js";
 // Each round after an agent turn starts from that turn's commit alone (`startsRound`): before its first step the
 // `checkOutAlone` port removes every other file from the work tree, those git ignores included, and writes every file of
 // the commit, whatever sparse checkout is set, so the gate judges what a green run delivers, and the setup command runs
-// again, as it ran before the entry round. The checkout, and every tree id read from then on, runs no filter only the
-// repository's own configuration defines, but Git LFS and git-crypt, as the command line recorded
-// them before the first step (`RunState.conversions`, CORE-1369), which every port that reads or writes the work tree
+// again, as it ran before the entry round. The checkout, and every tree id read from then on, runs no filter but
+// Git LFS and git-crypt, as the command line recorded them before the first step (`RunState.conversions`, CORE-1369), which every port that reads or writes the work tree
 // through git gets. A checkout that wrote a file of the commit otherwise than the commit holds
 // it, converted by a filter, an attribute or a setting the commit's own `.gitattributes` do not hold, Git LFS and those filters aside,
 // stops the run terminal (git-error) before the setup command; then the tree git would record there must be the
@@ -805,8 +804,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
  */
 function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string): string[] | "unreadable" {
   try {
-    const request = { root: state.root, base: state.base, tree, watch: state.watch, ignored: state.ignoredGateFiles };
-    return [...ports.gateChanges(request)];
+    const { root, base, watch, ignoredGateFiles: ignored, conversions } = state;
+    return [...ports.gateChanges({ root, base, tree, watch, ignored, conversions })];
   } catch (error) {
     ports.output(`pharn-loop: cannot compare the gate with the base after ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";
@@ -1108,7 +1107,7 @@ function readSubmodulesBeforeTurns(
   const treeish = committedTree(treeBeforeTurns(state));
   try {
     return {
-      submodulesBeforeTurns: ports.unrecordedSubmodules({ root, treeish }),
+      submodulesBeforeTurns: ports.unrecordedSubmodules({ root, treeish, conversions: state.conversions }),
       notCheckedOutBeforeTurns: ports.notCheckedOut({ root, treeish, before: {} }),
     };
   } catch (error) {
@@ -1144,7 +1143,7 @@ function readUnrecorded(
     if (step.kind === "setup") return { unrecorded: [], notCheckedOut: readNotCheckedOut(ports, state, commit, true) };
     const unrecorded = newlyUnrecorded(
       state.submodulesBeforeTurns,
-      ports.unrecordedSubmodules({ root: state.root, treeish: commit }),
+      ports.unrecordedSubmodules({ root: state.root, treeish: commit, conversions: state.conversions }),
     );
     const named = new Set(unrecorded);
     return { unrecorded, notCheckedOut: readNotCheckedOut(ports, state, commit).filter((path) => !named.has(path)) };

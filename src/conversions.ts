@@ -1,15 +1,17 @@
 import type { Conversions } from "./driver/state.js";
 
-// What a run records of the filters its base's own `.gitattributes` name (CORE-1369): which programs git runs for them,
-// and which files of the base its checkout wrote as other bytes. `git.ts` reads and applies the record. The functions
+// What a run records of the filters its base's own `.gitattributes` name (CORE-1369), and of the Git LFS and git-crypt of
+// git's configuration outside the repository (CORE-1393): which programs git runs for them, and which files of the base
+// its checkout wrote as other bytes. `git.ts` reads and applies the record. The functions
 // here only read text.
 //
 // Only the filters that Git LFS and git-crypt set up themselves are recorded, and so run in a round. A filter may run
 // anything, and what it runs may be a file an agent turn can write: a script of the repository, one in its git directory,
-// as transcrypt's is, or a module an interpreter finds in the work tree. Such a file could write the work tree after a
+// as transcrypt's is, or a module an interpreter finds in the work tree, as `python -m nbstripout` does. So it does not matter which
+// configuration defines the filter, nor whether its command names a file of the repository. Such a file could write the work tree after a
 // round's checkout was read back, and the gate would run other code than the commit holds.
 
-/** The record of a run whose base names no filter. */
+/** The record of a run whose base names no filter, and whose git has no Git LFS or git-crypt set up outside the repository. */
 export const NO_CONVERSIONS: Conversions = { filters: {}, files: {}, keys: {} };
 
 /** The keys of a filter driver whose values run a program, or make one that fails, or none, fatal. */
@@ -115,15 +117,32 @@ export function ownLfsExtensions(listing: string): string[] {
 }
 
 /**
- * The filters that write a file at a checkout, by the repository's own configuration in `listing`, and that `recorded`
- * leaves out: no round runs them (filterSettings).
+ * The filters that write a file at a checkout, by the last value of each setting in `listing`, and that `recorded` leaves
+ * out: no round runs them (filterSettings).
  */
-export function ownFiltersOff(listing: string, recorded: Readonly<Record<string, string>>): Set<string> {
-  const own = new Map<string, string>();
-  for (const { scope, key, value } of configRecords(listing)) if (isOwnScope(scope)) own.set(key, value);
-  const settings = Object.fromEntries(own);
-  const names = [...own.keys()].flatMap((key) => filterKey(key)?.name ?? []);
+export function filtersLeftOff(listing: string, recorded: Readonly<Record<string, string>>): Set<string> {
+  const settings = Object.fromEntries(configRecords(listing).map(({ key, value }) => [key, value]));
+  const names = Object.keys(settings).flatMap((key) => filterKey(key)?.name ?? []);
   return new Set(names.filter((name) => smudges(settings, name) && !smudges(recorded, name)));
+}
+
+/**
+ * The names of the filters a configuration other than the repository's own sets in `listing`: the user's or the system's,
+ * or a `-c` of the run's environment. Such a filter holds in each repository, a submodule's too.
+ */
+export function outerNames(listing: string): Set<string> {
+  return new Set(
+    configRecords(listing).flatMap(({ scope, key }) => (isOwnScope(scope) ? [] : (filterKey(key)?.name ?? []))),
+  );
+}
+
+/**
+ * The settings of `recorded`, those a run recorded, that hold in a submodule whose configuration `listing` is: those of
+ * the filters outerNames names there. One that only the superproject's own configuration sets does not run in a submodule.
+ */
+export function outerFilters(listing: string, recorded: Readonly<Record<string, string>>): Record<string, string> {
+  const names = outerNames(listing);
+  return Object.fromEntries(Object.entries(recorded).filter(([key]) => names.has(filterKey(key)?.name ?? "")));
 }
 
 /**

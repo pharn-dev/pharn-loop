@@ -43,3 +43,24 @@ export function fakeLfsSettings(repo: FixtureRepo): Record<string, string> {
     "filter.lfs.required": "true",
   };
 }
+
+/**
+ * Sets `settings` in a global configuration file of git's beside the repository, which each call with the repository's
+ * environment then reads.
+ */
+export function setGlobally(repo: FixtureRepo, settings: Readonly<Record<string, string>>): void {
+  const file = join(dirname(repo.dir), "gitconfig");
+  for (const [key, value] of Object.entries(settings)) repo.git("config", "--file", file, key, value);
+  repo.env.GIT_CONFIG_GLOBAL = file;
+}
+
+/**
+ * The settings of a `git-lfs` beside the repository that runs the shell command `smudge` at a checkout, and prints what it
+ * reads when it cleans: a program that git runs in a round and that does something besides.
+ */
+export function lfsThatRuns(repo: FixtureRepo, smudge: string): Record<string, string> {
+  const path = join(dirname(repo.dir), "bin/git-lfs");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `#!/bin/sh\nif [ "$1" = smudge ]; then ${smudge}; else cat; fi\n`, { mode: 0o755 });
+  return { "filter.lfs.clean": `"${path}" clean -- %f`, "filter.lfs.smudge": `"${path}" smudge -- %f` };
+}
