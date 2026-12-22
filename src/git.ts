@@ -1311,8 +1311,9 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
   return (
     `git would record ${list} otherwise than the base holds ${them} once checked out: an attribute, a ` +
-    `filter or a setting converts ${them}, and the base was committed without that, or a filter does not give the same ` +
-    "content back. Commit the output of git add --renormalize . and run again"
+    `filter or a setting converts ${them}, and the base was committed without that. Commit the output of ` +
+    `git add --renormalize . and run again. When that names ${them} again, the filter does not give the same content ` +
+    "back, and a run cannot start from this base"
   );
 }
 
@@ -1701,8 +1702,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
    * records from before the run's first step (CORE-1369). A file with the same blob and the same bytes as the base's
    * checkout wrote at that path. And a file the run changed that git-crypt encrypts: the commit holds it encrypted, the
    * key is the one recorded, and git writes the same bytes from the commit, its own `.gitattributes`, the recorded
-   * filter and that key alone. Any other file the run changed under git-crypt is in
-   * `edited`, whatever it holds: a turn can change the key, and can keep the filter from running when it commits.
+   * filter and that key alone. Any other file the run changed under git-crypt, by the
+   * attributes of the commit or of `before`, is in `edited`, whatever it holds: a turn can change the key, and can keep
+   * the filter from running when it commits, also by taking it out of the commit's own `.gitattributes`.
    *
    * With `record`, `commit` is the base: each file a filter of `conversions` converts is returned in `files`, and counts
    * as the commit's. Throws when git fails.
@@ -1810,7 +1812,9 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const filterOf = new Map<string, string>();
       // Each file in Git LFS whose blob is a pointer: the blob's size and the pointer.
       const inLfs = new Map<string, { size: number; pointer: LfsPointer }>();
-      if (namesFilter && (namesLfs || record || Object.keys(conversions.files).length > 0 || crypts.size > 0)) {
+      // Each file under git-crypt whose blob is not the one `before` holds there: the run changed or added it.
+      const changed = new Set<string>();
+      if ((namesFilter && (namesLfs || record || Object.keys(conversions.files).length > 0)) || crypts.size > 0) {
         const regular: Buffer[] = [];
         eachFile((mode, id, path) => {
           if ((mode === "100644" || mode === "100755") && lstatIfPresent(within(cwd, path)) !== undefined) {
@@ -1838,8 +1842,20 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
           (path, filter) => {
             filterOf.set(names(path), filter);
             if (filter === LFS_NAME) kept.push(path);
+            if (crypts.has(filter)) changed.add(names(path));
           },
         );
+        // Under the attributes of `before` too: a turn that takes the filter out of the commit's own has the driver commit
+        // the file decrypted.
+        if (crypts.size > 0) {
+          eachFilter(
+            () => indexed("before", before),
+            regular,
+            (path, filter) => {
+              if (crypts.has(filter)) changed.add(names(path));
+            },
+          );
+        }
         const candidates: Buffer[] = [];
         eachFilter(
           () => indexed("before", before),
@@ -1875,9 +1891,6 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
             inLfs.set(names(path), { size, pointer });
         }
       }
-      // Each file the run changed or added under git-crypt: its blob is not the one `before` holds there.
-      const changed = new Set<string>();
-      for (const [path, filter] of filterOf) if (crypts.has(filter)) changed.add(path);
       if (changed.size > 0) {
         eachFile((_, id, path) => {
           if (ids.get(names(path)) === id) changed.delete(names(path));
@@ -2051,7 +2064,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // The command is recorded as it is written, so no link on its way may be one a turn can replace either.
     const isOutside = (program: string): boolean =>
       directoriesOnWay(program)?.every((dir) => isOutsideRuns(dir) && guardOf(dir, ours) === null) ?? false;
-    const filters = names.size === 0 ? {} : knownFilters([...names], filterListing(path, quiet), isOutside);
+    // git looks a filter's program up in its own directory first, then on the PATH.
+    const find = (named: string): string | null => {
+      const inGit = `${ask("--exec-path")}/${named}`;
+      const program = isAbsolute(named) ? named : isProgram(inGit) ? inGit : programOnPath(named, quiet);
+      return program !== null && isOutside(program) ? program : null;
+    };
+    const listing = names.size === 0 ? "" : filterListing(path, quiet);
+    const filters = knownFilters([...names], listing, find);
     const digests = new Map<string, string>();
     for (const name of names) {
       const key = gitCryptKey(filters, name);
@@ -2063,10 +2083,19 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     const conversions = { filters, files: {}, keys: {} };
     const read = { gitDir, commit, before: commit, reads: quiet, objects, conversions, record: true };
     const { converted, filters: by, files } = readBack(path, read);
-    // A filter is named first: the attribute the other message says to commit is there already.
-    if (by.size > 0) throw new Error(unknownFilterMessage([...by.keys()], [...by.values()]));
+    // A filter that git runs and the record leaves out is named first: its attribute is in the commit already.
+    const run = new Set(configRecords(listing).map(({ key }) => filterKey(key)?.name));
+    const unknown = [...by].filter(([, filter]) => run.has(filter) && !smudges(filters, filter));
+    if (unknown.length > 0) {
+      throw new Error(
+        unknownFilterMessage(
+          unknown.map(([file]) => file),
+          unknown.map(([, filter]) => filter),
+        ),
+      );
+    }
     if (converted.length > 0) {
-      const how = 'commit it there, such as "*.bat text eol=crlf", or turn the setting off, and run again';
+      const how = 'commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
       throw new Error(`${notAsCommittedMessage(converted)}: ${how}`);
     }
     const other = recordedOtherwise(path, commit, quiet, filters);

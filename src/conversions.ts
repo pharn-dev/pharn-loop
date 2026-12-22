@@ -75,32 +75,43 @@ const GIT_CRYPT_COMMANDS: Readonly<Record<string, RegExp>> = {
  */
 const PROGRAM = /^(?:"([^"\\$`%\n]+)"|'([^'%\n]+)'|([\w./@+-]+))/;
 
-/** True when `value` is what the program `program` sets for `part`, one it is found by its name or outside the repository. */
-function isOwnCommand(
+/**
+ * `value`, when it is what the program `program` sets for `part`, with the program as the absolute path `find` gives it;
+ * null for any other command, or when `find` gives none.
+ */
+function ownCommand(
   program: string,
   commands: Readonly<Record<string, RegExp>>,
   part: string,
   value: string,
-  isOutside: (path: string) => boolean,
-): boolean {
-  if (part === "required") return true;
+  find: FindProgram,
+): string | null {
+  if (part === "required") return value;
   const match = value.match(PROGRAM);
-  const path = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
-  if (path !== program && !(path.startsWith("/") && path.endsWith(`/${program}`) && isOutside(path))) return false;
-  return commands[part]?.test(value.slice(match?.[0].length ?? 0)) === true;
+  const named = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
+  const rest = value.slice(match?.[0].length ?? 0);
+  if (named !== program && !(named.startsWith("/") && named.endsWith(`/${program}`))) return null;
+  if (commands[part]?.test(rest) !== true) return null;
+  const path = find(named);
+  if (path === null) return null;
+  if (path === named) return value;
+  return /["\\$`%\n]/.test(path) ? null : `"${path}"${rest}`;
 }
+
+/**
+ * The absolute path of a program a command names, by its name alone or by an absolute path, which it gives back; null when
+ * there is none, or an agent turn could put another in its place.
+ */
+export type FindProgram = (named: string) => string | null;
 
 /**
  * The settings git uses, the last value of each key in a listing of `^filter\\.`, of those of the filters `names` that Git
  * LFS and git-crypt set up themselves: `lfs`, and `git-crypt` or `git-crypt-<key name>`, each of whose settings is as the
- * program writes it. `isOutside` says whether an absolute path is outside the repository. A filter with any other setting
- * is left out as a whole.
+ * program writes it. A program named without its path is recorded by the path `find` gives: found again on the PATH at a
+ * round, it could be one a turn put in a directory that comes first. A filter with any other setting is left out as a
+ * whole.
  */
-export function knownFilters(
-  names: readonly string[],
-  listing: string,
-  isOutside: (path: string) => boolean,
-): Record<string, string> {
+export function knownFilters(names: readonly string[], listing: string, find: FindProgram): Record<string, string> {
   const settings = new Map<string, string>();
   const unknown = new Set<string>();
   for (const { key, value } of configRecords(listing)) settings.set(key, value);
@@ -108,11 +119,13 @@ export function knownFilters(
   for (const [key, value] of settings) {
     const parts = filterKey(key);
     if (parts === null || !names.includes(parts.name)) continue;
-    const known =
+    const own =
       parts.name === "lfs"
-        ? isOwnCommand("git-lfs", LFS_COMMANDS, parts.part, value, isOutside)
-        : isGitCrypt(parts.name) && isOwnCommand("git-crypt", GIT_CRYPT_COMMANDS, parts.part, value, isOutside);
-    if (known) found.push([key, value]);
+        ? ownCommand("git-lfs", LFS_COMMANDS, parts.part, value, find)
+        : isGitCrypt(parts.name)
+          ? ownCommand("git-crypt", GIT_CRYPT_COMMANDS, parts.part, value, find)
+          : null;
+    if (own !== null) found.push([key, own]);
     else unknown.add(parts.name);
   }
   return Object.fromEntries(found.filter(([key]) => !unknown.has(filterKey(key)?.name ?? "")));

@@ -381,7 +381,8 @@
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
   the commit holds code with a bug and the round's checkout code that works, stop the run
   `terminal (git-error)` before the gate: the checkout wrote a file otherwise than the commit holds
-  it (below). So do a file the base keeps encrypted that the turn commits in plaintext, and one it
+  it (below). So do a file the base keeps encrypted that the turn commits in plaintext, through
+  `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. A setup script the turn edits, an install script it adds that `npm ci` as the
   setup command runs, a script either runs in turn, an install script it adds to a workspace package
   or to a `file:` dependency in the repository, a `.pnpmfile.cjs` or a `pnpm-workspace.yaml` naming a
@@ -810,8 +811,9 @@
     1. **Of the filters the repository's own configuration defines, a round runs only Git LFS and git-crypt,
        as they were before the run's first step.** Before any step, `run` records the settings of these two
        that the base's own `.gitattributes` name, when each is as `git lfs install` or `git-crypt unlock`
-       writes it and its program is found by its name or outside the repository, through no symbolic link
-       in the repository. The round's checkout,
+       writes it and its program is outside the repository, through no symbolic link in it. A program
+       named without its path is recorded by the path it is found at then, so one a turn puts first on
+       your `PATH`, such as in the checkout's `node_modules/.bin`, does not run. The round's checkout,
        each tree id the driver reads and its commit of a turn run them as recorded, whatever a turn
        rewrites or unsets ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)). So Git LFS installed
        with `git lfs install --local`, as actions/checkout does with `lfs: true`, and git-crypt convert
@@ -847,7 +849,11 @@
     the gate ran what the commit holds. In Git LFS the pointer names the content. For git-crypt the
     commit must hold the file encrypted, the key must be the one the run started with (its SHA-256 is
     recorded, never the key), and git must write the same bytes from the commit with that key and the
-    recorded filter alone. Otherwise the run stops `terminal (git-error)`, naming the file.
+    recorded filter alone. This holds for each file that the `.gitattributes` of the commit or those from
+    before the first agent turn give git-crypt, so a turn that empties `.gitattributes` does not get one
+    delivered in plaintext. Otherwise the run stops `terminal (git-error)`, naming the file. Not seen: what
+    a turn copies out of such a file, or moves, to a path that neither gives git-crypt, since the agent
+    reads the files decrypted. Read the diff before you publish it.
 
     **git-crypt finds its key in a run's worktree**: it looks under `git rev-parse --git-dir`, which in a
     linked worktree is another directory
@@ -872,8 +878,8 @@
        them out ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)), and a repository on a file
        system without symbolic links or executable bits;
     3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a
-       `text` attribute: commit the output of
-       `git add --renormalize .`. Every file is hashed again for this, also one a round would pass over
+       `text` attribute: commit the output of `git add --renormalize .`. A project whose filter does not
+       give the same content back is named again after that, and cannot run. Every file is hashed again for this, also one a round would pass over
        because its stat did not change, so a base that some runs got through is refused now.
 
     This reads every file of the base twice, once per run, and runs the `clean` filter over every file one

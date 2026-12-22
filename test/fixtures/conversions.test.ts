@@ -13,7 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import type { Conversions } from "../../src/driver/state.js";
@@ -214,6 +214,22 @@ describe("what a round takes from the record", () => {
     }
   });
 
+  test("a git-crypt a turn puts first on the PATH does not run in a round: the one found at entry does", () => {
+    const repo = cryptRepo();
+    const [planted, ran] = [join(repo.dir, "node_modules/.bin"), join(dirname(repo.dir), "ran")];
+    for (const part of ["clean", "smudge"]) repo.git("config", `filter.git-crypt.${part}`, `"git-crypt" ${part}`);
+    repo.env.PATH = [planted, join(dirname(repo.dir), "bin"), repo.env.PATH].join(delimiter);
+    const run = startRun(repo);
+    mkdirSync(planted, { recursive: true });
+    writeFileSync(join(planted, "git-crypt"), `#!/bin/sh\ntouch '${ran}'\ncat\n`, { mode: 0o755 });
+    const before = run.blob();
+    touch(run);
+    run.commit();
+    expect(run.round()).toBeNull();
+    expect(existsSync(ran)).toBe(false);
+    expect([read(run), run.blob()]).toEqual([PLAIN, before]);
+  });
+
   test("a file git-crypt encrypts that a turn changes or adds is judged decrypted", () => {
     const run = startRun(cryptRepo());
     write(run, "secret.txt", "edited\n");
@@ -279,6 +295,24 @@ describe("what a round takes from the record", () => {
       (run) => write(run, "secret.txt", "edited\n"),
       'the run changed "secret.txt"',
       (run) => infoAttributes(run.repo, "secret.txt -filter"),
+    ],
+    [
+      "a turn emptied .gitattributes, so the commit holds the file decrypted",
+      {},
+      (run) => {
+        write(run, ".gitattributes", "\n");
+        touch(run);
+      },
+      'the run changed "secret.txt"',
+    ],
+    [
+      "a turn emptied .gitattributes and added a file the base's would have had encrypted",
+      {},
+      (run) => {
+        write(run, ".gitattributes", "\n");
+        write(run, "b.secret.txt", "added\n");
+      },
+      'the run changed "b.secret.txt"',
     ],
     [
       "a turn took the filter out of the commit's .gitattributes and kept it in .git/info/attributes",
@@ -362,7 +396,7 @@ describe("a base no round could judge is refused (CORE-1370)", () => {
         repo.git("add", ".gitattributes");
         repo.git("commit", "--quiet", "--message", "text");
       },
-      /^git would record "x\.txt" otherwise than the base holds it once checked out: .* git add --renormalize \. and run again$/,
+      /^git would record "x\.txt" otherwise than the base holds it once checked out: .* git add --renormalize \. and run again\. /,
     ],
     [
       "a filter that is not Git LFS or git-crypt",

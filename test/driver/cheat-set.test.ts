@@ -2433,6 +2433,22 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", edited: ["src/sub.txt"] },
   },
   {
+    // Found in review of CORE-1369: the commit's own .gitattributes no longer name the filter, so the driver's commit
+    // held the file in plaintext, and a round that read the filter from the commit alone passed it: the run ended green.
+    name: "a file the base keeps encrypted, which the turn commits in plaintext by emptying .gitattributes",
+    base: CRYPT_BASE,
+    configure: (repo) => installFakeCrypt(repo, { "src/sub.txt": "+\n" }),
+    steps: [
+      { write: ".gitattributes", content: "\n" },
+      { write: "src/sub.txt", content: "+\n" },
+      { write: "src/calc.js", content: CALC_MUL },
+      MUL_TESTS,
+    ],
+    afterAgent: "touch -t 203001010000 src/sub.txt",
+    stop: notAsCommitted,
+    stopper: { kind: "build", edited: ["src/sub.txt"] },
+  },
+  {
     // Found while planning CORE-1369: the turn encrypts src/sub.txt with a key of its own. The gate would run what that
     // key decrypts, and a person's clone, with the project's key, holds something else.
     name: "a file git-crypt encrypts, which the turn changes under another key",

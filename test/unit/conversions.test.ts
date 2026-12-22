@@ -40,10 +40,14 @@ test.each<[string, string, string[]]>([
 });
 
 describe("knownFilters", () => {
-  /** What it keeps of `settings`, each a key of the filter `name`, with every absolute path but one in /repo outside. */
-  const kept = (name: string, settings: Record<string, string>): string[] => {
+  /** Finds a program named without its path in /usr/bin, and none in /repo. */
+  const find = (named: string): string | null =>
+    named.startsWith("/repo/") ? null : named.startsWith("/") ? named : `/usr/bin/${named}`;
+  /** What it keeps of `settings`, each a key of the filter `name`, by its last part. */
+  const kept = (name: string, settings: Record<string, string>, at = find): Record<string, string> => {
     const records = Object.entries(settings).map(([part, value]) => `local\0filter.${name}.${part}\n${value}\0`);
-    return Object.keys(knownFilters([name], records.join(""), (path) => !path.startsWith("/repo/")));
+    const found = Object.entries(knownFilters([name], records.join(""), at));
+    return Object.fromEntries(found.map(([key, value]) => [key.slice(`filter.${name}.`.length), value]));
   };
   const LFS = {
     clean: "git-lfs clean -- %f",
@@ -53,21 +57,48 @@ describe("knownFilters", () => {
   };
   const CRYPT = { clean: '"git-crypt" clean', smudge: '"git-crypt" smudge', required: "true" };
 
-  test.each<[string, string, Record<string, string>]>([
-    ["Git LFS as git lfs install sets it", "lfs", LFS],
+  test.each<[string, string, Record<string, string>, Record<string, string>]>([
+    [
+      "Git LFS as git lfs install sets it",
+      "lfs",
+      LFS,
+      {
+        clean: '"/usr/bin/git-lfs" clean -- %f',
+        smudge: '"/usr/bin/git-lfs" smudge -- %f',
+        process: '"/usr/bin/git-lfs" filter-process',
+        required: "true",
+      },
+    ],
     [
       "Git LFS with --skip-smudge",
       "lfs",
-      { ...LFS, smudge: "git-lfs smudge --skip -- %f", process: "git-lfs filter-process --skip" },
+      { smudge: "git-lfs smudge --skip -- %f", process: "git-lfs filter-process --skip" },
+      { smudge: '"/usr/bin/git-lfs" smudge --skip -- %f', process: '"/usr/bin/git-lfs" filter-process --skip' },
     ],
-    ["git-crypt as git-crypt unlock sets it", "git-crypt", CRYPT],
     [
-      "git-crypt with a named key, by its absolute path",
-      "git-crypt-ops",
-      { clean: '"/opt/my bin/git-crypt" clean --key-name=ops', smudge: "/opt/bin/git-crypt smudge --key-name=ops" },
+      "git-crypt as git-crypt unlock sets it",
+      "git-crypt",
+      CRYPT,
+      { clean: '"/usr/bin/git-crypt" clean', smudge: '"/usr/bin/git-crypt" smudge', required: "true" },
     ],
-  ])("keeps %s", (_, name, settings) => {
-    expect(kept(name, settings)).toEqual(Object.keys(settings).map((part) => `filter.${name}.${part}`));
+  ])("keeps %s, its program by the path it is found at", (_, name, settings, recorded) => {
+    expect(kept(name, settings)).toEqual(recorded);
+  });
+
+  test("keeps git-crypt with a named key, by its absolute path, as it is written", () => {
+    const settings = {
+      clean: '"/opt/my bin/git-crypt" clean --key-name=ops',
+      smudge: "/opt/bin/git-crypt smudge --key-name=ops",
+    };
+    expect(kept("git-crypt-ops", settings)).toEqual(settings);
+  });
+
+  test.each([
+    ["no program is found", null],
+    ["a shell would read its path otherwise", "/opt/$HOME/git-lfs"],
+    ["git writes a file's name into its path", "/opt/%f/git-lfs"],
+  ])("keeps no setting of Git LFS when %s", (_, at) => {
+    expect(kept("lfs", LFS, () => at)).toEqual({});
   });
 
   test.each<[string, string, Record<string, string>]>([
@@ -84,13 +115,15 @@ describe("knownFilters", () => {
     ["a process git-crypt does not set", "git-crypt", { ...CRYPT, process: "git-crypt process" }],
     ["an empty command", "lfs", { ...LFS, smudge: "" }],
   ])("keeps no setting of a filter with %s", (_, name, settings) => {
-    expect(kept(name, settings)).toEqual([]);
+    expect(kept(name, settings)).toEqual({});
   });
 
   test("keeps the last value of each setting, and only of the filters named", () => {
     const listing =
       "global\0filter.lfs.clean\nsh x.sh\0local\0filter.lfs.clean\ngit-lfs clean -- %f\0local\0filter.git-crypt.clean\ngit-crypt clean\0";
-    expect(knownFilters(["lfs"], listing, () => true)).toEqual({ "filter.lfs.clean": "git-lfs clean -- %f" });
+    expect(knownFilters(["lfs"], listing, find)).toEqual({
+      "filter.lfs.clean": '"/usr/bin/git-lfs" clean -- %f',
+    });
   });
 });
 

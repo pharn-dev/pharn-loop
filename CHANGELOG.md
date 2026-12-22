@@ -124,7 +124,7 @@ All notable changes to pharn-loop are recorded here. The format follows
 - A run on a project with an encrypting filter in the repository's configuration can no longer end green with the
   encrypted file damaged ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): from the second agent turn on, the squash could
   hold the file encrypted twice, and after a turn that unset the filter, or turned it off in
-  `.git/info/attributes`, in plaintext. A turn that changed nothing was not seen as empty on such a project. Reading the
+  `.git/info/attributes` or `.gitattributes`, in plaintext. A turn that changed nothing was not seen as empty on such a project. Reading the
   work tree also stored the decrypted file as an object of the repository that no commit names: it is not pushed, and
   `git prune` removes those that earlier versions left.
 - `run` works in a repository unlocked with git-crypt: git-crypt found no key in a linked worktree, so the checkout of
