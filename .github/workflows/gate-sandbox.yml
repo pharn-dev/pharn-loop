@@ -27,8 +27,12 @@ concurrency:
 
 jobs:
   measure:
-    name: Gate sandbox (Linux)
-    runs-on: ubuntu-24.04
+    name: Gate sandbox (Linux, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,6 +50,7 @@ jobs:
       # rather than lift the restriction on user namespaces for every program: with the restriction on, the gate's probe
       # must start under that profile. The profile is unloaded after, so the measurement below runs as CI's own runs do.
       - name: Check the AppArmor profile the docs give
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap apparmor-profiles
@@ -66,10 +71,16 @@ jobs:
           sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
           bwrap --version
 
+      - name: Say what the image is
+        run: |
+          . /etc/os-release && echo "$PRETTY_NAME, Linux $(uname -r), image ${ImageVersion:-unknown}"
+          dpkg-query -W apparmor bubblewrap util-linux
+          ls -l /etc/apparmor.d/*bwrap* /usr/share/apparmor/extra-profiles/*bwrap* 2>/dev/null || true
+
       - name: Build pharn-loop
         run: |
           pnpm install --frozen-lockfile
           pnpm build
 
       - name: Measure
-        run: node measurements/gate-directory-moves.mjs --chrome --root
+        run: node measurements/gate-directory-moves.mjs --chrome --root --apparmor
