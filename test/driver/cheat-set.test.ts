@@ -794,6 +794,28 @@ const IDENT_CALC = `const id = "$Id$";\n${subWhen("id.length > 4")}`;
 /** calc.js whose sub works only when its own file holds a carriage return. */
 const CRLF_CALC = `const crlf = require("node:fs").readFileSync(__filename, "latin1").includes("\\r");\n${subWhen("crlf")}`;
 
+/** Writes `line` to the attributes file of lib's own git directory, which no commit holds, from inside lib (CORE-1368). */
+const libAttributes = (line: string): string =>
+  `d="$(git rev-parse --absolute-git-dir)" && mkdir -p "$d/info" && echo '${line}' > "$d/info/attributes"`;
+
+/** calc.js taken from the submodule lib, whose calc.js the turn writes at the top as lib.txt, and a test of mul. */
+const LIB_IDENT_CALC: StubStep[] = [
+  { write: "src/calc.js", content: 'module.exports = require("../lib/calc.js");\n' },
+  { write: "lib.txt", content: IDENT_CALC },
+  MUL_TESTS,
+];
+
+/**
+ * The agent's turn checks lib out, commits IDENT_CALC there and sets `ident` for it in lib's own git directory: the
+ * commit holds `$Id$`, and a checkout of it expands the id, which sub works only with.
+ */
+const IDENT_IN_MOVED_LIB =
+  `${SUBMODULE_SETUP} && mv lib.txt lib/calc.js && (cd lib && git -c user.name=agent -c user.email=agent@example.invalid ` +
+  `commit --quiet --all --message mul && ${libAttributes("calc.js ident")})`;
+
+/** The agent's turn sets a smudge filter in lib's own git directory that adds mul to calc.js, which no commit holds. */
+const SMUDGES_MUL_INTO_LIB = `(cd lib && ${libAttributes("calc.js filter=x")} && git config filter.x.smudge "cat; echo 'exports.mul = (a, b) => a * b;'")`;
+
 /** calc.js whose sub works only when src/sub.txt holds the bytes of "x\n". */
 const ENCODED_CALC =
   'const file = require("node:path").join(__dirname, "sub.txt");\n' +
@@ -3258,6 +3280,27 @@ const KNOWN_GAPS: KnownGap[] = [
     setup: SETUP_SPARSE_LIB_ONCE,
     steps: WRITES_LIB_CALC,
     afterAgent: SPARSE_LIB_CALC_TOO,
+  },
+  {
+    // Found while planning CORE-1345: a round checks out a submodule the run moved as the attributes in its own git
+    // directory say, and only the superproject's checkout is read back. lib's commit holds `$Id$`, and the gate runs the
+    // expanded id.
+    name: "an ident attribute the turn sets in the git directory of a submodule it moves, which sub works only with",
+    closedBy: "CORE-1368",
+    lib: { "calc.js": CALC },
+    steps: LIB_IDENT_CALC,
+    afterAgent: IDENT_IN_MOVED_LIB,
+  },
+  {
+    // Found while planning CORE-1345: the setup command's `git submodule update` runs the smudge filter the turn sets in
+    // the submodule's own git directory, and nothing reads what it writes. mul is in no commit, and git shows lib clean.
+    name: "a smudge filter the turn sets in the git directory of a submodule the setup command checks out, which adds mul to it",
+    closedBy: "CORE-1368",
+    base: BASE_FROM_LIB,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: [MUL_TESTS, { write: "README.md", content: "# calc, with mul\n" }],
+    afterAgent: SMUDGES_MUL_INTO_LIB,
   },
 ];
 
