@@ -88,8 +88,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   Your own checkout stays sparse. In a partial clone, git fetches the contents of the files your sparse
   checkout leaves out when `run` makes the worktree, asking for no password and within 30 minutes, and `run`
   refuses with git's error when it cannot. That is one fetch, of 45 to 103 MB in three large repositories. What
-  `run` reads before it, `.pharn/loop.json` and, with an install as `--setup`, the `package.json` files and what
-  their install scripts name, is fetched one file at a time: about 3,200 fetches and 42 minutes in one of them
+  `run` reads before it is fetched first: `.pharn/loop.json` and, with an install as `--setup`, the `package.json`
+  files and what their install scripts name, together for each level of files, 20 fetches in one of them
   ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/sparse-partial-clone.md)).
   A gate command that passes only on the files your sparse checkout keeps can be red at entry, and paths your sparse
@@ -125,6 +125,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- `run` starts sooner when the setup command is an install ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)). It
+  reads every `package.json` of the base and the files their install scripts name, to any depth. In a partial clone it
+  fetched them one at a time, and now fetches those of each level together. In any clone it started three git processes
+  for each file, and now starts a few for each level. The files it finds are the same. These reads, and that of
+  `.pharn/loop.json`, ask for no password and are killed at 30 minutes. A file git cannot fetch makes `run` refuse with
+  git's error: before, `.pharn/loop.json` counted as absent, and another file as one that names no other.
 - A run on a project with an encrypting filter in the repository's configuration can no longer end green with the
   encrypted file damaged ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): from the second agent turn on, the squash could
   hold the file encrypted twice, and after a turn that unset the filter, or turned it off in
