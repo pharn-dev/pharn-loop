@@ -131,6 +131,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   for each file, and now starts a few for each level. The files it finds are the same. These reads, and that of
   `.pharn/loop.json`, ask for no password and are killed at 30 minutes. A file git cannot fetch makes `run` refuse with
   git's error: before, `.pharn/loop.json` counted as absent, and another file as one that names no other.
+- On macOS, a gate file or an install script of a `package.json` whose path the repository stores under a decomposed
+  (NFD) name, as one committed on Linux can be, is now compared with the base
+  ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)): a turn could change it unseen.
 - A run on a project with an encrypting filter in the repository's configuration can no longer end green with the
   encrypted file damaged ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): from the second agent turn on, the squash could
   hold the file encrypted twice, and after a turn that unset the filter, or turned it off in

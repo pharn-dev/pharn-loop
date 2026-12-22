@@ -151,6 +151,12 @@ const PATHSPEC_VARIABLES = [
   "GIT_ICASE_PATHSPECS",
 ] as const;
 
+/**
+ * What a call that names a path of a commit runs with: on macOS git composes the characters of its arguments, and a file
+ * the commit stores under a decomposed (NFD) name, as one committed on Linux can be, would count as absent or unchanged.
+ */
+const AS_STORED = ["-c", "core.precomposeunicode=false"];
+
 /** The pathspec of every path of the repository, wherever git runs in it. */
 const ALL_PATHS = ":(top)";
 
@@ -346,6 +352,9 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
+/** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
+export class ReadTimeLimitError extends Error {}
+
 /** The files of a commit or a tree, read many at a time (`filesOf`). */
 export interface TreeFiles {
   /**
@@ -409,7 +418,7 @@ export interface Git {
   /**
    * The files `treeish`, a commit or tree id, holds, listed once, to read many of them in few git calls (TreeFiles).
    * Every call asks for no password, and git is killed once they have taken `limitMs` together, BASE_READ_TIMEOUT_MS by
-   * default. Throws when git cannot read `treeish`.
+   * default: a ReadTimeLimitError. Throws when git cannot read `treeish`.
    */
   filesOf: (cwd: string, treeish: string, limitMs?: number) => TreeFiles;
   /**
@@ -1538,7 +1547,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         return run(Math.max(1, Math.ceil(limitMs - (performance.now() - started))));
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
-        throw new Error(
+        throw new ReadTimeLimitError(
           `reading the files of ${treeish} was killed at its limit of ${limitMs / 1000}s: in a partial clone git ` +
             "fetches the files it lacks from your remote, and the fetch did not end",
         );
@@ -2368,7 +2377,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const call = { env: { ...env, ...NO_PROMPT }, timeout: BASE_READ_TIMEOUT_MS };
       // Whether the file is there is read from the trees: a commit or tree git cannot read throws here, and a content a
       // partial clone cannot fetch throws below, so the null means only that the path is absent or no file.
-      const listing = ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path];
+      const listing = [...AS_STORED, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path];
       for (const entry of split(outputOf(listing, spawnGit(cwd, listing, { ...call, bytes: true })))) {
         const tab = entry.indexOf(0x09);
         const [, type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
@@ -2386,7 +2395,10 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       // Names come NUL-separated and untrimmed: a path may start or end with a space, or hold a line break. No external
       // diff or text conversion of the user's configuration runs; the paths are relative to the root, wherever `cwd` is.
       // A changed gitlink is named whatever `diff.ignoreSubmodules` or a submodule's `ignore` says.
+      // Each pathspec as it is written, and composed as git on macOS would take it: a path stored either way matches.
+      const asked = new Set(pathspecs.flatMap((pathspec) => [pathspec, pathspec.normalize("NFC")]));
       const args = [
+        ...AS_STORED,
         "diff",
         "--no-ext-diff",
         "--no-textconv",
@@ -2398,7 +2410,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         start,
         to,
         "--",
-        ...pathspecs,
+        ...asked,
       ];
       return split(outputOf(args, spawnGit(cwd, args, { env, bytes: true }))).map(pathText);
     },

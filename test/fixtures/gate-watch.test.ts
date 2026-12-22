@@ -84,6 +84,43 @@ describe("the install scripts of a package.json other than the root's", () => {
     return createGateChangesPort(git)({ root: repo.dir, base, tree: git.tree(repo.dir), watch, ignored: null });
   };
 
+  test("changed under a decomposed (NFD) path is named, and so is a gate file there, however its pattern is written", () => {
+    // `é` as `e` and a combining accent: git on macOS turns a path it is given to NFC, which such a tree does not hold.
+    const dir = "pkgs/cafe\u0301";
+    const repo = createFixtureRepo({ "package.json": manifest({}) });
+    onTestFinished(repo.cleanup);
+    /** A commit that holds `files`, each written to the index by its name's bytes, as git on macOS would not take it. */
+    const commit = (files: Record<string, string>): string => {
+      for (const [name, content] of Object.entries(files)) {
+        const file = join(repo.stateHome, "blob");
+        writeFileSync(file, content);
+        const blob = repo.git("hash-object", "-w", file).trim();
+        const entry = ["--add", "--cacheinfo", `100644,${blob},${name}`];
+        repo.git("-c", "core.precomposeunicode=false", "update-index", ...entry);
+      }
+      repo.git("commit", "--quiet", "--message", "files");
+      return repo.git("rev-parse", "HEAD").trim();
+    };
+    const composed = "tools/caf\u00e9.sh";
+    const base = commit({
+      [`${dir}/package.json`]: manifest({ postinstall: "sh b.sh" }),
+      [`${dir}/b.sh`]: "a\n",
+      [composed]: "a\n",
+    });
+    const turn = commit({
+      [`${dir}/package.json`]: manifest({ postinstall: "true" }),
+      [`${dir}/b.sh`]: "b\n",
+      [composed]: "b\n",
+    });
+    const watch = { ...INSTALLS, files: [`${dir}/b.sh`, composed.normalize("NFD")] };
+    const port = createGateChangesPort(createGit(repo.env));
+    expect(port({ root: repo.dir, base, tree: turn, watch, ignored: null })).toEqual([
+      `"${dir}/package.json" script "postinstall"`,
+      `file "${dir}/b.sh"`,
+      `file "${composed}"`,
+    ]);
+  });
+
   test("added, changed or removed in any package.json is named with its path, when an install is watched", () => {
     const repo = createFixtureRepo({
       "package.json": manifest({}),
