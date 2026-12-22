@@ -244,16 +244,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   `clean` now find git once, in the absolute directories of the `PATH` outside a run's worktree, and
   every git call that judges the run starts that file, the one whose version was read. The run's state
   keeps its path, and `resume` and `answer` run that git too
-  ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)), once the git of their own `PATH` has
-  found the repository: a `git` a turn puts earlier on the `PATH` before it asks a question no longer
+  ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)): a `git` a turn puts earlier on the `PATH` before it asks a question no longer
   answers for the run. They run it in a process with no `PATH` too. When the run's git is gone, is
   in a run's worktree, or is older than 2.36.0, they refuse, change nothing and say what puts it
   right, and `pharn-loop clean <id>` removes the run; a git updated at the same path, as Homebrew
   updates it, goes on. A run started with no `PATH` keeps no git, and goes on only in a process with
   no `PATH`. `clean` squashes a green run that is not squashed with the run's git as well, and when
   that git can no longer judge the run, keeps its iterations, not squashed, under the run's ref and
-  on its branch. A `git` put there that writes its own path into the run's state still answers
-  for it ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)). All four, `status` and `init` refuse
+  on its branch. `run`, `host` and `init` refuse
   to start when only a relative or an empty entry leads to a git. A clean or smudge filter the
   driver's git starts is no longer looked up through such an entry: without its program, git commits
   the raw file, and its error is not shown; with `filter.<name>.required` set to `true`, the command
@@ -261,6 +259,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   finds that git through a script in the temporary directory: where no program can be started from
   it, because it is mounted `noexec` or has a `:` in its path, the run stops
   `terminal (check-error)` before any agent turn and asks for another `TMPDIR`.
+- `resume`, `answer`, `clean` and `status` no longer start the git of their `PATH` to find the
+  repository ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)): a `git` an agent turn put
+  there before it asked a question ran before the run's state was read, and could write its own path
+  into it and then hide a deleted failing test. They find the repository from its files, then run the
+  git the run started with, `clean` and `status` too. So an old git on the `PATH`, or none, no longer
+  stops them; `resume` and `answer` still refuse a run whose own git is older than 2.36.0. `clean` and
+  `status` use the git of the `PATH` only for a run whose own git cannot be used any more.
 - The driver no longer starts the `ps` that the `PATH` leads to
   ([CORE-1358](https://linear.app/pharn-dev/issue/CORE-1358)). Where `/proc` has no answer, as on macOS,
   it reads which processes run, and when each started, from `/bin/ps`. A `ps` that an agent turn or a

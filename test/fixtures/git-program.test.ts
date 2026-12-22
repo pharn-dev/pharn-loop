@@ -270,6 +270,24 @@ test.each([
   }
 });
 
+test("the version of the system's own git is read for a run that names none, in a process with no PATH", () => {
+  const { repo } = changed();
+  const { PATH: _, ...pathless } = repo.env;
+  expect(recordedGitVersionProblem(null, pathless)).toBeNull();
+  // An old git in the system's place: a test cannot change what is in /usr/bin.
+  const old = join(repo.stateHome, "old", "git");
+  mkdirSync(dirname(old));
+  writeFileSync(old, "#!/bin/sh\necho 'git version 2.35.9'\n", { mode: 0o755 });
+  const restore = useRecordedGit(pathless, old);
+  try {
+    expect(recordedGitVersionProblem(null, pathless)).toBe(
+      "git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs",
+    );
+  } finally {
+    restore();
+  }
+});
+
 /** A program `git` in `dir`, made here. */
 function program(dir: string): string {
   mkdirSync(dir, { recursive: true });
@@ -345,13 +363,8 @@ test.each(["bin", "", "/no/such/directory"])("a PATH of %j holds no git the driv
   expect(gitVersionProblem({ ...isolatedGitEnv(), PATH: path })).toBe(NO_GIT);
 });
 
-const ID = newRunId();
 test.each([
   ["run", ["run", "a task", "--agent-command", "true"]],
-  ["resume", ["resume", ID]],
-  ["answer", ["answer", ID, "yes"]],
-  ["clean", ["clean"]],
-  ["status", ["status"]],
   ["init", ["init", "--agent", "claude-code"]],
 ])("%s says so when only a relative entry of the PATH leads to a git", async (_name, argv) => {
   const { repo, gitIn, ran } = changed();
@@ -359,5 +372,22 @@ test.each([
   const result = await runCli(argv, repo, { ...repo.env, PATH: "bin" });
   expect(result).toMatchObject({ stdout: "", stderr: `pharn-loop: ${NO_GIT}\n` });
   expect(result.code).not.toBe(0);
+  expect(ran()).toEqual([]);
+});
+
+// They run the git a run's state names, so they read the state before they start any (CORE-1366).
+const ID = newRunId();
+const NO_RUN = `pharn-loop: no run ${ID} in this repository\n`;
+test.each([
+  ["resume", ["resume", ID], { stdout: "", stderr: NO_RUN }],
+  ["answer", ["answer", ID, "yes"], { stdout: "", stderr: NO_RUN }],
+  ["status", ["status", ID], { stdout: "", stderr: NO_RUN }],
+  ["clean", ["clean"], { stdout: "removed 0 runs; kept 0\n", stderr: "" }],
+])("%s finds the repository and its runs with no git started, one on the PATH or none", async (_name, argv, said) => {
+  const { repo, gitIn, ran } = changed();
+  const planted = dirname(gitIn(join(repo.stateHome, "planted")));
+  for (const PATH of [`${planted}:${repo.env.PATH}`, "/no/such/directory"]) {
+    expect(await runCli(argv, repo, { ...repo.env, PATH })).toMatchObject(said);
+  }
   expect(ran()).toEqual([]);
 });

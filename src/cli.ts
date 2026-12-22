@@ -106,6 +106,7 @@ import {
   placementOf,
   RUNNER_VARIABLE,
 } from "./place.js";
+import { findRepository } from "./repository.js";
 import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
@@ -1191,11 +1192,8 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   if (rest.length > 1) return usageError(io, "status takes at most one run id");
   const [given] = rest;
   if (given !== undefined && !isRunId(given)) return usageError(io, `not a run id: ${shown(given)}`);
-  const git = createGit(context.env);
-  const missing = git.missing();
-  if (missing !== null) return refuse(io, missing);
-  const root = git.toplevel(context.cwd);
-  const store = storeOf(root, git.commonDir(root), context);
+  const { root, commonDir } = findRepository(context.cwd, context.env);
+  const store = storeOf(root, commonDir, context);
   if (typeof store === "string") return refuse(io, store);
   const ids = store.list();
   const id = given ?? ids.at(-1);
@@ -1211,7 +1209,15 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   io.stdout(`run ${state.id}\nphase: ${state.phase}\niteration: ${state.iteration} of ${state.cap}\n`);
   io.stdout(`gate: ${gateOf(state.checker)}\n`);
   io.stdout(modelLine(state.model));
-  io.stdout(whereLines(state, git, root));
+  // The git the run started with, as `answer` runs it: `status` shows a run's questions, so it often runs before
+  // (CORE-1366). When that git cannot be run any more, the one of the PATH, so a run whose git is gone is still shown.
+  const own = recordedGitProblem(state.git, context.env) === null;
+  const restore = own ? useRecordedGit(context.env, state.git) : () => {};
+  try {
+    io.stdout(whereLines(state, createGit(context.env), root));
+  } finally {
+    restore();
+  }
   io.stdout(runningLine(state));
   io.stdout(questionLines(state));
   return EXIT_OK;
@@ -1236,11 +1242,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
   const [id, ...extra] = rest;
   if (id === undefined || extra.length > 0) return usageError(io, "resume takes one run id");
   if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
-  const git = createGit(context.env);
-  const oldGit = gitVersionProblem(context.env);
-  if (oldGit !== null) return refuse(io, oldGit);
-  const root = git.toplevel(context.cwd);
-  const commonDir = git.commonDir(root);
+  const { root, commonDir } = findRepository(context.cwd, context.env);
   const store = storeOf(root, commonDir, context);
   if (typeof store === "string") return refuse(io, store);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
@@ -1275,7 +1277,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
         return refuse(io, `cannot resume run ${id}: ${escapeControlCharacters(result.reason)}`);
       }
       if (!result.ran) io.stdout(`run ${id} had already stopped\n`);
-      return report(io, result.state, git, root);
+      return report(io, result.state, createGit(context.env), root);
     } finally {
       runsGit.restore();
     }
@@ -1294,11 +1296,7 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
   if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
   const source = answerSource(sources, files);
   if ("error" in source) return usageError(io, source.error);
-  const git = createGit(context.env);
-  const oldGit = gitVersionProblem(context.env);
-  if (oldGit !== null) return refuse(io, oldGit);
-  const root = git.toplevel(context.cwd);
-  const commonDir = git.commonDir(root);
+  const { root, commonDir } = findRepository(context.cwd, context.env);
   const store = storeOf(root, commonDir, context);
   if (typeof store === "string") return refuse(io, store);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
@@ -1342,7 +1340,7 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
       if (result.kind === "refused") {
         return refuse(io, `cannot answer run ${id}: ${escapeControlCharacters(result.reason)}`);
       }
-      return report(io, result.state, git, root);
+      return report(io, result.state, createGit(context.env), root);
     } finally {
       runsGit.restore();
     }
@@ -1378,7 +1376,7 @@ function answerSource(rest: readonly string[], files: readonly string[]): { sour
  * Why `git`, the git run `id`'s state names, cannot judge the run in `env`, and what puts that right, or null when it
  * can: `resume` and `answer` refuse the run then, and `clean` counts it as one no resume can go on with. It is gone, in a
  * run's worktree, older than GIT_MIN_VERSION, or of a version that cannot be read: its version is read by running it. A
- * run started with no PATH names no git, and goes on only in a process with no PATH.
+ * run started with no PATH names no git, and goes on only in a process with no PATH, where the system's own git runs.
  */
 function runsGitProblem(git: string | null, env: NodeJS.ProcessEnv, id: string): { why: string; fix: string } | null {
   const removes = `pharn-loop clean ${id} removes it`;
@@ -1387,9 +1385,9 @@ function runsGitProblem(git: string | null, env: NodeJS.ProcessEnv, id: string):
     const goOn = git === null ? "start pharn-loop with no PATH" : "put a git back at that path";
     return { why: problem, fix: `${goOn} to go on with the run, or ${removes}` };
   }
-  if (git === null) return null;
   const old = recordedGitVersionProblem(git, env);
   if (old === null) return null;
+  if (git === null) return { why: `the system's git: ${old}`, fix: `install a newer git there, or ${removes}` };
   return {
     why: `the git it started with, ${JSON.stringify(git)}: ${old}`,
     fix: `put git ${GIT_MIN_VERSION} or later at that path, or ${removes}`,
@@ -1417,7 +1415,7 @@ function storeAt(places: RepositoryPlaces, context: Context, make = false): Stor
 
 /**
  * `storeAt` for the repository whose work tree is `root`. The repository's other worktrees are not listed: `run` made the
- * seals' place outside them, and `resume` and `answer` run the git of the PATH no more than they must (CORE-1356).
+ * seals' place outside them, and no git is started before the state names the run's (CORE-1366).
  */
 function storeOf(root: string, commonDir: string, context: Context): Store | string {
   return storeAt({ checkout: root, gitDir: commonDir, worktrees: [] }, context);
@@ -1425,10 +1423,10 @@ function storeOf(root: string, commonDir: string, context: Context): Store | str
 
 /**
  * Has the rest of this process run the git run `id` started with, which its state names, in place of the one on the
- * PATH, which has only found the repository (CORE-1356), with no PATH too: a git a turn put in an earlier directory of
- * the PATH before it asked a question is not the one that judges the run. Returns what puts the PATH's git back, or why
- * the run cannot go on, changing nothing: its state cannot be read, or its git cannot judge it any more, its version
- * included.
+ * PATH (CORE-1356), with no PATH too: a git a turn put in an earlier directory of the PATH before it asked a question is
+ * not the one that judges the run. Nothing has started a git before this: one of the PATH could have named itself in the
+ * state (CORE-1366). Returns what puts the PATH's git back, or why the run cannot go on, changing nothing: its state
+ * cannot be read, or its git cannot judge it any more, its version included.
  */
 function theRunsGit(store: Store, id: string, context: Context): { restore: () => void } | string {
   let recorded: string | null;
@@ -1520,14 +1518,10 @@ function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Contex
   const [id, ...extra] = rest;
   if (extra.length > 0) return usageError(io, "clean takes at most one run id");
   if (id !== undefined && !isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
-  const git = createGit(context.env);
-  const oldGit = gitVersionProblem(context.env);
-  if (oldGit !== null) return refuse(io, oldGit);
-  const root = git.toplevel(context.cwd);
-  const commonDir = git.commonDir(root);
+  const { root, commonDir } = findRepository(context.cwd, context.env);
   const store = storeOf(root, commonDir, context);
   if (typeof store === "string") return refuse(io, store);
-  const where = { git, root, commonDir, store };
+  const where = { git: createGit(context.env), root, commonDir, store };
   if (id === undefined) return cleanAll(where, dryRun, io, context);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
   const outcome = cleanOne(id, where, { dryRun, removeUnfinished: true }, io, context);
@@ -1558,10 +1552,11 @@ type CleanOutcome =
 /**
  * Cleans run `id`, under its lock: keeps it when a process of it runs or a resume can go on with it, or when its
  * worktree holds the only copy of a submodule commit its branch records, and otherwise squashes a green run that is not
- * squashed with the git it started with, or keeps its iterations when that git cannot judge it, then removes its
- * worktree, its refs, its state and its lock. With
- * `removeUnfinished` false, a run that has not stopped is kept even when no resume can go on with it. With `dryRun`,
- * reads the lock instead of taking it and changes no ref, worktree, state or lock. What the removal throws reaches the caller.
+ * squashed, or keeps its iterations when the git it started with cannot judge it, then removes its worktree, its refs,
+ * its state and its lock. All of it runs the git the run started with; when that one cannot judge the run, the git of
+ * the PATH, whose version is read first. With `removeUnfinished` false, a run that has not stopped is kept even when no
+ * resume can go on with it. With `dryRun`, reads the lock instead of taking it and changes no ref, worktree, state or
+ * lock. What the removal throws reaches the caller.
  */
 function cleanOne(
   id: string,
@@ -1580,6 +1575,7 @@ function cleanOne(
     release = lock.release;
   }
   let cleaned = false;
+  let restore = () => {};
   try {
     let state: RunState;
     try {
@@ -1587,7 +1583,14 @@ function cleanOne(
     } catch (error) {
       return { kind: "failed", why: `cannot read its state: ${escapeControlCharacters(messageOf(error))}` };
     }
-    const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)), context.env);
+    const problem = runsGitProblem(state.git, context.env, id);
+    if (problem === null) {
+      restore = useRecordedGit(context.env, state.git);
+    } else {
+      const oldGit = gitVersionProblem(context.env);
+      if (oldGit !== null) return { kind: "failed", why: `${escapeControlCharacters(problem.why)}, and ${oldGit}` };
+    }
+    const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)), problem);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
       return { kind: "unfinished", unresumable: unfinished.unresumable };
@@ -1608,7 +1611,7 @@ function cleanOne(
     // A green run that is not squashed is squashed with the git it started with, as a resume would, and only with it: when
     // that git cannot judge the run any more, its iterations are kept, not squashed (CORE-1356).
     const green = state.stop?.stop === "green" && state.squash === null;
-    const notSquashing = green ? runsGitProblem(state.git, context.env, id) : null;
+    const notSquashing = green ? problem : null;
     if (options.dryRun) {
       const squashing =
         notSquashing === null
@@ -1624,12 +1627,7 @@ function cleanOne(
     // A green run is squashed first, as a resume would. One whose squash cannot be done, or whose git cannot judge it,
     // keeps its iterations under its ref, so its last commit stays reachable once its worktree is gone.
     if (green && notSquashing === null) {
-      const restore = useRecordedGit(context.env, state.git);
-      try {
-        state = squashGreen(state, ports(store, io, context, commonDir));
-      } finally {
-        restore();
-      }
+      state = squashGreen(state, ports(store, io, context, commonDir));
     } else if (notSquashing !== null) {
       io.stderr(
         `pharn-loop: cannot squash the iterations of run ${id}: ${escapeControlCharacters(notSquashing.why)}\n`,
@@ -1660,6 +1658,7 @@ function cleanOne(
     }
     return { kind: "removed" };
   } finally {
+    restore();
     release();
     if (cleaned) rmSync(lockPath(commonDir, id), { recursive: true, force: true });
   }
@@ -1774,8 +1773,8 @@ function whyUnfinished(
   state: RunState,
   /** Git for the run's worktree. */
   git: Git,
-  /** The environment `clean` runs in: `resume` would run the run's own git in it. */
-  env: NodeJS.ProcessEnv,
+  /** Why the git the run started with cannot judge it where `clean` runs, or null when it can. */
+  gitProblem: { why: string } | null,
 ): { keep: string | null; unresumable: string | null; squashed: string | null } {
   const result = { keep: null, unresumable: null, squashed: state.squash };
   if (state.stop !== null) return result;
@@ -1797,10 +1796,10 @@ function whyUnfinished(
   }
   // A run whose git cannot judge it is one resume refuses until that is put right (CORE-1356). One started with no PATH
   // goes on only in a process with none.
-  const problem = runsGitProblem(state.git, env, state.id);
-  if (problem !== null) {
+  if (gitProblem !== null) {
+    // With no git named and no PATH, the problem is the system's own git, which `clean` has then refused itself.
     const withPath = state.git === null ? " with a PATH" : "";
-    return { ...result, unresumable: `cannot be resumed${withPath}: ${escapeControlCharacters(problem.why)}` };
+    return { ...result, unresumable: `cannot be resumed${withPath}: ${escapeControlCharacters(gitProblem.why)}` };
   }
   const blocked = resumeBlocker(state, {
     isAlive,

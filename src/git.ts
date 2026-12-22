@@ -215,9 +215,9 @@ let noPathGit: string | null = null;
  * which stands for that directory: for a call in the run's worktree, both name a directory an agent turn can write
  * (CORE-1282). `pnpm exec` puts one first. Those, and the entries in a run's worktree, are left out. The git is found
  * once in this process for each PATH, by the version check before a run's first step, so a git that an agent turn or a
- * gate command puts in a directory of the PATH is not the one that runs. `resume` and `answer` are new processes: once
- * they have found the repository, they put the git the run's state names in place of the one found (useRecordedGit),
- * with no PATH too.
+ * gate command puts in a directory of the PATH is not the one that runs. `resume`, `answer`, `clean` and `status` are
+ * new processes: they find the repository without git (findRepository), and put the git the run's state names in place
+ * of the one found before they start any (useRecordedGit), with no PATH too.
  */
 function lookupOf(path: string): Lookup {
   const known = lookups.get(path);
@@ -3175,11 +3175,12 @@ export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VE
 
 /**
  * Why the driver refuses `git`, the git a run's state names, by its version, as `gitVersionProblem` reads it in `env`
- * with that git in place, with or without a PATH; null when it does not. A version that is too old comes with no advice:
+ * with that git in place, with or without a PATH; null when it does not. A null `git`, which a run started with no PATH
+ * names, is the one `env` itself leads to. A version that is too old comes with no advice:
  * the caller says what to do. The lookup is as it was afterwards.
  */
 export function recordedGitVersionProblem(
-  git: string,
+  git: string | null,
   env: NodeJS.ProcessEnv,
   limit: number = GIT_VERSION_TIMEOUT_MS,
 ): string | null {

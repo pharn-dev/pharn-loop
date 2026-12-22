@@ -31,11 +31,12 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 ```
 
 1. **Entry.** Before anything is made for the run, `run` refuses a git older than 2.36.0
-   (`resume`, `answer` and `clean` read git's version again, and refuse such a git too). It finds
-   that git once, by an absolute path outside the run's worktree, and every git that judges the run,
+   (`resume`, `answer` and `clean` read the version of the run's git again, and refuse such a git
+   too). It finds that git once, by an absolute path outside the run's worktree, and every git that judges the run,
    pharn-guard's too, is that one. The run's state keeps its path, and `resume` and `answer` run that
-   one too, once the git of their own `PATH` has found the repository, while it is still a program
-   outside a run's worktree at 2.36.0 or later; `clean` squashes a green run with it too. The
+   one too, while it is still a program outside a run's worktree at 2.36.0 or later; so do `clean`
+   and `status`, which turn to the git of their own `PATH` when it is not. These four find the
+   repository and the run's state from files alone, before they start any git. The
    command line fixes where it executes, from the environment it
    was started with: `ci` on a GitHub-hosted runner, `local` everywhere else, `hosted` only from the
    hosted entry (PL16.1, not built). A run in a CI job or hosted is

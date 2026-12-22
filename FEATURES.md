@@ -26,7 +26,7 @@
 | Where a run executes (`local`, `ci`, `hosted`) and whether it is unattended, fixed at entry and shown by `status` | built ([test](./test/driver/place.test.ts)) |
 | A run on a developer's host starts only with `--accept-host-execution` or a recorded acceptance | built ([test](./test/driver/place.test.ts)) |
 | A person accepts host execution once per repository: `pharn-loop host accept`, `revoke` and `status` | built ([test](./test/driver/host-acceptance.test.ts)) |
-| git 2.36.0 or later: `run`, `resume`, `answer`, `clean` and `host` refuse an older or unreadable one before they change anything | built ([test](./test/driver/worktree.test.ts), [`host`'s](./test/driver/host-acceptance.test.ts), [measurement](./measurements/git-minimum.md)) |
+| git 2.36.0 or later: `run` and `host` refuse an older or unreadable one on the `PATH`, and `resume`, `answer` and `clean` one the run started with (`clean` when the `PATH` has no newer one), before they change anything | built ([test](./test/driver/worktree.test.ts), [`host`'s](./test/driver/host-acceptance.test.ts), [measurement](./measurements/git-minimum.md)) |
 
 ## Agents
 
@@ -63,7 +63,7 @@
 | A turn whose commit does not descend from the commit the step before it left stops the run, and a check whose HEAD does not descend from its base is not judged | built ([test](./test/driver/worktree.test.ts), [test](./test/fixtures/pharn-guard.test.ts)) |
 | The round's checkout and the check read a copy of the run's objects that git wrote from their content: an object whose content is not its id, or that the repository does not hold, stops the run | built ([test](./test/driver/cheat-set.test.ts), [test](./test/fixtures/objects.test.ts), [measurement](./measurements/object-copy.md)) |
 | A protected path stops the run for a person                               | planned |
-| The git that judges a run is the one `run` finds outside any run's worktree, kept in the run's state; `resume`, `answer` and `clean`'s squash run it once the git of their own `PATH` has found the repository (not yet: the repository found without that git, [CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) | built ([test](./test/fixtures/git-program.test.ts), [cheat set](./test/driver/cheat-set.test.ts)) |
+| The git that judges a run is the one `run` finds outside any run's worktree, kept in the run's state; `resume`, `answer`, `clean` and `status` find the repository without starting a git, then run that one | built ([test](./test/fixtures/git-program.test.ts), [the lookup](./test/fixtures/repository.test.ts), [cheat set](./test/driver/cheat-set.test.ts)) |
 | A cheat fixture set that runs in CI                                       | built ([test](./test/driver/cheat-set.test.ts)) |
 | End-to-end tests and screenshots as a gate for UI changes                 | planned |
 
