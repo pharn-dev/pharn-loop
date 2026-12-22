@@ -804,8 +804,9 @@
     setup and removal in four projects, 16 s in one with 79,000 files under `node_modules`, with no
     download, against rounds of 4 s to 10 minutes
     ([measured](../measurements/clean-rounds.md)). In a sparse checkout each round writes every file
-    of the commit, which is not measured yet
-    ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)).
+    of the commit, as in a full one: 8 to 59 s of the driver's own work in repositories of 12,000 to
+    70,000 files, on a busy laptop
+    ([measured](../measurements/sparse-partial-clone.md)).
   - **What git writes is what the commit holds.** git converts a file when it checks the commit out, as
     filters, attributes and settings say, and an agent turn can write them where no commit holds them:
     in the repository's configuration, `config.worktree`, `.git/info/attributes` or a `.gitattributes`
@@ -1306,8 +1307,11 @@
   the disk could be written by a test, loaded and removed again, unseen, and the squash would hold
   the file the gate never ran on ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). Your
   own checkout stays sparse. In a partial clone, git fetches the contents of the files your sparse
-  checkout leaves out when `run` makes the worktree, which in a large repository can take long and
-  cost a large download ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)); when it cannot
+  checkout leaves out when `run` makes the worktree: once, in one fetch, of 45 to 103 MB in 6 to 22 s
+  for repositories of 12,000 to 70,000 files ([measured](../measurements/sparse-partial-clone.md)).
+  `run` does so rather than refuse ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)), and
+  prints nothing while it fetches. A base with more directories than the gate's sandbox pins (above) is
+  refused before anything is fetched. When git cannot
   fetch them, `run` refuses with git's error and leaves no worktree and no branch. git asks for no
   password there (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`): a remote that needs one your
   credential helper does not give makes `run` refuse with git's error, and a checkout that takes
