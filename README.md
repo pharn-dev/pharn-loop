@@ -189,8 +189,8 @@ Nothing below keeps an agent from reading your files or your credentials, and on
 run starts only once you accepted that ([Where a run executes](#where-a-run-executes)). Nor
 does anything below limit the gate: the driver runs the gate commands, and with them the code the
 agent wrote, as your user. The gate's sandbox only keeps a gate command from moving the work tree's
-directories ([limits](./docs/LIMITS.md#the-driver-today)); it limits no read, no other write and no
-network.
+directories or mounting over them ([limits](./docs/LIMITS.md#the-driver-today)); it limits no read,
+no other write and no network.
 
 - **Claude Code.** It may read, edit and write files and run Bash; anything else that would ask is
   denied. Its file tools refuse to write outside the run's worktree. Every Bash command runs in
@@ -360,8 +360,8 @@ base's copy.
 - Node 24.
 - git 2.36.0 or later. `run`, `resume`, `answer`, `clean` and `host` refuse an older git before
   they change anything ([why](./docs/LIMITS.md#platforms)).
-- The gate's sandbox: on macOS `sandbox-exec`, which macOS ships; on Linux bubblewrap (`bwrap`) and
-  unprivileged user namespaces. On Ubuntu 26.04, which GitHub's `ubuntu-latest` runner is,
+- The gate's sandbox: on macOS `sandbox-exec`, which macOS ships; on Linux bubblewrap (`bwrap`) 0.8.0
+  or later and unprivileged user namespaces. On Ubuntu 26.04, which GitHub's `ubuntu-latest` runner is,
   `sudo apt-get install -y bubblewrap` is enough. On Ubuntu 24.04, load the AppArmor profile Ubuntu has
   for bubblewrap too:
 
@@ -371,11 +371,10 @@ base's copy.
   sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
   ```
 
-  With that profile, on either version, a gate command cannot start a sandbox of its own: give headless
-  Chrome `--no-sandbox`. On 24.04, lifting the restriction for every program instead of loading the
-  profile (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`) lets it, and also lets a
-  gate command mount other code over yours ([limits](./docs/LIMITS.md#the-driver-today)): do that only
-  on a runner you throw away.
+  On a runner you throw away you can lift the restriction for every program instead
+  (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`). Ubuntu 22.04's bubblewrap, 0.6.1,
+  is too old. On macOS and Linux a gate command cannot start a sandbox of its own: give headless Chrome
+  `--no-sandbox` ([limits](./docs/LIMITS.md#the-driver-today)).
 
   `run` refuses to start where it cannot start the sandbox, inside an agent's own sandbox on macOS
   too. `"gateSandbox": false` in `.pharn/loop.json` turns it off: that is a person's decision, not an

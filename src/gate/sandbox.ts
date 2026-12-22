@@ -13,18 +13,22 @@ import { directoriesOf } from "./writes.js";
 // are those an honest temporary file leaves, and when it moves a directory above the work tree, nothing in the work tree
 // changes at all. No stat, inode or copy tells either from honest work (measurements/gate-directory-moves.md). So each gate
 // command runs where it cannot rename or remove the directories that hold the files git does not ignore, the root of the
-// work tree, or any directory above the root up to `/`, and nothing else changes: files are written, renamed and removed
-// as before, and new directories are made and removed.
+// work tree, or any directory above the root up to `/`, nor mount anything over one, which would load fixed code from the
+// same path and move nothing (CORE-1392). Nothing else changes: files are written, renamed and removed as before, and new
+// directories are made and removed.
 //
-// - macOS: `sandbox-exec` with a profile that allows everything but `file-write-unlink` on those directories, by their
-//   real paths. The kernel checks the directory itself, not the path the command named, so a rename through another
-//   path, in another case or by an atomic swap is refused too (measured). The profile groups the paths into regular
-//   expressions that share their common prefix, which compiles several times faster than one rule per path and up to
-//   about 7,700 directories.
+// - macOS: `sandbox-exec` with a profile that allows everything but `file-write-unlink` and `file-mount` on those
+//   directories, by their real paths. The kernel checks the directory itself, not the path the command named, so a rename
+//   through another path, in another case or by an atomic swap is refused too (measured). The disk arbitration service,
+//   which mounts a disk image for `hdiutil` outside the sandbox, asks whether the command's profile allows the mount, so
+//   it is refused by any of those paths as well (measured). The profile groups the paths into regular expressions that
+//   share their common prefix, which compiles several times faster than one rule per path and up to about 7,700
+//   directories.
 // - Linux: bubblewrap, which binds each of those directories onto itself in a mount namespace of the command's own: a
 //   mount point cannot be renamed (EBUSY). The rest of the file system is the host's, bound whole. The process group and
 //   the process ids stay the host's, so the driver still kills what a command leaves running. A file renamed from one of
-//   those directories into another, or into one from anywhere else, crosses mount points: EXDEV.
+//   those directories into another, or into one from anywhere else, crosses mount points: EXDEV. The command can make no
+//   user namespace, where it could mount over them: nothing it starts can apply a bubblewrap sandbox of its own.
 //
 // Neither limits what the command reads or writes otherwise, or the network: `--sandbox` (CORE-735) is that. A process
 // the command has a service outside the sandbox start (launchd, systemd, a container daemon) is not held. docs/LIMITS.md
@@ -48,6 +52,18 @@ export const MAX_PINNED_DIRECTORIES: Readonly<Record<SandboxKind, number>> = { "
 
 /** The longest regular expression, in bytes, one rule of the profile holds: `sandbox-exec` reads no string past 1,023. */
 const REGEX_BYTES = 1000;
+
+/**
+ * What the profile denies on each directory it pins: renaming or removing it, and mounting over it. One rule denies both,
+ * so the second costs no time, and as many directories compile (measured).
+ */
+const DENIED = "file-write-unlink file-mount";
+
+/**
+ * bubblewrap's options, from 0.8.0 on, that keep the command from making a user namespace, and with it a mount namespace
+ * where it could mount over a directory it cannot move. The first is only implied when bubblewrap is not run as root.
+ */
+const NO_NAMESPACES = ["--unshare-user", "--disable-userns"] as const;
 
 /** How long the probe of a sandbox may take. */
 const PROBE_TIMEOUT_MS = 30_000;
@@ -89,11 +105,11 @@ export function sandboxProblem(sandbox: GateSandbox, dir: string): string | null
   }
   // A profile that denies something, as the gate's does: inside another sandbox, sandbox-exec applies a profile only when
   // it is the one already applied (measured), and one that allows everything may be.
-  const profile = `(version 1)\n(allow default)\n(deny file-write-unlink (literal ${sbplString(dir)}))\n`;
+  const profile = `(version 1)\n(allow default)\n(deny ${DENIED} (literal ${sbplString(dir)}))\n`;
   const args =
     sandbox.kind === "sandbox-exec"
       ? ["-p", profile, "/usr/bin/true"]
-      : ["--dev-bind", "/", "/", "--bind", dir, dir, "--cap-drop", "ALL", "--", "/bin/sh", "-c", ":"];
+      : [...NO_NAMESPACES, "--dev-bind", "/", "/", "--bind", dir, dir, "--cap-drop", "ALL", "--", "/bin/sh", "-c", ":"];
   const probe = spawnSync(sandbox.program, args, {
     encoding: "utf8",
     stdio: ["ignore", "ignore", "pipe"],
@@ -169,11 +185,11 @@ export function pinnedPaths(root: string, dirs: readonly string[]): string[] {
 function platformFix(platform: NodeJS.Platform): string {
   if (platform === "linux") {
     return (
-      "install bubblewrap and let it create unprivileged user namespaces: on Ubuntu 24.04, on a host you keep, load " +
-      "the AppArmor profile bwrap-userns-restrict of the apparmor-profiles package (docs/LIMITS.md), and only on a " +
-      "throwaway CI runner lift the restriction for every program with " +
+      "install bubblewrap 0.8.0 or later and let it create unprivileged user namespaces: on Ubuntu 24.04, on a host " +
+      "you keep, load the AppArmor profile bwrap-userns-restrict of the apparmor-profiles package (docs/LIMITS.md), and only " +
+      "on a throwaway CI runner lift the restriction for every program with " +
       "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; in a container, bubblewrap needs a seccomp profile " +
-      "that allows them"
+      "that allows them and a /proc/sys it can write (docs/LIMITS.md)"
     );
   }
   return platform === "darwin"
@@ -194,7 +210,7 @@ export function sandboxRefusal(
   return (
     `the gate's sandbox cannot start: ${problem}. ${fix === null ? "" : `To run, ${fix}. `}A person, not an agent, ` +
     `may instead set "gateSandbox": false in ${CONFIG_PATH} at the base commit, which lets a gate command move the ` +
-    "work tree's directories away and back unseen"
+    "work tree's directories away and back, or mount other code over them, unseen"
   );
 }
 
@@ -253,9 +269,9 @@ export function sandboxed(
 }
 
 /**
- * The real paths of the directories a gate command in `cwd` may not rename or remove: every directory above the root,
- * `/` left out, the root, and each directory `pinned` names that is there, as bytes, since a name may not be UTF-8. Each
- * once, those above first: bubblewrap binds a directory onto itself only after the one that holds it.
+ * The real paths of the directories a gate command in `cwd` may not rename, remove or mount over: every directory above
+ * the root, `/` left out, the root, and each directory `pinned` names that is there, as bytes, since a name may not be
+ * UTF-8. Each once, those above first: bubblewrap binds a directory onto itself only after the one that holds it.
  */
 export function pinnedDirectories(cwd: string, pinned: FileStats): Buffer[] {
   const root = realpathSync.native(cwd);
@@ -292,9 +308,9 @@ function ancestors(dir: string): string[] {
 }
 
 /**
- * The `sandbox-exec` profile that allows everything but renaming or removing `dirs`, each an absolute real path. The
- * paths go in sorted, as regular expressions of at most REGEX_BYTES that share their common prefix; a path too long for
- * one goes in as a literal.
+ * The `sandbox-exec` profile that allows everything but renaming, removing or mounting over `dirs`, each an absolute real
+ * path. The paths go in sorted, as regular expressions of at most REGEX_BYTES that share their common prefix; a path too
+ * long for one goes in as a literal.
  */
 export function sandboxProfile(dirs: readonly string[]): string {
   const rules: string[] = [];
@@ -322,7 +338,7 @@ export function sandboxProfile(dirs: readonly string[]): string {
     }
   }
   flush();
-  return `(version 1)\n(allow default)\n${rules.map((rule) => `(deny file-write-unlink ${rule})\n`).join("")}`;
+  return `(version 1)\n(allow default)\n${rules.map((rule) => `(deny ${DENIED} ${rule})\n`).join("")}`;
 }
 
 /** The regular expression that matches each of `paths` whole, which all start with `prefix`. */
@@ -350,13 +366,14 @@ function commonPrefix(a: string, b: string): string {
 }
 
 /**
- * bubblewrap's options, each ending with a NUL: the host's file system bound whole, each of `dirs` bound onto itself,
- * those above first, no capability kept, so that a command run as root cannot unmount one, and the command's directory
- * `cwd`. bubblewrap reads them from a file (bwrapArgv): a list of thousands of paths can be longer than the system lets a
- * command line be. The command is not among them: bubblewrap takes it from its command line only.
+ * bubblewrap's options, each ending with a NUL: no user namespace for the command, the host's file system bound whole,
+ * each of `dirs` bound onto itself, those above first, no capability kept, so that a command run as root cannot unmount
+ * one, and the command's directory `cwd`. bubblewrap reads them from a file (bwrapArgv): a list of thousands of paths
+ * can be longer than the system lets a command line be. The command is not among them: bubblewrap takes it from its
+ * command line only.
  */
 export function bwrapArguments(dirs: readonly Buffer[], cwd: string): Buffer {
-  const args: Buffer[] = [Buffer.from("--dev-bind"), Buffer.from("/"), Buffer.from("/")];
+  const args: Buffer[] = [...NO_NAMESPACES, "--dev-bind", "/", "/"].map((arg) => Buffer.from(arg));
   for (const dir of dirs) args.push(Buffer.from("--bind"), dir, dir);
   args.push(Buffer.from("--cap-drop"), Buffer.from("ALL"), Buffer.from("--chdir"), Buffer.from(cwd));
   return Buffer.concat(args.flatMap((arg) => [arg, Buffer.from([0])]));

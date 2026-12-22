@@ -425,10 +425,10 @@ export interface RunState {
    */
   git: string | null;
   /**
-   * The sandbox each gate command runs in, which keeps it from moving the work tree's directories and those above it
-   * away and back (CORE-1352): the program `run` found and probed, by its absolute path, which `resume` and `answer`
-   * probe again. Null when `gateSandbox` is false in the configuration at the base. The driver reads only whether it is
-   * null: the gate port starts it.
+   * The sandbox each gate command runs in, which keeps it from moving the work tree's directories and those above it away
+   * and back (CORE-1352), and from mounting over them (CORE-1392): the program `run` found and probed, by its absolute
+   * path, which `resume` and `answer` probe again. Null when `gateSandbox` is false in the configuration at the base. The
+   * driver reads only whether it is null: the gate port starts it.
    */
   gateSandbox: GateSandbox | null;
   /**

@@ -89,7 +89,7 @@
       "type": "boolean"
     },
     "gateSandbox": {
-      "description": "Whether each gate command runs in a sandbox that keeps it from renaming or removing the directories of the files git does not ignore, the worktree's root and the directories above it: sandbox-exec on macOS, bubblewrap on Linux, which needs unprivileged user namespaces. Default true, and a run whose sandbox cannot start is refused. false lets a gate command move a directory away and back unseen. It has no command-line option: only this file at the starting commit turns it off, and the run's summary then says so.",
+      "description": "Whether each gate command runs in a sandbox that keeps it from renaming, removing or mounting over the directories of the files git does not ignore, the worktree's root and the directories above it: sandbox-exec on macOS, bubblewrap 0.8.0 or later on Linux, which needs unprivileged user namespaces. Default true, and a run whose sandbox cannot start is refused. false lets a gate command move a directory away and back, or mount other code over one, unseen. It has no command-line option: only this file at the starting commit turns it off, and the run's summary then says so.",
       "type": "boolean"
     },
     "allowedPaths": {

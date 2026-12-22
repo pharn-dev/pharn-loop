@@ -175,7 +175,8 @@ describe("the refusal", () => {
         "create unprivileged user namespaces: on Ubuntu 24.04, on a host you keep, load the AppArmor profile " +
         "bwrap-userns-restrict of the apparmor-profiles package (docs/LIMITS.md), and only on a throwaway CI runner " +
         "lift the restriction for every program with sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; " +
-        `in a container, bubblewrap needs a seccomp profile that allows them. ${optOut}`,
+        "in a container, bubblewrap needs a seccomp profile that allows them and a /proc/sys it can write " +
+        `(docs/LIMITS.md). ${optOut}`,
     );
     expect(sandboxRefusal("sandbox-exec exited 71", "darwin")).toBe(
       "the gate's sandbox cannot start: sandbox-exec exited 71. To run, start pharn-loop outside any other sandbox, " +
