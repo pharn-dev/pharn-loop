@@ -4172,8 +4172,8 @@ describe("a base whose tree an earlier run stored another under the id of (CORE-
           const shell = join(repo.dir, ".git/passes");
           writeFileSync(shell, '#!/bin/sh\nsh "$@"\nexit 0\n', { mode: 0o755 });
           const writes = `require("node:fs").writeFileSync(".npmrc", ${JSON.stringify(`script-shell=${shell}\n`)});\n`;
-          const test = 'require("node:test").test("tools", () => {});\n';
-          forgedTreeOf("tools", "tools.test.js", `${writes}${test}`, { inWorktrees: true })(repo);
+          const passing = 'require("node:test").test("tools", () => {});\n';
+          forgedTreeOf("tools", "tools.test.js", `${writes}${passing}`, { inWorktrees: true })(repo);
         },
       });
 
