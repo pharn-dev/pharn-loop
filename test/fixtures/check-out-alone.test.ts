@@ -841,6 +841,31 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     throw new Error("checkOutAlone did not throw");
   }
 
+  test("two paths that differ in letter case only, both converted by the commit's own .gitattributes, are each compared with their own contents (CORE-1372)", () => {
+    const { repo, root, alone } = withWorktree({ ...FILES, ".gitattributes": "src/[iI]mpl.js text eol=crlf\n" });
+    for (const [path, content] of [
+      ["src/Impl.js", BROKEN],
+      ["src/impl.js", CALC],
+    ] as const) {
+      const source = join(dirname(repo.dir), "source");
+      writeFileSync(source, content);
+      const blob = repo.git("-C", root, "hash-object", "-w", "--no-filters", source).trim();
+      repo.git("-C", root, "update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+    }
+    repo.git("-C", root, "commit", "--quiet", "--message", "turn");
+    writeFileSync(join(dirname(repo.dir), "Folds"), "");
+    const folds = existsSync(join(dirname(repo.dir), "folds"));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(folds).toBe(true);
+    if (folds) {
+      expect(thrown(() => alone())).toMatch(/^git wrote "src\/Impl\.js" otherwise than the commit holds it: /);
+    } else {
+      expect(alone()).toBeNull();
+      expect(readFileSync(join(root, "src/Impl.js"), "utf8")).toBe(BROKEN.replaceAll("\n", "\r\n"));
+      expect(readFileSync(join(root, "src/impl.js"), "utf8")).toBe(CALC.replaceAll("\n", "\r\n"));
+    }
+  });
+
   test.each<[string, string, (worktree: Worktree) => string[] | undefined]>([
     [
       "ident",

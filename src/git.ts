@@ -2188,28 +2188,36 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         );
         return lacked;
       };
-      /** Those of `files` that git writes otherwise, into the directory `name`, from the commit alone, with `filters`. */
+      /**
+       * Those of `files` that git writes otherwise from the commit alone, with `filters`. git writes each to a temporary
+       * file of its own, not at its path: of two paths the file system takes for one, the last would be written over the
+       * first, and both would be compared with it (CORE-1372).
+       */
       const writtenOtherwise = <File extends { path: Buffer; mode: string; id: string; onDisk: string }>(
-        name: string,
         files: readonly File[],
         filters: Readonly<Record<string, string>> = {},
       ): File[] => {
         // A partial clone may lack the blob of a file something else wrote there: git cannot write it, so it differs.
         const lacked = lackedOf(files.flatMap(({ onDisk, id }) => (onDisk === "" ? [] : [id])));
-        const written = files.filter(({ onDisk, id }) => onDisk !== "" && !lacked.has(id));
-        const out = join(scratch, name);
+        // git converts no symbolic link: one that differs from its blob is not the commit's.
+        const written = files.filter(({ onDisk, id, mode }) => onDisk !== "" && mode !== "120000" && !lacked.has(id));
+        const temporary = new Map<string, Buffer>();
         if (written.length > 0) {
-          // `--force`: two paths a file system takes for one are written one over the other, as a checkout writes them.
-          const checkout = ["checkout-index", "--force", `--prefix=${out}${sep}`, "-z", "--stdin"];
+          const checkout = ["checkout-index", "--temp", "-z", "--stdin"];
           const at = withSettings(indexed("commit", commit), Object.entries(filters));
-          run(checkout, { env: at, input: records(written.map(({ path }) => path)) });
+          // Each as `<temporary file>\t<path>`.
+          eachRecord(work, checkout, { env: at, input: records(written.map(({ path }) => path)) }, (entry) => {
+            const tab = entry.indexOf(0x09);
+            temporary.set(names(entry.subarray(tab + 1)), entry.subarray(0, tab));
+          });
         }
-        return files.filter(
-          ({ path, mode, id, onDisk }) => onDisk === "" || blobIdOnDisk(within(out, path), mode, id.length) !== onDisk,
-        );
+        return files.filter(({ path, mode, id, onDisk }) => {
+          const file = temporary.get(names(path));
+          return file === undefined || blobIdOnDisk(within(work, file), mode, id.length) !== onDisk;
+        });
       };
       // A file that git writes the same way from the commit and its own `.gitattributes` alone is the commit's.
-      let converted = writtenOtherwise("out", differ);
+      let converted = writtenOtherwise(differ);
       let files: Record<string, ConvertedFile> = {};
       if (record) {
         const recorded = new Map<string, ConvertedFile>();
@@ -2247,7 +2255,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         if (judged.length > 0) {
           indexed("commit", commit);
           symlinkSync(join(gitDir, GIT_CRYPT_DIR), join(dir, GIT_CRYPT_DIR));
-          const otherwise = new Set(writtenOtherwise("decrypted", judged, conversions.filters));
+          const otherwise = new Set(writtenOtherwise(judged, conversions.filters));
           // Read again: a process left running could have put another key there meanwhile.
           for (const file of judged) {
             if (!otherwise.has(file) && sameKey(keyOf(file) ?? "")) unjudged.delete(file);

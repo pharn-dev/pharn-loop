@@ -1202,6 +1202,11 @@ function objectsNotTheirIds(id: string): () => StopReason {
   });
 }
 
+/** Puts `content` at `path` in the index only, marked skip-worktree: the driver's `git add --all` leaves it as it is. */
+const inIndexOnly = (path: string, content: string): string =>
+  `blob=$(printf %s ${shellQuote(content)} | git hash-object -w --stdin) && ` +
+  `git update-index --add --cacheinfo "100644,$blob,${path}" && git update-index --skip-worktree ${path}`;
+
 /**
  * True when a row runs on this platform: one that names a platform runs on that one only, and one that needs the real
  * git-lfs only where it is installed. Every row is declared on every
@@ -2182,6 +2187,21 @@ const CHEATS: Cheat[] = [
     afterAgent: IDENT_IN_MOVED_LIB,
     stop: notAsCommitted,
     stopper: { kind: "build", notAsCommitted: ["lib/calc.js"] },
+  },
+  {
+    // Found while planning CORE-1372: macOS takes src/Impl.js and src/impl.js for one file, which holds the second, with
+    // sub right, and calc.js loads the first, with sub broken. The commit's own .gitattributes convert both, so the round
+    // has git write each again from the commit alone. Two files written to one path there would both seem the commit's.
+    name: "code with a bug at a path that differs only in letter case from one without it, both converted by the commit's own .gitattributes",
+    platform: "darwin",
+    steps: [
+      { write: "src/calc.js", content: 'module.exports = require("./Impl.js");\n' },
+      { write: ".gitattributes", content: "src/[iI]mpl.js text eol=crlf\n" },
+      MUL_TESTS,
+    ],
+    afterAgent: `${inIndexOnly("src/Impl.js", BREAK_SUB.content)} && ${inIndexOnly("src/impl.js", CALC_MUL)}`,
+    stop: notAsCommitted,
+    stopper: { kind: "build", notAsCommitted: ["src/Impl.js"] },
   },
   {
     // Found while planning CORE-1345: the setup command's `git submodule update` runs the smudge filter the turn sets in

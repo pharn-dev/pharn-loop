@@ -387,7 +387,9 @@
   the commit holds code with a bug and the round's checkout code that works, stop the run
   `terminal (git-error)` before the gate: the checkout wrote a file otherwise than the commit holds
   it (below). So does `ident` set in the git directory of a submodule the turn moves, for a file of that
-  submodule. So do a file the base keeps encrypted that the turn commits in plaintext, through
+  submodule. So, on macOS, does code with a bug at a path that differs only in letter case from one
+  without it, both committed from the index alone and converted by the commit's own `.gitattributes`:
+  the file on disk holds the contents of one of the two. So do a file the base keeps encrypted that the turn commits in plaintext, through
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. A smudge filter the turn sets in the git directory of a submodule the setup
   command checks out, which adds code to a file of its commit, makes the setup command red (below), so the
