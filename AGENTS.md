@@ -38,7 +38,8 @@ and reads `status`.
   file or standard input and finds its acceptance criteria, `repository.ts` finds the repository
   for `resume`, `answer`, `clean` and `status` from its files, starting no git, `git.ts` finds the git
   that judges a run, and for those four puts the one the run's state names in its place,
-  reads git facts, makes a run's git writes (worktree, commits, squash, clean) and holds the oldest
+  reads git facts, makes a run's git writes (worktree, commits, squash, clean), runs each git of a turn's
+  commit in a process group of its own, killed once it ends, and holds the oldest
   git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree,
   `work-tree-files.ts` empties it before a gate round, once `git.ts` has checked that it is the
   run's own, finds a file system mounted in it, and marks beside it when the driver last left it

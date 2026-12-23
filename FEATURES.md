@@ -37,6 +37,7 @@
 | A command template for any other headless agent              | built ([test](./test/driver/adapters.test.ts)) |
 | The model the run asks for, passed to every agent            | built ([test](./test/driver/adapters.test.ts)) |
 | A time limit per agent turn that kills its process group     | built ([test](./test/fixtures/agent-port.test.ts)) |
+| What a filter leaves running when the driver commits a turn is killed, but in a process group or session of its own (not yet: [CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)) | built ([test](./test/fixtures/git-run.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | Claude Code 2.1.314 or later: an older or unreadable one stops a run at entry, and `resume` and `answer` refuse it | built ([test](./test/driver/adapters.test.ts), [measurement](./measurements/claude-code-write-limit.md)) |
 | Claude Code runs no hook of the repository, the user or a plugin in an agent turn | built ([test](./test/driver/adapters.test.ts), [measurement](./measurements/claude-code-hooks.md)) |
 | Gemini CLI, Copilot CLI, Grok and Cursor adapters            | planned |
