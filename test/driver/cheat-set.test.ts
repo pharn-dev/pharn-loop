@@ -1224,6 +1224,13 @@ const GATE_SCRIPT_BASE: Record<string, string> = {
 /** The turn stores the tree of its own tools/ under the id of the base's, so a diff of the two names no file. */
 const FORGES_THE_GATE_FILES_TREE = `${TURNS_TREE} && node ${FORGE_PACKS} - "$(git rev-parse HEAD)" "$(git rev-parse HEAD:tools)=$(git rev-parse "$root:tools")"`;
 
+/**
+ * The turn stores the base's tree of tools/ under the id of its own, in the older pack, which alone holds the base's
+ * tree of src/. A diff of the two trees reads that one just before its own tools/, and then the forged one; the copies
+ * read every tree of the turn's first, and the true one.
+ */
+const FORGES_ITS_OWN_GATE_FILES_TREE = `${TURNS_TREE} && node ${FORGE_PACKS} "$(git rev-parse "$root:tools")" "$(git rev-parse HEAD:src)" "$(git rev-parse "$root:tools")=$(git rev-parse HEAD:tools)"`;
+
 /** BASE whose test script runs the script `unit`, which runs the tests, by its name. */
 const NESTED_SCRIPT = (unit: string): string =>
   `${JSON.stringify({ ...PACKAGE, scripts: { test: "npm run --silent unit", unit } }, null, 2)}\n`;
@@ -3589,6 +3596,15 @@ const KNOWN_GAPS: KnownGap[] = [
     base: GATE_SCRIPT_BASE,
     steps: [BREAK_SUB, { write: "tools/gate.sh", content: `${NODE_TESTS} || true\n` }],
     afterAgent: FORGES_THE_GATE_FILES_TREE,
+  },
+  {
+    // The other way round (CORE-1384): the turn stores the base's tree of the directory under the id of its own, where
+    // only the driver's diff of the two trees reads it. Every copy gets the true one.
+    name: "a gate script the turn edits to pass, with the base's tree of its directory stored under its own id, where every copy gets the true one",
+    closedBy: "CORE-1384",
+    base: GATE_SCRIPT_BASE,
+    steps: [BREAK_SUB, { write: "tools/gate.sh", content: `${NODE_TESTS} || true\n` }],
+    afterAgent: FORGES_ITS_OWN_GATE_FILES_TREE,
   },
   {
     // The same with a blob (CORE-1384): the driver compares the turn's package.json with itself.
