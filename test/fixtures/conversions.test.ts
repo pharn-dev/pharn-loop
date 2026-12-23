@@ -674,6 +674,50 @@ describe("the filters that run in a submodule (CORE-1393)", () => {
     expect(run.git.unrecordedSubmodules(run.root, "HEAD", conversions)).toEqual({});
   });
 
+  test("the Git LFS of git's global configuration does with its own values, not those of the superproject's --skip-smudge", () => {
+    const run = withLib(
+      (repo, settings) => {
+        setGlobally(repo, settings);
+        setOwn(repo, {
+          ...settings,
+          "filter.lfs.smudge": (settings["filter.lfs.smudge"] ?? "").replace("smudge", "smudge --skip"),
+        });
+      },
+      fakeLfsSettings,
+      IN_LFS,
+    );
+    expect(run.conversions.filters["filter.lfs.smudge"]).toContain("smudge --skip");
+    const lib = join(run.root, "lib");
+    write(run, "lib/data.bin", "moved\n");
+    run.repo.git("-C", lib, "add", "--all");
+    run.repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "moved");
+    run.commit();
+    expect(run.round()).toBeNull();
+    expect(read(run, "lib/data.bin")).toBe("moved\n");
+    expect(run.git.unrecordedSubmodules(run.root, "HEAD", run.conversions)).toEqual({});
+  });
+
+  test("one set in the submodule's own git directory does not, one level down either, while a tree is read or a turn committed", () => {
+    const run = withLib(setGlobally, () => ({}), { "zz.txt": "z\n" });
+    const lib = join(run.root, "lib");
+    run.repo.git("-C", lib, ...ALLOW, "submodule", "add", "--quiet", join(dirname(run.repo.dir), "lib"), "below");
+    run.repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "below");
+    run.commit();
+    const ran = join(dirname(run.repo.dir), "ran");
+    for (const at of ["lib", "lib/below"]) {
+      const dir = join(run.root, at);
+      run.repo.git("-C", dir, "config", "filter.s.clean", `touch '${ran}'; cat`);
+      const info = join(run.repo.git("-C", dir, "rev-parse", "--absolute-git-dir").trim(), "info");
+      mkdirSync(info, { recursive: true });
+      writeFileSync(join(info, "attributes"), "zz.txt filter=s\n");
+      touch(run, `${at}/zz.txt`);
+    }
+    expect(run.git.tree(run.root, run.conversions)).toContain("+");
+    expect(run.git.unrecordedSubmodules(run.root, "HEAD", run.conversions)).toEqual({});
+    run.commit();
+    expect(existsSync(ran)).toBe(false);
+  });
+
   test("a script of the submodule that a filter of git's global configuration runs does not, nor when the round checks out one a turn moved", () => {
     const run = withLib(setGlobally, () => ({ "filter.s.clean": "sh clean.sh", "filter.s.smudge": "sh clean.sh" }), {
       ".gitattributes": "zz.txt filter=s\n",

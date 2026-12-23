@@ -36,7 +36,9 @@ export function installFakeCrypt(repo: FixtureRepo, files: Readonly<Record<strin
 
 /** The settings of the stand-in for Git LFS (`fake-lfs.mjs`), its objects beside the repository, as `git lfs install` sets them. */
 export function fakeLfsSettings(repo: FixtureRepo): Record<string, string> {
-  const path = program(repo, "git-lfs", "fake-lfs.mjs", `"$1" '${join(dirname(repo.dir), "lfs")}'`);
+  // With `--skip`, which `git lfs install --skip-smudge` writes, git-lfs prints a pointer as it is, as its clean does.
+  const mode = '"$(if [ "$2" = --skip ]; then echo clean; else echo "$1"; fi)"';
+  const path = program(repo, "git-lfs", "fake-lfs.mjs", `${mode} '${join(dirname(repo.dir), "lfs")}'`);
   return {
     "filter.lfs.clean": `"${path}" clean -- %f`,
     "filter.lfs.smudge": `"${path}" smudge -- %f`,

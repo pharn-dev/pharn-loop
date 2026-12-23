@@ -782,6 +782,48 @@ describe("a project whose checkout git converts through its configuration (CORE-
   });
 });
 
+describe("a filter that only cleans, as nbstripout's, over a file a turn writes just before it ends (CORE-1393)", () => {
+  const STRIP = {
+    "filter.strip.clean": "sed /output/d",
+    "filter.strip.smudge": "cat",
+    "filter.strip.required": "true",
+  };
+  const OUTPUTS: StubStep = { write: "a.ipynb", content: "code\noutput\n" };
+  const SCOPES: [string, (repo: FixtureRepo) => void][] = [
+    ["git's global", (repo) => setGlobally(repo, STRIP)],
+    [
+      "the repository's own",
+      (repo) => {
+        for (const [key, value] of Object.entries(STRIP)) repo.git("config", key, value);
+      },
+    ],
+  ];
+  const files = { ".gitattributes": "*.ipynb filter=strip\n", "a.ipynb": "code\n" };
+
+  test.each(SCOPES)(
+    "in %s configuration: the setup command of the round is not taken to have changed it",
+    async (_, configure) => {
+      const { repo, state } = await run({ files, configure, gates: ["true"], turns: [{ steps: [CHANGE, OUTPUTS] }] });
+      expect(state.stop?.stop).toBe("green");
+      expect(trace(state.steps)).toBe(
+        "setup 0: 0, entry 0: 0, check 0: 0, build 1: 0, setup 1: 0, gate 1: 0, check 1: 0",
+      );
+      const build = state.steps.find(({ kind }) => kind === "build");
+      expect(build?.tree).toBe(repo.git("rev-parse", `${build?.commit}^{tree}`).trim());
+      expect(repo.git("show", `${state.squash}:a.ipynb`)).toBe("code\n");
+    },
+  );
+
+  test.each(SCOPES)(
+    "in %s configuration: a turn that wrote only what it removes left no change",
+    async (_, configure) => {
+      const { state } = await run({ files, configure, gates: ["true"], turns: [{ steps: [OUTPUTS] }], cap: 1 });
+      expect(state.stop).toMatchObject({ stop: "cap", step: expect.stringContaining("hold no change from the base") });
+      expect(state.steps.at(-1)?.kind).toBe("build");
+    },
+  );
+});
+
 describe("what git would record once a round has checked the commit out (CORE-1345)", () => {
   /**
    * A run whose turn changes code.txt and commits zz.txt with its own `.gitattributes`, which keep it in the Git LFS of

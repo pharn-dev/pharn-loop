@@ -2231,6 +2231,19 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     }
   };
   /**
+   * Writes the index of the work tree at `cwd`, just committed from it, again in a later second. git hashes a file again
+   * when its time is not before the index's, in whole seconds: one a turn wrote just before its commit would be read by
+   * `tree` with a filter off that ran at the commit, such as nbstripout's, so the tree would not be the commit's
+   * (CORE-1393). git compares each such file, with the filters of `quiet`, before it writes. It waits a second at most, and
+   * a little more for a file system whose clock is behind.
+   */
+  const settleIndex = (cwd: string, quiet: NodeJS.ProcessEnv): void => {
+    const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
+    const wait = (Math.floor(statSync(index).mtimeMs / 1000) + 1) * 1000 - Date.now();
+    if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(wait, 1000) + 20);
+    write(cwd, quiet, "update-index", "--force-write-index");
+  };
+  /**
    * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there in the
    * environment `from`, which says which filters run: a round's, or that of the driver's commit of a turn. Every file is
    * hashed, into an index of its own that holds no file's stat: with the worktree's own index, as `tree` reads it, git passes over a file whose stat it
@@ -2326,18 +2339,31 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       throw new Error(lfsExtensionMessage(extensions));
     }
     const other = recordedOtherwise(path, commit, filtersOff(path, quiet, filters));
-    // The driver's commit of a turn runs the filters of git's other configuration that a round leaves off, such as
-    // nbstripout's: a file the base holds otherwise than one writes it would be in that commit, though no turn changed it.
-    const outer = outerNames(listing);
-    for (const key of Object.keys(filters)) outer.delete(filterKey(key)?.name ?? "");
-    const isLeftOff = (file: string): boolean => outer.has(by.get(file) ?? "");
-    if ([...by.keys()].some(isLeftOff)) {
-      const committed = recordedOtherwise(path, commit, withSettings(quiet, Object.entries(filters)));
-      other.push(...committed.filter((file) => isLeftOff(file) && !other.includes(file)));
-    }
     // A file that holds what its Git LFS pointer names is not in `converted`, and is recorded as it is when no round runs
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
+    // The driver's commit of a turn runs the filters of git's other configuration that a round leaves off, such as
+    // nbstripout's: a file the base holds otherwise than one writes it would be in that commit, though no turn changed it.
+    // Whichever file names the filter counts, as it does for that commit: `nbstripout --install --global` writes the
+    // global attributes file, which `by` leaves out.
+    const outer = outerNames(listing);
+    for (const key of Object.keys(filters)) outer.delete(filterKey(key)?.name ?? "");
+    const cleaned = new Set<string>();
+    if (outer.size > 0) {
+      const tracked: Buffer[] = [];
+      eachRecord(path, ["ls-files", "-z"], { env: quiet }, (file) => {
+        tracked.push(file);
+      });
+      const attributes = ["check-attr", "-z", "--stdin", "filter"];
+      eachAttribute(path, attributes, { env: quiet, input: records(tracked) }, (file, value) => {
+        if (outer.has(value.toString("utf8"))) cleaned.add(pathText(file));
+      });
+    }
+    if (cleaned.size > 0) {
+      const named = new Set(other);
+      const committed = recordedOtherwise(path, commit, withSettings(quiet, Object.entries(filters)));
+      other.push(...committed.filter((file) => cleaned.has(file) && !named.has(file)));
+    }
     if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
     return { filters, files, keys };
   };
@@ -2535,6 +2561,8 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const quiet = withSettings(hooksOff(cwd, env), Object.entries(filters));
       stageAll(cwd, quiet);
       write(cwd, quiet, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
+      const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
+      if (configRecords(programListing(cwd, quiet)).some(leftOff)) settleIndex(cwd, quiet);
     },
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);

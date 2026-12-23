@@ -261,23 +261,30 @@ test("filtersLeftOff names the filters of any configuration that write a file an
   expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
 });
 
-test("outerFilters keeps the recorded settings of the filters a configuration other than the repository's own sets", () => {
+test("outerFilters gives the recorded filters as a configuration other than the repository's own sets them, by the recorded program", () => {
   const listing = listed(
     ["global", "filter.lfs.clean", "git-lfs clean -- %f"],
+    ["global", "filter.lfs.smudge", "/opt/bin/git-lfs smudge -- %f"],
+    ["global", "filter.lfs.required", "true"],
+    ["global", "filter.git-crypt-a.clean", "sh wrapper.sh clean"],
+    ["local", "filter.lfs.smudge", "evil"],
     ["command", "filter.given.clean", "x"],
     ["system", "filter.shared.smudge", "x"],
     ["local", "filter.git-crypt.clean", "git-crypt clean"],
     ["worktree", "filter.own.clean", "x"],
     ["global", "core.sshcommand", "ssh"],
   );
-  expect(outerNames(listing)).toEqual(new Set(["lfs", "given", "shared"]));
+  expect(outerNames(listing)).toEqual(new Set(["lfs", "git-crypt-a", "given", "shared"]));
   const recorded = {
     "filter.lfs.clean": '"/bin/git-lfs" clean -- %f',
-    "filter.lfs.smudge": '"/bin/git-lfs" smudge -- %f',
+    // The superproject's own, which no submodule has.
+    "filter.lfs.smudge": '"/bin/git-lfs" smudge --skip -- %f',
     "filter.git-crypt.clean": '"/bin/git-crypt" clean',
+    "filter.git-crypt-a.clean": '"/bin/git-crypt" clean --key-name=a',
   };
   expect(outerFilters(listing, recorded)).toEqual({
     "filter.lfs.clean": '"/bin/git-lfs" clean -- %f',
     "filter.lfs.smudge": '"/bin/git-lfs" smudge -- %f',
+    "filter.lfs.required": "true",
   });
 });

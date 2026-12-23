@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import type { Conversions } from "./driver/state.js";
 
 // What a run records of the filters its base's own `.gitattributes` name (CORE-1369), and of the Git LFS and git-crypt of
@@ -132,12 +133,23 @@ export function outerNames(listing: string): Set<string> {
 }
 
 /**
- * The settings of `recorded`, those a run recorded, that hold in a submodule whose configuration `listing` is: those of
- * the filters outerNames names there. One that only the superproject's own configuration sets does not run in a submodule.
+ * The settings of the filters `recorded` holds, those a run recorded, that hold in a submodule whose configuration
+ * `listing` is: as git's configuration outside a repository sets them, each program by the path the run recorded. The
+ * values `recorded` has may be the superproject's own, such as those of `git lfs install --local --skip-smudge`, and git
+ * runs none of them in a submodule.
  */
 export function outerFilters(listing: string, recorded: Readonly<Record<string, string>>): Record<string, string> {
-  const names = outerNames(listing);
-  return Object.fromEntries(Object.entries(recorded).filter(([key]) => names.has(filterKey(key)?.name ?? "")));
+  const names = new Set(Object.keys(recorded).map((key) => filterKey(key)?.name));
+  const programs = new Map<string, string>();
+  for (const [key, value] of Object.entries(recorded)) {
+    const program = filterKey(key)?.part === "required" ? "" : programOf(value);
+    if (program !== "") programs.set(basename(program), program);
+  }
+  return known(
+    [...outerNames(listing)].filter((name) => names.has(name)),
+    configRecords(listing).filter(({ scope }) => !isOwnScope(scope)),
+    (named) => programs.get(basename(named)) ?? null,
+  );
 }
 
 /**
@@ -172,6 +184,12 @@ const GIT_CRYPT_COMMANDS: Readonly<Record<string, RegExp>> = {
  */
 const PROGRAM = /^(?:"([^"\\$`%\n]+)"|'([^'%\n]+)'|([\w./@+-]+))/;
 
+/** The program at the start of the command `value`, without its quotes, or an empty text when PROGRAM finds none. */
+function programOf(value: string): string {
+  const match = value.match(PROGRAM);
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
+}
+
 /**
  * `value`, when it is what the program `program` sets for `part`, with the program as the absolute path `find` gives it;
  * null for any other command, or when `find` gives none.
@@ -184,9 +202,8 @@ function ownCommand(
   find: FindProgram,
 ): string | null {
   if (part === "required") return value;
-  const match = value.match(PROGRAM);
-  const named = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
-  const rest = value.slice(match?.[0].length ?? 0);
+  const named = programOf(value);
+  const rest = value.slice(value.match(PROGRAM)?.[0].length ?? 0);
   if (named !== program && !(named.startsWith("/") && named.endsWith(`/${program}`))) return null;
   if (commands[part]?.test(rest) !== true) return null;
   const path = find(named);
@@ -209,9 +226,14 @@ export type FindProgram = (named: string) => string | null;
  * whole.
  */
 export function knownFilters(names: readonly string[], listing: string, find: FindProgram): Record<string, string> {
+  return known(names, configRecords(listing), find);
+}
+
+/** What knownFilters gives, from the records of a listing. */
+function known(names: readonly string[], listed: readonly ConfigRecord[], find: FindProgram): Record<string, string> {
   const settings = new Map<string, string>();
   const unknown = new Set<string>();
-  for (const { key, value } of configRecords(listing)) settings.set(key, value);
+  for (const { key, value } of listed) settings.set(key, value);
   const found: [key: string, value: string][] = [];
   for (const [key, value] of settings) {
     const parts = filterKey(key);
