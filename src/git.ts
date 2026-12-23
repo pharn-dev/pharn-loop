@@ -541,6 +541,7 @@ export interface Git {
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
    * the tree whose id `tree` gives with the same `conversions`, before its "+", but for a file that another filter
    * converts, which runs here and not for `tree`. So does a Git LFS extension. Nothing is committed inside a submodule.
+   * What a filter leaves running in the process group of its git is killed once that git has ended (CORE-1379).
    */
   commitAll: (cwd: string, message: string, conversions?: Conversions) => void;
   /**
@@ -700,6 +701,11 @@ interface GitCall {
   timeout?: number;
   /** Standard output and error as git wrote their bytes, for a listing of paths; decoded as UTF-8 by default. */
   bytes?: true;
+  /**
+   * Runs git in a process group of its own, and kills what is left in it once git has exited: a process that a program
+   * git starts, such as a filter an agent turn set, left running (CORE-1379).
+   */
+  ownGroup?: true;
 }
 
 /**
@@ -714,7 +720,12 @@ interface GitCall {
 function spawnGit(cwd: string, args: readonly string[], call: GitCall & { bytes: true }): SpawnSyncReturns<Buffer>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string>;
 function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCall): SpawnSyncReturns<string | Buffer> {
+  // Node documents `detached` for `spawn` alone; `spawnSync` reads it too (`src/spawn_sync.cc`), and its types leave it
+  // out, so it is spread in. git then leads a new process group. Where a Node did not read it, git would stay in the
+  // driver's group and endGroupOf would find no group to kill.
+  const group = { detached: call.ownGroup === true };
   const result = spawnSync(gitProgram(call.env), [...DRIVER_CONFIG, ...args], {
+    ...group,
     cwd,
     env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
     encoding: call.bytes === true ? "buffer" : "utf8",
@@ -725,7 +736,31 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
     // Also sent when the output passes maxBuffer: a call with no limit gets SIGTERM then, so git removes its lock files.
     killSignal: call.timeout === undefined ? "SIGTERM" : "SIGKILL",
   });
+  if (call.ownGroup === true) endGroupOf(result.pid);
   return result.error === undefined ? result : { ...result, status: null };
+}
+
+/**
+ * Kills what is left in the process group that `leader`, a process that has ended and is reaped, led. `spawnSync` gives 0
+ * for a program that did not start, and a kill of group 0 would reach the driver's own, the person's shell pipeline
+ * included: nothing is killed then. Nor while a process runs with the id `leader`: `spawnSync` returns once git's output
+ * is closed too, which can be long after git ended, and a later process can have its id by then. The system gives out no
+ * id that a group still has, so nothing of git's is left in that case.
+ */
+export function endGroupOf(leader: number): void {
+  if (leader <= 1) return;
+  try {
+    process.kill(leader, 0);
+    return;
+  } catch (error) {
+    // EPERM: a process has the id, and belongs to someone else.
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
+  }
+  try {
+    process.kill(-leader, "SIGKILL");
+  } catch {
+    // No process is left in the group.
+  }
 }
 
 /** The standard output of `result`, git's run of `args`; throws with what git said when it failed. */
@@ -1451,13 +1486,12 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
   delete env.GIT_CONFIG;
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
   /**
-   * Stages every change in the work tree at `cwd` into the index that `indexEnv` names, untracked files included. `tree`
+   * Stages every change in the work tree at `cwd` into the index that `call`'s environment names, untracked files included. `tree`
    * stages into a copy of the index and a turn's commit into the index itself, the same way, so the commit holds what
    * the gate saw.
    */
-  const stageAll = (cwd: string, indexEnv: NodeJS.ProcessEnv): void => {
-    const run = (args: string[], input?: Buffer): string =>
-      outputOf(args, spawnGit(cwd, args, { env: indexEnv, input }));
+  const stageAll = (cwd: string, call: Pick<GitCall, "env" | "ownGroup">): void => {
+    const run = (args: string[], input?: Buffer): string => outputOf(args, spawnGit(cwd, args, { ...call, input }));
     // A file marked assume-unchanged, or skip-worktree and present on disk, would keep the index's old contents: the
     // marks are cleared. A skip-worktree file absent from a sparse checkout stays as it is.
     // git applies one of these marks' options per call, so each mark is cleared on its own.
@@ -1467,7 +1501,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     const skipped: Buffer[] = [];
     const submodules: Buffer[] = [];
     // Each entry is `<tag> <mode> <id> <stage>\t<path>`.
-    eachRecord(cwd, ["ls-files", "-v", "--stage", "-z"], { env: indexEnv }, (entry) => {
+    eachRecord(cwd, ["ls-files", "-v", "--stage", "-z"], call, (entry) => {
       const tab = entry.indexOf(0x09);
       if (tab === -1) return;
       const tag = String.fromCharCode(entry[0] ?? 0);
@@ -1481,7 +1515,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
     // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
     // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
-    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], { env: indexEnv });
+    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], call);
     const add = sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"];
     // `git add --all` starts a `git status` in each submodule that is checked out, which runs the filters of the
     // submodule's own configuration, and an agent turn can write that (CORE-1393). So those the index records are left
@@ -1497,7 +1531,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     // starts nothing in it. `dirty`, given here, goes before every such setting: a submodule differs when its HEAD is
     // at another commit than the index records, and never for its files, which no commit here holds.
     const passedOver: Buffer[] = [];
-    eachRecord(cwd, ["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"], { env: indexEnv }, (path) => {
+    eachRecord(cwd, ["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"], call, (path) => {
       passedOver.push(path);
     });
     if (passedOver.length > 0) {
@@ -1550,7 +1584,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       // before its first step (CORE-1369).
       const scoped = { ...filtersOff(cwd, hooksOff(cwd, env), recorded, { submodule }), GIT_INDEX_FILE: copy };
       const run = (args: string[]): string => outputOf(args, spawnGit(cwd, args, { env: scoped }));
-      stageAll(cwd, scoped);
+      stageAll(cwd, { env: scoped });
       for (const path of without) {
         const target = removablePathInWorktree(cwd, path);
         if (target !== null)
@@ -2349,14 +2383,15 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
    * Writes the index of the work tree at `cwd`, just committed from it, again in a later second. git hashes a file again
    * when its time is not before the index's, in whole seconds: one a turn wrote just before its commit would be read by
    * `tree` with a filter off that ran at the commit, such as nbstripout's, so the tree would not be the commit's
-   * (CORE-1393). git compares each such file, with the filters of `quiet`, before it writes. It waits a second at most, and
+   * (CORE-1393). git compares each such file, with the filters of `call`, before it writes. It waits a second at most, and
    * a little more for a file system whose clock is behind.
    */
-  const settleIndex = (cwd: string, quiet: NodeJS.ProcessEnv): void => {
+  const settleIndex = (cwd: string, call: Pick<GitCall, "env" | "ownGroup">): void => {
     const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
     const wait = (Math.floor(statSync(index).mtimeMs / 1000) + 1) * 1000 - Date.now();
     if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(wait, 1000) + 20);
-    write(cwd, quiet, "update-index", "--force-write-index");
+    const args = ["update-index", "--force-write-index"];
+    outputOf(args, spawnGit(cwd, args, call));
   };
   /**
    * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there in the
@@ -2370,7 +2405,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       const scoped = { ...from, GIT_INDEX_FILE: join(scratch, "index") };
       const run = (args: string[]): string => outputOf(args, spawnGit(path, args, { env: scoped }));
       run([...WHOLE_CHECKOUT, "read-tree", base]);
-      stageAll(path, scoped);
+      stageAll(path, { env: scoped });
       const held = run(["write-tree"]).trim();
       const diff = ["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, held];
       return split(outputOf(diff, spawnGit(path, diff, { env: scoped, bytes: true }))).map(pathText);
@@ -2675,10 +2710,14 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
       const quiet = withSettings(hooksOff(cwd, env), Object.entries(filters));
-      stageAll(cwd, quiet);
-      write(cwd, quiet, "commit", "--quiet", "--allow-empty", "--no-verify", "--message", message);
+      // Every filter git's configuration defines runs here, one an agent turn set or changed included, and so in groups of
+      // their own: what one leaves running is killed before the round, as what the turn itself left is (CORE-1379).
+      const call = { env: quiet, ownGroup: true } as const;
+      stageAll(cwd, call);
+      const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
+      outputOf(commit, spawnGit(cwd, commit, call));
       const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
-      if (configRecords(programListing(cwd, quiet)).some(leftOff)) settleIndex(cwd, quiet);
+      if (configRecords(programListing(cwd, quiet)).some(leftOff)) settleIndex(cwd, call);
     },
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);
