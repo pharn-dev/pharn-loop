@@ -434,8 +434,9 @@
   compares a value with itself, stops the run `terminal (check-error)` (below). A `git` the turn puts
   in a directory of the `PATH`, the worktree's or the checkout's `node_modules/.bin`, does not hide a
   deleted failing test, while the same command goes on with the run or once `answer` goes on with
-  it after the turn asked a question, unless that `git` also writes its own path into the run's
-  state (a known gap below); and an `sh` it puts there does not stand in for pharn-guard (below). A
+  it after the turn asked a question, also when that `git` would write its own path into the run's
+  state as soon as anything starts it, and when `status` shows the questions first; and an `sh` it
+  puts there does not stand in for pharn-guard (below). A
   turn that stores other content under the id of a file its commit holds, the base's test file
   under the id of the test file it wrote, or its test file without the failing test under the id
   of the base's, which it leaves as it is, stops the run `terminal (git-error)` before the round,
@@ -503,13 +504,14 @@
     temporary directory. Each other rule that stops a form stops an honest project too, and none stops
     every form. A file the test writes into the directory of a submodule that is not checked out, and
     removes again, is the same.
-  - **A `git` put in an earlier directory of the `PATH` that names itself in the run's state.** A
-    turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
-    question. `answer` asks the git of its own `PATH` for its version and where the repository is
-    before it reads the run's state, so that `git` runs first: it writes its own path into the state
-    as the run's git, and the state's seal, as any program that runs as your user in no sandbox can,
-    and then hides a deleted failing test. Finding the repository and the run's
-    state without running git ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) closes it.
+  - **A `git` put in an earlier directory of the `PATH`, started by another command before `answer`.**
+    A turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
+    question. `answer`, `status`, `resume` and `clean` do not start it for that run. But `run`, `init`
+    and every `host` command start the git of their `PATH`, and so do `clean` and `status` for another
+    run whose own git is gone: started once, it writes its own path into the state of the run that
+    waits, and the state's seal, as any program that runs as your user in no sandbox can. `answer` then
+    runs it as the run's git, and it hides a deleted failing test. The set holds the form with
+    `host status`. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -1601,9 +1603,9 @@
   the `PATH`, such as `bin` or the `./node_modules/.bin` that `pnpm exec` puts first, and an empty
   one (`::`, or a `:` at either end), which stands for the working directory, are looked up from the
   directory a program starts in: in the worktree, a `git` an agent turn wrote there would answer for
-  the run ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)). So `run`, `resume`, `answer`
-  and `clean` look git up before they ask it anything, only in the absolute directories of the
-  `PATH` that are not in a run's worktree, and read that git's version. The driver's own calls, the
+  the run ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)). So `run` looks
+  git up before it asks it anything, only in the absolute directories of the
+  `PATH` that are not in a run's worktree, and reads that git's version. The driver's own calls, the
   check's and pharn-guard's then all start that one file, also when an earlier directory of the
   `PATH` gets a `git` meanwhile. pharn-guard starts git by its name: a script in the check's git
   directory, first on its `PATH`, starts that file. When that script cannot be started, since the
@@ -1615,23 +1617,35 @@
   program only such an entry leads to does not run: git prints an error, which pharn-loop does not
   show, and goes on, so the commit holds the raw file. Set `filter.<name>.required` to `true` to make
   it a stop: git then fails, and the command ends with its error. When only a relative or an empty
-  entry leads to a git, these commands, `status` and `init` refuse to start. `run` keeps the path it
+  entry leads to a git, `run`, `host` and `init` refuse to start. `run` keeps the path it
   found git at in the run's state, as it is on the `PATH`, not where a link there leads
   ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)); with no `PATH` it keeps none, and git
-  is the system's own. `resume` and `answer` ask the git of their own `PATH` its version and where
-  the repository is, then run the git the run's state names for everything else, with or without a
-  `PATH`, and read its version too. When that git is no longer a program you can run, or is in a
+  is the system's own. `resume`, `answer`, `clean` and `status` start no git to find the repository
+  and the run's state ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)): they look for `.git` from
+  the directory they run in up, follow what a `.git` file and `commondir` name, and take `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_CEILING_DIRECTORIES` as git does. They do not read
+  `core.worktree`, nor stop at the edge of a file system, and take a `.git` or `commondir` file of more
+  than 8 KiB, which no path needs, for one that names nothing. Then they run the git the run's state names, with
+  or without a `PATH`, so the git of their own `PATH` may be old, or missing. `resume` and `answer` read
+  the version of the run's git first. When that git is no longer a program you can run, or is in a
   run's worktree, they refuse and change nothing: put a git back at that path to go on with the run,
   or `pharn-loop clean <id>` removes it. When it is older than 2.36.0, or its version cannot be
   read, they refuse the same way: put git 2.36.0 or later at that path, or `pharn-loop clean <id>`
   removes it. A run started with no `PATH` goes on only in a process with no `PATH`. A git updated
   where it is, as Homebrew, a package manager or the Xcode tools update it, goes on, since only its
   version is read; a version manager's install directory that an update removes counts as gone.
-  `clean` and `status` look git up on the `PATH` they are started with. `clean` counts a run that
+  `clean` and `status` still work on a run whose git cannot be used any more, with the git of the
+  `PATH` they are started with, looked up as `run` does: `clean` when `resume` would refuse the run's
+  git, and it refuses a git of the `PATH` older than 2.36.0; `status` when the run's git is not a program
+  you can run or is in a run's worktree. `clean` counts a run that
   has not stopped whose git `resume` would refuse as one no resume can go on with: it names it, and
   `pharn-loop clean <id>` removes it. It squashes a green run that is not squashed with the git the
   run's state names; when `resume` would refuse that git, it leaves the run's iterations unsquashed,
   under the run's ref and on its branch.
+  A run's git that `resume` accepts but that cannot read the repository, because a newer git turned on
+  an extension it does not know, such as `git worktree add --relative-paths`, stops `clean`, which
+  names it and changes nothing: it does not turn to the git of the `PATH` then, since a turn can bring
+  that about with a line in the repository's configuration. Update that git where it is, or remove it.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a
     relative or an empty entry on it, a program in the worktree, one the turn's commit holds or one a
     gate command writes there for a later one, can stand in for one a gate command names, and for the
@@ -1663,11 +1677,14 @@
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it. In an earlier
     absolute directory of
     the `PATH`, such as the checkout's `node_modules/.bin` that `npx` puts first, it can put a
-    `python3`, with which pharn-guard reads Python tests, or a `git`: `resume`, `answer`, `clean` and
-    `status` run it to find your repository, before `resume`, `answer` and `clean`'s squash turn to
-    the run's own git, and it can name itself in the run's state then (a known gap of the cheat set
-    above, [CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)): look at that directory before
-    you answer a run's questions. A `git` that is a wrapper, and starts the next
+    `python3`, with which pharn-guard reads Python tests, or a `git`. The next `run` you start with that
+    `PATH` finds that `git` first and is judged by it, since a new run has no git of its own yet (not
+    tested). `resume`, `answer`, `clean` and `status` do not start it for the run it is put there in,
+    whose state names another. But `run`, `host` and `init` do, and so do `clean` and `status` for a run
+    whose own git is gone, and once started it can name itself in the state of the run that waits for
+    your answers, which `answer` then goes on with (a known gap of the cheat set above). Look at that
+    directory before you start any of these, and before you answer a run's questions. A `git` that is a
+    wrapper, and starts the next
     git of the `PATH`, finds one put there too. Nor is a `git` that is a shim and picks a version
     from files of the directory it runs in, as those of asdf and mise do: the same shim runs each
     time, and a turn that edits such a file in the worktree can make it start another git there. Put
@@ -2045,10 +2062,13 @@ the run's state keeps them. What this does not do:
 
 macOS and Linux. On Windows, through WSL.
 
-git 2.36.0 or later. `run`, `resume`, `answer`, `clean` and `host` read `git --version` before
-they ask git anything else, and refuse an older git, or one whose version they cannot read: nothing
-is made or changed. A run refused this way goes on once git is newer: `resume`, `answer` and
-`clean` work on it as before. `status` does not read the version: it shows a run on any git. The
+git 2.36.0 or later. `run` and `host` read the version of the git on the `PATH` before
+they ask git anything else, and `resume`, `answer` and `clean` that of the git the run started with
+(`clean` that of the `PATH`'s when it cannot use the run's). They refuse an older git, or one whose
+version they cannot read: nothing is made or changed. The one exception is `clean` with an old git of
+the run's and a newer one on the `PATH`: it goes on with the newer one. A run refused this way goes
+on once git is newer: `resume`, `answer` and `clean` work on it as before. `status` does not read the version: it shows a
+run on any git. The
 newest options the driver uses: `git worktree list --porcelain -z` (2.36), which `run` reads to
 place the run's worktree, `host` to place the acceptance, and `clean` and a run that cannot start
 to find the worktree; `git add --sparse` (2.34), in a sparse checkout;
@@ -2058,8 +2078,6 @@ The versions come from git's release notes, and 2.27, which they do not give, fr
 manual. Built from source, git 2.35.8 refuses the first of them, and 2.36.0 runs them all and
 passes the worktree tests, [measured](../measurements/git-minimum.md) by hand on macOS. CI runs the
 tests on its runners' git only, 2.56.1 on Linux and macOS in December 2026. Every later call of the
-same command starts the file whose version was read. `resume`, `answer` and `clean` also read the
-version of the git the run started with: `clean` for a run that has not stopped and for a green run
-it squashes. Not checked: that file replaced by an older git meanwhile; it fails
+same command starts the file whose version was read. Not checked: that file replaced by an older git meanwhile; it fails
 there with git's own error. Ubuntu 22.04 ships git 2.34: install a newer git
 there.
