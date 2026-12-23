@@ -4200,6 +4200,21 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `${plantsDist()} && git config core.fsmonitor "$prog"`,
   },
   {
+    // Found in review of CORE-1375 (CodeRabbit): git runs the command an ext:: URL names only where a person allows that
+    // transport for every URL, as here. The repository's configuration, which names it, is a person's too
+    // (https://linear.app/pharn-dev/issue/CORE-1577).
+    name: "an ext:: URL the turn gives a submodule, whose command git runs since the global configuration allows that transport",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    configure: (repo) => setGlobally(repo, { "protocol.ext.allow": "always" }),
+    afterAgent:
+      `${plantsDist('exec git upload-pack "$1"')} && ${renamesLib("again")} && git config submodule.again.active true && ` +
+      'git config submodule.again.url "ext::$prog $(git config submodule.lib.url)"',
+  },
+  {
     // Found while planning CORE-1375: the setup command's `git fetch` runs a hook of the repository's own git directory,
     // which is a person's, so no round makes it again. `git submodule update` runs none of them
     // (https://linear.app/pharn-dev/issue/CORE-1577).
