@@ -1121,9 +1121,9 @@
     - In the environment of the setup command, at entry too, a `submodule.<name>.update = !<command>` and a
       `core.fsmonitor` that only the repository's own configuration sets are off: git checks the submodule
       out itself. **Your own `!<command>` in `.git/config` does not run in a run either.** Set it in your
-      global configuration if a run needs it. One the setup command sets itself runs in the entry round only,
+      global configuration if a run needs it. One the setup command sets itself and leaves set runs in the entry round only,
       since nothing is set before it there: have the setup command run it after `git submodule update`
-      instead. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there,
+      instead. One it sets, and unsets again after the update, runs in every round. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there,
       and git reads no commit-graph file.
     - Only the run's own git directories are written: those under `modules/` in the worktree's git directory,
       and the `.git` directory of a submodule the run moved. A symbolic link there is removed, but for
@@ -1131,7 +1131,7 @@
       is a link, the settings of the file it names are not read: the remotes and the URLs of its own
       submodules are gone from the new `config`, and a repository that keeps its refs in a reftable shows none of
       them, though the files stay. The run stops `terminal (git-error)` before anything is removed when the worktree's git
-      directory is a symbolic link, when its `commondir` names another git directory than your
+      directory or `.git/worktrees` is a symbolic link, when its `commondir` names another git directory than your
       repository's, or when another file system is mounted at `modules/` or in one of them. It stops too when
       the name of a submodule is not UTF-8.
     - A process a turn left running can put a link in the place of one of these directories while a round writes

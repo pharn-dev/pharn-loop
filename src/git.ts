@@ -2305,6 +2305,10 @@ export function createGit(
     if (shares === undefined || !isSamePlace(isAbsolute(shares) ? shares : `${own}/${shares}`, commonDir)) {
       throw new Error(`${path} shares another git directory than this repository's: its commondir was changed`);
     }
+    // The same through the directory above it, whose `commondir` can still name the repository's by an absolute path.
+    if (lstatIfPresent(dirname(own))?.isDirectory() !== true) {
+      throw new Error(`${path} is not the worktree git records there: ${dirname(own)} is a symbolic link`);
+    }
     return { gitDir: own, commonDir };
   };
   /**

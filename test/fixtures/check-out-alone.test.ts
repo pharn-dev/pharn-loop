@@ -1024,6 +1024,16 @@ describe("a submodule", () => {
         },
       ],
       [
+        "a symbolic link in the place of .git/worktrees, with a commondir that names the repository's by its path",
+        /worktrees is a symbolic link/,
+        (worktree) => {
+          const away = join(dirname(worktree.repo.dir), "moved");
+          writeFileSync(join(gitDirOf(worktree), "commondir"), `${realpathSync(worktree.common)}\n`);
+          renameSync(join(worktree.common, "worktrees"), away);
+          symlinkSync(away, join(worktree.common, "worktrees"));
+        },
+      ],
+      [
         "a symbolic link in the place of the worktree's git directory",
         /is a symbolic link/,
         (worktree) => {
