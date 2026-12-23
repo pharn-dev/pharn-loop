@@ -69,7 +69,8 @@ node measurements/object-copy.mjs --submodule <dir> --files 4000 --mean 2500 --b
 It generates a repository with one checked-out submodule and times the driver's comparisons after each kind
 of step, with one build and the other in turn. Each time is the median of 9. The copy of the repository's
 own trees is not counted. Measured on 2026-12-23 on the same laptop with the same versions, with other
-processes running beside it. "Before" is `main` at 3594cb1, which made no copy of a submodule's files.
+processes running beside it. "Before" is `main` at 3594cb1, which made no copy of a submodule's files: the
+script times that copy with either build, and its time is left out of those rows.
 
 | Files, build | Packed | After a gate command | After an agent turn | After a later setup command | After a gate command, submodule moved | Copy of all its files, once per round, submodule moved |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
