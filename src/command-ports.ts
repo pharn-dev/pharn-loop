@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
 import { sandboxed, sandboxName } from "./gate/sandbox.js";
+import { setupCommandEnv } from "./git.js";
 import { runProcess } from "./process.js";
 import { PS, processTable } from "./process-table.js";
 
@@ -37,7 +38,7 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
           outcome = await runProcess({
             argv: wrapped.argv,
             cwd: request.cwd,
-            env: withPath(env, request.cwd, request.path),
+            env: withPath(request.setup === true ? setupCommandEnv(request.cwd, env) : env, request.cwd, request.path),
             stdin: "ignore",
             output: (chunk) => {
               tail.push(chunk);

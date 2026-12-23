@@ -106,6 +106,31 @@ export function transportSettings(listing: string): [key: string, value: string]
   return [...settings, ["credential.helper", ""], ...outer.map(({ key, value }): [string, string] => [key, value])];
 }
 
+/**
+ * The settings that keep `git submodule update` from starting a program only the repository's own configuration names, from
+ * a listing of `submodule.<name>.update`, `submodule.<name>.gitdir` and `core.fsmonitor` (CORE-1375): the value git's other
+ * configuration gives, else a plain checkout and no fsmonitor. An `update` that is no command, such as `none`, stays. A
+ * `gitdir` is the one git uses with no such setting, under the directory `modules` gives.
+ */
+export function setupSettings(listing: string, modules: () => string): [key: string, value: string][] {
+  const last = new Map(configRecords(listing).map((record) => [record.key, record.value]));
+  const off = pinned(
+    listing,
+    (key) => key === "core.fsmonitor" || (key.endsWith(".update") && last.get(key)?.startsWith("!") === true),
+  );
+  const gitDirs = [...last.keys()].filter((key) => key.endsWith(".gitdir"));
+  return [
+    ...off.map(([key, value]): [string, string] => [
+      key,
+      key === "core.fsmonitor" || value !== "" ? value : "checkout",
+    ]),
+    ...gitDirs.map((key): [string, string] => [
+      key,
+      `${modules()}/${key.slice("submodule.".length, -".gitdir".length)}`,
+    ]),
+  ];
+}
+
 /** The Git LFS extensions git's configuration sets a program of in `listing`: no round runs it (lfsSettings). */
 export function lfsExtensions(listing: string): string[] {
   const names = configRecords(listing).flatMap(({ key }) => LFS_EXTENSION.exec(key)?.[1] ?? []);

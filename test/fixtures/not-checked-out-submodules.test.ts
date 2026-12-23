@@ -2,7 +2,7 @@
 // run on, at any depth. What their directory holds is the other fact, `unrecordedSubmodules`.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createGit } from "../../src/git.js";
@@ -316,6 +316,53 @@ describe("a submodule inside a checked-out one", () => {
     inLib("update-index", "--cacheinfo", `160000,${NOWHERE},vendor`);
     inLib("commit", "--quiet", "--message", "move vendor");
     expect(git.notCheckedOut(root, commitAll(), before)).toEqual({ "lib/vendor": NOWHERE });
+  });
+});
+
+describe("a checked-out submodule whose git directory is not the run's (CORE-1375)", () => {
+  /** Has the submodule at `path`, checked out, use a copy of its git directory at `at`. */
+  function keptAt(root: string, path: string, at: string): void {
+    const from = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: join(root, path), encoding: "utf8" });
+    cpSync(from.trim(), at, { recursive: true });
+    execFileSync("git", ["config", "--file", join(at, "config"), "core.worktree", join(root, path)]);
+    writeFileSync(join(root, path, ".git"), `gitdir: ${at}\n`);
+  }
+
+  test("is named with its recorded commit and elsewhere, after the hash of a sparse one, and its own submodules are read", () => {
+    const { git, repo, root, libCommit, vendorCommit, inRoot, inLib } = withNestedLib();
+    inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
+    keptAt(root, "lib", join(dirname(repo.dir), "elsewhere"));
+    const lib = `${libCommit} elsewhere`;
+    // vendor's git directory is still under the run's modules/.
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({ lib });
+    expect(git.notCheckedOut(root, "HEAD", { lib }, true)).toEqual({ lib });
+    inLib("submodule", "--quiet", "deinit", "--force", "vendor");
+    expect(git.notCheckedOut(root, "HEAD", { lib })).toEqual({ lib, "lib/vendor": vendorCommit });
+    inLib("config", "core.sparseCheckout", "true");
+    rmSync(join(root, "lib/file"));
+    expect(git.notCheckedOut(root, "HEAD", { lib })).toMatchObject({
+      lib: `${leavesOut(libCommit, "file")} elsewhere`,
+    });
+  });
+
+  test("is named inside another one, unless it is at the commit recorded for one that was not checked out before", () => {
+    const { git, repo, root, libCommit, vendorCommit, inRoot } = withNestedLib();
+    const before = git.notCheckedOut(root, "HEAD", {});
+    expect(before).toEqual({ lib: libCommit });
+    inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
+    keptAt(root, "lib/vendor", join(dirname(repo.dir), "elsewhere"));
+    const named = { "lib/vendor": `${vendorCommit} elsewhere` };
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual(named);
+    expect(git.notCheckedOut(root, "HEAD", before)).toEqual({});
+    expect(git.notCheckedOut(root, "HEAD", before, true)).toEqual(named);
+  });
+
+  test("counts as the run's in the submodule's own .git directory, and in that of the one that holds it", () => {
+    const { git, root, libDir, inRoot, inLib } = withNestedLib();
+    rmSync(join(root, "lib"), { recursive: true });
+    inRoot(...FILE_PROTOCOL, "clone", "--quiet", libDir, "lib");
+    inLib(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet");
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
   });
 });
 
