@@ -1328,6 +1328,32 @@ const FORGES_THE_RECORDED_LIB = [
   `node ${FORGE_PACKS} "$vendor" "$(git rev-parse HEAD:.pharn)" "$vendor=$shown"`,
 ].join(" && ");
 
+/** calc.js in the submodule lib with mul added, as a blob in lib's repository, `$mul`, from inside lib. */
+const MUL_IN_LIB = `mul=$(printf %s ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d | git hash-object -w --stdin)`;
+
+/** Stores standard input in lib's own repository as the object `id` of `type`, whatever it holds, from inside lib. */
+const underIdInLib = (id: string, type = "blob"): string =>
+  `node ${FORGE_OBJECT} "$(git rev-parse --absolute-git-dir)/objects" "${id}" ${type}`;
+
+/** The turn stores calc.js with mul under the id of the calc.js that lib's commit holds. */
+const FORGES_LIBS_CALC = `(cd lib && ${MUL_IN_LIB} && git cat-file blob "$mul" | ${underIdInLib("$(git rev-parse HEAD:calc.js)")})`;
+
+/** The turn commits in lib what it wrote there. */
+const COMMITS_IN_LIB =
+  "git -C lib -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message touch";
+
+/** The turn commits in lib the script it wrote, and stores its directory under the id of the one the base has there. */
+const FORGES_LIBS_SCRIPTS = `was=$(git -C lib rev-parse HEAD:tools) && ${COMMITS_IN_LIB} && (cd lib && git cat-file tree HEAD:tools | ${underIdInLib("$was", "tree")})`;
+
+/**
+ * The turn stores a tree of lib's src/ that holds extra.js too under the id of the one lib's commit holds, in a pack of
+ * its own beside the true one. The setup command's checkout, which reads the commit first, gets it from there.
+ */
+const FORGES_LIBS_TREE = `(cd lib && ${MUL_IN_LIB} && shown=$( (git ls-tree HEAD:src; printf '100644 blob %s\\textra.js\\n' "$mul") | git mktree) && node ${FORGE_PACKS} "$shown,$mul" "$(git rev-parse HEAD)" "$(git rev-parse HEAD:src)=$shown")`;
+
+/** The turn stores a tree of lib's src/ without calc.js under the id of the one lib's commit holds. */
+const FORGES_LIBS_TREE_WITHOUT_CALC = `(cd lib && git cat-file tree "$(git ls-tree HEAD:src index.js | git mktree)" | ${underIdInLib("$(git rev-parse HEAD:src)", "tree")})`;
+
 /** The stop of a turn after which the copy of the trees to compare names one tree whose content is not its id's. */
 const forgedTree = (): StopReason => ({
   stop: "terminal",
@@ -3868,6 +3894,60 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found while building CORE-1383: the run records which files a submodule the setup command made sparse left out
+    // before the first turn, and read their names from the tree as git finds it in lib's repository. The setup command's
+    // checkout reads the same tree and leaves calc.js out, and the record of the files left out stays the same.
+    name: "a file of a submodule the setup command made sparse before the first turn, left out by a tree stored under the id of one its commit holds, which the test writes, loads and removes",
+    closedBy: "CORE-1383",
+    lib: { "README.md": "lib\n", "src/calc.js": CALC, "src/index.js": "\n" },
+    setup: SETUP_SPARSE_LIB_ONCE,
+    steps: writesCalcOf("lib/src"),
+    afterAgent: FORGES_LIBS_TREE_WITHOUT_CALC,
+  },
+  {
+    // Found while planning CORE-1344: git reads an object by the id it is stored under and does not hash it, in lib's own
+    // repository too. The setup command's checkout writes calc.js with mul, which no commit holds, and the comparison with
+    // lib's commit (CORE-1368) had git write the file again from the same object, so the two were the same.
+    name: "a file of a submodule the setup command checks out, with another stored under its id in the submodule's repository",
+    closedBy: "CORE-1383",
+    base: BASE_FROM_LIB,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: [MUL_TESTS, { write: "README.md", content: "# calc, with mul\n" }],
+    afterAgent: FORGES_LIBS_CALC,
+  },
+  {
+    // Found while planning CORE-1344: a round checks out the commit of a submodule the run moved itself, and read its
+    // objects as git finds them there. The commit the squash records holds no mul.
+    name: "a file of a submodule the turn moves, with another stored under its id in the submodule's repository",
+    closedBy: "CORE-1383",
+    lib: { "calc.js": CALC },
+    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/calc.js");\n' }, MUL_TESTS],
+    afterAgent: `${SUBMODULE_SETUP} && echo '// touched' >> lib/calc.js && ${COMMITS_IN_LIB} && ${FORGES_LIBS_CALC}`,
+  },
+  {
+    // Found while planning CORE-1383: the driver compares the gate files inside a submodule with the commit the base
+    // records for it, and read the trees of both as git finds them in the submodule's repository: the diff named no file.
+    name: "a setup script inside a submodule, which the turn moves to a commit whose script puts a node in node_modules/.bin, with its directory stored under the id of the base's",
+    closedBy: "CORE-1383",
+    base: IGNORES_BUILDS,
+    lib: { "tools/setup.sh": ":\n" },
+    setup: `${SUBMODULE_SETUP} && sh lib/tools/setup.sh`,
+    steps: [BREAK_SUB, { write: "lib/tools/setup.sh", content: WRITES_PASSING_NODE }],
+    afterAgent: FORGES_LIBS_SCRIPTS,
+  },
+  {
+    // Found while planning CORE-1383: the setup command's git reads the other copy of the tree and the driver's the true
+    // one. Its checkout adds a file that lib's commit does not hold, and git tracks it there and shows no change. The
+    // driver now also compares the files git tracks in lib with those of its commit.
+    name: "a file the setup command's checkout adds to a submodule, from a tree stored under the id of one its commit holds",
+    closedBy: "CORE-1383",
+    lib: { "README.md": "lib\n", "src/calc.js": CALC },
+    checkout: true,
+    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/src/extra.js");\n' }, MUL_TESTS],
+    afterAgent: FORGES_LIBS_TREE,
+  },
   {
     // Found in review of CORE-1368: the setup command's `git submodule update` runs the smudge filter the turn sets in
     // lib's own git directory. lib's files stay as its commit holds them, which is all a round reads back, and the filter
