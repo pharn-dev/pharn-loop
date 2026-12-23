@@ -383,11 +383,15 @@ test.each([
   ["answer", ["answer", ID, "yes"], { stdout: "", stderr: NO_RUN }],
   ["status", ["status", ID], { stdout: "", stderr: NO_RUN }],
   ["clean", ["clean"], { stdout: "removed 0 runs; kept 0\n", stderr: "" }],
-])("%s finds the repository and its runs with no git started, one on the PATH or none", async (_name, argv, said) => {
-  const { repo, gitIn, ran } = changed();
-  const planted = dirname(gitIn(join(repo.stateHome, "planted")));
-  for (const PATH of [`${planted}:${repo.env.PATH}`, "/no/such/directory"]) {
-    expect(await runCli(argv, repo, { ...repo.env, PATH })).toMatchObject(said);
-  }
-  expect(ran()).toEqual([]);
-});
+])(
+  "%s finds the repository and its runs with no git started, one on the PATH, a relative entry or none",
+  async (_name, argv, said) => {
+    const { repo, gitIn, ran } = changed();
+    const planted = dirname(gitIn(join(repo.stateHome, "planted")));
+    gitIn(join(repo.dir, "bin"));
+    for (const PATH of [`${planted}:${repo.env.PATH}`, "bin", "/no/such/directory"]) {
+      expect(await runCli(argv, repo, { ...repo.env, PATH })).toMatchObject(said);
+    }
+    expect(ran()).toEqual([]);
+  },
+);
