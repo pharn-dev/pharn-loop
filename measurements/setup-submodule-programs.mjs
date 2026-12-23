@@ -67,7 +67,7 @@ if (process.argv[2] === "--cost") {
     mkdirSync(modules);
     for (let n = 0; n < count; n += 1) cpSync(join(one, ".git"), join(modules, `s${n}`), { recursive: true });
     from = performance.now();
-    renewRepositories([modules], top, (cwd, args) => `${git(cwd, ...args)}`);
+    renewRepositories({ modules: [modules], repositories: [] }, top, (cwd, args) => `${git(cwd, ...args)}`);
     console.log(`${count} git directories made again: ${took()}`);
   }
   process.exit(0);
@@ -302,8 +302,11 @@ for (const [name, plant, now = "-", moves = false] of ROWS) {
   if (process.argv[2] !== undefined && !name.includes(process.argv[2])) continue;
   const alone = names.map((setup) => round(plant, SETUPS[setup], moves, false));
   const rounds = names.map((setup) => round(plant, SETUPS[setup], moves, true));
-  const still = names.filter((_, index) => rounds[index] === "runs");
-  const ends = rounds.every((end) => end === "stops") ? "stops" : still.length === 0 ? "-" : still.join(", ");
+  // One end for all four, or each setup command that ended otherwise than "-", with how when it is not "runs".
+  const others = names.flatMap((setup, index) =>
+    rounds[index] === "-" ? [] : [rounds[index] === "runs" ? setup : `${setup} ${rounds[index]}`],
+  );
+  const ends = rounds.every((end) => end === "stops") ? "stops" : others.length === 0 ? "-" : others.join(", ");
   if (ends !== now) failed = true;
   console.log(`| ${name} | ${alone.join(" | ")} | ${ends}${ends === now ? "" : `, not ${now}`} |`);
 }

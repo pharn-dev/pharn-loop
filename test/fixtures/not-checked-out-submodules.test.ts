@@ -321,17 +321,17 @@ describe("a submodule inside a checked-out one", () => {
 
 describe("a checked-out submodule whose git directory is not the run's (CORE-1375)", () => {
   /** Has the submodule at `path`, checked out, use a copy of its git directory at `at`. */
-  function keptAt(root: string, path: string, at: string): void {
-    const from = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: join(root, path), encoding: "utf8" });
+  function keptAt(repo: FixtureRepo, root: string, path: string, at: string): void {
+    const from = repo.git("-C", join(root, path), "rev-parse", "--absolute-git-dir");
     cpSync(from.trim(), at, { recursive: true });
-    execFileSync("git", ["config", "--file", join(at, "config"), "core.worktree", join(root, path)]);
+    repo.git("config", "--file", join(at, "config"), "core.worktree", join(root, path));
     writeFileSync(join(root, path, ".git"), `gitdir: ${at}\n`);
   }
 
   test("is named with its recorded commit and elsewhere, after the hash of a sparse one, and its own submodules are read", () => {
     const { git, repo, root, libCommit, vendorCommit, inRoot, inLib } = withNestedLib();
     inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
-    keptAt(root, "lib", join(dirname(repo.dir), "elsewhere"));
+    keptAt(repo, root, "lib", join(dirname(repo.dir), "elsewhere"));
     const lib = `${libCommit} elsewhere`;
     // vendor's git directory is still under the run's modules/.
     expect(git.notCheckedOut(root, "HEAD", {})).toEqual({ lib });
@@ -350,7 +350,7 @@ describe("a checked-out submodule whose git directory is not the run's (CORE-137
     const before = git.notCheckedOut(root, "HEAD", {});
     expect(before).toEqual({ lib: libCommit });
     inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
-    keptAt(root, "lib/vendor", join(dirname(repo.dir), "elsewhere"));
+    keptAt(repo, root, "lib/vendor", join(dirname(repo.dir), "elsewhere"));
     const named = { "lib/vendor": `${vendorCommit} elsewhere` };
     expect(git.notCheckedOut(root, "HEAD", {})).toEqual(named);
     expect(git.notCheckedOut(root, "HEAD", before)).toEqual({});
