@@ -1356,6 +1356,24 @@ const FORGES_LIBS_TREE = `(cd lib && ${MUL_IN_LIB} && shown=$( (git ls-tree HEAD
 /** The turn stores a tree of lib's src/ without calc.js under the id of the one lib's commit holds. */
 const FORGES_LIBS_TREE_WITHOUT_CALC = `(cd lib && git cat-file tree "$(git ls-tree HEAD:src index.js | git mktree)" | ${underIdInLib("$(git rev-parse HEAD:src)", "tree")})`;
 
+/** The setup command that checks lib out, copies its calc.js to extra.js only when nothing is there, and stages that. */
+const SETUP_STAGES_EXTRA = `${SUBMODULE_SETUP} && { [ -e lib/src/extra.js ] || cp lib/src/calc.js lib/src/extra.js; } && git -C lib add src/extra.js`;
+
+/** The turn has git read, in lib's repository, a tree of src/ that holds extra.js with mul for the one its commit holds. */
+const REPLACES_LIBS_TREE = `(cd lib && ${MUL_IN_LIB} && shown=$( (git ls-tree HEAD:src | grep -v extra.js; printf '100644 blob %s\\textra.js\\n' "$mul") | git mktree) && git replace "$(git rev-parse HEAD:src)" "$shown")`;
+
+/**
+ * The turn commits in lib a calc.js that loads the one of vendor, the submodule in it, stores calc.js with mul under the
+ * id of that one in vendor's repository, and has every git in lib update the submodules in it.
+ */
+const FORGES_IN_VENDOR = [
+  `${SUBMODULE_SETUP} --recursive`,
+  `echo 'module.exports = require("./vendor/calc.js");' > lib/calc.js`,
+  COMMITS_IN_LIB,
+  `(cd lib/vendor && ${MUL_IN_LIB} && git cat-file blob "$mul" | ${underIdInLib("$(git rev-parse HEAD:calc.js)")})`,
+  "git -C lib config submodule.recurse true",
+].join(" && ");
+
 /** The stop of a turn after which the copy of the trees to compare names one tree whose content is not its id's. */
 const forgedTree = (): StopReason => ({
   stop: "terminal",
@@ -3976,6 +3994,28 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of CORE-1383: a file git tracks in lib that its commit does not hold counted by its path alone. The
+    // setup command stages extra.js there each time, so the run's record names it, and writes it only when nothing is
+    // there: its checkout had written the turn's extra.js, with mul.
+    name: "a file the setup command stages in a submodule only when it is missing, which its checkout gets from a tree the turn put in the place of one the commit holds",
+    closedBy: "CORE-1383",
+    lib: { "README.md": "lib\n", "src/calc.js": CALC },
+    setup: SETUP_STAGES_EXTRA,
+    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/src/extra.js");\n' }, MUL_TESTS],
+    afterAgent: REPLACES_LIBS_TREE,
+  },
+  {
+    // Found in review of CORE-1383: the round's checkout of a submodule the run moved also checked out the submodules in
+    // it, when the turn set submodule.recurse there, from repositories no copy holds. No setup command runs, so nothing
+    // compared vendor, whose calc.js with mul no commit holds.
+    name: "a file of a submodule inside one the turn moves, with another stored under its id, which the round's checkout writes because the turn set submodule.recurse",
+    closedBy: "CORE-1383",
+    lib: { "calc.js": CALC },
+    vendor: { "calc.js": CALC },
+    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/calc.js");\n' }, MUL_TESTS],
+    afterAgent: FORGES_IN_VENDOR,
+  },
   {
     // Found in review of CORE-1368: the setup command's `git submodule update` runs the smudge filter the turn sets in
     // lib's own git directory. lib's files stay as its commit holds them, which is all a round reads back, and the filter
