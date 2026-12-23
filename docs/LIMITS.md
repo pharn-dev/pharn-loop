@@ -407,7 +407,9 @@
   command red. A gate file the turn edits to pass, a nested test script it edits in
   `package.json`, and a submodule it leaves at another commit than the run records, each hidden by a tree
   or a file stored under another object's id beside the true one, stop the run `terminal (git-error)`
-  right after the turn (below). A file of the commit that the setup command leaves off the disk again, marked
+  right after the turn (below). A gate file it edits to pass, hidden by the base's tree stored under the
+  id of its own where only the driver's comparison would read it, stops the run
+  `needs-person (gate-command-changed)` there. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
   set, or in a checked-out submodule through configuration the turn set there or a hook it wrote in
   its git directory, makes the setup command red, so the run stops at its cap. An edited `.pharn/loop.json` is not read, so the
