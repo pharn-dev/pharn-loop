@@ -970,7 +970,9 @@
        attribute in `.gitattributes`. So is a repository on a file system without symbolic links or
        executable bits. So are two paths that differ in letter case only and hold other contents, on a file
        system that does not tell them apart, also where your sparse checkout kept them out: the message
-       names both, and one has to be renamed ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372));
+       names both, and one has to be renamed ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). A
+       base whose two hold the same contents is taken, but a turn that edits that file stops
+       `terminal (git-error)`: git records the edit under one of the two names;
     3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a
        `text` attribute: commit the output of `git add --renormalize .`. A project whose filter does not
        give the same content back is named again after that, and cannot run. Every file is hashed again for this, also one a round would pass over

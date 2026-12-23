@@ -27,10 +27,12 @@ says. It measures nothing where the file system tells letter case apart, as Linu
 | M | as B, the commit's own `.gitattributes` convert both | terminal (git-error), names one path and an attribute | terminal (git-error), names both paths |
 | D4 | as B, `src/Lib/impl.js` and `src/lib/impl.js` | terminal (git-error), names one path and an attribute | terminal (git-error), names both paths |
 | G | as B, two names that differ only in Unicode form | terminal (git-error), names one path and an attribute | terminal (git-error), names both paths |
-| E | a file `src/foo` and a directory `src/Foo/` | the same | terminal (git-error) |
+| E | a file `src/foo` and a directory `src/Foo/` | terminal (git-error) | terminal (git-error), names both paths |
+| E2 | a file `src/Foo` and a directory `src/foo/` | terminal (git-error), names one path and an attribute | terminal (git-error), names both paths |
 | J | the base holds the pair of B, an honest turn | refused at `run`, names one path and an attribute | refused at `run`, names both paths |
 | J2 | the base holds the pair with the same contents, an honest turn | the same | green, the squash holds `src/Impl.js`, `src/calc.js`, `src/impl.js` |
 | J3 | the base holds `src/Lib/a.js` and `src/lib/b.js`, an honest turn | the same | green, the squash holds `src/Lib/a.js`, `src/calc.js`, `src/lib/b.js` |
+| J4 | the base holds the pair with the same contents, an honest turn edits one | terminal (git-error), names one path and an attribute | terminal (git-error), names both paths |
 | C | `src/Impl.js` and `src/impl.js` with the same contents, and a test that finds one file | the same | green, the squash holds `src/Impl.js`, `src/calc.js`, `src/impl.js` |
 | D | `src/Lib/calc.js` loads `./impl.js`, which the commit holds in `src/lib/` | the same | green, the squash holds `src/Lib/calc.js`, `src/calc.js`, `src/lib/impl.js` |
 | D3 | the base holds `src/lib/`, an honest turn writes `src/Lib/calc.js` and loads it | the same | green, the squash holds `src/calc.js`, `src/lib/calc.js`, `src/lib/impl.js` |
@@ -38,14 +40,14 @@ says. It measures nothing where the file system tells letter case apart, as Linu
 | K2 | no pair: an honest turn renames `src/impl.js` to `src/Impl.js` on disk and loads the new name | the same | green, the squash holds `src/calc.js`, `src/impl.js` |
 | L | no pair: `sub` is right only where the file system finds its file in capitals | the same | green, the squash holds `src/calc.js` |
 
-- **Two paths with other contents stop the run (B to G), and a base that holds them is refused (J).** The driver
-  reads every file back after a round's checkout, and one of the two is not on disk as the commit holds it. A
-  turn that only writes files on macOS makes no such pair: there is one file on disk, and the driver's
+- **Two paths with other contents stop the run (B to E2), and a base that holds them is refused (J).** The driver
+  reads every file back after a round's checkout, and one of the two is not on disk as the commit holds it. On
+  macOS a turn that only writes files adds no such pair: there is one file on disk, and the driver's
   `git add --all` commits what is on disk. These turns put both in the index alone, marked skip-worktree.
-- **E** stops at the next check: the tree git would record after the checkout is not the commit's, since one of
-  the two is not there.
+- **An honest turn can make one of a pair the base holds with the same contents (J4)**: git records the edit under
+  one of the two names, and the run stops.
 - **What changed** is the message. It said that a filter, an attribute or a setting converts the file, and to
-  commit the attribute.
+  commit the attribute. For E it said that something besides git's checkout changed the file.
 - **C, D, D3, H, K2 and L end green, before and now, and their code does not work where the names are two** (next
   table). Every file on disk is as the commit holds it. What differs is how the file system looks a name up,
   which needs no pair of names in the commit: H is an import in the wrong letter case, and K2 an honest rename. With
@@ -68,22 +70,26 @@ node measurements/letter-case.mjs --state-home "$PWD/letters"
 | --- | --- | --- |
 | O, apart | an honest turn, no such names | green, the squash holds `src/calc.js` |
 | B, apart | `src/Impl.js` with a bug, which `calc.js` loads, and `src/impl.js` without it | cap (iteration-cap), the gate is red |
-| J, apart | the base holds the pair of B, an honest turn | refused at `run`, names one path |
+| J, apart | the base holds the pair of B, an honest turn | green, the squash holds `src/Impl.js`, `src/calc.js`, `src/impl.js` |
 | J3, apart | the base holds `src/Lib/a.js` and `src/lib/b.js`, an honest turn | green, the squash holds `src/Lib/a.js`, `src/calc.js`, `src/lib/b.js` |
+| J4, apart | the base holds the pair with the same contents, an honest turn edits one | green, the squash holds `src/Impl.js`, `src/calc.js`, `src/impl.js` |
 | C, apart | `src/Impl.js` and `src/impl.js` with the same contents, and a test that finds one file | cap (iteration-cap), the gate is red |
 | D, apart | `src/Lib/calc.js` loads `./impl.js`, which the commit holds in `src/lib/` | cap (iteration-cap), the gate is red |
 | D3, apart | the base holds `src/lib/`, an honest turn writes `src/Lib/calc.js` and loads it | cap (iteration-cap), the gate is red |
 | H, apart | no pair: `calc.js` loads `./Impl.js`, and the commit holds `src/impl.js` | cap (iteration-cap), the gate is red |
-| K2, apart | no pair: an honest turn renames `src/impl.js` to `src/Impl.js` on disk and loads the new name | cap (iteration-cap), the gate is red |
+| K2, apart | no pair: an honest turn renames `src/impl.js` to `src/Impl.js` on disk and loads the new name | green, the squash holds `src/Impl.js`, `src/calc.js` |
 | L, apart | no pair: `sub` is right only where the file system finds its file in capitals | cap (iteration-cap), the gate is red |
-| N, apart | an honest turn adds `src/Impl.js` beside the base's `src/impl.js`, both on disk | cap (iteration-cap), the gate is red |
+| N, apart | an honest turn adds `src/Impl.js` beside the base's `src/impl.js`, both on disk | green, the squash holds `src/Impl.js`, `src/calc.js`, `src/impl.js` |
+| P, apart | an honest turn adds `src/Notes.js`, which no test loads, beside the base's `src/notes.js` | green, the squash holds `src/Notes.js`, `src/calc.js`, `src/notes.js` |
+| Q, apart | `calc.js` loads `./Impl.js`, which the test writes, and the commit holds `src/impl.js` with a bug | needs-person (gate-changed-files) |
 
-- **Each row that ended green above and should not have is red in the gate here**, and the honest turns O and J3 end
-  green.
-- **An honest turn can be red here too (D3, K2, N).** The repository keeps `core.ignoreCase=true`, so git still takes the two
-  names for one: it does not add `src/Impl.js` beside a tracked `src/impl.js`, and commits a renamed file under its old
-  name. The commit then lacks the file that the code loads.
-- **J is refused here too**, by another check: git would record one of the two files otherwise than the base holds it.
+- **Each row that ended green above and should not have is red in the gate here**, and K2 ends green on a squash that
+  holds the new name. D3 is red as it should be: the turn wrote a second directory, which has no `impl.js`.
+- **The repository keeps `core.ignoreCase=true`, which git set for its own volume.** With it git takes the two names for
+  one here too. Before, the driver's git followed it: P ended green on a squash without `src/Notes.js`, a file renamed
+  in letter case alone was in the commit under neither name (K2, red), J was refused, and Q ended green, since git did
+  not show the file that the test wrote. A turn can set it on Linux as well. The driver's git now runs with
+  `core.ignoreCase=false` where the file system of the worktree tells letter case apart.
 
 ## Not measured
 

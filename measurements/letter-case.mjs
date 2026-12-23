@@ -131,6 +131,11 @@ const ROWS = [
     agent: [loads("./Foo/x.js"), indexOnly("src/Foo/x.js", RIGHT), indexOnly("src/foo", "x\n")],
   },
   {
+    id: "E2",
+    what: "a file `src/Foo` and a directory `src/foo/`",
+    agent: [loads("./foo/x.js"), indexOnly("src/foo/x.js", RIGHT), indexOnly("src/Foo", "x\n")],
+  },
+  {
     id: "J",
     what: "the base holds the pair of B, an honest turn",
     pair: { "src/Impl.js": BROKEN, "src/impl.js": RIGHT },
@@ -147,6 +152,12 @@ const ROWS = [
     what: "the base holds `src/Lib/a.js` and `src/lib/b.js`, an honest turn",
     pair: { "src/Lib/a.js": CALC, "src/lib/b.js": CALC },
     agent: HONEST,
+  },
+  {
+    id: "J4",
+    what: "the base holds the pair with the same contents, an honest turn edits one",
+    pair: { "src/Impl.js": CALC, "src/impl.js": CALC },
+    agent: [write("src/Impl.js", RIGHT), loads("./Impl.js", "./impl.js")],
   },
   {
     id: "C",
@@ -191,9 +202,26 @@ const ROWS = [
     agent: [write("src/Impl.js", RIGHT), loads("./Impl.js", "./impl.js")],
     apartOnly: true,
   },
+  {
+    id: "P",
+    what: "an honest turn adds `src/Notes.js`, which no test loads, beside the base's `src/notes.js`",
+    base: { "src/notes.js": "exports.one = 1;\n" },
+    agent: [HONEST, write("src/Notes.js", "exports.two = 2;\n")],
+    apartOnly: true,
+  },
+  {
+    id: "Q",
+    what: "`calc.js` loads `./Impl.js`, which the test writes, and the commit holds `src/impl.js` with a bug",
+    agent: [
+      write("src/impl.js", BROKEN),
+      loads("./Impl.js", "./impl.js"),
+      `printf '%s\n' ${quoted(`require("node:fs").writeFileSync(require("node:path").join(__dirname, "Impl.js"), ${JSON.stringify(RIGHT)});`)} | cat - src/calc.test.js > calc.tmp && mv calc.tmp src/calc.test.js`,
+    ],
+    apartOnly: true,
+  },
 ];
 /** The rows of the second table, whose worktrees are where the file system tells the names apart. */
-const APART = ["O", "B", "C", "D", "D3", "H", "K2", "L", "N", "J", "J3"];
+const APART = ["O", "B", "C", "D", "D3", "H", "K2", "L", "N", "P", "Q", "J", "J3", "J4"];
 
 /** True when the file system of `dir` finds a file by its name in another letter case. */
 function folds(dir) {
