@@ -690,8 +690,16 @@ describe("a step whose trees git cannot copy from their content to compare them 
         submodules.push({ treeish: request.treeish, objects: request.objects });
         return real.unrecordedSubmodules(request);
       },
+      alteredSubmodules: (request) => {
+        submodules.push({ treeish: request.treeish, objects: request.objects });
+        return real.alteredSubmodules(request);
+      },
+      notCheckedOut: (request) => {
+        submodules.push({ treeish: request.treeish, objects: request.objects });
+        return real.notCheckedOut(request);
+      },
     });
-    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const run = fixtureRun(repo, { task: "t", testFirst: "never", setup: "true" });
     const done = await startRun(run, ports);
     expect(done.stop).toMatchObject({ stop: "green" });
     const build = done.steps.find((step) => step.kind === "build");
@@ -704,10 +712,14 @@ describe("a step whose trees git cannot copy from their content to compare them 
     }
     expect(requests.find(({ commits }) => commits.length === 2)?.trees).toEqual([build?.tree, baseTree]);
     // The record from before the first turn is read without a copy: no turn of the run could store anything yet.
-    expect(submodules).toEqual([
+    const copyOf = (kind: string): string | undefined =>
+      copies[compared.findIndex((step) => step.kind === kind && step.iteration === 1)];
+    const [before, after] = [
       { treeish: baseTree, objects: undefined },
-      { treeish: build?.commit, objects: copies[requests.findIndex(({ commits }) => commits.length === 2)] },
-    ]);
+      { treeish: build?.commit, objects: copyOf("build") },
+    ];
+    const setup = { treeish: build?.commit, objects: copyOf("setup") };
+    expect(submodules).toEqual([before, before, before, after, after, setup, setup]);
     expect([...read]).toEqual(copies);
     expect(copies.filter((objects) => existsSync(objects))).toEqual([]);
   });
