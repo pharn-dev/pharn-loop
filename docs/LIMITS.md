@@ -142,10 +142,23 @@
   at the same recorded commit, is exempt, and the gate runs on it as the setup command leaves it; a
   turn that then moves it is red. After a later round's setup command, a checked-out submodule whose
   index marks a file skip-worktree that its work tree does not hold counts as not checked out too,
-  with the same red line. One the setup command made sparse before the first agent turn is exempt
-  whatever it leaves out (a known gap of the cheat set below). One whose file the setup command marks
-  and removes at entry, with no sparse checkout, is red after every turn. A test turn that adds or empties one stops the run
-  `needs-person (non-test-change)`, naming it.
+  with the same red line. One the setup command made sparse before the first agent turn is then exempt
+  only while the files of its recorded commit that are not there are the ones that were not there just
+  before that turn: the run records a hash of their paths
+  ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)). So a turn that rewrites its patterns or
+  its configuration, or writes a hook there, so that the setup command leaves out another file, does
+  not check out a submodule inside it, or no longer checks it out at all, makes the round red, also when
+  its sparse checkout is off by then. What a build or fix turn leaves out for itself does not count when
+  the setup command sets the sparse checkout again each time. When it sets it only where there is none
+  (`git sparse-checkout list || git sparse-checkout set`),
+  the turn's patterns stay, and the round is red for them also when they leave out fewer files;
+  a later turn undoes that with `git -C <submodule> sparse-checkout disable`. One that was not checked
+  out before the first agent turn, at any depth, is red the same way when a turn checks it out and the
+  setup command, such as `git submodule update` with no `--init`, then checks it out too, with a sparse
+  checkout or a file marked skip-worktree that is not there. One whose file the setup command marks and
+  removes at entry, with no sparse checkout, is red after every turn. A test turn that adds or empties
+  one, or makes one leave out other files in one of these ways, stops the run
+  `needs-person (non-test-change)`, naming it (below).
   - **In a project whose setup command does not check its submodules out**, a run goes on as before
     while no turn touches them, and a turn may remove one, or check one out. A turn that moves the
     recorded commit of one, adds one or moves one to another path must check it out at the commit it
@@ -333,7 +346,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twelve, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -412,7 +425,12 @@
   `needs-person (gate-command-changed)` there. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
   set, or in a checked-out submodule through configuration the turn set there or a hook it wrote in
-  its git directory, makes the setup command red, so the run stops at its cap. An edited `.pharn/loop.json` is not read, so the
+  its git directory, makes the setup command red, so the run stops at its cap. So does a file that the
+  patterns the turn rewrites leave out of a submodule the setup command made sparse before the first
+  turn, one that a replace ref keeps out of it once the turn turned that sparse checkout off, and one of
+  such a submodule, or of a submodule inside it, that the setup command no longer checks out, as an
+  `update = none` the turn sets in git's configuration says. So does one left out, in the same ways, of a
+  submodule that only the turn checked out, also inside another. An edited `.pharn/loop.json` is not read, so the
   base's gate runs and is red. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index
@@ -511,7 +529,8 @@
     the base's tests do not call, and a file loaded from under `node_modules` in the system's
     temporary directory. Each other rule that stops a form stops an honest project too, and none stops
     every form. A file the test writes into the directory of a submodule that is not checked out, and
-    removes again, is the same.
+    removes again, is the same. So is one at the path of a file that the sparse checkout your setup
+    command sets in a submodule leaves out in every round: no gate command ever runs on that file.
   - **A `git` put in an earlier directory of the `PATH`, started by another command before `answer`.**
     A turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
     question. `answer`, `status`, `resume` and `clean` do not start it for that run. But `run`, `init`
@@ -538,11 +557,6 @@
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
     closes it.
-  - **A file of a submodule the setup command made sparse before the first turn, left out by patterns
-    the turn rewrites there.** Such a submodule is exempt while the same commit is recorded for it,
-    whatever its sparse checkout leaves out, and the setup command's checkout follows the turn's
-    patterns. Recording what it left out before the first turn
-    ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)) closes it.
   - **Code that a program the turn names in a submodule's git directory writes where git ignores it.**
     The setup command's `git submodule update` runs such a filter or hook, and a round reads back only
     the submodule's own files. `submodule.<name>.update` in the repository's configuration does the
@@ -739,8 +753,9 @@
     a round checks out every file of the commit, whatever sparse checkout is set, and a setup command
     after which the index marks one skip-worktree and the work tree does not hold it, in the worktree
     or a checked-out submodule, makes the round red
-    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). A submodule made sparse before the
-    first agent turn is the exception (a known gap of the cheat set above);
+    ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). The exception is a file that the sparse
+    checkout of a submodule left out just before the first agent turn too (a limit, in the cheat set
+    above);
   - what a command the driver ran when it was killed wrote: a resume runs that command again, and
     judges only what the new one does.
 - **Each gate command runs in the gate's sandbox, which keeps it from moving the work tree's
@@ -1291,7 +1306,12 @@
     files differ stops `needs-person (non-test-change)`, naming every checked-out submodule, even one
     under a test directory: no commit would hold a test written there, and the driver cannot tell
     which submodule changed. One the turn adds or empties, and leaves not checked out, stops it too and
-    is named: a test could be red for its missing files alone.
+    is named: a test could be red for its missing files alone. So does one whose sparse checkout then
+    leaves out other files than before the turn, also fewer, and one whose index marks a file
+    skip-worktree that is not there: the test command runs before the setup command checks it out again
+    ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)). So an honest test turn that changes a
+    submodule's patterns and leaves it sparse, as `git sparse-checkout add` does, stops for a person. A
+    sparse checkout the turn turns off, with every file there, does not stop the run.
   - A test case the report marks skipped, and that did not fail, did not run: `auto` does not count
     it, so a test command whose tests are all skipped on the base turns test-first off.
   - The test turn's red is not the swap check's proof, and is never reported as `swap: proof`.

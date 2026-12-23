@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 26;
+export const STATE_VERSION = 27;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -276,8 +276,9 @@ export interface StepRecord extends Step {
    * For a committed build or fix turn, the submodules the turn's commit records that were then not checked out, and were
    * not so at the same recorded commit just before the run's first agent turn, as the `notCheckedOut` port named them:
    * empty when there was none. One that `unrecordedSubmodules` names, for the files in its directory, is left out. For
-   * the setup command of a later round, the same: those it no longer checks out, or whose index leaves a file off the
-   * disk. Null for any other step, and where that is null for a turn. Data: shown in the stop and the next fix prompt, only counted to decide.
+   * the setup command of a later round, the same: those it no longer checks out, whose index leaves a file off the
+   * disk, or whose sparse checkout leaves out other files than it did then. Null for any other step, and where that is
+   * null for a turn. Data: shown in the stop and the next fix prompt, only counted to decide.
    */
   notCheckedOut: string[] | null;
   /**
@@ -446,10 +447,13 @@ export interface RunState {
    */
   alteredSubmodulesBeforeTurns: Record<string, string> | null;
   /**
-   * The submodules that were not checked out, each with the commit the work tree's commit would then record for it, as
-   * the `notCheckedOut` port gave them just before the run's first agent turn, against the tree that commit would hold;
+   * The submodules that were not checked out, each with the commit the work tree's commit would then record for it, and
+   * for one whose repository set a sparse checkout, a space and a hash of the paths of the files it left out, as the
+   * `notCheckedOut` port gave them just before the run's first agent turn, against the tree that commit would hold;
    * null until then. What the setup command did not check out is not the agent's: a later turn counts only a submodule
-   * that is not checked out and is not here, or is here with another commit than the turn's commit records for it.
+   * that is not checked out and is not here, or is here with another commit than the turn's commit records for it, and a
+   * later setup command also one that is here with another hash, with one and is no longer checked out, or with none and
+   * is now sparse (CORE-1376).
    */
   notCheckedOutBeforeTurns: Record<string, string> | null;
   /**
@@ -681,10 +685,10 @@ export function validateState(value: unknown): RunState {
   }
   if (state.notCheckedOutBeforeTurns !== null) {
     const submodules = record(state.notCheckedOutBeforeTurns, "notCheckedOutBeforeTurns");
-    for (const [path, commit] of Object.entries(submodules)) {
-      if (path === "" || [...path].some((char) => char === "\0") || typeof commit !== "string" || commit === "") {
+    for (const [path, id] of Object.entries(submodules)) {
+      if (path === "" || [...path].some((char) => char === "\0") || typeof id !== "string" || id === "") {
         throw new StateError(
-          `notCheckedOutBeforeTurns has an entry that is not a path and a commit: ${JSON.stringify(path)}`,
+          `notCheckedOutBeforeTurns has an entry that is not a path and an id: ${JSON.stringify(path)}`,
         );
       }
     }
