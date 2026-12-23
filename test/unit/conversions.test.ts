@@ -9,6 +9,7 @@ import {
   knownFilters,
   lfsExtensions,
   lfsSettings,
+  NO_LFS_DOWNLOAD,
   namedFilters,
   outerFilters,
   outerNames,
@@ -234,6 +235,13 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
       ["credential.https://a.example.helper", "store"],
     ]);
     expect(transportSettings(listed(["global", "credential.helper", "store"]))).toEqual([]);
+  });
+
+  test("a round's git-lfs has no server and no transfer agent: both empty, since a turn's insteadOf rewrites any other URL (CORE-1531)", () => {
+    expect(NO_LFS_DOWNLOAD).toEqual([
+      ["lfs.url", ""],
+      ["lfs.standalonetransferagent", ""],
+    ]);
   });
 
   test("lfsExtensions names each extension any configuration sets a program of, once", () => {
