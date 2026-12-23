@@ -1875,6 +1875,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     unrecordedSubmodules: ({ root, treeish, conversions }) => git.unrecordedSubmodules(root, treeish, conversions),
+    alteredSubmodules: ({ root, treeish }) => git.alteredSubmodules(root, treeish),
     notCheckedOut: ({ root, treeish, before, leftOut }) => git.notCheckedOut(root, treeish, before, leftOut),
     leftOutFiles: ({ root }) => git.leftOut(root),
     now: () => new Date().toISOString(),

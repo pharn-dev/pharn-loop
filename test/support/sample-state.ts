@@ -31,6 +31,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     ignoredGateFiles: null,
     baseCoverage: null,
     submodulesBeforeTurns: null,
+    alteredSubmodulesBeforeTurns: null,
     notCheckedOutBeforeTurns: null,
     junit: [],
     checker: {

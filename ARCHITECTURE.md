@@ -70,9 +70,11 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    the commit's tree there: a file git wrote otherwise than the commit holds it, through an
    attribute, a setting or a filter no committed `.gitattributes` holds, one git-crypt
    encrypts that the run changed and does not hold encrypted with the key it started with, or one
-   something else changed, stops the run `terminal (git-error)` before the setup command. So green
+   something else changed, stops the run `terminal (git-error)` before the setup command. The files of a
+   submodule left checked out are read back the same way. So green
    is about the commit the run delivers. A setup command that fails there, leaves files the commit does not hold, or leaves one it holds off the disk, marked
-   skip-worktree, makes the round red: it passed on the base.
+   skip-worktree, makes the round red: it passed on the base. So does one that leaves a checked-out submodule with a
+   file otherwise than the commit recorded for it holds it, and than just before the first agent turn.
    The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree, or the tree the run held just before its first agent turn, changed nothing: it

@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 25;
+export const STATE_VERSION = 26;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -265,8 +265,10 @@ export interface StepRecord extends Step {
   /**
    * For a committed build or fix turn, the submodules whose directory then held other files than the turn's commit
    * records for them, and other than they held just before the run's first agent turn, as the `unrecordedSubmodules` port
-   * named them: empty when none did. Null for any other step, a turn that asked questions or was not committed, an
-   * interrupted turn, and when it could not be read. Data: shown in the stop and the next fix prompt, only counted to
+   * named them: empty when none did. For the setup command of a later round, the checked-out submodules that then held a
+   * file otherwise than their recorded commit does, and than just before that first turn, as the `alteredSubmodules` port
+   * named them, but those in `notCheckedOut`. Null for any other step, a turn that asked questions or was not committed,
+   * an interrupted turn, and when it could not be read. Data: shown in the stop and the next fix prompt, only counted to
    * decide.
    */
   unrecordedSubmodules: string[] | null;
@@ -435,6 +437,14 @@ export interface RunState {
    * while the turn's commit records another commit for it.
    */
   submodulesBeforeTurns: Record<string, string> | null;
+  /**
+   * The checked-out submodules that held a file otherwise than the commit the work tree's commit would then record for
+   * them, by the bytes on disk, each with an id of that commit and what it held, as the `alteredSubmodules` port gave them
+   * just before the run's first agent turn, against the tree that commit would hold; null until then. What the setup
+   * command wrote there, such as the line ends a person's own configuration sets, is not the agent's: after a later
+   * setup command only a submodule whose files are neither as committed nor as they were then counts.
+   */
+  alteredSubmodulesBeforeTurns: Record<string, string> | null;
   /**
    * The submodules that were not checked out, each with the commit the work tree's commit would then record for it, as
    * the `notCheckedOut` port gave them just before the run's first agent turn, against the tree that commit would hold;
@@ -661,13 +671,11 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
-  if (state.submodulesBeforeTurns !== null) {
-    const submodules = record(state.submodulesBeforeTurns, "submodulesBeforeTurns");
-    for (const [path, id] of Object.entries(submodules)) {
+  for (const field of ["submodulesBeforeTurns", "alteredSubmodulesBeforeTurns"] as const) {
+    if (state[field] === null) continue;
+    for (const [path, id] of Object.entries(record(state[field], field))) {
       if (path === "" || [...path].some((char) => char === "\0") || typeof id !== "string" || id === "") {
-        throw new StateError(
-          `submodulesBeforeTurns has an entry that is not a path and an id: ${JSON.stringify(path)}`,
-        );
+        throw new StateError(`${field} has an entry that is not a path and an id: ${JSON.stringify(path)}`);
       }
     }
   }
@@ -875,8 +883,11 @@ function stepRecord(value: unknown, name: string): void {
     for (const [index, path] of step.unrecordedSubmodules.entries()) {
       text(path, `${name}.unrecordedSubmodules[${index}]`);
     }
-    if (step.kind !== "build" && step.kind !== "fix") {
-      throw new StateError(`${name}.unrecordedSubmodules is set, and the step is not a build or fix turn`);
+    const laterSetup = step.kind === "setup" && (step.iteration as number) > 0;
+    if (step.kind !== "build" && step.kind !== "fix" && !laterSetup) {
+      throw new StateError(
+        `${name}.unrecordedSubmodules is set, and the step is not a build or fix turn or a later setup command`,
+      );
     }
   }
   if (step.notCheckedOut !== null) {
