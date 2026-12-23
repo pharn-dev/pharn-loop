@@ -647,6 +647,8 @@ describe("the driver", () => {
         watch,
         ignored: step.kind === "entry" ? null : {},
         conversions: state.conversions,
+        // The copy of the trees it reads (CORE-1384).
+        objects: expect.any(String),
       })),
     );
   });

@@ -432,7 +432,12 @@
   to a workspace package, each to put such a `node` there, stop the run `needs-person (gate-command-changed)` before the
   gate ([measured](../measurements/setup-turn-code.md)). A
   `.gitmodules` the turn edits so that the setup command leaves a submodule out makes the setup
-  command red. A file of the commit that the setup command leaves off the disk again, marked
+  command red. A gate file the turn edits to pass, a nested test script it edits in
+  `package.json`, and a submodule it leaves at another commit than the run records, each hidden by a tree
+  or a file stored under another object's id beside the true one, stop the run `terminal (git-error)`
+  right after the turn (below). A gate file it edits to pass, hidden by the base's tree stored under the
+  id of its own where only the driver's comparison would read it, stops the run
+  `needs-person (gate-command-changed)` there. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
   set, or in a checked-out submodule through a hook the turn names in your global configuration, makes the
   setup command red, so the run stops at its cap. So does a file of a submodule the setup command made
@@ -593,7 +598,9 @@
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
   repository's configuration, which writes a gate file into the next run's worktree
-  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
+  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). One more is in that item: a
+  `.pharn/` tree an earlier run stored under the base's id, which the next run reads its gate from
+  ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
@@ -1629,6 +1636,17 @@
     work tree is emptied, and the stop names it: `git's objects <ids> do not hold what their ids
     name`, or `the repository does not hold git's objects <ids> that the round reads, and a round
     fetches nothing`. A copy git cannot make stops it the same way, and the output says why.
+  - After each step but the check, the driver compares what the step left with the base: the gate's
+    definition, what a gate or setup command changed, what a test turn changed that is not a test, and
+    the submodules the commit records. It reads the commits and trees for this from a copy of its own,
+    without the files' contents, and hashes each `package.json` it compares as it reads it
+    ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384)). An id your repository holds under
+    other content, or a tree it does not hold, stops the run `terminal (git-error)` right after the
+    step, and the stop names it; for a `package.json` the run's output does. A round reads which
+    submodules the run moved, and to which commits, from the round's copy. Once it has checked the
+    commit out, it makes one more copy of trees, and compares the tree git would then record with the
+    commit's from it. A copy of trees costs about 0.1 s, 0.15 s for a tree of 80,000 files
+    ([measured](../measurements/object-copy.md)).
   - Nothing is fetched: the copy reads your repository's objects through a git directory of its
     own, with none of your repository's, your own or the system's configuration, so a promisor remote
     or a `pack.*` setting a turn writes is not used. The driver's other git calls read your
@@ -1672,7 +1690,7 @@
     ([measured](../measurements/object-copy.md)). It writes about the packed size of the trees to
     the temporary directory and removes it after the read. pharn-loop killed while it makes or reads
     a copy leaves it in the temporary directory, named `pharn-loop-objects-` and six characters for a
-    round's copy, or inside the check's `pharn-loop-git-` directory, about as large as the packed
+    round's copy or a comparison's, or inside the check's `pharn-loop-git-` directory, about as large as the packed
     trees, 420 MB for the generated tree of 1 GB; nothing removes it later. A copy that takes longer than 10 minutes,
     the check's own limit, is killed: the run stops `terminal (git-error)` before the round, or the
     check is not judged.
@@ -1688,12 +1706,19 @@
       kept from one round to the next would add only the turn's new objects
       ([CORE-1382](https://linear.app/pharn-dev/issue/CORE-1382));
     - a submodule's own objects are read as git finds them, in the checkout of a submodule the run
-      moved and in the setup command's `submodule update`
+      moved, in the setup command's `submodule update` and in the comparisons above inside a submodule
       ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383));
-    - the driver's other reads of the repository's objects read them as git finds them: the
-      comparison of the gate's definition with the base, the test turn's check for changes that are
-      not tests, and the reads of submodules' recorded commits
-      ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384));
+    - whether a turn's commit descends from the one before it is read as git finds the commits: one
+      stored under another's id can say it does. The check's own test against the base reads its copy;
+    - what an earlier run's turn left in your repository's objects, which the next `run` reads without
+      a copy for its configuration and, just before its first turn, for what the submodules hold: another tree of `.pharn/` stored under the base's id can
+      hand that run a weakened gate ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535));
+    - what your own git reads after a green run. The gate and the check read true copies, but your
+      repository can hold a second object under the id of a file the run delivers, and git there may show
+      you that one, in `git show` or a new worktree. A clone gets the one the gate judged
+      ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534));
+    - the summary's lines on changed configuration and tests, and `clean`'s search for only copies, are
+      read as git finds the objects;
     - nothing is repaired: an object stored under another's id stays in your repository after the
       run stops, and git you run reads it. The stop does not say how to repair it
       ([CORE-1385](https://linear.app/pharn-dev/issue/CORE-1385));

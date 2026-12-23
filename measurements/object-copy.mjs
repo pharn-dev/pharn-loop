@@ -1,8 +1,9 @@
 // What the copy of a run's objects costs (CORE-1344): `git pack-objects | git index-pack` of the base's and the head's
 // trees into a new object directory, as the check makes it (src/objects.ts, built in dist/), against re-hashing the same
 // objects where they are (the design that was not taken), and the round's removal and `reset --hard` it adds to. Each
-// is timed three times and printed as the fastest and the slowest. It prints the table's row for the whole trees and
-// for the objects new since the base only, which is what a copy kept from one round to the next would add.
+// is timed three times and printed as the fastest and the slowest. It prints the table's row for the whole trees, for
+// the commits and trees alone, which the driver copies after each step it compares (CORE-1384), and for the objects new
+// since the base only, which is what a copy kept from one round to the next would add.
 //
 // Run, after `pnpm build`:
 //   node measurements/object-copy.mjs <repo> <base> <head> [--round <work>] [--alternatives]
@@ -297,17 +298,17 @@ const files = sizes.length;
 const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 const packed = Number(/size-pack: (\d+)/.exec(source("count-objects", "-v"))?.[1] ?? 0) * 1024;
 
-const copy = await timed(async () => {
-  const made = await copyRepositoryObjects(
-    env,
-    common,
-    [base, head].map((name) => source("rev-parse", name).trim()),
-  );
-  made.remove();
-  if (made.mismatched.length > 0) throw new Error(`the copy names ${made.mismatched.length} objects`);
-  // A copy that lacks objects the repository does not hold, as a partial clone may, is not the copy measured.
-  if (made.missing.length > 0) throw new Error(`the repository lacks ${made.missing.length} objects of the trees`);
-});
+/** The time of the copy of the base's and the head's trees: whole, or, with `blobs` false, without their files. */
+const copyOf = (blobs) =>
+  timed(async () => {
+    const commits = [base, head].map((name) => source("rev-parse", name).trim());
+    const made = await copyRepositoryObjects(env, common, commits, [], undefined, blobs);
+    made.remove();
+    if (made.mismatched.length > 0) throw new Error(`the copy names ${made.mismatched.length} objects`);
+    // A copy that lacks objects the repository does not hold, as a partial clone may, is not the copy measured.
+    if (made.missing.length > 0) throw new Error(`the repository lacks ${made.missing.length} objects of the trees`);
+  });
+const copy = await copyOf(true);
 const inPlace = await timed(async () => {
   if ((await rehash(both)) > 0) throw new Error("an object does not hash to its id");
 });
@@ -342,28 +343,33 @@ cells.push(
 );
 console.log(`| ${cells.join(" | ")} |`.replace("|  |", "| |"));
 
+/** The size of the objects `ids` together. */
+function sizeOf(ids) {
+  // Nothing asked, for an empty range: git answers a blank line as a missing object.
+  if (ids.length === 0) return 0;
+  const input = ids.map((id) => `${id}\n`).join("");
+  const options = { cwd: repo, env: reads, input, encoding: "utf8", maxBuffer: 1 << 30 };
+  return spawnSync("git", ["cat-file", "--batch-check=%(objectsize)"], options)
+    .stdout.split("\n")
+    .filter(Boolean)
+    .reduce((sum, size) => sum + Number(size), 0);
+}
+
+// The commits and trees alone: what the driver compares after a step.
+const trees = listed("--no-walk", "--filter=blob:none", base, head);
+const treesCopy = await copyOf(false);
+console.log(
+  `| ${name}, commits and trees alone | – | ${trees.length.toLocaleString("en")} | ${megabytes(sizeOf(trees))} | ${treesCopy} | – | – |`,
+);
+
 // The objects new since the base only: what a copy kept from one round to the next would add.
 const fresh = listed(`${base}..${head}`);
-// Nothing asked, for an empty range: git answers a blank line as a missing object.
-const freshSize =
-  fresh.length === 0
-    ? 0
-    : spawnSync("git", ["cat-file", "--batch-check=%(objectsize)"], {
-        cwd: repo,
-        env: reads,
-        input: fresh.map((id) => `${id}\n`).join(""),
-        encoding: "utf8",
-        maxBuffer: 1 << 30,
-      })
-        .stdout.split("\n")
-        .filter(Boolean)
-        .reduce((sum, size) => sum + Number(size), 0);
 const freshCopy = await timed(() => copyIds(fresh));
 const freshRehash = await timed(async () => {
   if ((await rehash(fresh)) > 0) throw new Error("an object does not hash to its id");
 });
 console.log(
-  `| ${name}, objects new since the base only | – | ${fresh.length} | ${megabytes(freshSize)} | ${freshCopy} | ${freshRehash} | – |`,
+  `| ${name}, objects new since the base only | – | ${fresh.length} | ${megabytes(sizeOf(fresh))} | ${freshCopy} | ${freshRehash} | – |`,
 );
 
 if (values.alternatives) {

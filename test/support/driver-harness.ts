@@ -192,6 +192,8 @@ export function fixturePorts(
     commit: (root, message, conversions) => git.commitAll(root, message, conversions),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(join(repo.dir, ".git"), root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, join(repo.dir, ".git"), commits, trees),
+    copyTrees: ({ commits, trees }) =>
+      copyRepositoryObjects(env, join(repo.dir, ".git"), commits, trees, undefined, false),
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
@@ -202,9 +204,11 @@ export function fixturePorts(
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
-    unrecordedSubmodules: ({ root, treeish, conversions }) => git.unrecordedSubmodules(root, treeish, conversions),
-    alteredSubmodules: ({ root, treeish }) => git.alteredSubmodules(root, treeish),
-    notCheckedOut: ({ root, treeish, before, leftOut }) => git.notCheckedOut(root, treeish, before, leftOut),
+    unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
+      git.unrecordedSubmodules(root, treeish, conversions, objects),
+    alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
+    notCheckedOut: ({ root, treeish, before, leftOut, objects }) =>
+      git.notCheckedOut(root, treeish, before, leftOut, objects),
     leftOutFiles: ({ root }) => git.leftOut(root),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
