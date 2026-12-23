@@ -428,7 +428,7 @@ async function submodule(dir, count, mean) {
   };
   git(dir, "init", "--quiet", "--initial-branch=main", root);
   writeFileSync(join(root, "package.json"), "{}\n");
-  git(root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", `file://${origin}`, "lib");
+  git(root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", pathToFileURL(origin).href, "lib");
   git(lib, "checkout", "--quiet", "main~1");
   git(root, "add", "--all");
   const base = commit("base");
