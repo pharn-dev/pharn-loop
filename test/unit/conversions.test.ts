@@ -290,6 +290,18 @@ describe("setupSettings (CORE-1375)", () => {
     ["an fsmonitor only the repository names is none", [["local", "core.fsmonitor", "evil"]], [["core.fsmonitor", ""]]],
     ["the global configuration's fsmonitor stays", [["global", "core.fsmonitor", "true"]], []],
     [
+      "a git directory keeps the name git encoded, under the run's own modules/, and one there already is left out",
+      [
+        ["local", "submodule.foo/bar.gitdir", "/an/earlier/run/modules/foo%2fbar"],
+        ["local", "submodule.lib.gitdir", "/run/modules/lib"],
+        ["local", "submodule.x.gitdir", "/an/earlier/run/modules/.."],
+      ],
+      [
+        ["submodule.foo/bar.gitdir", "/run/modules/foo%2fbar"],
+        ["submodule.x.gitdir", "/run/modules/x"],
+      ],
+    ],
+    [
       "a git directory is git's own, whoever names it",
       [
         ["local", "submodule.libs/a.b.gitdir", "/elsewhere"],

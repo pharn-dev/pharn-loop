@@ -399,8 +399,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   give the submodule other files. Before each later setup command the driver now makes each submodule's git
   directory in the run's worktree again as git clones it, and keeps its commits. Your own
   `submodule.<name>.update = !<command>` in the repository's configuration does not run in a run either: set
-  it in your global configuration. A submodule whose `.git` names a repository outside the run no longer
-  counts as checked out once the run moves it, and a worktree whose `commondir` a turn changed stops the run
+  it in your global configuration. A submodule whose `.git` names a repository that no round makes again no
+  longer counts as checked out once the run moves it, and a worktree whose `commondir` a turn changed stops the run
   `terminal (git-error)` before the setup command.
 - An object an agent turn stores under another object's id, beside the true one in another pack, no
   longer hides a change from the driver's own comparisons

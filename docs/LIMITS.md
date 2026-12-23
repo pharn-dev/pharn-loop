@@ -141,9 +141,11 @@
   `git submodule update` or a round's, leaves out the files its sparse checkout leaves out, and a test
   could write such a file and remove it unseen
   ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). One whose `.git` names a git directory
-  outside the run's own does not count as checked out either, since no round makes that one again as git
-  clones it ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)): `git submodule update --init` makes
-  one that does. The red line is the one for a
+  outside the run's own, or one inside another submodule's where git keeps none, such as below its
+  `objects/`, does not count as checked out either, since no round makes that one again as git
+  clones it ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)). `git submodule update --init` alone
+  leaves that `.git` as it is: remove the submodule's directory first, once no commit is only in the git
+  directory it names. The red line is the one for a
   submodule that is not checked out. One the setup command made sparse before the first agent turn,
   at the same recorded commit, is exempt, and the gate runs on it as the setup command leaves it; a
   turn that then moves it is red. After a later round's setup command, a checked-out submodule whose
@@ -349,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fourteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -420,8 +422,10 @@
   the submodule, writes one beside it, removes one or writes where git ignores it, a hook, also in a
   submodule the turn moved, a `submodule.<name>.update` command, a `core.fsmonitor`, and a git directory
   with a hook that `submodule.<name>.gitdir` names. So is code that loads the files a replace ref or a
-  forged commit-graph file in the submodule's git directory shows for its commit. A submodule the turn moves
-  whose `.git` names a git directory elsewhere, with such a hook, is red before the gate. Where the
+  forged commit-graph file in the submodule's git directory shows for its commit, also in a repository on
+  the same machine that the setup command clones the submodule from again. A submodule
+  whose `.git` names a git directory elsewhere, or one in a place of another's git directory that a round
+  keeps as it is, with such a hook, is red before the gate. Where the
   file system tells letter case apart, a test that writes the code under test at a path that differs only in
   letter case from one of the commit stops the run `needs-person (gate-changed-files)`, also when the turn
   sets `core.ignoreCase=true`, with which git would pass over that file. A setup script the turn edits, an install script it adds that `npm ci` as the
@@ -578,6 +582,10 @@
     command fetches.** `git submodule update` runs no hook of the superproject, but a setup command that
     also runs `git fetch` there runs `reference-transaction`, which a turn can write in `.git/hooks`. That
     directory is yours, so no round makes it again
+    ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
+  - **Code that a program the repository's own configuration names writes the same way when a gate command
+    runs git.** `git diff --exit-code` in a gate command starts the `core.fsmonitor` a turn sets in
+    `.git/config`. Only the setup command's git has it turned off
     ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
@@ -1064,6 +1072,8 @@
     template's included. Such a
     submodule reads no replace ref and no commit-graph file either. The `.git` directory of a submodule the
     run moved, when it is in the work tree, is made again the same way.
+    - A HEAD git does not read there, or no `refs/`, is mended, and the commits stay. A directory there that
+      holds no repository goes, so that the setup command clones that submodule again.
     - What you or an agent set there during the run, such as a `user.email`, a hook, a sparse checkout or an
       unlocked git-crypt key, is gone at the next round, and so is what another tool keeps there, such as
       git-annex's objects, a rebase in progress or the record of a `git worktree`. What the setup command
@@ -1071,12 +1081,16 @@
     - In the environment of the setup command, at entry too, a `submodule.<name>.update = !<command>` and a
       `core.fsmonitor` that only the repository's own configuration sets are off: git checks the submodule
       out itself. **Your own `!<command>` in `.git/config` does not run in a run either.** Set it in your
-      global configuration if a run needs it. `submodule.<name>.gitdir` (git 2.54) is git's default there.
+      global configuration if a run needs it. One the setup command sets itself runs in the entry round only,
+      since nothing is set before it there: have the setup command run it after `git submodule update`
+      instead. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there,
+      and git reads no commit-graph file.
     - Only the run's own git directories are written: those under `modules/` in the worktree's git directory,
       and the `.git` directory of a submodule the run moved. A symbolic link there is removed, and what it
       names stays. The run stops `terminal (git-error)` before anything is removed when the worktree's git
       directory is a symbolic link, when its `commondir` names another git directory than your
-      repository's, or when another file system is mounted in one of them.
+      repository's, or when another file system is mounted at `modules/` or in one of them. It stops too when
+      the name of a submodule is not UTF-8.
     - It takes at most 0.12 s a round for one submodule and 1.5 s for 50 on the machine it was measured on
       ([measured](../measurements/setup-submodule-programs.md)).
     - Not covered: a git directory elsewhere that the setup command itself gives a submodule at entry, which

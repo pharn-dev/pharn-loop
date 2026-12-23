@@ -106,11 +106,15 @@ export function transportSettings(listing: string): [key: string, value: string]
   return [...settings, ["credential.helper", ""], ...outer.map(({ key, value }): [string, string] => [key, value])];
 }
 
+/** The name git gave a submodule's git directory, in the directory `modules/` that `submodule.<name>.gitdir` says. */
+const GIT_DIR_NAME = /(?:^|\/)modules\/((?!\.{1,2}$)[^/]+)$/s;
+
 /**
  * The settings that keep `git submodule update` from starting a program only the repository's own configuration names, from
  * a listing of `submodule.<name>.update`, `submodule.<name>.gitdir` and `core.fsmonitor` (CORE-1375): the value git's other
  * configuration gives, else a plain checkout and no fsmonitor. An `update` that is no command, such as `none`, stays. A
- * `gitdir` is the one git uses with no such setting, under the directory `modules` gives.
+ * `gitdir` is the one of its name under the directory `modules` gives: the name git encoded there (`foo%2fbar`), else the
+ * submodule's.
  */
 export function setupSettings(listing: string, modules: () => string): [key: string, value: string][] {
   const last = new Map(configRecords(listing).map((record) => [record.key, record.value]));
@@ -124,10 +128,12 @@ export function setupSettings(listing: string, modules: () => string): [key: str
       key,
       key === "core.fsmonitor" || value !== "" ? value : "checkout",
     ]),
-    ...gitDirs.map((key): [string, string] => [
-      key,
-      `${modules()}/${key.slice("submodule.".length, -".gitdir".length)}`,
-    ]),
+    ...gitDirs
+      .map((key): [string, string] => {
+        const name = GIT_DIR_NAME.exec(last.get(key) ?? "")?.[1] ?? key.slice("submodule.".length, -".gitdir".length);
+        return [key, `${modules()}/${name}`];
+      })
+      .filter(([key, value]) => last.get(key) !== value),
   ];
 }
 

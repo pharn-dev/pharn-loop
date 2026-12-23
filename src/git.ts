@@ -53,7 +53,7 @@ import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { isNewer } from "./init/semver.js";
 import { pathFrom } from "./repository.js";
-import { directoryIn, isHeldBy, renewRepositories } from "./submodule-repositories.js";
+import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
 import { shown } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
 import { guardOf } from "./worktree-path.js";
@@ -863,6 +863,12 @@ function programListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly s
   return outputOf(args, listed);
 }
 
+/**
+ * What the setup command's git reads each commit with: a clone it makes of a repository on this machine gets the
+ * commit-graph file of that one, which can give a commit another tree, and no round has made that clone again (CORE-1375).
+ */
+const CLONED_AS_RECORDED = [["core.commitGraph", "false"]] as const;
+
 /** The settings that name a program `git submodule update` starts in the superproject, or a git directory it runs in. */
 const SETUP_PROGRAMS = "^(submodule\\..*\\.(update|gitdir)|core\\.fsmonitor)$";
 
@@ -873,6 +879,8 @@ const SETUP_PROGRAMS = "^(submodule\\..*\\.(update|gitdir)|core\\.fsmonitor)$";
  */
 export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const judged = withoutFetch(judgeEnv(env));
+  // It makes `git config`, and no other command, read only the file it names, as createGit says.
+  delete judged.GIT_CONFIG;
   const args = ["config", "--null", "--show-scope", "--get-regexp", SETUP_PROGRAMS];
   // Status 0 at least: every git call here sets `core.fsmonitor` itself (DRIVER_CONFIG), which is not the repository's.
   const listed = outputOf(args, spawnGit(cwd, args, { env: judged }));
@@ -880,7 +888,7 @@ export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.Pro
     const own = ["rev-parse", "--absolute-git-dir"];
     return join(outputOf(own, spawnGit(cwd, own, { env: judged })).replace(/\n$/, ""), "modules");
   };
-  return withSettings(env, setupSettings(listed, modules));
+  return withSettings(env, [...CLONED_AS_RECORDED, ...setupSettings(listed, modules)]);
 }
 
 /**
@@ -1181,6 +1189,16 @@ export function lstatIfPresent(path: string | Buffer): Stats | undefined {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
+/** True when the system finds the same directory at `path` and at `other`, neither path changed first. */
+function isSamePlace(path: string, other: string): boolean {
+  try {
+    return realpathSync.native(path) === realpathSync.native(other);
+  } catch (error) {
+    if (isMissing(error)) return false;
     throw error;
   }
 }
@@ -2004,11 +2022,11 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     before: Readonly<Record<string, string>>,
     then: string | null,
     leftOut: boolean,
-    holders: () => readonly string[],
+    holders: () => Holders,
     objects?: string,
   ): [string, string][] => {
     const found: [string, string][] = [];
-    let above: readonly string[] | undefined;
+    let above: Holders | undefined;
     const was = new Map(then === null ? [] : gitlinks(cwd, then).map((link) => [link.path, link.commit]));
     for (const { path, commit } of gitlinks(cwd, treeish, objects)) {
       const name = `${prefix}${path}`;
@@ -2034,8 +2052,8 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       // another could name a program that the setup command's git starts (CORE-1375).
       above ??= holders();
       const dotGit = directoryIn(cwd, `${path}/.git`);
-      const held = dotGit === null ? above : [...above, dotGit];
-      if (!isHeldBy(held, git(dir, "rev-parse", "--absolute-git-dir"))) marks.push(ELSEWHERE);
+      const held = dotGit === null ? above : { ...above, repositories: [...above.repositories, dotGit] };
+      if (!isRenewed(held, git(dir, "rev-parse", "--absolute-git-dir"))) marks.push(ELSEWHERE);
       // Inside one that was not checked out for `before`, which could not name it, this one was not checked out either:
       // with `leftOut`, one that leaves files out now is another.
       if (marks.length > 0 && (leftOut || was.get(path) !== commit)) found.push([name, [commit, ...marks].join(" ")]);
@@ -2146,8 +2164,9 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       throw new Error(`${path} is not the worktree git records there: ${own} is a symbolic link`);
     }
     // The setup command's git reads the configuration `commondir` leads to, and a turn can write it (CORE-1375).
+    // As git finds it, each link of the path followed before a `..` in it: `resolve` takes the `..` first.
     const shares = readIfThere(join(own, "commondir"))?.replace(/\n$/, "");
-    if (shares === undefined || realpathIfPresent(resolve(own, shares)) !== realpathIfPresent(commonDir)) {
+    if (shares === undefined || !isSamePlace(isAbsolute(shares) ? shares : `${own}/${shares}`, commonDir)) {
       throw new Error(`${path} shares another git directory than this repository's: its commondir was changed`);
     }
     return { gitDir: own, commonDir };
@@ -2897,7 +2916,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
           leftOut,
           () => {
             const modules = directoryIn(git(cwd, "rev-parse", "--absolute-git-dir"), "modules");
-            return modules === null ? [] : [modules];
+            return { modules: modules === null ? [] : [modules], repositories: [] };
           },
           objects,
         ),
@@ -2979,7 +2998,8 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       if (mounted !== null) throw new Error(`another file system is mounted in the worktree, at ${mounted}`);
       // The git directories of the run's submodules, which it makes again below (CORE-1375).
       const modules = directoryIn(gitDir, "modules");
-      const mountedThere = modules === null ? null : mountPointIn(modules);
+      // Read from the directory above: one mounted at `modules` itself counts too.
+      const mountedThere = modules === null ? null : mountPointIn(gitDir);
       if (mountedThere !== null) {
         throw new Error(`another file system is mounted in a submodule's git directory, at ${mountedThere}`);
       }
@@ -3013,6 +3033,10 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       // A directory a turn made read-only would stop the removal halfway: each is opened first, inside the verified
       // worktree only, and one the run's user cannot open stops it before anything is removed.
       const opened = openDirectories(path, spared);
+      // And those of the submodules' git directories: git-annex, for one, keeps its objects in read-only ones.
+      const repositories = moved.map(({ path: at }) => directoryIn(path, `${at}/.git`)).filter((dir) => dir !== null);
+      const holders: Holders = { modules: modules === null ? [] : [modules], repositories };
+      for (const dir of [...holders.modules, ...holders.repositories]) openDirectories(dir, []);
       const aside = emptyWorkTree(path, spared, committed, opened);
       // A new index, and a checkout of every file whatever sparse checkout a turn set: no file the commit holds is left
       // off the disk for a test to write and remove unseen (CORE-1342).
@@ -3086,12 +3110,11 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
         // (CORE-1375). Only those of the run are written: under its own git directory, and the `.git` of a moved submodule
         // that is a directory. A link in the place of `modules` goes, and what it names stays.
         if (modules === null) rmSync(join(gitDir, "modules"), { force: true });
-        const holders = [modules, ...moved.map(({ path: at }) => directoryIn(path, `${at}/.git`))].filter(
-          (dir) => dir !== null,
-        );
-        const own = [...moved.entries()].filter(([, { repository }]) => isHeldBy(holders, repository));
+        const own = [...moved.entries()].filter(([, { repository }]) => isRenewed(holders, repository));
+        // `git init` writes a ref, which runs a hook your configuration names.
+        const making = withoutFetch(hooksOff(path, inWorktree));
         renewRepositories(holders, gitDir, (cwd, args) =>
-          outputOf(args, spawnGit(cwd, args, { env: withoutFetch(inWorktree), bytes: true })).toString("latin1"),
+          outputOf(args, spawnGit(cwd, args, { env: making, bytes: true })).toString("latin1"),
         );
         // A moved submodule stays checked out, so git needs the index of what was written there.
         for (const [index, { repository }] of own) copyFileSync(indexOf(index), join(repository, "index"));

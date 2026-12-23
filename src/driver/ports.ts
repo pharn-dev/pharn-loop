@@ -100,7 +100,7 @@ export interface GateRequest extends ProcessRequest {
   tailBytes: number;
   /**
    * True for the setup command: the port turns off, in its environment alone, the programs that only the repository's own
-   * configuration has `git submodule update` start (CORE-1375).
+   * configuration has `git submodule update` start, and has git read no commit-graph file (CORE-1375).
    */
   setup?: boolean;
   /**

@@ -797,13 +797,18 @@ describe("a submodule", () => {
     plantPrograms(repo, gitDir);
     repo.git("-C", join(root, "lib"), "config", "core.splitIndex", "true");
     writeFileSync(join(gitDir, "index.lock"), "");
-    // Done again, as when the driver is killed and the run goes on.
+    // Done again, as when the driver is killed and the run goes on: also with only part of it made.
     for (let time = 0; time < 2; time += 1) {
       alone({ before });
       expectNoPrograms(repo, gitDir);
       expect(repo.git("-C", join(root, "lib"), "status", "--porcelain")).toBe("");
       expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
       expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
+      for (const name of ["index", "hooks", "info"]) rmSync(join(gitDir, name), { recursive: true });
+      writeFileSync(join(gitDir, "config.pharn-loop"), "[");
+      plantPrograms(repo, gitDir);
+      // What a resume asks of the work tree first.
+      expect(git.holdsOnly(root, git.head(root))).toBe(true);
     }
   });
 
@@ -826,6 +831,82 @@ describe("a submodule", () => {
     for (const at of [nested, join(nested, "vendor")]) expect(repo.git("-C", at, "status", "--porcelain"), at).toBe("");
     expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
   });
+
+  test("whose git directory holds a directory nobody may write has that removed too (CORE-1375)", () => {
+    const worktree = withLib();
+    const gitDir = gitDirOf(worktree, "lib");
+    const kept = join(gitDir, "annex/objects/KEY");
+    write(kept, "file");
+    chmodSync(kept, 0o555);
+    // So that the fixture can be removed when the test fails.
+    onTestFinished(() => {
+      if (existsSync(kept)) chmodSync(kept, 0o755);
+    });
+    worktree.alone({ before: worktree.before });
+    expect(existsSync(join(gitDir, "annex"))).toBe(false);
+  });
+
+  test("whose HEAD is a symbolic link, as git writes it with core.preferSymlinkRefs, keeps a commit made only there (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    const gitDir = gitDirOf(worktree, "lib");
+    const lib = join(root, "lib");
+    repo.git("-C", lib, "checkout", "--quiet", "-B", "work");
+    repo.git("-C", lib, ...AS, "commit", "--quiet", "--allow-empty", "--message", "only here");
+    const only = repo.git("-C", lib, "rev-parse", "HEAD").trim();
+    rmSync(join(gitDir, "HEAD"));
+    symlinkSync("refs/heads/work", join(gitDir, "HEAD"));
+    expect(repo.git("-C", lib, "rev-parse", "HEAD").trim()).toBe(only);
+    alone({ before });
+    expect(repo.git(`--git-dir=${gitDir}`, "cat-file", "-t", only).trim()).toBe("commit");
+    expect(repo.git(`--git-dir=${gitDir}`, "rev-parse", "refs/heads/work").trim()).toBe(only);
+  });
+
+  // git names a hook in its configuration from 2.54: an older one runs none.
+  test("has its git directory made again with no hook of a person's own configuration run (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, alone, before } = worktree;
+    const ran = join(dirname(repo.dir), "ran");
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "hook.x.event", "reference-transaction");
+    repo.git("config", "--file", global, "hook.x.command", `touch ${JSON.stringify(ran)}`);
+    repo.env.GIT_CONFIG_GLOBAL = global;
+    createGit(repo.env).checkOutAlone(worktree.common, worktree.root, { keep: [], before, setAside: false });
+    expect(existsSync(ran)).toBe(false);
+    alone({ before });
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test.runIf(process.platform === "darwin")(
+    "is refused before anything is removed when another file system is mounted at modules/ itself (CORE-1375)",
+    () => {
+      const worktree = withLib();
+      const modules = join(gitDirOf(worktree), "modules");
+      const image = join(dirname(worktree.repo.dir), "volume.dmg");
+      execFileSync("hdiutil", ["create", "-quiet", "-size", "4m", "-fs", "HFS+", "-volname", "persons", image]);
+      rmSync(modules, { recursive: true });
+      mkdirSync(modules);
+      execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", modules, image]);
+      try {
+        write(modules, "persons.txt");
+        write(worktree.root, "b.local");
+        // lib's git directory is gone, so lib is not checked out any more.
+        rmSync(join(worktree.root, "lib"), { recursive: true });
+        let refused = "";
+        try {
+          worktree.alone({ before: worktree.before });
+        } catch (error) {
+          refused = (error as Error).message;
+        }
+        // The files first: they are what a round removed.
+        expect(existsSync(join(modules, "persons.txt"))).toBe(true);
+        expect(existsSync(join(worktree.root, "b.local"))).toBe(true);
+        expect(refused).toContain("another file system is mounted in");
+      } finally {
+        execFileSync("hdiutil", ["detach", "-quiet", modules]);
+      }
+    },
+  );
 
   describe("no git directory but the run's own is written, and nothing out of it is removed (CORE-1375)", () => {
     /** A repository of a person's beside the fixture's, with programs of theirs in it. */
@@ -929,6 +1010,17 @@ describe("a submodule", () => {
           const away = join(dirname(worktree.repo.dir), "own");
           cpSync(worktree.common, away, { recursive: true });
           writeFileSync(join(gitDirOf(worktree), "commondir"), `${away}\n`);
+        },
+      ],
+      [
+        "a symbolic link in the place of .git/worktrees, from which commondir leads elsewhere",
+        /its commondir was changed/,
+        (worktree) => {
+          const away = join(dirname(worktree.repo.dir), "own");
+          cpSync(worktree.common, away, { recursive: true });
+          rmSync(join(away, "worktrees"), { recursive: true });
+          renameSync(join(worktree.common, "worktrees"), join(away, "worktrees"));
+          symlinkSync(join(away, "worktrees"), join(worktree.common, "worktrees"));
         },
       ],
       [

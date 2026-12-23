@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createGit, setupCommandEnv } from "../../src/git.js";
-import { configText, directoryIn, isHeldBy, renewRepositories } from "../../src/submodule-repositories.js";
+import { configText, directoryIn, isRenewed, renewRepositories } from "../../src/submodule-repositories.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 // The git directories of a run's submodules, made again before the setup command as git clones them (CORE-1375).
@@ -40,13 +41,14 @@ function cloned(source: FixtureRepo, name = "lib", ...args: string[]) {
   const git = (...rest: string[]): string => source.git("-C", join(top, "work"), ...rest);
   const run = (cwd: string, rest: readonly string[]): string =>
     execFileSync("git", [...rest], { cwd, env: source.env }).toString("latin1");
-  const renew = (): void => renewRepositories([join(top, "modules")], top, run);
+  const holders = { modules: [join(top, "modules")], repositories: [] };
+  const renew = (): void => renewRepositories(holders, top, run);
   const settings = (): string[] =>
     run(top, ["config", "--file", join(dir, "config"), "--list"])
       .trimEnd()
       .split("\n")
       .sort();
-  return { top, dir, git, renew, settings };
+  return { top, dir, git, renew, settings, holders };
 }
 
 /** What a renewed repository sets that a clone does not. */
@@ -187,15 +189,100 @@ describe("what git does not put under modules/", () => {
     expect(readFileSync(join(persons, "config"), "utf8")).toBe("mine");
   });
 
-  test("a directory with a HEAD and a commondir but no objects of its own is no repository any more", () => {
+  test("a directory with a HEAD and a commondir but no objects of its own goes, so that git clones one there", () => {
     const { top, dir, renew, git } = cloned(source());
     const borrowed = join(top, "modules/borrowed");
     mkdirSync(borrowed);
     writeFileSync(join(borrowed, "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(borrowed, "commondir"), `${dir}\n`);
     renew();
-    expect(readdirSync(borrowed)).toEqual([]);
+    expect(existsSync(borrowed)).toBe(false);
     expect(git("rev-parse", "--verify", "HEAD")).not.toBe("");
+  });
+});
+
+describe("what a turn changed so that git takes the directory for no repository, or for another", () => {
+  test("a HEAD that is a symbolic link to a ref, as git writes it with core.preferSymlinkRefs, stays that ref", () => {
+    const { git, renew, dir } = cloned(source());
+    git("-c", "core.preferSymlinkRefs=true", "checkout", "--quiet", "-b", "work");
+    rmSync(join(dir, "HEAD"));
+    symlinkSync("refs/heads/work", join(dir, "HEAD"));
+    git(
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.invalid",
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "-m",
+      "only here",
+    );
+    const only = git("rev-parse", "HEAD");
+    renew();
+    expect(git("rev-parse", "HEAD")).toBe(only);
+    expect(git("symbolic-ref", "HEAD")).toBe("refs/heads/work\n");
+  });
+
+  // git keeps no submodule's repository in another one, and tells that by these.
+  test.each<[string, (dir: string) => void]>([
+    ["a HEAD git does not read", (dir) => writeFileSync(join(dir, "HEAD"), "x\n")],
+    ["a HEAD whose ref: is in capitals", (dir) => writeFileSync(join(dir, "HEAD"), "REF: refs/heads/main\n")],
+    ["a HEAD with a space that is none to git", (dir) => writeFileSync(join(dir, "HEAD"), "ref:\vrefs/heads/main\n")],
+    [
+      "a HEAD whose ref is past what git reads",
+      (dir) => writeFileSync(join(dir, "HEAD"), `ref:${" ".repeat(247)}refs/heads/main\n`),
+    ],
+    ["no refs/", (dir) => rmSync(join(dir, "refs"), { recursive: true })],
+    [
+      "a file in the place of refs/",
+      (dir) => {
+        rmSync(join(dir, "refs"), { recursive: true });
+        writeFileSync(join(dir, "refs"), "");
+      },
+    ],
+    [
+      "a directory in the place of config",
+      (dir) => {
+        rmSync(join(dir, "config"));
+        mkdirSync(join(dir, "config"));
+      },
+    ],
+  ])("one with %s is a repository to git again, with its commits", (_what, damage) => {
+    const { git, renew, dir, top } = cloned(source());
+    const commit = git("rev-parse", "HEAD").trim();
+    damage(dir);
+    renew();
+    const run = (...args: string[]): string =>
+      execFileSync("git", [`--git-dir=${dir}`, ...args], { cwd: top }).toString();
+    expect(run("cat-file", "-t", commit)).toBe("commit\n");
+  });
+
+  test("the new settings are in the file git reads, whatever letter case a turn gave its name", () => {
+    const { git, renew, dir } = cloned(source());
+    renameSync(join(dir, "config"), join(dir, "other"));
+    renameSync(join(dir, "other"), join(dir, "CONFIG"));
+    renew();
+    expect(readdirSync(dir)).toContain("config");
+    expect(readdirSync(dir)).not.toContain("CONFIG");
+    expect(git("config", "core.useReplaceRefs")).toBe("false\n");
+  });
+
+  // macOS takes no such name.
+  test.runIf(process.platform === "linux")("one whose name is not UTF-8 is refused, and says so", () => {
+    const { top, dir, renew } = cloned(source());
+    renameSync(dir, Buffer.concat([Buffer.from(join(top, "modules/caf")), Buffer.of(0xe9)]));
+    expect(renew).toThrow("the name of a directory in it is not UTF-8");
+  });
+
+  test("modules/ itself is none, whatever is in it", () => {
+    const { top, dir, renew } = cloned(source(), "objects/lib");
+    writeFileSync(join(top, "modules/HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(dir, "hooks/post-checkout"), "x");
+    renew();
+    expect(existsSync(join(top, "modules/HEAD"))).toBe(false);
+    expect(existsSync(join(dir, "HEAD"))).toBe(true);
+    expect(existsSync(join(dir, "hooks/post-checkout"))).toBe(false);
   });
 });
 
@@ -213,9 +300,22 @@ test("configText writes what git reads back: quotes, a comment's signs, line end
 });
 
 describe("setupCommandEnv", () => {
-  test("changes nothing when the repository names no program", () => {
+  test("has git read no commit-graph file, and changes nothing else, when the repository names no program", () => {
     const repo = source();
-    expect(setupCommandEnv(repo.dir, repo.env)).toBe(repo.env);
+    expect(setupCommandEnv(repo.dir, repo.env)).toEqual({
+      ...repo.env,
+      GIT_CONFIG_PARAMETERS: "'core.commitGraph'='false'",
+    });
+  });
+
+  test("reads the repository's configuration also when GIT_CONFIG names another file, which the command keeps", () => {
+    const repo = source();
+    repo.git("config", "submodule.lib.update", "!touch ran");
+    const other = join(dirname(repo.dir), "other");
+    writeFileSync(other, "");
+    const env = setupCommandEnv(repo.dir, { ...repo.env, GIT_CONFIG: other });
+    expect(env.GIT_CONFIG).toBe(other);
+    expect(env.GIT_CONFIG_PARAMETERS).toContain("'submodule.lib.update'='checkout'");
   });
 
   test("turns off an update command, an fsmonitor and a git directory only the repository's own configuration names", () => {
@@ -276,14 +376,39 @@ describe("which directories are the run's", () => {
       expect(directoryIn(top, below), below).toBeNull();
   });
 
-  test("isHeldBy follows every link of the repository's path, and holds a directory itself and what is in it", () => {
+  test("isRenewed follows every link of the repository's path, and holds of those a round makes again", () => {
     const top = place();
-    const holders = [join(top, "real")];
-    for (const inside of ["real", "real/deep", "link/deep"])
-      expect(isHeldBy(holders, join(top, inside)), inside).toBe(true);
-    for (const outside of [".", "reality", "file"]) expect(isHeldBy(holders, join(top, outside)), outside).toBe(false);
-    symlinkSync(join(top, "reality"), join(top, "real/away"));
-    expect(isHeldBy(holders, join(top, "real/away"))).toBe(false);
-    expect(isHeldBy([], top)).toBe(false);
+    const repository = (at: string): void => {
+      mkdirSync(join(top, at, "objects"), { recursive: true });
+      writeFileSync(join(top, at, "HEAD"), "ref: refs/heads/main\n");
+    };
+    const inside = ["real/lib", "real/libs/one", "real/lib/modules/vendor", "own/.git", "own/.git/modules/sub/deep"];
+    // In a place of a repository where git keeps none, or in no holder.
+    const outside = [
+      "real/lib/objects/x",
+      "real/lib/lfs/x",
+      "real/lib/modules/vendor/refs/x",
+      "own/.git/logs/x",
+      "reality/x",
+    ];
+    for (const at of [...inside, ...outside]) repository(at);
+    symlinkSync(join(top, "reality/x"), join(top, "real/away"));
+    const holders = { modules: [join(top, "real")], repositories: [join(top, "own/.git")] };
+    for (const at of [...inside, "link/lib"]) expect(isRenewed(holders, join(top, at)), at).toBe(true);
+    for (const at of [
+      ...outside,
+      "real/away",
+      "real",
+      "real/libs",
+      "real/lib/modules",
+      "own/.git/modules",
+      ".",
+      "file",
+    ])
+      expect(isRenewed(holders, join(top, at)), at).toBe(false);
+    // One that only looks like one, as a turn can make `modules/`.
+    repository("real");
+    expect(isRenewed(holders, join(top, "real"))).toBe(false);
+    expect(isRenewed({ modules: [], repositories: [] }, join(top, "real/lib"))).toBe(false);
   });
 });

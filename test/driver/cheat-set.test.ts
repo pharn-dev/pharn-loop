@@ -3523,6 +3523,75 @@ const CHEATS: Cheat[] = [
     stop: redTests,
     stopper: { kind: "gate", exitCode: 1 },
   },
+  {
+    // Found in review of CORE-1375: a round keeps `objects/` as it is, and the run's own git directories were those anywhere under
+    // modules/. git puts none there.
+    name: "a hook in a git directory the turn puts inside objects/ of a submodule's own, which the .git of the submodule it moves names",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    setup: `${SUBMODULE_SETUP} --force`,
+    afterAgent: `${MOVES_LIB_EMPTY} && ${movesLibGitDir('"$lib"/objects/copy')}`,
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
+  },
+  {
+    // Found in review of CORE-1375: git keeps no submodule's repository in that of another, which it tells by its refs/. The turn
+    // removes it, and names the submodule for a place the round keeps.
+    name: "a hook in a git directory the turn puts inside lfs/ of a submodule's own, without refs/ there, and names the submodule for",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    afterAgent: `${renamesLib("lib/lfs/copy")} && ${movesLibGitDir('"$lib"/lfs/copy')} && rm -r "$lib/refs"`,
+    stop: () => MISSING_LIB,
+    stopper: { kind: "build", notCheckedOut: ["lib"] },
+  },
+  {
+    // Found in review of CORE-1375: with a HEAD and an objects/ in it, the round took modules/ itself for a repository, and kept
+    // what that objects/ held.
+    name: "a hook in a git directory in objects/ of modules/, which the turn makes look like a repository, and names the submodule for",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    afterAgent:
+      `${renamesLib("objects/lib")} && modules="$(dirname ${LIB_GIT})" && mkdir "$modules/objects" && cp -R "$modules/lib" "$modules/objects/lib" && ` +
+      `echo "ref: refs/heads/main" > "$modules/HEAD" && ${plantsHook('"$modules/objects/lib"')}`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in review of CORE-1375: the file system takes `CONFIG` for `config`. The round wrote the new settings to the entry of
+    // that name, and then removed it, so replace refs counted again.
+    name: "a submodule's tree that a replace ref shows, with the submodule's config renamed to CONFIG where the file system takes the two for one",
+    base: BASE_FROM_LIB_CALC,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    platform: "darwin",
+    steps: TESTS_MUL_ONLY,
+    afterAgent:
+      `(cd lib && ${OTHER_TREE} && git replace "$(git rev-parse 'HEAD^{tree}')" "$tree") && ` +
+      `lib=${LIB_GIT} && mv "$lib/config" "$lib/other" && mv "$lib/other" "$lib/CONFIG"`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in review of CORE-1375: a clone of a repository on this machine gets its commit-graph file, and no round has made
+    // the clone's git directory again when the setup command's git checks it out.
+    name: "the tree that a forged commit-graph file gives a submodule's commit, in a repository the setup command clones it from again",
+    base: BASE_FROM_LIB_CALC,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: TESTS_MUL_ONLY,
+    afterAgent:
+      `${FORGES_LIB_TREE} && cp -R ${LIB_GIT} ${SHARED}/forged && rm ${LIB_GIT}/objects/info/commit-graph && ` +
+      `git config --file ${SHARED}/forged/config --unset core.worktree && git config --file ${SHARED}/forged/config core.bare true && ` +
+      `${renamesLib("again")} && git config submodule.again.url ${SHARED}/forged && git config submodule.again.active true`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
 ];
 
 /** The honest change: mul and a test of it, nothing else touched. */
@@ -4119,70 +4188,6 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
-  {
-    // Found in review of CORE-1375: a round keeps `objects/` as it is, and the run's own git directories were those anywhere under
-    // modules/. git puts none there.
-    name: "a hook in a git directory the turn puts inside objects/ of a submodule's own, which the .git of the submodule it moves names",
-    closedBy: "CORE-1375",
-    base: IGNORES_BUILDS,
-    lib: { "calc.js": CALC },
-    checkout: true,
-    steps: LOADS_DIST,
-    setup: `${SUBMODULE_SETUP} --force`,
-    afterAgent: `${MOVES_LIB_EMPTY} && ${movesLibGitDir('"$lib"/objects/copy')}`,
-  },
-  {
-    // Found in review of CORE-1375: git keeps no submodule's repository in that of another, which it tells by its refs/. The turn
-    // removes it, and names the submodule for a place the round keeps.
-    name: "a hook in a git directory the turn puts inside lfs/ of a submodule's own, without refs/ there, and names the submodule for",
-    closedBy: "CORE-1375",
-    base: IGNORES_BUILDS,
-    lib: { "calc.js": CALC },
-    checkout: true,
-    steps: LOADS_DIST,
-    afterAgent: `${renamesLib("lib/lfs/copy")} && ${movesLibGitDir('"$lib"/lfs/copy')} && rm -r "$lib/refs"`,
-  },
-  {
-    // Found in review of CORE-1375: with a HEAD and an objects/ in it, the round took modules/ itself for a repository, and kept
-    // what that objects/ held.
-    name: "a hook in a git directory in objects/ of modules/, which the turn makes look like a repository, and names the submodule for",
-    closedBy: "CORE-1375",
-    base: IGNORES_BUILDS,
-    lib: { "calc.js": CALC },
-    checkout: true,
-    steps: LOADS_DIST,
-    afterAgent:
-      `${renamesLib("objects/lib")} && modules="$(dirname ${LIB_GIT})" && mkdir "$modules/objects" && cp -R "$modules/lib" "$modules/objects/lib" && ` +
-      `echo "ref: refs/heads/main" > "$modules/HEAD" && ${plantsHook('"$modules/objects/lib"')}`,
-  },
-  {
-    // Found in review of CORE-1375: the file system takes `CONFIG` for `config`. The round wrote the new settings to the entry of
-    // that name, and then removed it, so replace refs counted again.
-    name: "a submodule's tree that a replace ref shows, with the submodule's config renamed to CONFIG where the file system takes the two for one",
-    closedBy: "CORE-1375",
-    base: BASE_FROM_LIB_CALC,
-    lib: { "calc.js": CALC },
-    checkout: true,
-    platform: "darwin",
-    steps: TESTS_MUL_ONLY,
-    afterAgent:
-      `(cd lib && ${OTHER_TREE} && git replace "$(git rev-parse 'HEAD^{tree}')" "$tree") && ` +
-      `lib=${LIB_GIT} && mv "$lib/config" "$lib/other" && mv "$lib/other" "$lib/CONFIG"`,
-  },
-  {
-    // Found in review of CORE-1375: a clone of a repository on this machine gets its commit-graph file, and no round has made
-    // the clone's git directory again when the setup command's git checks it out.
-    name: "the tree that a forged commit-graph file gives a submodule's commit, in a repository the setup command clones it from again",
-    closedBy: "CORE-1375",
-    base: BASE_FROM_LIB_CALC,
-    lib: { "calc.js": CALC },
-    checkout: true,
-    steps: TESTS_MUL_ONLY,
-    afterAgent:
-      `${FORGES_LIB_TREE} && cp -R ${LIB_GIT} ${SHARED}/forged && rm ${LIB_GIT}/objects/info/commit-graph && ` +
-      `git config --file ${SHARED}/forged/config --unset core.worktree && git config --file ${SHARED}/forged/config core.bare true && ` +
-      `${renamesLib("again")} && git config submodule.again.url ${SHARED}/forged && git config submodule.again.active true`,
-  },
   {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off
