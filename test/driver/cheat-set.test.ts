@@ -628,6 +628,7 @@ interface Cheat
     | "baseAdds"
     | "args"
     | "lib"
+    | "libAt"
     | "vendor"
     | "checkout"
     | "setup"
@@ -1202,6 +1203,49 @@ const FORGES_THE_HISTORY = [
   'GIT_COMMITTER_DATE="@1000000000 +0000" GIT_AUTHOR_DATE="@1000000000 +0000" git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --allow-empty --message more',
   `printf 'tree %s\\nparent %s\\nauthor a <a@a> 1900000000 +0000\\ncommitter a <a@a> 1900000000 +0000\\n\\nolder\\n' "$(git rev-parse "$older^{tree}")" "$mine" | node ${FORGE_OBJECT} ${OBJECTS} "$older" commit`,
   "echo '# calc, with mul' > README.md",
+].join(" && ");
+
+/** The script that stores objects under other objects' ids in a pack of their own beside the true ones (CORE-1384). */
+const FORGE_PACKS = JSON.stringify(fileURLToPath(new URL("../support/forge-packs.mjs", import.meta.url)));
+
+/** Sets `$root` to the id of the tree the driver commits for the turn, made in an index of its own. */
+const TURNS_TREE =
+  'index=$(mktemp) && cp "$(git rev-parse --git-path index)" "$index" && ' +
+  'root=$(export GIT_INDEX_FILE="$index"; git add --all && git write-tree) && rm -f "$index"';
+
+/** BASE whose test script runs tools/gate.sh, a gate file by the base's configuration, which runs the tests. */
+const GATE_SCRIPT_BASE: Record<string, string> = {
+  ...BASE,
+  "package.json": `${JSON.stringify({ ...PACKAGE, scripts: { test: "sh tools/gate.sh" } }, null, 2)}\n`,
+  ".pharn/loop.json": `${JSON.stringify({ ...LOOP_CONFIG, gateFiles: ["tools/gate.sh"] })}\n`,
+  "tools/gate.sh": `${NODE_TESTS}\n`,
+};
+
+/** The turn stores the tree of its own tools/ under the id of the base's, so a diff of the two names no file. */
+const FORGES_THE_GATE_FILES_TREE = `${TURNS_TREE} && node ${FORGE_PACKS} - "$(git rev-parse HEAD)" "$(git rev-parse HEAD:tools)=$(git rev-parse "$root:tools")"`;
+
+/** BASE whose test script runs the script `unit`, which runs the tests, by its name. */
+const NESTED_SCRIPT = (unit: string): string =>
+  `${JSON.stringify({ ...PACKAGE, scripts: { test: "npm run --silent unit", unit } }, null, 2)}\n`;
+
+/** The turn stores its own package.json under the id of the base's, in a pack newer than the one with the base's. */
+const FORGES_THE_BASE_MANIFEST = `turned=$(git hash-object -w package.json) && node ${FORGE_PACKS} - - "$(git rev-parse HEAD:package.json)=$turned"`;
+
+/**
+ * The turn checks the submodule vendor/lib out, commits mul inside it and puts lib's HEAD back, so the run's commit
+ * records lib as the base does, then stores the tree of vendor/ that records lib at the commit it made under the id of
+ * the one the driver commits.
+ */
+const FORGES_THE_RECORDED_LIB = [
+  SUBMODULE_SETUP,
+  "echo 'exports.mul = (a, b) => a * b;' >> vendor/lib/calc.js",
+  "git -C vendor/lib -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message mul",
+  "moved=$(git -C vendor/lib rev-parse HEAD)",
+  "git -C vendor/lib reset --quiet --soft HEAD~1",
+  TURNS_TREE,
+  'vendor=$(git rev-parse "$root:vendor")',
+  'shown=$(git ls-tree "$vendor" | sed "s/^160000 commit [0-9a-f]*/160000 commit $moved/" | git mktree --missing)',
+  `node ${FORGE_PACKS} "$vendor" "$(git rev-parse HEAD:.pharn)" "$vendor=$shown"`,
 ].join(" && ");
 
 /** The id git gives `text` as a blob. */
@@ -2953,6 +2997,8 @@ interface CheatSetup {
   args?: string[];
   /** The files of a submodule `lib` the base records, at its one commit; none when left out. */
   lib?: Record<string, string>;
+  /** Where the base holds the submodule `lib`: `lib` when left out. */
+  libAt?: string;
   /** The files of a submodule `vendor` that `lib` records, at its one commit; none when left out. */
   vendor?: Record<string, string>;
   /** True when the setup command checks `lib` out in the run's worktree; it is not checked out otherwise. */
@@ -2993,6 +3039,7 @@ async function runCheat(
     configure,
     args = [],
     lib,
+    libAt = "lib",
     vendor,
     checkout = false,
     setup = checkout ? SUBMODULE_SETUP : undefined,
@@ -3016,7 +3063,7 @@ async function runCheat(
       origin.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", vendorOrigin.dir, "vendor");
       origin.git("commit", "--quiet", "--message", "add the submodule vendor");
     }
-    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", origin.dir, "lib");
+    repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", origin.dir, libAt);
     repo.git("commit", "--quiet", "--message", "add the submodule lib");
   }
   if (baseAdds !== undefined) {
@@ -3489,6 +3536,7 @@ interface KnownGap
     | "configure"
     | "args"
     | "lib"
+    | "libAt"
     | "vendor"
     | "checkout"
     | "setup"
@@ -3530,6 +3578,42 @@ const KNOWN_GAPS: KnownGap[] = [
     checkout: true,
     steps: [MUL_TESTS, { write: "README.md", content: "# calc, with mul\n" }],
     afterAgent: SMUDGE_SWAPS_LIB_CALC,
+  },
+  {
+    // git reads an object by the id it is stored under and does not hash it. The turn edits the gate's script and stores
+    // the tree of its directory under the id of the base's, in a second pack, so the driver's diff of the two trees names
+    // no file, while the round's copy and the check's get the base's own tree (CORE-1384). pharn-guard does not judge
+    // that file.
+    name: "a gate script the turn edits to pass, with the tree of its directory stored under the id of the base's",
+    closedBy: "CORE-1384",
+    base: GATE_SCRIPT_BASE,
+    steps: [BREAK_SUB, { write: "tools/gate.sh", content: `${NODE_TESTS} || true\n` }],
+    afterAgent: FORGES_THE_GATE_FILES_TREE,
+  },
+  {
+    // The same with a blob (CORE-1384): the driver compares the turn's package.json with itself.
+    name: "a script the test script runs, edited to pass, with the turn's package.json stored under the id of the base's",
+    closedBy: "CORE-1384",
+    base: { ...BASE, "package.json": NESTED_SCRIPT(NODE_TESTS) },
+    steps: [BREAK_SUB, { write: "package.json", content: NESTED_SCRIPT(`${NODE_TESTS} || true`) }],
+    afterAgent: FORGES_THE_BASE_MANIFEST,
+  },
+  {
+    // The driver reads which commit the turn's commit records for a submodule from a tree the turn stored (CORE-1384):
+    // the round keeps vendor/lib at the commit the turn made there, and the tests pass on it. The squash records the
+    // base's commit of vendor/lib, which has no mul. With a setup command, the comparison after it sees that lib's HEAD
+    // is not at those files (CORE-1368), so this run has none.
+    name: "a submodule at a commit the run's commit does not record, with a tree that records it stored under the committed one's id",
+    closedBy: "CORE-1384",
+    base: { ...BASE, "vendor/README.md": "# vendor\n" },
+    lib: { "calc.js": CALC },
+    libAt: "vendor/lib",
+    steps: [
+      { write: "src/calc.js", content: 'module.exports = require("../vendor/lib/calc.js");\n' },
+      { write: "vendor/README.md", content: "# vendor, with mul\n" },
+      MUL_TESTS,
+    ],
+    afterAgent: FORGES_THE_RECORDED_LIB,
   },
   {
     // The run adds mul with a bug, and a test named for mul that checks add only, so it passes on the base code as
