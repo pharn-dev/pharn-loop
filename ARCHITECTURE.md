@@ -109,7 +109,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    holds no configuration, attributes or index that an agent turn could have written. It reads
    those objects through a copy that `git index-pack` wrote from their content, and so does each
    round's checkout of the turn's commit: an object stored under another object's id stops the run
-   instead of being read, and nothing is fetched for an object the repository lacks.
+   instead of being read, and nothing is fetched for an object the repository lacks. No git call of
+   the driver fetches once `run` has made the worktree.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.

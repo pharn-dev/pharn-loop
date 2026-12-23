@@ -520,7 +520,10 @@
   in the next item: hidden characters in a Markdown file. One is in the item on rounds that start
   from the turn's commit alone: an attribute or a setting a turn sets in a submodule's own git
   directory, and a filter there that the setup command's checkout runs
-  ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
+  ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)). One is in the item on the
+  copy of its objects a run is judged on: a program that a turn of an earlier run left in the
+  repository's configuration, which writes a gate file into the next run's worktree
+  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
@@ -927,10 +930,7 @@
     git-lfs starts to download an object the repository lacks at a round's checkout, when your global or
     system configuration names it (`core.sshCommand`, `core.askPass`, a credential helper, a custom
     transfer agent) and a turn can change it, as it can one found by its name through the checkout's
-    `node_modules/.bin`; a fetch a partial clone makes when the driver reads the
-    work tree after the round's checkout, through a transport the repository's configuration names
-    ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)): the checkout and the read-back fetch
-    nothing ([CORE-1344](https://linear.app/pharn-dev/issue/CORE-1344)); a process a turn or its
+    `node_modules/.bin`; a process a turn or its
     filter left running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)); the
     files of a submodule, the one the run moved and the one the setup command checks out, whose git
     directory a turn can write too, and in which no filter of its own configuration runs
@@ -1345,11 +1345,9 @@
   fetch fails, `run` refuses with the error and makes nothing. The time limit kills git itself, not the
   fetch it started: a transport or helper that git ran, such as `ssh`, can keep running after `run`
   refuses, with no run left for `clean` ([CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)).
-  The driver's later git calls, such as the
-  commit of a turn, run with neither: in a partial clone, one that reads an object the clone lacks,
-  which a turn's commit can name, may fetch it, with no limit (not measured yet,
-  [CORE-1377](https://linear.app/pharn-dev/issue/CORE-1377)). A round's checkout and the check fetch
-  nothing (below). The gate commands run
+  Once `run` has made the worktree, no git call of the driver fetches, nor does one of `resume`,
+  `answer`, `status` or `clean` (below): in a partial clone, one that reads an object the clone lacks,
+  which a turn's commit can name, fails, and the run stops `terminal (git-error)`. The gate commands run
   on every file, so one that passes only on the files your sparse checkout keeps can be red at entry.
   A sparse checkout you use to keep out paths your file system cannot hold, such as two that differ
   only in letter case on macOS, or a name macOS refuses, no longer keeps them out of the run. A
@@ -1478,13 +1476,35 @@
     name`, or `the repository does not hold git's objects <ids> that the round reads, and a round
     fetches nothing`. A copy git cannot make stops it the same way, and the output says why.
   - Nothing is fetched: the copy reads your repository's objects through a git directory of its
-    own, with none of your repository's, your own or the system's configuration, and the copy and
-    the round's checkout run with `GIT_NO_LAZY_FETCH=1` and no transport allowed
-    (`GIT_ALLOW_PROTOCOL=`), so a promisor remote or a `pack.*` setting a turn writes is not used.
+    own, with none of your repository's, your own or the system's configuration, so a promisor remote
+    or a `pack.*` setting a turn writes is not used. The driver's other git calls read your
+    repository's configuration, and fetch nothing either (next item).
     In a partial clone, `run` has fetched every file of the base (above), but a turn whose commit
     names an object the clone never fetched, as a `git merge` or `git cherry-pick` in a sparse
     checkout can record, stops the run this way
     ([CORE-1389](https://linear.app/pharn-dev/issue/CORE-1389)).
+  - No git call of the driver fetches after `run` has made the worktree
+    ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)). git fetches an object the
+    repository lacks through the promisor remote and the transport its configuration names, and a turn
+    can write both, and name an object nothing holds, in a full clone too: the driver's read of the
+    work tree, or a round's checkout of a submodule the turn moved, then ran a program the turn chose,
+    which could write code where git ignores it before the gate ran. Every such call now runs with
+    `GIT_NO_LAZY_FETCH=1` and with no transport allowed (`GIT_ALLOW_PROTOCOL=`), and one that reads your
+    repository's configuration also with an empty `fetch.bundleURI`. git knows the first from 2.45.0,
+    which still makes some fetches with it set, and from the fix releases 2.39.4, 2.40.2, 2.41.1,
+    2.42.2, 2.43.4, 2.44.1 and 2.45.1. An older git starts `git fetch`, which refuses every transport,
+    but from 2.40 first reads `fetch.bundleURI`, and could ask a credential helper the turn configured
+    for a proxy's password. No real git older than 2.54 was run for this: git's documentation and its
+    source at 2.36.0, the oldest git the driver runs, were read, and the tests use a git that drops
+    `GIT_NO_LAZY_FETCH` in its place. Not covered: the git that
+    the setup and gate commands start, which fetches as the repository's configuration says; and what
+    a turn of an earlier run left in that configuration, which outlives its run. The next `run` reads
+    the base and makes its worktree with a git that may fetch, so a program named there runs then, and
+    can write a file into the new worktree before the entry round. A gate file git ignores there, such
+    as a `.npmrc` whose `script-shell` passes every script, is taken for the base's and stays in every
+    round, and that run can end green on a change its tests would fail
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). After a run of an agent you do not
+    trust, read `.git/config` before you start another.
   - At each check, the base's and HEAD's trees and the commits between them are copied, and
     pharn-guard and the check's own git read the copy. The base, and each commit at the boundary of
     that range, is read as a shallow commit: no commit before the base is read, so a commit stored
