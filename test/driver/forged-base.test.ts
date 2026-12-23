@@ -8,7 +8,7 @@ import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { CONFIG_PATH } from "../../src/config.js";
 import { driverRepo, runCli, WRITES_COVERAGE, WRITES_FEATURE } from "../support/driver-harness.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
-import { forgeTree } from "../support/forged-tree.js";
+import { forgeObject, forgeTree } from "../support/forged-tree.js";
 
 const CONFIG = '{ "testFirst": "never" }\n';
 const ARGV = ["run", "Make the feature", "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE];
@@ -48,6 +48,16 @@ test("a base with a tree whose content is not its id's is refused, naming it, an
   expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
   expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
   expect(readdirSync(temporary)).toEqual([]);
+});
+
+test("a file the setup command reaches whose content is not its id's is refused too, saying what to do", async () => {
+  const repo = newRepo();
+  const id = repo.git("rev-parse", "HEAD:src/deep/a.txt").trim();
+  forgeObject(repo, id, "b\n");
+  const ran = await runCli([...ARGV, "--setup", "cat src/deep/a.txt"], repo);
+  expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+  expect(ran.stderr).toContain(`git's object ${id} does not hold what its id names; an agent turn of an earlier run`);
+  expect(ran.stderr).toContain("run in a new clone from its remote\n");
 });
 
 test.each<[string, (repo: FixtureRepo, dir: string) => void]>([

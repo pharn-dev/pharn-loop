@@ -365,6 +365,9 @@ export class ReadTimeLimitError extends Error {}
 /** The error of `onlyCopies` when a git it ran failed, and not what pharn-loop read itself: which git ran says more. */
 export class GitFailedError extends Error {}
 
+/** The error of an object the repository holds under an id that its content does not have, or of a checkout that read one. */
+export class NotItsIdError extends Error {}
+
 /** The files of a commit or a tree, read many at a time (`filesOf`). */
 export interface TreeFiles {
   /**
@@ -1446,7 +1449,7 @@ function idHash(length: number): "sha1" | "sha256" {
 /** Throws, naming it, when `content`, which git gave for the blob `id`, is not what that id names. */
 function checkBlob(id: string, content: Buffer): void {
   const hash = createHash(idHash(id.length)).update(`blob ${content.length}\0`).update(content);
-  if (hash.digest("hex") !== id) throw new Error(`git's object ${id} does not hold what its id names`);
+  if (hash.digest("hex") !== id) throw new NotItsIdError(`git's object ${id} does not hold what its id names`);
 }
 
 /**
@@ -1656,17 +1659,12 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
   );
 }
 
-/** What a person does when an object of the base is stored under another's id, which nothing here repairs (CORE-1535). */
-export const NEW_CLONE =
-  "an agent turn of an earlier run can leave a repository so, and nothing here repairs it: run in a new clone from " +
-  "its remote";
-
 /** Why a run cannot start from a base git checked out with other trees than its own, which put `paths` there (CORE-1535). */
 function otherTreesMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
   return (
     `git reads a tree of the base in this repository whose content is not its id's, and checked ${list} out otherwise ` +
-    `than the base holds ${them}; ${NEW_CLONE}`
+    `than the base holds ${them}`
   );
 }
 
@@ -1928,7 +1926,7 @@ export function createGit(
         if (lacked.length > 0) {
           const named = lacked.slice(0, NAMED_AT_MOST).join(", ");
           const more = lacked.length > NAMED_AT_MOST ? ` and ${lacked.length - NAMED_AT_MOST} more` : "";
-          throw new Error(
+          throw new NotItsIdError(
             `git's objects ${named}${more} do not hold what their ids name, in the repository of ${whose}`,
           );
         }
@@ -3213,7 +3211,7 @@ export function createGit(
           // Read back as each round reads its own checkout, so that a base no round would take is refused here.
           const reads = hooksOff(path, inWorktree);
           const other = copy === undefined ? [] : checkedOutOtherwise(path, base, reads, copy);
-          if (other.length > 0) throw new Error(otherTreesMessage(other));
+          if (other.length > 0) throw new NotItsIdError(otherTreesMessage(other));
           return baseConversions(root, path, base, reads, copy);
         } catch (error) {
           spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });

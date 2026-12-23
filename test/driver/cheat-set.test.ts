@@ -4178,7 +4178,7 @@ describe("a base whose tree an earlier run stored another under the id of (CORE-
       });
 
       expect(ran.code).toBe(EXIT_STOPPED);
-      expect(ran.stderr).toContain('checked "tools/tools.test.js" out otherwise than the base holds it');
+      expect(ran.stderr).toContain('checked "tools/tools.test.js" out otherwise than the base holds it; an agent turn');
       expect(ran.stdout).toBe("");
       expect(turnsPlayed(ran.scenario)).toBe(0);
       expect(ran.repo.git("branch", "--list", "pharn-loop/*")).toBe("");

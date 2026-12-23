@@ -55,7 +55,7 @@ describe("addWorktree with a copy of the base's trees", () => {
     const objects = await treesOf(repo);
     forgeTree(repo, "tools", { [name]: file });
 
-    expect(() => add(repo, objects)).toThrow(`checked "tools/${name}" out otherwise than the base holds it; `);
+    expect(() => add(repo, objects)).toThrow(`checked "tools/${name}" out otherwise than the base holds it`);
 
     expect(existsSync(join(repo.stateHome, "run"))).toBe(false);
     expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);

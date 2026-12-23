@@ -75,7 +75,7 @@ import {
   GitFailedError,
   gitVersionProblem,
   judgingGit,
-  NEW_CLONE,
+  NotItsIdError,
   type OnlyCopy,
   pathBytes,
   placeOf,
@@ -541,9 +541,22 @@ async function run(
   if ("refusal" in trees) return refuse(io, trees.refusal);
   try {
     return await runFrom({ git, root, commonDir, base, trees }, source.source, cli, acceptHost, io, context);
+  } catch (error) {
+    if (!(error instanceof NotItsIdError)) throw error;
+    return refuse(io, `cannot start from the base ${base}: ${escapeControlCharacters(baseProblem(error))}`);
   } finally {
     trees.remove();
   }
+}
+
+/** What a person does when an object of the base is stored under another's id, which nothing here repairs (CORE-1535). */
+const NEW_CLONE =
+  "an agent turn of an earlier run can leave a repository so, and nothing here repairs it: run in a new clone from " +
+  "its remote";
+
+/** What `error`, of a read of the base, says, and what to do when an object is not what its id names. */
+function baseProblem(error: unknown): string {
+  return error instanceof NotItsIdError ? `${messageOf(error)}; ${NEW_CLONE}` : messageOf(error);
 }
 
 /**
@@ -727,7 +740,7 @@ async function runFrom(
       stateless = true;
       return refuse(
         io,
-        `cannot create the run's worktree ${path} on the branch ${branch}: ${escapeControlCharacters(messageOf(error))}`,
+        `cannot create the run's worktree ${path} on the branch ${branch}: ${escapeControlCharacters(baseProblem(error))}`,
       );
     }
     // The base is read no more: the driver makes copies of its own.
