@@ -8,14 +8,15 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 27 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+- The run state is version 28 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
   [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
   [CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367),
   [CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369),
   [CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368),
-  [CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)): a run that an earlier version started cannot
+  [CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376),
+  [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
@@ -415,6 +416,17 @@ All notable changes to pharn-loop are recorded here. The format follows
   it compares from a copy git wrote from their content, and hashes each `package.json` it compares. Such
   a run stops `terminal (git-error)`, or as the change it hid does when the copy gets the true object. It
   costs about 0.1 s per step, and once more per round
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)).
+- An object an agent turn stores under another object's id in a submodule's own repository no longer
+  changes what the gate runs ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)). A round that
+  checked out a submodule the turn moved, the setup command's `git submodule update`, and the driver's
+  comparisons inside a submodule all read that repository as git found it, so the gate could run a file that
+  the submodule's commit does not hold, without one that it does, or after a setup script nobody compared,
+  and the run ended green. The driver now reads a submodule's objects from a copy git wrote from their
+  content, and compares what the setup command checked out with it, the files git tracks there included. A
+  setup command that stages a file there with the same content each time, or runs `git rm` the same way, stays
+  green. A run with a forged object stops `terminal (git-error)`, or the round is red. It adds about 0.2 s
+  per round for a checked-out submodule
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)).
 
 ## [0.3.0] - 2026-12-20

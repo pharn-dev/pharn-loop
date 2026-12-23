@@ -1045,6 +1045,62 @@ describe("what the setup command writes or checks out before the first agent tur
     RUN_TIMEOUT_MS,
   );
 
+  /** What the setup command does with the files git tracks in lib, the same each time. */
+  const tracks = [
+    ["stages a new file", `${SETUP} && echo generated > lib/generated && git -C lib add generated`],
+    ["removes a file with git rm", `${SETUP} && git -C lib rm --quiet --force file`],
+  ] as const;
+
+  test.each(tracks)(
+    "is not the agent's when setup %s in a submodule each time: the run ends green (CORE-1383)",
+    async (_how, setup) => {
+      const { repo } = withLib();
+      const run = fixtureRun(repo, { task: TASK, setup, agent: WRITES_FEATURE, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(Object.keys(state.alteredSubmodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      expect(state.steps.findLast((step) => step.kind === "setup")?.unrecordedSubmodules).toEqual([]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  // The record is of the commit from before the turn: docs/LIMITS.md says so.
+  test(
+    "is red after a turn that moves the submodule to a commit without the new file setup stages there each time (CORE-1383)",
+    async () => {
+      const { repo } = withLib();
+      const agent = `printf 'mul\\n' > lib/file && git -C lib rm --quiet --force generated && ${COMMIT_IN_LIB}`;
+      const run = fixtureRun(repo, { task: TASK, setup: tracks[0][1], agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1"]);
+      expect(state.steps.at(-1)?.unrecordedSubmodules).toEqual(["lib"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "is red when the run's record does not name the submodule, as one an earlier build made: such a state is refused (CORE-1383)",
+    async () => {
+      const { repo } = withLib();
+      const run = fixtureRun(repo, { task: TASK, setup: tracks[0][1], agent: WRITES_FEATURE, cap: 1 });
+      const ports = fixturePorts(repo);
+      // An earlier build compared no file that only git's index names there. The record is made without a copy.
+      const alteredSubmodules: typeof ports.alteredSubmodules = (request) =>
+        request.objects === undefined ? {} : ports.alteredSubmodules(request);
+
+      const state = await startRun(run, { ...ports, alteredSubmodules });
+
+      expect(state.stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+      expect(state.steps.at(-1)).toMatchObject({ kind: "setup", unrecordedSubmodules: ["lib"] });
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   const setups = [
     ["writes a file git does not ignore", () => "echo generated > setup.txt"],
     ["moves the commit a submodule records", (next: string) => `${SETUP} && git -C lib checkout --quiet ${next}`],

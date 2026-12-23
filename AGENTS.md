@@ -49,7 +49,8 @@ and reads `status`.
   stops, `objects.ts` copies the objects of the commits a round checks
   out and the check reads, and the commits and trees alone that the driver compares after a step, into an object directory of their own, as git writes them from their
   content, and names an object whose content is not its id's or that the repository does not hold,
-  reading the repository through a git directory of its own and fetching nothing,
+  reading the repository through a git directory of its own and fetching nothing (`git.ts` puts what it reads
+  of a submodule's own objects in the same copy, in the same way),
   `submodule-repositories.ts` makes the git directories of a run's submodules again before a later setup
   command, as git clones them, and says which directories are the run's own,
   `conversions.ts` says which filters a base's `.gitattributes` name and which of them a run may record and

@@ -412,8 +412,10 @@ export interface Ports {
    * The checked-out submodules `treeish`, a commit or a tree, records, at any depth, that hold a file otherwise than the
    * commit recorded for them does, by the bytes on disk, each by its path relative to the root with an id of the recorded
    * commit and what its files hold: git shows no change where a filter, an attribute or a setting in the submodule's own
-   * git directory converts a file at its checkout (CORE-1368). Files that are not tracked, or not there, are not read.
-   * Throws when git cannot read it. The driver records the answer just before the run's first agent turn, against the
+   * git directory converts a file at its checkout (CORE-1368). Files that are not tracked, or not there, are not read. So
+   * is one where git tracks a file that is there and that commit does not hold, or neither tracks nor has one it holds:
+   * git shows no change after a checkout that read another tree under a tree's id (CORE-1383). Throws when git cannot read
+   * it, or an object of a submodule that does not hold what its id names. The driver records the answer just before the run's first agent turn, against the
    * tree the work tree's commit would then hold, and after a later round's setup command, against the turn's commit,
    * counts only the paths whose id differs from that record; it never reads the paths or the ids.
    */

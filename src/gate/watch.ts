@@ -409,7 +409,7 @@ export function submodulePathspecs(patterns: readonly string[], prefix: string):
  * the ignored gate files against that record, in this order. Throws when git cannot read it.
  */
 export function createGateChangesPort(
-  git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths" | "gitlinks" | "tree">,
+  git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths" | "gitlinks" | "holdTrees" | "tree" | "treeId">,
 ): Ports["gateChanges"] {
   /**
    * The gate files that changed inside the submodules checked out in the repository at `dir`, whose tree is `tree` as
@@ -440,12 +440,18 @@ export function createGateChangesPort(
       // The submodule's work tree as it is, edits not committed in it included; its own submodules follow a "+".
       // Read with the filters the run recorded that hold there, as the driver reads it.
       const subtree = git.tree(subdir, conversions, true);
+      const [held = subtree, nested] = subtree.split("+");
+      // Nothing changed in one at the base's tree, unless it has submodules of its own: git hashes the commit it reads
+      // that tree from.
+      if (from !== null && git.treeId(subdir, from) === held && nested === undefined) continue;
+      // Its trees are read from the copy too, which its repository's are put in first (CORE-1383).
+      git.holdTrees(subdir, objects, from === null ? [held] : [from, held]);
       const specs = submodulePathspecs(files, full);
-      const changed = git.changedPaths(subdir, from, subtree.split("+")[0] ?? subtree, specs);
+      const changed = git.changedPaths(subdir, from, held, specs, objects);
       changes.push(...changed.map((file) => `file ${JSON.stringify(`${full}/${file}`)}`));
       // A submodule's package.json, its own root's included, is one an install of the superproject can run.
-      changes.push(...installScripts(subdir, from, subtree.split("+")[0] ?? subtree, scripts, `${full}/`));
-      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts, conversions));
+      changes.push(...installScripts(subdir, from, held, scripts, `${full}/`, objects));
+      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts, conversions, objects));
     }
     return changes;
   };

@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 27;
+export const STATE_VERSION = 28;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -440,7 +440,7 @@ export interface RunState {
   submodulesBeforeTurns: Record<string, string> | null;
   /**
    * The checked-out submodules that held a file otherwise than the commit the work tree's commit would then record for
-   * them, by the bytes on disk, each with an id of that commit and what it held, as the `alteredSubmodules` port gave them
+   * them, by the bytes on disk, or where git tracked other files than that commit holds (CORE-1383), each with an id of that commit and what it held, as the `alteredSubmodules` port gave them
    * just before the run's first agent turn, against the tree that commit would hold; null until then. What the setup
    * command wrote there, such as the line ends a person's own configuration sets, is not the agent's: after a later
    * setup command only a submodule whose files are neither as committed nor as they were then counts.

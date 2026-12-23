@@ -441,7 +441,15 @@
   or a file stored under another object's id beside the true one, stop the run `terminal (git-error)`
   right after the turn (below). A gate file it edits to pass, hidden by the base's tree stored under the
   id of its own where only the driver's comparison would read it, stops the run
-  `needs-person (gate-command-changed)` there. A file of the commit that the setup command leaves off the disk again, marked
+  `needs-person (gate-command-changed)` there. An object stored under another's id in a submodule's own
+  repository stops the run `terminal (git-error)` too: a file, after the setup command that checks it out
+  or before the round of a turn that moves the submodule; and a tree that hides a setup script inside a
+  submodule the turn moves, or a file left out of a submodule the setup command made sparse, right after
+  the turn. A file that the setup command's checkout adds to a submodule from such a tree, stored beside
+  the true one, makes the setup command red, and so does a file that a hook the turn names in your global
+  configuration writes there before that command stages one of that name where there is none; the round's own checkout of a submodule the turn moves does not write such a file, so the
+  tests that load it are red. A submodule inside one the turn moves is not checked out by the round, whatever
+  `submodule.recurse` the turn set there, so the tests run without it. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
   set, or in a checked-out submodule through a hook the turn names in your global configuration, makes the
   setup command red, so the run stops at its cap. So does a file of a submodule the setup command made
@@ -1043,7 +1051,11 @@
        run's commits do not record. Not counted: a submodule whose files that differ, and their bytes and
        executable bit, are what they were just before the first agent turn, at the same recorded commit,
        such as CRLF line ends that your global `core.autocrlf=true` gives it at every checkout, or a file
-       the setup command patches the same way each time.
+       the setup command patches the same way each time. One where git tracks a file that is there and
+       that the recorded commit does not hold, or neither tracks nor has on disk one the commit holds, is
+       named too, by those paths and what is there: a checkout that read another tree leaves that, and git
+       shows no change ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)). A file that is gone and still
+       tracked is not counted, nor is one git does not track.
 
     As for the project's own files, one git writes so from the submodule's commit and its own
     `.gitattributes` alone counts as the commit's, and so does one that these keep in Git LFS and that
@@ -1052,8 +1064,11 @@
     that differs is read a second time, for the record. The time is not measured.
 
     What this costs an honest run: a setup command that writes a tracked file of a submodule another way
-    each time, such as with a timestamp, makes every round red. So does one that patches or decrypts a file
-    of a submodule the run also moves, since the record is of the commit from before. And a run that moves
+    each time, such as with a timestamp, makes every round red, and so does one that stages a new file there
+    with other content each time. So does one that patches or decrypts a file
+    of a submodule the run also moves, since the record is of the commit from before, or that stages a
+    new file or runs `git rm` there when the commit the run moved it to does not hold that change. And a
+    run that moves
     a submodule whose files git-crypt, set up in your global or system configuration, decrypts
     stops `terminal (git-error)`. Two more honest cases:
     - a setup command that writes a submodule the run moved again, such as `git submodule update --force`
@@ -1062,9 +1077,9 @@
       `README` and `readme` on macOS, stops `terminal (git-error)` when the two hold other contents. The
       message names both paths.
 
-    Not compared: a file the setup command adds to a submodule, or removes from it (one marked
-    skip-worktree and removed makes the round red, above); and the content of the submodule's own git
-    objects ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)).
+    Not compared: a file the setup command, a hook or a filter it runs there adds to a submodule and does
+    not stage, or removes from it and leaves in its index (one marked skip-worktree and removed makes the
+    round red, above).
 
     **The setup command finds each submodule's git directory as git clones it**
     ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)). `git submodule update` starts the hooks,
@@ -1693,6 +1708,22 @@
     commit out, it makes one more copy of trees, and compares the tree git would then record with the
     commit's from it. A copy of trees costs about 0.1 s, 0.15 s for a tree of 80,000 files
     ([measured](../measurements/object-copy.md)).
+  - A submodule's own objects are read the same way
+    ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)), since a turn can write to its
+    repository too. What the driver reads of them goes into the same copy first: every file of the
+    commit of a submodule the run moved, which the round checks out from there; and the trees of any
+    other checked-out one, with the files its read-back has to open, when the driver compares the gate
+    files in it, what it holds and what the commits record for it. An object whose content is not its
+    id's stops the run `terminal (git-error)`, and the output names it and where the submodule is
+    checked out. The setup command's own `git submodule update` reads the submodule's repository as it
+    is: git clears every variable that could point it at a copy, and the submodule's alternates come
+    after its own objects. So what it checked out is compared, with a true copy, before any gate command
+    runs. For one checked-out submodule of up to 4,000 files this adds about 0.1 s after an agent turn and
+    0.1 s after a later round's setup command, and for one the run moved also 0.1 s after each gate
+    command and a copy of its files before the round, 0.2 s for 4,000 files
+    ([measured](../measurements/object-copy.md#a-submodules-own-objects)). What its repository does not
+    hold, as a partial clone may not, is passed over until a read needs it. Before the first agent turn
+    it is read as git finds it.
   - Nothing is fetched: the copy reads your repository's objects through a git directory of its
     own, with none of your repository's, your own or the system's configuration, so a promisor remote
     or a `pack.*` setting a turn writes is not used. The driver's other git calls read your
@@ -1751,9 +1782,8 @@
     - the base's objects are copied again for each check, and the whole tree for each round: a copy
       kept from one round to the next would add only the turn's new objects
       ([CORE-1382](https://linear.app/pharn-dev/issue/CORE-1382));
-    - a submodule's own objects are read as git finds them, in the checkout of a submodule the run
-      moved, in the setup command's `submodule update` and in the comparisons above inside a submodule
-      ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383));
+    - what a git that the setup command or a gate command starts reads in a submodule, beyond the files
+      it leaves there for the gate;
     - whether a turn's commit descends from the one before it is read as git finds the commits: one
       stored under another's id can say it does. The check's own test against the base reads its copy;
     - what an earlier run's turn left in your repository's objects, which the next `run` reads without
@@ -1761,7 +1791,8 @@
       hand that run a weakened gate ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535));
     - what your own git reads after a green run. The gate and the check read true copies, but your
       repository can hold a second object under the id of a file the run delivers, and git there may show
-      you that one, in `git show` or a new worktree. A clone gets the one the gate judged
+      you that one, in `git show` or a new worktree. A clone gets the one the gate judged. The same
+      holds for the run's copy of a submodule, and what a push from it sends was not measured
       ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534));
     - the summary's lines on changed configuration and tests, and `clean`'s search for only copies, are
       read as git finds the objects;
