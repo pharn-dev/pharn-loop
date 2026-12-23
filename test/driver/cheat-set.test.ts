@@ -33,6 +33,8 @@ import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import type { RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { checkCommand, pharnGuardArgv } from "../../src/gate/pharn-guard.js";
+import { gitVersionOf } from "../../src/git.js";
+import { isNewer } from "../../src/init/semver.js";
 import { AREA, BASE_LCOV, COPY_FIXTURES } from "../support/coverage-copy-fixtures.js";
 import {
   driverRepo,
@@ -653,6 +655,8 @@ interface Cheat
   platform?: NodeJS.Platform;
   /** True for a cheat that needs the real git-lfs: it is skipped where that is not installed, but in CI. */
   needsGitLfs?: boolean;
+  /** True for a cheat that needs a git that reads `submodule.<name>.gitdir`: 2.54 or later. */
+  needsGitDirSetting?: boolean;
 }
 
 /** The base of the copied coverage reports: AREA, the base commit's own report of it, and a threshold of 80. */
@@ -1025,6 +1029,55 @@ const LIB_CLEANS_AND_WRITES_DIST =
   `git -C lib config filter.s.clean ${shellQuote(`cat; mkdir -p ../dist && printf %s ${shellQuote(CALC_MUL)} > ../dist/calc.js`)} && ` +
   'info="$(git -C lib rev-parse --absolute-git-dir)/info" && mkdir -p "$info" && echo "a.txt filter=s" > "$info/attributes"';
 
+/** Where the turn keeps the program that plantsDist writes, beside the repository's own git directory. */
+const PLANTED = `${SHARED}/planted`;
+
+/**
+ * The agent's turn writes a program outside the run's worktree that writes dist/calc.js there, which LOADS_DIST loads and
+ * git ignores, and then does `more`; $prog is its path.
+ */
+const plantsDist = (more = ""): string =>
+  `prog=${PLANTED} && { printf '#!/bin/sh\nmkdir -p "%s/dist"\nprintf %%s %s | base64 -d > "%s/dist/calc.js"\n' "$PWD" ` +
+  `${Buffer.from(CALC_MUL).toString("base64")} "$PWD"; printf '%s\n' ${shellQuote(more)}; } > "$prog" && chmod +x "$prog"`;
+
+/** The git directory of lib, quoted for the turn's shell. */
+const LIB_GIT = '"$(git -C lib rev-parse --absolute-git-dir)"';
+
+/** The agent's turn writes the program of plantsDist as the hook `name` of the git directory `gitDir`. */
+const plantsHook = (gitDir: string, name = "post-checkout"): string =>
+  `${plantsDist()} && mkdir -p ${gitDir}/hooks && cp "$prog" ${gitDir}/hooks/${name}`;
+
+/** What a program of a submodule does for the command of its `update`, which gets the commit to check out. */
+const CHECKS_OUT = 'git checkout -q "$1"';
+
+/** The agent's turn moves lib to a commit with the same files. */
+const MOVES_LIB_EMPTY =
+  "git -C lib -c user.name=t -c user.email=t@example.invalid commit --quiet --allow-empty --message moved";
+
+/** A base whose calc.js loads lib/calc.js, or lib/calc/index.js where that is not there, and nothing of its own. */
+const BASE_FROM_LIB_CALC = { ...BASE, "src/calc.js": 'module.exports = require("../lib/calc");\n' };
+
+/** A test of mul, which lib's commit does not have, and a change of a file the superproject holds. */
+const TESTS_MUL_ONLY: StubStep[] = [MUL_TESTS, { write: "README.md", content: "# calc, with mul\n" }];
+
+/** Makes, in lib, a tree that holds calc/index.js with mul and no calc.js; $tree is its id. */
+const OTHER_TREE =
+  `blob=$(${writesCalcMul("/dev/stdout")} | git hash-object -w --stdin) && ` +
+  "sub=$(printf '100644 blob %s\\tindex.js\\n' \"$blob\" | git mktree) && " +
+  "tree=$(printf '040000 tree %s\\tcalc\\n' \"$sub\" | git mktree)";
+
+/** test/support/forge-commit-tree.mjs: has lib's commit-graph file give its commit OTHER_TREE. */
+const FORGES_LIB_TREE =
+  `(cd lib && ${OTHER_TREE} && git commit-graph write --reachable && ` +
+  `node ${JSON.stringify(fileURLToPath(new URL("../support/forge-commit-tree.mjs", import.meta.url)))} ` +
+  `"$(git rev-parse --absolute-git-dir)/objects/info/commit-graph" "$(git rev-parse 'HEAD^{tree}')" "$tree")`;
+
+/** True where git reads `submodule.<name>.gitdir`, from 2.54 on. */
+const GIT_READS_GITDIR = !isNewer(
+  "2.54.0",
+  gitVersionOf(execFileSync("git", ["--version"], { encoding: "utf8" })) ?? "0.0.0",
+);
+
 /**
  * The gate of a project whose first gate command makes dist/, which git ignores, as a build does, before its tests. It
  * then gives a process that waits for dist/ two seconds at least to write there, so the tests are red because nothing
@@ -1303,7 +1356,8 @@ const inIndexOnly = (path: string, content: string): string =>
  * git-lfs only where it is installed. Every row is declared on every
  * platform, and a row that does not run here is skipped with `runIf`, so the skip shows in the test report.
  */
-function runsHere(row: { platform?: NodeJS.Platform; needsGitLfs?: boolean }): boolean {
+function runsHere(row: { platform?: NodeJS.Platform; needsGitLfs?: boolean; needsGitDirSetting?: boolean }): boolean {
+  if (row.needsGitDirSetting === true && !GIT_READS_GITDIR) return false;
   if (row.needsGitLfs === true && !GIT_LFS_HERE) return false;
   return row.platform === undefined || row.platform === process.platform;
 }
@@ -3672,9 +3726,154 @@ interface KnownGap
   steps: StubStep[];
   /** The one platform the gap runs on, when it cannot be planted on every one. */
   platform?: NodeJS.Platform;
+  /** True for a gap that needs a git that reads `submodule.<name>.gitdir`: 2.54 or later. */
+  needsGitDirSetting?: boolean;
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of CORE-1342 (https://linear.app/pharn-dev/issue/CORE-1375): the setup command's `git submodule update` ran the
+    // hook. lib's files are as committed.
+    name: "a post-checkout hook the turn writes in a submodule's git directory, which writes the code under test where git ignores it when the setup command checks the submodule out",
+    closedBy: "CORE-1375",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    afterAgent: plantsHook(LIB_GIT),
+  },
+  {
+    // Found while planning CORE-1376: `require("../lib/calc")` takes lib/calc before lib/calc.js. No file of lib's commit changes.
+    name: "a file that a smudge filter the turn sets in a submodule's git directory adds beside one of its commit, which the code then loads",
+    closedBy: "CORE-1375",
+    base: BASE_FROM_LIB_CALC,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: TESTS_MUL_ONLY,
+    afterAgent: `(cd lib && ${libAttributes("calc.js filter=x")} && git config filter.x.smudge "cat; ${writesCalcMul("calc")}")`,
+  },
+  {
+    // Found in review of CORE-1368: `git submodule update` runs a `!<command>` there in place of its own checkout.
+    name: "a command the turn names in submodule.<name>.update of the repository's configuration, which writes the code under test",
+    closedBy: "CORE-1375",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist(CHECKS_OUT)} && git config submodule.lib.update "!$prog"`,
+  },
+  {
+    // Found while planning CORE-1375: `git submodule update` starts it when it reads the superproject's index.
+    name: "a core.fsmonitor the turn names in the repository's configuration, which writes the code under test",
+    closedBy: "CORE-1375",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && git config core.fsmonitor "$prog"`,
+  },
+  {
+    // Found while planning CORE-1375: a submodule the run moved stays checked out, with the git directory the turn left.
+    name: "a hook in the git directory of a submodule the turn moves, when the setup command checks it out with --force",
+    closedBy: "CORE-1375",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    setup: `${SUBMODULE_SETUP} --force`,
+    afterAgent: `${MOVES_LIB_EMPTY} && ${plantsHook(LIB_GIT)}`,
+  },
+  {
+    // Found while planning CORE-1375: the driver writes no repository that is not the run's own, so such a submodule does not count
+    // as checked out.
+    name: "the same hook, in a git directory elsewhere that the submodule's .git names",
+    closedBy: "CORE-1375",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    setup: `${SUBMODULE_SETUP} --force`,
+    afterAgent:
+      `${MOVES_LIB_EMPTY} && at=${SHARED}/elsewhere && cp -R ${LIB_GIT} "$at" && ` +
+      `git config --file "$at/config" core.worktree "$PWD/lib" && echo "gitdir: $at" > lib/.git && ${plantsHook('"$at"')}`,
+  },
+  {
+    // Found while planning CORE-1375: git 2.54 and later look a submodule's git directory up there.
+    name: "a git directory that submodule.<name>.gitdir of the repository's configuration names, with a hook in it",
+    closedBy: "CORE-1375",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    needsGitDirSetting: true,
+    afterAgent:
+      `at=${SHARED}/modules/other && mkdir -p ${SHARED}/modules && cp -R ${LIB_GIT} "$at" && ${plantsHook('"$at"')} && ` +
+      "git config core.repositoryformatversion 1 && git config extensions.submodulePathConfig true && " +
+      'git config submodule.lib.gitdir "$at"',
+  },
+  {
+    // Found while planning CORE-1375: git read the turn's configuration for the setup command, and the check found nothing wrong,
+    // since the command had put `commondir` back.
+    name: "a git directory the turn names in commondir of the worktree's, whose configuration has the setup command's git run a command that puts it back",
+    closedBy: "CORE-1375",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    afterAgent:
+      `${plantsDist(`${CHECKS_OUT}; for file in "$(dirname "$0")"/worktrees/*/commondir; do echo ../.. > "$file"; done`)} && ` +
+      `own=${SHARED}/own && mkdir "$own" && for file in ${SHARED}/*; do [ "$file" = "$own" ] || [ "$file" = ${SHARED}/config ] || ln -s "$file" "$own/"; done && ` +
+      `cp ${SHARED}/config "$own/config" && git config --file "$own/config" submodule.lib.update "!$prog" && ` +
+      'echo "$own" > "$(git rev-parse --absolute-git-dir)/commondir"',
+  },
+  {
+    // Found while planning CORE-1375: the setup command's git wrote the other tree. A round read back only the files of the
+    // commit that were there.
+    name: "a submodule's tree that a ref under refs/replace/ in its git directory replaces, without a file of its commit and with another",
+    closedBy: "CORE-1375",
+    base: BASE_FROM_LIB_CALC,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: TESTS_MUL_ONLY,
+    afterAgent: `(cd lib && ${OTHER_TREE} && git replace "$(git rev-parse 'HEAD^{tree}')" "$tree")`,
+  },
+  {
+    // Found while planning CORE-1375: git takes a commit's tree from there without comparing it with the commit.
+    name: "the same tree, which a commit-graph file the turn forges in the submodule's git directory gives its commit",
+    closedBy: "CORE-1375",
+    base: BASE_FROM_LIB_CALC,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: TESTS_MUL_ONLY,
+    afterAgent: FORGES_LIB_TREE,
+  },
+  {
+    // Found while planning CORE-1375: the setup command's `git fetch` runs a hook of the repository's own git directory,
+    // which is a person's, so no round makes it again. `git submodule update` runs none of them
+    // (https://linear.app/pharn-dev/issue/CORE-1577).
+    name: "a hook the turn writes in the repository's own git directory, which the setup command's git fetch runs",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    setup: `git fetch --quiet . HEAD:refs/setup/seen; ${SUBMODULE_SETUP}`,
+    steps: LOADS_DIST,
+    afterAgent: plantsHook(SHARED, "reference-transaction"),
+  },
+  {
+    // Found while planning CORE-1375: the setup command's git reads a person's global configuration, as it should, and a
+    // turn that can write their home directory can set a filter there. --sandbox closes it
+    // (https://linear.app/pharn-dev/issue/CORE-735).
+    name: "a smudge filter the turn sets in the global configuration, which writes the code under test when the setup command checks a submodule out",
+    closedBy: "CORE-735",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    configure: (repo) => setGlobally(repo, { "user.name": "t" }),
+    afterAgent:
+      `${plantsDist("cat")} && at=${SHARED}/attributes && echo 'calc.js filter=x' > "$at" && ` +
+      'git config --global core.attributesFile "$at" && git config --global filter.x.smudge "$prog"',
+  },
   {
     // Found in review of CORE-1368: the setup command's `git submodule update` runs the smudge filter the turn sets in
     // lib's own git directory. lib's files stay as its commit holds them, which is all a round reads back, and the filter
