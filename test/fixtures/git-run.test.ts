@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -487,6 +488,56 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expectNothingLeft(base, path);
   });
 
+  /** Commits each of `entries`, its path and content, to the base from the index alone. */
+  function commitFromIndex({ repo }: Base, entries: Record<string, string>): void {
+    const call = { cwd: repo.dir, env: repo.env, encoding: "utf8" } as const;
+    for (const [path, input] of Object.entries(entries)) {
+      const blob = execFileSync("git", ["hash-object", "-w", "--no-filters", "--stdin"], { ...call, input }).trim();
+      repo.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+    }
+    repo.git("commit", "--quiet", "--message", "a pair");
+  }
+
+  test("refuses two paths the file system takes for one, naming both and no attribute, and takes them where it does not (CORE-1372)", () => {
+    const base = newBase();
+    commitFromIndex(base, { "Impl.js": "first\n", "impl.js": "last\n" });
+    writeFileSync(join(base.repo.stateHome, "Folds"), "");
+    const folds = existsSync(join(base.repo.stateHome, "folds"));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(folds).toBe(true);
+    const { said, path } = add(base);
+    if (folds) {
+      expect(said).toBe(
+        'git wrote "Impl.js" otherwise than the commit holds it: the file system takes "Impl.js" and "impl.js" for one ' +
+          "path, and holds only one of the two. Rename one, or run on a file system that tells them apart, as Linux's do",
+      );
+      expectNothingLeft(base, path);
+    } else {
+      expect(said).toBeNull();
+      expect(readFileSync(join(path, "Impl.js"), "utf8")).toBe("first\n");
+      expect(readFileSync(join(path, "impl.js"), "utf8")).toBe("last\n");
+    }
+  });
+
+  test("names both, not the filter, when a filter that no round runs leaves each as it is (CORE-1372)", () => {
+    const base = newBase();
+    base.set("global", { "filter.fmt.clean": "cat", "filter.fmt.smudge": "cat" });
+    base.commit({ ".gitattributes": "*.js filter=fmt\n" });
+    commitFromIndex(base, { "Impl.js": "first\n", "impl.js": "last\n" });
+    const { said } = add(base);
+    if (process.platform === "darwin")
+      expect(said).toContain('the file system takes "Impl.js" and "impl.js" for one path');
+    else expect(said).toBeNull();
+  });
+
+  test("takes two paths that differ only in letter case with the same contents, wherever it runs (CORE-1372)", () => {
+    const base = newBase();
+    commitFromIndex(base, { "Impl.js": "same\n", "impl.js": "same\n" });
+    const { said, path } = add(base);
+    expect(said).toBeNull();
+    for (const name of ["Impl.js", "impl.js"]) expect(readFileSync(join(path, name), "utf8")).toBe("same\n");
+  });
+
   test("reads the worktree, not the checkout that GIT_DIR and GIT_WORK_TREE name", () => {
     const base = newBase();
     base.commit({ "a.txt": "a\r\nb\r\n" });
@@ -623,6 +674,50 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     const added = add(base);
     expect(added.said).toBeNull();
     expect(readFileSync(join(added.path, "a.txt"), "utf8")).toBe("a\n");
+  });
+});
+
+describe("two names that differ only in letter case, under core.ignoreCase=true (CORE-1372)", () => {
+  /** A run's worktree whose repository sets core.ignoreCase and whose base holds src/impl.js and src/Dir/a.js. */
+  function ignoringCase(): Setup & { apart: boolean; paths: () => string[] } {
+    const repo = createFixtureRepo({ "src/impl.js": "base\n", "src/Dir/a.js": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "core.ignoreCase", "true");
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    const within = join(repo.stateHome, "worktrees");
+    const path = join(within, RUN);
+    git.addWorktree(repo.dir, path, BRANCH, base);
+    const apart = !existsSync(join(path, "SRC"));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(apart).toBe(false);
+    const paths = (): string[] => repo.git("-C", path, "ls-tree", "-r", "--name-only", "HEAD").trim().split("\n");
+    return { repo, git, base, within, path, apart, paths };
+  }
+
+  test("a file beside a tracked one is in the work tree's id, and in the commit where they are two", () => {
+    const { git, path, apart, paths } = ignoringCase();
+    const was = git.tree(path);
+    writeFileSync(join(path, "src/Impl.js"), "new\n");
+    expect(git.tree(path)).not.toBe(was);
+    git.commitAll(path, "turn");
+    expect(paths()).toEqual(["src/Dir/a.js", ...(apart ? ["src/Impl.js"] : []), "src/impl.js"]);
+  });
+
+  test("a .GIT that a turn links to .git does not pass for a file system that takes the two for one", () => {
+    const { git, path, apart } = ignoringCase();
+    if (!apart) return expect(existsSync(join(path, ".GIT"))).toBe(true);
+    linkSync(join(path, ".git"), join(path, ".GIT"));
+    // git takes no such path into an index, which it says only when it does not take it for .git.
+    expect(() => git.tree(path)).toThrow("invalid path '.GIT'");
+  });
+
+  test("a renamed file and a renamed directory keep their files, under the new names where they are two", () => {
+    const { git, path, apart, paths } = ignoringCase();
+    renameSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    git.commitAll(path, "turn");
+    expect(paths()).toEqual(apart ? ["src/Impl.js", "src/dir/a.js"] : ["src/Dir/a.js", "src/impl.js"]);
   });
 });
 

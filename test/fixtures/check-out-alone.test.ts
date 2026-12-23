@@ -1055,7 +1055,9 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     // The required macOS job cannot take the other branch unseen.
     if (process.platform === "darwin") expect(folds).toBe(true);
     if (folds) {
-      expect(thrown(() => alone())).toMatch(/^git wrote "src\/Impl\.js" otherwise than the commit holds it: /);
+      expect(thrown(() => alone())).toMatch(
+        /^git wrote "src\/Impl\.js" otherwise than the commit holds it: .*"src\/Impl\.js" and "src\/impl\.js" for one path/,
+      );
     } else {
       expect(alone()).toBeNull();
       expect(readFileSync(join(root, "src/Impl.js"), "utf8")).toBe(BROKEN.replaceAll("\n", "\r\n"));
@@ -1466,5 +1468,210 @@ describe("blobIdOnDisk", () => {
     const fifo = join(repo.dir, "fifo");
     execFileSync("mkfifo", [fifo]);
     expect(blobIdOnDisk(Buffer.from(fifo), "100644", 40)).toBe("");
+  });
+});
+
+describe("two paths of the commit that the file system takes for one (CORE-1372)", () => {
+  /** Commits each of `entries`, its path and content, in the repository at `dir`, from the index alone. */
+  function commitFromIndex(repo: FixtureRepo, dir: string, entries: readonly (readonly [string, string])[]): void {
+    const call = { cwd: dir, env: repo.env, encoding: "utf8" } as const;
+    const listed = entries.map(([path, input]) => {
+      const blob = execFileSync("git", ["hash-object", "-w", "--no-filters", "--stdin"], { ...call, input }).trim();
+      return `100644 ${blob}\t${path}\n`;
+    });
+    // From standard input: on macOS git takes a path given as an argument in another Unicode form.
+    execFileSync("git", ["update-index", "--add", "--index-info"], { ...call, input: listed.join("") });
+    execFileSync("git", [...AS, "commit", "--quiet", "--message", "a pair"], call);
+  }
+
+  /** True when the file system of the fixture finds a file made as `made` by the name `found`. */
+  function takesForOne(repo: FixtureRepo, made: string, found: string): boolean {
+    const dir = join(dirname(repo.dir), "names");
+    mkdirSync(dir);
+    writeFileSync(join(dir, made), "");
+    const one = existsSync(join(dir, found));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(one).toBe(true);
+    return one;
+  }
+
+  test.each<{ how: string; names: [string, string]; entries: [string, string][]; says: string }>([
+    {
+      how: "files that differ only in letter case",
+      names: ["Impl.js", "impl.js"],
+      entries: [
+        ["src/Impl.js", "first\n"],
+        ["src/impl.js", "last\n"],
+      ],
+      says:
+        'git wrote "src/Impl.js" otherwise than the commit holds it: the file system takes "src/Impl.js" and ' +
+        '"src/impl.js" for one path, and holds only one of the two. Rename one, ',
+    },
+    {
+      how: "files of the same name in directories that differ only in letter case",
+      names: ["Lib", "lib"],
+      entries: [
+        ["Lib/impl.js", "first\n"],
+        ["lib/impl.js", "last\n"],
+      ],
+      says:
+        'git wrote "Lib/impl.js" otherwise than the commit holds it: the file system takes "Lib/impl.js" and ' +
+        '"lib/impl.js" for one path, ',
+    },
+    {
+      how: "files that differ only in Unicode form",
+      names: ["cafe\u0301.js", "caf\u00e9.js"],
+      entries: [
+        ["cafe\u0301.js", "first\n"],
+        ["caf\u00e9.js", "last\n"],
+      ],
+      says:
+        // The two look the same as they are.
+        'git wrote "cafe\u0301.js" otherwise than the commit holds it: the file system takes "cafe\\u0301.js" and ' +
+        '"caf\\u00e9.js" for one path, ',
+    },
+    {
+      how: "a file and a directory, the directory checked out first",
+      names: ["Build", "build"],
+      entries: [
+        ["src/Build/x.js", "first\n"],
+        ["src/build", "last\n"],
+      ],
+      says:
+        'git wrote "src/Build/x.js" otherwise than the commit holds it: the file system takes "src/Build" and ' +
+        '"src/build" for one path, ',
+    },
+    {
+      how: "a file and a directory, the file checked out first",
+      names: ["BUILD", "build"],
+      entries: [
+        ["BUILD", "first\n"],
+        ["build/x.js", "last\n"],
+      ],
+      says: 'git wrote "BUILD" otherwise than the commit holds it: the file system takes "BUILD" and "build" for one path, ',
+    },
+    {
+      how: "three files that differ only in letter case",
+      names: ["IMPL.js", "impl.js"],
+      entries: [
+        ["IMPL.js", "first\n"],
+        ["Impl.js", "second\n"],
+        ["impl.js", "last\n"],
+      ],
+      says:
+        'git wrote "IMPL.js", "Impl.js" otherwise than the commit holds them: the file system takes two paths of the ' +
+        'commit for one, such as "IMPL.js" and "impl.js", ',
+    },
+  ])("throws where it does, naming both, and leaves each with its own contents where it does not: $how", (row) => {
+    const { repo, root, alone } = withWorktree(FILES);
+    commitFromIndex(repo, root, row.entries);
+    if (takesForOne(repo, ...row.names)) {
+      expect(() => alone()).toThrow(row.says);
+    } else {
+      expect(alone()).toBeNull();
+      for (const [path, content] of row.entries) expect(readFileSync(join(root, path), "utf8")).toBe(content);
+    }
+  });
+
+  test("takes two paths with the same contents wherever it runs", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    commitFromIndex(repo, root, [
+      ["Impl.js", "same\n"],
+      ["impl.js", "same\n"],
+    ]);
+    expect(alone()).toBeNull();
+    for (const path of ["Impl.js", "impl.js"]) expect(readFileSync(join(root, path), "utf8")).toBe("same\n");
+  });
+
+  test("names both by their path from the root in a submodule the run moved", () => {
+    const lib = createFixtureRepo({ "lib.js": "1\n" });
+    onTestFinished(lib.cleanup);
+    const { repo, root, alone, git } = withWorktree(FILES);
+    repo.git("-C", root, ...ALLOW, "submodule", "add", "--quiet", lib.dir, "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib at one");
+    const before = git.head(root);
+    commitFromIndex(repo, join(root, "lib"), [
+      ["README", "first\n"],
+      ["readme", "last\n"],
+    ]);
+    repo.git("-C", root, "add", "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib with a pair");
+    if (takesForOne(repo, "README", "readme")) {
+      expect(() => alone({ before })).toThrow(
+        'git wrote "lib/README" otherwise than the commit holds it: the file system takes "lib/README" and ' +
+          '"lib/readme" for one path, ',
+      );
+    } else {
+      expect(alone({ before })).toBeNull();
+      expect(readFileSync(join(root, "lib/README"), "utf8")).toBe("first\n");
+    }
+  });
+
+  test("throws on a file and a directory in a submodule the run moved, one of which is not there", () => {
+    const lib = createFixtureRepo({ "lib.js": "1\n" });
+    onTestFinished(lib.cleanup);
+    const { repo, root, alone, git } = withWorktree(FILES);
+    repo.git("-C", root, ...ALLOW, "submodule", "add", "--quiet", lib.dir, "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib at one");
+    const before = git.head(root);
+    commitFromIndex(repo, join(root, "lib"), [
+      ["Build/x.js", "first\n"],
+      ["build", "last\n"],
+    ]);
+    repo.git("-C", root, "add", "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib with a pair");
+    if (takesForOne(repo, "Build", "build")) {
+      expect(() => alone({ before })).toThrow(
+        'git wrote "lib/Build/x.js" otherwise than the commit holds it: the file system takes "lib/Build" and ' +
+          '"lib/build" for one path, ',
+      );
+    } else expect(alone({ before })).toBeNull();
+  });
+
+  /**
+   * `checkOutAlone` with a git that makes one file of src/one.js and src/two.js, which holds the second, once its
+   * checkout wrote them: what a file system that takes two paths for one leaves, on every file system.
+   */
+  function aloneOnOneFile({ repo, root, common }: Worktree): () => string | null {
+    const bin = join(dirname(repo.dir), "bin");
+    mkdirSync(bin);
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\ncase " $* " in *" reset --hard "*) "${real}" "$@" || exit $?; ` +
+        `ln -f '${root}/src/two.js' '${root}/src/one.js'; exit 0 ;; esac\nexec "${real}" "$@"\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
+    const request = { keep: [], before: "HEAD", setAside: false, conversions: NO_CONVERSIONS };
+    return () => git.checkOutAlone(common, root, request);
+  }
+  const PAIR = [
+    ["src/one.js", "first\n"],
+    ["src/two.js", "last\n"],
+  ] as const;
+  const ONE_FILE =
+    'git wrote "src/one.js" otherwise than the commit holds it: the file system takes "src/one.js" and "src/two.js" for ' +
+    "one path, and holds only one of the two. Rename one, or run on a file system that tells them apart, as Linux's do";
+
+  test.each<[string, Record<string, string>]>([
+    ["no attribute", {}],
+    ["text eol=crlf in the commit's own .gitattributes", { ".gitattributes": "*.js text eol=crlf\n" }],
+  ])("throws, naming both, on one file under two paths: %s", (_, files) => {
+    const worktree = withWorktree({ ...FILES, ...files });
+    commitFromIndex(worktree.repo, worktree.root, PAIR);
+    expect(aloneOnOneFile(worktree)).toThrow(new Error(ONE_FILE));
+  });
+
+  test("names a file that an attribute of the git directory converts apart from the two", () => {
+    const worktree = withWorktree({ ...FILES, "id.txt": "$Id$\n" });
+    commitFromIndex(worktree.repo, worktree.root, PAIR);
+    mkdirSync(join(worktree.common, "info"), { recursive: true });
+    writeFileSync(join(worktree.common, "info", "attributes"), "id.txt ident\n");
+    const alone = aloneOnOneFile(worktree);
+    expect(alone).toThrow(
+      /^git wrote "id\.txt" otherwise than the commit holds it: a filter, an attribute or a setting /,
+    );
+    expect(alone).toThrow(`goes in a .gitattributes the commit holds; ${ONE_FILE}`);
   });
 });
