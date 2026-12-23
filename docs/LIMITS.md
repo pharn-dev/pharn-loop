@@ -1413,7 +1413,8 @@
   signal that stops the driver meanwhile, such as Ctrl-C, reach that git: it goes on with that one
   command, and `resume` stops the run `terminal (interrupted-agent-turn)`. The commit has no time limit:
   a filter that does not end, or leaves a process that holds git's output open, holds the run until you
-  stop it. A filter that does not end then runs on with its git, after `clean` too: end both yourself.
+  stop it. A filter that does not end then runs on with its git, after `clean` too, and nothing kills what
+  a filter left running once the driver is gone: end them yourself.
   [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546) is open for both, the raw file and the git that
   runs on. The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
@@ -1800,7 +1801,8 @@
   committed and judged by the gate like any other turn, so a run can end green on a turn that was
   killed, and the fix turn after a red one is not told that the turn before it was. The second, in a
   row or not, stops the run `terminal (agent-timeout)`. When a turn exits, whatever it left running in its group is killed,
-  and so is what a filter leaves running when the driver then commits the turn. Three kinds of process in a
+  and so is what a filter leaves running when the driver then commits the turn, unless the driver is
+  stopped meanwhile. Three kinds of process in a
   process group or session of their own are not killed, and can change the work tree while the gate runs: one left by a
   turn that exits by itself, one whose parent had ended before the time limit, as a daemon's has, and one
   a filter starts at that commit. The agent
