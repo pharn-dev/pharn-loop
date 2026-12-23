@@ -10,6 +10,7 @@ import {
   lfsExtensions,
   lfsSettings,
   namedFilters,
+  optionalFilters,
   outerFilters,
   outerNames,
   setupSettings,
@@ -335,6 +336,33 @@ test("filtersLeftOff names the filters of any configuration that write a file an
     ["local", "filter.gone.smudge", ""],
   );
   expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
+});
+
+describe("optionalFilters (CORE-1546)", () => {
+  test("names a filter with a clean or process program that is not required, by the last value of each setting", () => {
+    const listing = listed(
+      ["global", "filter.strip.clean", "strip"],
+      ["global", "filter.lfs.required", "true"],
+      ["local", "filter.lfs.process", "git-lfs filter-process"],
+      ["local", "filter.lfs.required", "false"],
+      ["local", "filter.a.b.clean", "a"],
+    );
+    expect(optionalFilters(listing)).toEqual(["strip", "lfs", "a.b"]);
+  });
+
+  test("leaves out one that is required, one that only smudges and one git runs no program of", () => {
+    const listing = listed(
+      ["global", "filter.lfs.clean", "git-lfs clean -- %f"],
+      ["global", "filter.lfs.required", "true"],
+      ["local", "filter.up.smudge", "up"],
+      ["global", "filter.gone.clean", "gone"],
+      ["local", "filter.gone.clean", ""],
+      // git reads no `clean` once `process` is set.
+      ["local", "filter.off.clean", "off"],
+      ["local", "filter.off.process", ""],
+    );
+    expect(optionalFilters(listing)).toEqual([]);
+  });
 });
 
 test("outerFilters gives the recorded filters as a configuration other than the repository's own sets them, by the recorded program", () => {

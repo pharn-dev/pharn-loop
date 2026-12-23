@@ -39,6 +39,7 @@ import {
   lfsSettings,
   NO_CONVERSIONS,
   namedFilters,
+  optionalFilters,
   outerFilters,
   outerNames,
   ownValue,
@@ -583,8 +584,10 @@ export interface Git {
    * the tree whose id `tree` gives with the same `conversions`, before its "+", but for a file that another filter
    * converts, which runs here and not for `tree`. So does a Git LFS extension. Nothing is committed inside a submodule.
    * What a filter leaves running in the process group of its git is killed once that git has ended (CORE-1379).
+   * Throws, and commits nothing, when a filter fails on a file that differs from `before`, the commit the turn started
+   * from, HEAD by default: git would commit the file as it is unless the filter is `required` (CORE-1546).
    */
-  commitAll: (cwd: string, message: string, conversions?: Conversions) => void;
+  commitAll: (cwd: string, message: string, conversions?: Conversions, before?: string) => void;
   /**
    * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
    * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
@@ -2809,6 +2812,56 @@ export function createGit(
     return found;
   };
   /**
+   * Stages again each file that the index of the work tree at `cwd` holds otherwise than `before`, the commit the turn
+   * started from, and that a filter which is not `required` cleans, with that filter required: where it fails, git fails
+   * too and names the file, and does not stage it as it is (CORE-1546). Its stat goes first, so that git reads a file the
+   * turn staged itself, whose filter may have failed there. A file the turn did not change is not read: a filter that does
+   * not work stops no run that leaves its files alone.
+   */
+  const cleanAgain = (cwd: string, before: string, call: Pick<GitCall, "env" | "ownGroup">): void => {
+    const optional = new Set(optionalFilters(programListing(cwd, call.env)));
+    if (optional.size === 0) return;
+    const changed = new Map<string, Buffer>();
+    const listing = [
+      "diff-index",
+      "--cached",
+      "--raw",
+      "--no-renames",
+      "--no-abbrev",
+      "--diff-filter=AMT",
+      "-z",
+      before,
+    ];
+    let entry = "";
+    // Each file is `:<mode> <mode> <id> <id> <status>`, then its path.
+    eachRecord(cwd, listing, call, (record) => {
+      if (entry === "") {
+        entry = record.toString("latin1");
+        return;
+      }
+      const [, mode = "", , id = ""] = entry.split(" ");
+      entry = "";
+      if (mode.startsWith("100") && existsSync(within(cwd, record)))
+        changed.set(pathText(record), Buffer.concat([Buffer.from(`${mode} ${id}\t`), record]));
+    });
+    if (changed.size === 0) return;
+    const again: string[] = [];
+    const attributes = ["check-attr", "-z", "--stdin", "filter"];
+    eachAttribute(cwd, attributes, { ...call, input: records([...changed.keys()].map(pathBytes)) }, (path, value) => {
+      if (optional.has(value.toString("utf8"))) again.push(pathText(path));
+    });
+    if (again.length === 0) return;
+    const run = (args: string[], env: NodeJS.ProcessEnv, input: Buffer[]): string =>
+      outputOf(args, spawnGit(cwd, args, { ...call, env, input: records(input) }));
+    run(
+      ["update-index", "-z", "--index-info"],
+      call.env,
+      again.map((path) => changed.get(path) ?? NUL),
+    );
+    const required = [...optional].map((name): [string, string] => [`filter.${name}.required`, "true"]);
+    run(["update-index", "-z", "--stdin"], withSettings(call.env, required), again.map(pathBytes));
+  };
+  /**
    * Writes the index of the work tree at `cwd`, just committed from it, again in a later second. git hashes a file again
    * when its time is not before the index's, in whole seconds: one a turn wrote just before its commit would be read by
    * `tree` with a filter off that ran at the commit, such as nbstripout's, so the tree would not be the commit's
@@ -3160,7 +3213,7 @@ export function createGit(
         throw error;
       }
     },
-    commitAll: (cwd, message, { filters } = NO_CONVERSIONS) => {
+    commitAll: (cwd, message, { filters } = NO_CONVERSIONS, before = "HEAD") => {
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
       const quiet = withSettings(hooksOff(cwd, env), Object.entries(filters));
@@ -3168,6 +3221,7 @@ export function createGit(
       // their own: what one leaves running is killed before the round, as what the turn itself left is (CORE-1379).
       const call = { env: quiet, ownGroup: true } as const;
       stageAll(cwd, call);
+      cleanAgain(cwd, before, call);
       const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
       outputOf(commit, spawnGit(cwd, commit, call));
       const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);

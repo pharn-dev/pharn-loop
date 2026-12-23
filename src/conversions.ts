@@ -154,6 +154,20 @@ export function filtersLeftOff(listing: string, recorded: Readonly<Record<string
 }
 
 /**
+ * The filters git cleans a file with, by the last value of each setting in `listing`, that are not `required`: git commits
+ * a file as it is when such a filter fails, and only its standard error says so (CORE-1546). git reads no `clean` where a
+ * `process` is set, also one set to nothing.
+ */
+export function optionalFilters(listing: string): string[] {
+  const settings = new Map(configRecords(listing).map(({ key, value }) => [key, value]));
+  const names = new Set([...settings.keys()].flatMap((key) => filterKey(key)?.name ?? []));
+  const setting = (name: string, part: string): string | undefined => settings.get(`filter.${name}.${part}`);
+  return [...names].filter(
+    (name) => (setting(name, "process") ?? setting(name, "clean") ?? "") !== "" && setting(name, "required") !== "true",
+  );
+}
+
+/**
  * The names of the filters a configuration other than the repository's own sets in `listing`: the user's or the system's,
  * or a `-c` of the run's environment. Such a filter holds in each repository, a submodule's too.
  */

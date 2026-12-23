@@ -1267,6 +1267,7 @@ function commitTurn(ports: Ports, state: RunState, step: Step): boolean {
       state.root,
       `pharn-loop: iteration ${step.iteration} (${step.kind})\n\nPharn-Loop-Run: ${state.id}\n`,
       state.conversions,
+      state.steps.at(-1)?.commit ?? state.base,
     );
     return true;
   } catch (error) {

@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but seventeen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -413,7 +413,9 @@
   it does when only their directories, or only the Unicode forms of their names, differ, when the base holds
   the one without it, and when the commit's own `.gitattributes` convert both. So do a file the base keeps encrypted that the turn commits in plaintext, through
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
-  encrypts with another key. A smudge filter the turn sets in your global configuration, which adds
+  encrypts with another key. A file whose clean filter fails, which git would commit as it is on disk,
+  stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself
+  (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A smudge filter the turn sets in your global configuration, which adds
   code to a file of a submodule's commit when the setup command checks it out, makes the setup command red
   (below), so the run stops at its cap. Code that works only with what such a filter writes is red in the
   gate when the turn sets it in the submodule's own git directory, since the setup command's
@@ -510,10 +512,6 @@
   pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
-  - **A file whose clean filter fails when the driver commits the turn.** git goes on after a filter that
-    fails, unless `filter.<name>.required` is `true`, so the commit holds the file as it is on disk, such as
-    one meant to be encrypted. The set holds two forms: the driver commits the file, or the turn did
-    ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
   - **A new test that also passes on the base code.** A test named for the change that checks
     something else passes before the change as after it. The swap check (PL2.3,
     [CORE-685](https://linear.app/pharn-dev/issue/CORE-685)), which runs the run's new tests on the
@@ -1606,15 +1604,21 @@
   rounds that start from the turn's commit alone, above). Each git of that commit runs in a session,
   and so a process group, of its own, and what a filter leaves running in that group is killed once that
   git ends ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So a filter has no terminal
-  there: one that asks for a passphrase on it fails, git goes on, and the commit holds the raw file,
-  unless `filter.<name>.required` is `true`, which stops the run `terminal (git-error)`. Nor does a
-  signal that stops the driver meanwhile, such as Ctrl-C, reach that git: it goes on with that one
+  there: one that asks for a passphrase on it fails. A filter that fails on a file the run changed
+  stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the output names the file: git
+  alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean each
+  such file again with its filter required, also one the agent staged or committed itself while the filter
+  failed there, so a file whose filter then works is committed converted. A `process` filter that cannot
+  clean, such as one that only smudges, counts as failing. A filter that fails only on files the run did not
+  change stops nothing. Not covered: a turn can unset a filter, make it print what it reads, or stage a file
+  as it is and leave it off the disk, marked skip-worktree. Then the commit holds the file as it is, and
+  nothing sees that but for Git LFS and git-crypt. A
+  signal that stops the driver meanwhile, such as Ctrl-C, does not reach that git: it goes on with that one
   command, and `resume` stops the run `terminal (interrupted-agent-turn)`. The commit has no time limit:
   a filter that does not end, or leaves a process that holds git's output open, holds the run until you
   stop it. A filter that does not end then runs on with its git, after `clean` too, and nothing kills what
   a filter left running once the driver is gone: end them yourself.
-  [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546) is open for both, the raw file and the git that
-  runs on. The driver's commits are not signed. git
+  [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546) is open for this. The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
   commits or switches branch in the worktree is not detected; one after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
@@ -1820,9 +1824,10 @@
   that starts pharn-guard is `/bin/sh`. The programs the driver's git and pharn-guard start in turn,
   such as a clean or smudge filter or `python3`, are looked up on that `PATH` without those entries,
   and a `GIT_EXEC_PATH` that is relative or in a run's worktree is not passed on. A filter whose
-  program only such an entry leads to does not run: git prints an error, which pharn-loop does not
-  show, and goes on, so the commit holds the raw file. Set `filter.<name>.required` to `true` to make
-  it a stop: git then fails, and the command ends with its error. When only a relative or an empty
+  program only such an entry leads to does not run, and counts as failing: a clean filter stops the run when
+  it covers a file the run changed
+  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)), and a smudge filter, for which git prints an
+  error that pharn-loop does not show, only when `filter.<name>.required` is `true`. When only a relative or an empty
   entry leads to a git, `run`, `host` and `init` refuse to start. `run` keeps the path it
   found git at in the run's state, as it is on the `PATH`, not where a link there leads
   ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)); with no `PATH` it keeps none, and git

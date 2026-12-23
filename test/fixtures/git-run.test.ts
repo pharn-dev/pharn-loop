@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import { clearJunit } from "../../src/gate/junit.js";
@@ -856,6 +857,88 @@ describe("commitAll", () => {
     git.commitAll(path, "pharn-loop: iteration 1 (build)");
     expect(existsSync(mark)).toBe(false);
     expect(repo.git("-C", path, "log", "-1", "--format=%G?").trim()).toBe("N");
+  });
+
+  describe("a clean filter that is not required (CORE-1546)", () => {
+    const UPPER = "tr a-z A-Z";
+    /** A run's worktree whose base gives `*.key` the filter `x`, which cleans with `clean`, beside a file it covers. */
+    const withFilter = (clean: string) => {
+      const repo = createFixtureRepo({ ".gitattributes": "*.key filter=x\n", ".gitignore": "*.key\n", "a.txt": "a\n" });
+      onTestFinished(repo.cleanup);
+      writeFileSync(join(repo.dir, "base.key"), "BASE\n");
+      repo.git("add", "--force", "base.key");
+      repo.git("commit", "--quiet", "--message", "a file the filter covers");
+      const git = createGit(repo.env);
+      const base = git.head(repo.dir);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      repo.git("config", "filter.x.clean", clean);
+      const inPath = (...args: string[]): string =>
+        repo.git("-C", path, "-c", "user.name=agent", "-c", "user.email=agent@example.invalid", ...args);
+      /** Stages a file as the turn does while the filter fails, with a time git trusts the index for. */
+      const stageRaw = (file: string, content: string): void => {
+        writeFileSync(join(path, file), content);
+        utimesSync(join(path, file), 1_577_880_000, 1_577_880_000);
+        inPath("-c", "filter.x.clean=exit 1", "add", "--force", file);
+        expect(inPath("show", `:${file}`)).toBe(content);
+      };
+      return { repo, git, base, path, inPath, stageRaw };
+    };
+
+    test.each<[string, (repo: FixtureRepo) => void]>([
+      ["a command that exits 1", (repo) => repo.git("config", "filter.x.clean", "cat; exit 1")],
+      ["a program that is not there", (repo) => repo.git("config", "filter.x.clean", "no-such-program-here")],
+      [
+        "a process that answers that it cannot",
+        (repo) => {
+          const program = fileURLToPath(new URL("../support/process-filter.mjs", import.meta.url));
+          repo.git("config", "filter.x.process", `'${process.execPath}' '${program}' fails`);
+        },
+      ],
+    ])("that fails on a file the turn changed commits nothing: %s", (_, configure) => {
+      const { repo, git, base, path } = withFilter(UPPER);
+      configure(repo);
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      expect(() => git.commitAll(path, "turn")).toThrow("base.key: clean filter 'x' failed");
+      expect(git.head(path)).toBe(base);
+    });
+
+    test("cleans again a file the turn staged, or committed, as it was on disk", () => {
+      const { git, base, path, inPath, stageRaw } = withFilter(UPPER);
+      stageRaw("committed.key", "secret\n");
+      inPath("commit", "--quiet", "--message", "the turn's own");
+      stageRaw("base.key", "secret too\n");
+
+      git.commitAll(path, "turn", undefined, base);
+
+      expect(inPath("show", "HEAD:committed.key")).toBe("SECRET\n");
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET TOO\n");
+      expect(inPath("status", "--porcelain")).toBe("");
+    });
+
+    test("that fails on a file the turn did not change stops nothing", () => {
+      const { git, path, inPath } = withFilter("exit 1");
+      writeFileSync(join(path, "a.txt"), "b\n");
+
+      git.commitAll(path, "turn");
+
+      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("a.txt\n");
+    });
+
+    test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", () => {
+      const { git, path, inPath, stageRaw } = withFilter(UPPER);
+      stageRaw("two\nlines.key", "secret\n");
+      stageRaw("away.key", "away\n");
+      // Not on disk, and in the index: only a skip-worktree file is so once every change is staged.
+      inPath("update-index", "--skip-worktree", "away.key");
+      rmSync(join(path, "away.key"));
+
+      git.commitAll(path, "turn");
+
+      expect(inPath("show", "HEAD:two\nlines.key")).toBe("SECRET\n");
+      expect(inPath("show", "HEAD:away.key")).toBe("away\n");
+    });
   });
 });
 

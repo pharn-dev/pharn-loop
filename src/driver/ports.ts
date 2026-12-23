@@ -263,9 +263,10 @@ export interface Ports {
   store: Store;
   /**
    * Commits every change in the work tree at `root`, even when there is none, with the filters `conversions` recorded
-   * before the run's first step. Throws when it cannot.
+   * before the run's first step. `before` is the commit the turn started from: a filter that fails on a file the turn
+   * changed since is a failure too. Throws when it cannot.
    */
-  commit: (root: string, message: string, conversions: Conversions) => void;
+  commit: (root: string, message: string, conversions: Conversions, before: string) => void;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
    * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
