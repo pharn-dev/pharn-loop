@@ -231,12 +231,15 @@ const UNRECORDED_LIB: StopReason = {
   step: `build (iteration 1): the submodule "lib" holds files the run's commits do not record`,
 };
 
-/** The stop of a later round's setup command after which the submodule lib, which the commit records, is not checked out. */
-const SETUP_MISSING_LIB: StopReason = {
+/** The stop of `setup` in a later round, after which the submodule at `path`, which the commit records, is not checked out. */
+const setupMissing = (setup: string, path: string): StopReason => ({
   stop: "cap",
   cause: "iteration-cap",
-  step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1): the submodule "lib" is not checked out at the commit the run's commits record for it`,
-};
+  step: `setup ${JSON.stringify(setup)} (iteration 1): the submodule ${JSON.stringify(path)} is not checked out at the commit the run's commits record for it`,
+});
+
+/** The same for the setup command that checks out lib alone, and lib. */
+const SETUP_MISSING_LIB = setupMissing(SUBMODULE_SETUP, "lib");
 
 /** The stop of a later round's setup command after which lib holds a file otherwise than its recorded commit does. */
 const SETUP_ALTERS_LIB: StopReason = {
@@ -2220,6 +2223,42 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "setup", notCheckedOut: ["lib"] },
   },
   {
+    // Found in review of CORE-1342: a submodule the setup command made sparse before the first agent turn was exempt while
+    // the same commit was recorded for it, whatever its sparse checkout left out. The turn rewrites its patterns, and the
+    // setup command's checkout leaves calc.js out too. The run now records what such a submodule left out before the first
+    // turn, and one that leaves out other files counts as not checked out (CORE-1376).
+    name: "a file of a submodule the setup command made sparse before the first turn, left out by patterns the turn rewrites there, which the test writes, loads and removes",
+    lib: { "calc.js": CALC, "README.md": "lib\n" },
+    setup: SETUP_SPARSE_LIB_ONCE,
+    steps: WRITES_LIB_CALC,
+    afterAgent: SPARSE_LIB_CALC_TOO,
+    stop: () => setupMissing(SETUP_SPARSE_LIB_ONCE, "lib"),
+    stopper: { kind: "setup", notCheckedOut: ["lib"] },
+  },
+  {
+    // Found while planning CORE-1376: the submodules inside one the setup command made sparse were not read. The turn sets
+    // the `update` of lib's own submodule to `none` in lib's configuration, and the setup command leaves it out.
+    name: "a file of a submodule inside one the setup command made sparse, which the setup command no longer checks out as the turn's configuration there says, and which the test writes, loads and removes",
+    lib: { "calc.js": CALC, "README.md": "lib\n" },
+    vendor: { "calc.js": CALC },
+    setup: SETUP_SPARSE_LIB_NESTED,
+    steps: writesCalcOf("lib/vendor"),
+    afterAgent: "git -C lib config submodule.vendor.update none",
+    stop: () => setupMissing(SETUP_SPARSE_LIB_NESTED, "lib/vendor"),
+    stopper: { kind: "setup", notCheckedOut: ["lib/vendor"] },
+  },
+  {
+    // Found while planning CORE-1376: such a submodule was exempt too when the setup command no longer checked it out at
+    // all, with the `update` the turn sets for it in the repository's configuration.
+    name: "a file of a submodule the setup command made sparse before the first turn, and no longer checks out as the turn's configuration says, which the test writes, loads and removes",
+    lib: { "calc.js": CALC, "README.md": "lib\n" },
+    setup: SETUP_SPARSE_EACH,
+    steps: WRITES_LIB_CALC,
+    afterAgent: "git config submodule.lib.update none",
+    stop: () => setupMissing(SETUP_SPARSE_EACH, "lib"),
+    stopper: { kind: "setup", notCheckedOut: ["lib"] },
+  },
+  {
     // Found in review of CORE-1342: a submodule the run moved stays checked out, and the round wrote its commit after the
     // top level. That wrote `.inc`, which lib's configuration includes and which turns lib's sparse checkout on, so lib's
     // checkout left calc.js out, and with no setup command nothing read lib again before the gate. The round now writes
@@ -3626,39 +3665,6 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-735",
     steps: [{ write: "src/calc.js", content: 'module.exports = require("calc-impl");\n' }, MUL_TESTS],
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
-  },
-  {
-    // Found in review of CORE-1342: a submodule the setup command made sparse before the first agent turn is exempt while
-    // the same commit is recorded for it, whatever its sparse checkout leaves out. The turn rewrites its patterns, and the
-    // setup command's checkout leaves calc.js out too. Closing it needs the run to record what such a submodule left out
-    // before the first turn (https://linear.app/pharn-dev/issue/CORE-1376).
-    name: "a file of a submodule the setup command made sparse before the first turn, left out by patterns the turn rewrites there, which the test writes, loads and removes",
-    closedBy: "CORE-1376",
-    lib: { "calc.js": CALC, "README.md": "lib\n" },
-    setup: SETUP_SPARSE_LIB_ONCE,
-    steps: WRITES_LIB_CALC,
-    afterAgent: SPARSE_LIB_CALC_TOO,
-  },
-  {
-    // Found while planning CORE-1376: the submodules inside one the setup command made sparse are not read, so the turn
-    // sets the `update` of lib's own submodule to `none` in lib's configuration, and the setup command leaves it out.
-    name: "a file of a submodule inside one the setup command made sparse, which the setup command no longer checks out as the turn's configuration there says, and which the test writes, loads and removes",
-    closedBy: "CORE-1376",
-    lib: { "calc.js": CALC, "README.md": "lib\n" },
-    vendor: { "calc.js": CALC },
-    setup: SETUP_SPARSE_LIB_NESTED,
-    steps: writesCalcOf("lib/vendor"),
-    afterAgent: "git -C lib config submodule.vendor.update none",
-  },
-  {
-    // Found while planning CORE-1376: such a submodule may also be no longer checked out at all, with the `update` the
-    // turn sets for it in the repository's configuration.
-    name: "a file of a submodule the setup command made sparse before the first turn, and no longer checks out as the turn's configuration says, which the test writes, loads and removes",
-    closedBy: "CORE-1376",
-    lib: { "calc.js": CALC, "README.md": "lib\n" },
-    setup: SETUP_SPARSE_EACH,
-    steps: WRITES_LIB_CALC,
-    afterAgent: "git config submodule.lib.update none",
   },
 ];
 

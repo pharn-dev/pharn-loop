@@ -74,7 +74,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    submodule left checked out are read back the same way. So green
    is about the commit the run delivers. A setup command that fails there, leaves files the commit does not hold, or leaves one it holds off the disk, marked
    skip-worktree, makes the round red: it passed on the base. So does one that leaves a checked-out submodule with a
-   file otherwise than the commit recorded for it holds it, and than just before the first agent turn.
+   file otherwise than the commit recorded for it holds it, and than just before the first agent turn, and one after
+   which a submodule it made sparse leaves out other files than it did then.
    The project's commands run with timeouts taken from the entry measurement. Then
    pharn-guard checks the run's commits against the base. A turn after which the run's commits hold
    the base's tree, or the tree the run held just before its first agent turn, changed nothing: it
