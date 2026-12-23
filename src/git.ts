@@ -355,6 +355,9 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
 export class ReadTimeLimitError extends Error {}
 
+/** The error of `onlyCopies` when a git it ran failed, and not what pharn-loop read itself: which git ran says more. */
+export class GitFailedError extends Error {}
+
 /** The files of a commit or a tree, read many at a time (`filesOf`). */
 export interface TreeFiles {
   /**
@@ -2950,7 +2953,7 @@ function onlyCopiesOf(
 ): OnlyCopy[] {
   // The root's common git directory is found as `commonDir` finds it, with the environment `createGit` was given.
   const commonDir = spawnGit(root, ["rev-parse", "--git-common-dir"], { env });
-  if (commonDir.status !== 0) throw new Error(`cannot read ${root}: ${saidBy(commonDir)}`);
+  if (commonDir.status !== 0) throw new GitFailedError(`cannot read ${root}: ${saidBy(commonDir)}`);
   const common = resolve(root, commonDir.stdout.trim());
   // Every other read runs with this environment, and reads a repository by its git directory alone: a submodule's
   // core.worktree may name a directory that is gone.
@@ -2982,20 +2985,21 @@ function onlyCopiesOf(
     const known = held.get(key);
     if (known !== undefined) return known;
     const result = inRepository(repository)(["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
-    if (result.status !== 0 && result.status !== 1) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
+    if (result.status !== 0 && result.status !== 1)
+      throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
     held.set(key, result.status === 0);
     return result.status === 0;
   };
   /** True when a ref that `which` selects in `repository`, its remote-tracking refs or all its refs, reaches `commit`. */
   const reaches = (repository: string, commit: string, which: "--remotes" | typeof LOCAL_REFS): boolean => {
     const result = inRepository(repository)(["rev-list", "-n", "1", commit, "--not", which]);
-    if (result.status !== 0) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
     return result.stdout.trim() === "";
   };
   /** The remotes of `repository`, as `git remote` lists them. */
   const remotesOf = (repository: string): string[] => {
     const result = inRepository(repository)(["remote"]);
-    if (result.status !== 0) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
     return result.stdout.split("\n").filter((name) => name !== "");
   };
   /** The gitlinks that `to` holds and `from` (null: the empty tree) does not, in the repository `run` reads. */
@@ -3007,11 +3011,11 @@ function onlyCopiesOf(
   ): { path: string; commit: string }[] => {
     // The empty tree's id depends on the repository's object format, so git computes it.
     const empty = from === null ? run(["hash-object", "-t", "tree", devNull]) : null;
-    if (empty !== null && empty.status !== 0) throw new Error(`cannot read ${where}: ${saidBy(empty)}`);
+    if (empty !== null && empty.status !== 0) throw new GitFailedError(`cannot read ${where}: ${saidBy(empty)}`);
     const start = from ?? empty?.stdout.trim() ?? "";
     // Plumbing, so no external diff runs; a submodule its configuration ignores is listed all the same.
     const diff = run(["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", start, to]);
-    if (diff.status !== 0) throw new Error(`cannot compare ${start} with ${to} in ${where}: ${saidBy(diff)}`);
+    if (diff.status !== 0) throw new GitFailedError(`cannot compare ${start} with ${to} in ${where}: ${saidBy(diff)}`);
     // Each entry is ":<old mode> <new mode> <old object> <new object> <status>" and its path; a submodule's new mode is
     // 160000.
     const fields = diff.stdout.split("\0");
@@ -3032,7 +3036,7 @@ function onlyCopiesOf(
   const checkedOutAt = (checkout: string): string | null => {
     if (!existsSync(join(checkout, ".git"))) return null;
     const result = spawnGit(checkout, ["rev-parse", "--absolute-git-dir"], { env: read });
-    if (result.status !== 0) throw new Error(`cannot read ${checkout}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${checkout}: ${saidBy(result)}`);
     return result.stdout.trim();
   };
 

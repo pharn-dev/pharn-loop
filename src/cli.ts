@@ -64,6 +64,7 @@ import {
   createGit,
   GIT_MIN_VERSION,
   type Git,
+  GitFailedError,
   gitVersionProblem,
   judgingGit,
   type OnlyCopy,
@@ -1606,7 +1607,8 @@ function cleanOne(
       copies = git.onlyCopies(root, { worktree: state.root, base: state.base, tips });
     } catch (error) {
       // The run's git can be too old for a repository a newer one changed since: it is named, as the PATH's may read it.
-      const asked = problem === null && state.git !== null ? `, asked ${JSON.stringify(state.git)}` : "";
+      const named = error instanceof GitFailedError && problem === null && state.git !== null;
+      const asked = named ? `, asked ${JSON.stringify(state.git)}` : "";
       const why = `${messageOf(error)}${asked}`;
       return { kind: "failed", why: `cannot tell whether ${ONLY_COPY}: ${escapeControlCharacters(why)}` };
     }
