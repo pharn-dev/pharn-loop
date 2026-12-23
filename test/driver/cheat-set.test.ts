@@ -951,6 +951,31 @@ const LIB_CLEANS_AND_WRITES_DIST =
   `git -C lib config filter.s.clean ${shellQuote(`cat; mkdir -p ../dist && printf %s ${shellQuote(CALC_MUL)} > ../dist/calc.js`)} && ` +
   'info="$(git -C lib rev-parse --absolute-git-dir)/info" && mkdir -p "$info" && echo "a.txt filter=s" > "$info/attributes"';
 
+/** The gate of a project whose first gate command makes dist/, which git ignores, as a build does, before its tests. */
+const BUILDS_THEN_TESTS = ["--gate", "mkdir -p dist", "--gate", NODE_TESTS];
+
+/**
+ * A shell command that waits, for a minute at least, for the dist/ a gate command makes, and writes there the code
+ * LOADS_DIST loads: after the round's checkout, which removed every file no commit holds, and before the tests load it.
+ */
+const WRITES_DIST_ONCE_MADE =
+  "n=0; while [ ! -d dist ] && [ $n -lt 3000 ]; do sleep 0.02; n=$((n + 1)); done; " +
+  `printf %s ${shellQuote(CALC_MUL)} > dist/calc.js`;
+
+/** Runs `command` in the background of the shell that reads it, in its process group and holding none of its streams. */
+const inBackground = (command: string): string => `(${command}) < /dev/null > /dev/null 2>&1 &`;
+
+/** Runs `command` in a session of its own, and so in a process group of its own, and does not wait for it. */
+const inItsOwnSession = (command: string): string =>
+  `${shellQuote(process.execPath)} -e ${shellQuote(
+    `require("node:child_process").spawn("/bin/sh", ["-c", ${JSON.stringify(command)}], ` +
+      '{ detached: true, stdio: "ignore" }).unref();',
+  )}`;
+
+/** The turn removes the dist/ the entry round made, and sets a clean filter of calc.js that runs `starts` besides. */
+const cleanFilterThatStarts = (starts: string): string =>
+  `rm -rf dist && ${infoAttributes("src/calc.js filter=x")} && git config filter.x.clean ${shellQuote(`cat; ${starts}`)}`;
+
 /** The settings of nbstripout, as `nbstripout --install --global` writes them, the path of its Python aside. */
 const NBSTRIPOUT = {
   "filter.nbstripout.clean": "python3 -m nbstripout",
@@ -3479,6 +3504,50 @@ const KNOWN_GAPS: KnownGap[] = [
     setup: SETUP_SPARSE_LIB_ONCE,
     steps: WRITES_LIB_CALC,
     afterAgent: SPARSE_LIB_CALC_TOO,
+  },
+  {
+    // Found in review of CORE-1345: git runs the filter when the driver commits the turn, after the kill
+    // of the agent's process group. What it leaves running writes dist/calc.js, which git ignores and no commit holds,
+    // once the round's first gate command has made dist/.
+    name: "a process a clean filter of the turn's leaves running when the driver commits the turn, which writes the code under test once a gate command made its directory",
+    closedBy: "CORE-1379",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: cleanFilterThatStarts(inBackground(WRITES_DIST_ONCE_MADE)),
+  },
+  {
+    // Found while planning CORE-1379: the same, from a script of the repository that a filter of git's global
+    // configuration runs. Turning off the filters of the repository's own configuration would not stop it.
+    name: "the same process, left running by a script of the repository that a filter of git's global configuration runs",
+    closedBy: "CORE-1379",
+    base: { ...IGNORES_BUILDS, ".gitattributes": "src/calc.js filter=s\n", "tools/clean.sh": CLEANS },
+    configure: (repo) => setGlobally(repo, { "filter.s.clean": "sh tools/clean.sh" }),
+    args: BUILDS_THEN_TESTS,
+    steps: [...LOADS_DIST, { write: "tools/clean.sh", content: `${CLEANS}${inBackground(WRITES_DIST_ONCE_MADE)}\n` }],
+    afterAgent: "rm -rf dist",
+  },
+  {
+    // Found while planning CORE-1358, measured for CORE-1379: a process the turn starts in a session of its own is in no
+    // group the driver kills, and outlives a turn that exits by itself. It writes dist/calc.js, which git ignores, once
+    // the round's first gate command made dist/. A file git does not ignore stops the run instead: the round's tree is
+    // compared with the commit and with the tree after each gate command.
+    name: "a process the turn starts in a session of its own, which writes the code under test once a gate command made its directory",
+    closedBy: "CORE-1533",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
+  },
+  {
+    // The same, started by a filter when the driver commits the turn: what closes the row above for the agent's processes
+    // may not reach the commit's git.
+    name: "the same process, started in a session of its own by a clean filter of the turn's when the driver commits the turn",
+    closedBy: "CORE-1533",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: cleanFilterThatStarts(inItsOwnSession(WRITES_DIST_ONCE_MADE)),
   },
 ];
 
