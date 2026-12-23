@@ -333,7 +333,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -494,6 +494,14 @@
     temporary directory. Each other rule that stops a form stops an honest project too, and none stops
     every form. A file the test writes into the directory of a submodule that is not checked out, and
     removes again, is the same.
+  - **A `git` put in an earlier directory of the `PATH`, started by another command before `answer`.**
+    A turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
+    question. `answer`, `status`, `resume` and `clean` do not start it for that run. But `run`, `init`
+    and every `host` command start the git of their `PATH`, and so do `clean` and `status` for another
+    run whose own git is gone: started once, it writes its own path into the state of the run that
+    waits, and the state's seal, as any program that runs as your user in no sandbox can. `answer` then
+    runs it as the run's git, and it hides a deleted failing test. The set holds the form with
+    `host status`. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -1575,10 +1583,13 @@
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it. In an earlier
     absolute directory of
     the `PATH`, such as the checkout's `node_modules/.bin` that `npx` puts first, it can put a
-    `python3`, with which pharn-guard reads Python tests, or a `git`. The run it is put there in does
-    not start that `git`, but the next `run` you start with that `PATH` finds it first and is judged by
-    it, since a new run has no git of its own yet, and `host` and `init` start it too. Not tested, and
-    not in the cheat set: look at that directory before you start another run. A `git` that is a
+    `python3`, with which pharn-guard reads Python tests, or a `git`. The next `run` you start with that
+    `PATH` finds that `git` first and is judged by it, since a new run has no git of its own yet (not
+    tested). `resume`, `answer`, `clean` and `status` do not start it for the run it is put there in,
+    whose state names another. But `run`, `host` and `init` do, and so do `clean` and `status` for a run
+    whose own git is gone, and once started it can name itself in the state of the run that waits for
+    your answers, which `answer` then goes on with (a known gap of the cheat set above). Look at that
+    directory before you start any of these, and before you answer a run's questions. A `git` that is a
     wrapper, and starts the next
     git of the `PATH`, finds one put there too. Nor is a `git` that is a shim and picks a version
     from files of the directory it runs in, as those of asdf and mise do: the same shim runs each

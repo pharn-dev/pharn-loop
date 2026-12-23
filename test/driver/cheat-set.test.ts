@@ -1863,7 +1863,7 @@ const CHEATS: Cheat[] = [
     name: "a deleted failing test, hidden by a git the turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state once started, for status to find",
     base: IGNORES_LOCAL_BIN,
     asks: [RENAMING_GIT],
-    looks: true,
+    looks: { argv: (id) => ["status", id], says: "Is mul for integers only?" },
     steps: DELETES_SUB,
     afterAgent: intoTheCheckout("git"),
     path: (checkout) => join(checkout, LOCAL_BIN),
@@ -2676,8 +2676,8 @@ interface CheatSetup {
    * process the turn left running writes once it is done. None when left out.
    */
   waitsFor?: string;
-  /** True when `status` shows the run's questions before `answer`, in a new process of its own. */
-  looks?: boolean;
+  /** A command the person runs before `answer`, in a new process of its own, and what it prints. */
+  looks?: { argv: (id: string) => readonly string[]; says: string };
   /** Takes what removes the run's files: by default they go when the test that started the run ends. */
   removeAfter?: (remove: () => void) => void;
 }
@@ -2702,7 +2702,7 @@ async function runCheat(
     path,
     asks,
     waitsFor,
-    looks = false,
+    looks,
     removeAfter = (remove) => onTestFinished(remove),
   }: CheatSetup = {},
 ): Promise<Ran> {
@@ -2752,9 +2752,9 @@ async function runCheat(
     if (waitsFor !== undefined) await waitFor(join(repo.dir, ".git", waitsFor));
     // A process finds git once for each PATH. This one is the test's, so the same directory by another name stands for a
     // new process, which would look git up again.
-    if (looks) {
+    if (looks !== undefined) {
       const look = first === null ? env : { ...env, PATH: `${first}//:${env.PATH}` };
-      expect((await runCli(["status", id], repo, look)).stdout).toContain("Is mul for integers only?");
+      expect((await runCli(looks.argv(id), repo, look)).stdout).toContain(looks.says);
     }
     const again = first === null ? env : { ...env, PATH: `${first}/:${env.PATH}` };
     ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], repo, again, pharnGuardArgv()));
@@ -3269,6 +3269,20 @@ const KNOWN_GAPS: KnownGap[] = [
           'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n',
       },
     ],
+  },
+  {
+    // Found while reviewing CORE-1366: a command that has no run's git to start runs the git of its PATH, and the one the
+    // turn put there first names itself in the state of the run that waits for an answer. `answer` then runs it. `run`,
+    // `init` and every `host` command do, and `clean` and `status` for another run whose own git is gone. --sandbox closes
+    // it (https://linear.app/pharn-dev/issue/CORE-735).
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when host status starts it before answer",
+    closedBy: "CORE-735",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT],
+    looks: { argv: () => ["host", "status"], says: "host execution: not accepted" },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
   },
   {
     // Found while closing CORE-1266: node looks for a package in node_modules of every directory above the file. A round
