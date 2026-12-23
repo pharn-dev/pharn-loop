@@ -1422,10 +1422,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // and for git again: a path that is not UTF-8 is that path, not another.
     const assumed: Buffer[] = [];
     const skipped: Buffer[] = [];
-    eachRecord(cwd, ["ls-files", "-v", "-z"], { env: indexEnv }, (entry) => {
-      if (entry.length <= 2) return;
+    const submodules: Buffer[] = [];
+    // Each entry is `<tag> <mode> <id> <stage>\t<path>`.
+    eachRecord(cwd, ["ls-files", "-v", "--stage", "-z"], { env: indexEnv }, (entry) => {
+      const tab = entry.indexOf(0x09);
+      if (tab === -1) return;
       const tag = String.fromCharCode(entry[0] ?? 0);
-      const path = entry.subarray(2);
+      const path = entry.subarray(tab + 1);
+      if (entry.subarray(2, 9).toString("latin1") === "160000 ") submodules.push(path);
       if (/^[a-z]$/.test(tag)) assumed.push(path);
       if (/^[sS]$/.test(tag) && existsSync(within(cwd, path))) skipped.push(path);
     });
@@ -1436,10 +1440,18 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
     const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], { env: indexEnv });
     const add = sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"];
-    run(add);
+    // `git add --all` starts a `git status` in each submodule that is checked out, which runs the filters of the
+    // submodule's own configuration, and an agent turn can write that (CORE-1393). So those the index records are left
+    // out here, and staged below.
+    if (submodules.length === 0) run(add);
+    else {
+      const others = submodules.map((path) => Buffer.concat([Buffer.from(":(top,exclude,literal)"), path]));
+      run([...add, "--pathspec-from-file=-", "--pathspec-file-nul"], records(others));
+    }
     // From git 2.54, `git add --all` passes over a submodule that .gitmodules sets to `ignore = all`, whatever commit it
-    // is at (CORE-1278): only `--force` with its path stages it. So what still differs from the index is staged by name,
-    // whatever setting hid it. `dirty`, given here, goes before every such setting: a submodule differs when its HEAD is
+    // is at (CORE-1278): only `--force` with its path stages it. So what still differs from the index, each submodule
+    // left out above that moved too, is staged by name, whatever setting hid it: git then compares its HEAD alone, and
+    // starts nothing in it. `dirty`, given here, goes before every such setting: a submodule differs when its HEAD is
     // at another commit than the index records, and never for its files, which no commit here holds.
     const passedOver: Buffer[] = [];
     eachRecord(cwd, ["diff-files", "--ignore-submodules=dirty", "--name-only", "-z"], { env: indexEnv }, (path) => {
