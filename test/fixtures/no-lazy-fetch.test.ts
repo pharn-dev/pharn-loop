@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
-import { createGit, gitProgram } from "../../src/git.js";
+import { createGit, gitProgram, gitVersionOf } from "../../src/git.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 /** An id no repository holds. */
@@ -49,8 +49,11 @@ function withOlderGit(repo: FixtureRepo): NodeJS.ProcessEnv {
   return { ...repo.env, PATH: `${bin}${delimiter}${repo.env.PATH}` };
 }
 
-/** The settings by which a fetch from the promisor remote `x` starts `program`, by what starts it. */
-const TRANSPORTS: [name: string, settings: (program: string) => Record<string, string>][] = [
+/**
+ * The settings by which a fetch from the promisor remote `x` starts `program`, by what starts it, and the minor version
+ * of the first git 2 that starts it, when that is not every git the driver runs.
+ */
+const TRANSPORTS: [name: string, settings: (program: string) => Record<string, string>, since?: number][] = [
   ["remote.x.uploadpack", (program) => ({ "remote.x.url": ".", "remote.x.uploadpack": program })],
   ["a remote helper", (program) => ({ "remote.x.url": `ext::${program}`, "protocol.ext.allow": "always" })],
   ["core.sshCommand", (program) => ({ "remote.x.url": "ssh://host.invalid/x", "core.sshCommand": program })],
@@ -64,10 +67,17 @@ const TRANSPORTS: [name: string, settings: (program: string) => Record<string, s
       "http.proxy": "http://user@127.0.0.1:9",
       "credential.helper": program,
     }),
+    40,
   ],
 ];
 
-describe.each(TRANSPORTS)("a program the repository names as %s", (_, settings) => {
+/** True when the git of `repo` is 2.`minor` or later. */
+function isGitSince(repo: FixtureRepo, minor: number): boolean {
+  const [major = 0, own = 0] = (gitVersionOf(repo.git("--version")) ?? "").split(".").map(Number);
+  return major > 2 || (major === 2 && own >= minor);
+}
+
+describe.each(TRANSPORTS)("a program the repository names as %s", (_, settings, since = 0) => {
   /** A repository that lacks the content of a.txt, whose promisor remote's fetch starts the program. */
   const lacking = (): Planted => {
     const made = planted();
@@ -80,7 +90,8 @@ describe.each(TRANSPORTS)("a program the repository names as %s", (_, settings) 
   test("runs when git may fetch, as in `run` before the first turn", () => {
     const { repo, ran } = lacking();
     expect(() => createGit(repo.env, { fetches: true }).showFile(repo.dir, "HEAD", "a.txt")).toThrow();
-    expect(existsSync(ran)).toBe(true);
+    // An older git does not read the setting that starts it.
+    expect(existsSync(ran)).toBe(isGitSince(repo, since));
   });
 
   test("does not run otherwise: the object is missing", () => {
