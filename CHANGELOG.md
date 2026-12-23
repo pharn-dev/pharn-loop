@@ -397,7 +397,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   submodule's git directory, or a `submodule.<name>.update` command in the repository's configuration, could
   write code that git ignores, and the gate ran it. A replace ref or a forged commit-graph file there could
   give the submodule other files. Before each later setup command the driver now makes each submodule's git
-  directory in the run's worktree again as git clones it, and keeps its commits. Your own
+  directory in the run's worktree again as git clones it, and keeps its commits. What it does not know there,
+  such as a damaged git directory, git-annex's objects or the record of a `git worktree`, it moves to a
+  `pharn-loop-left-*` directory beside `modules/` in the worktree's git directory, or in the submodule's own
+  `.git` directory. `pharn-loop clean` does not look inside: copy out what you need before it
+  ([how](https://github.com/pharn-dev/pharn-loop/blob/main/docs/LIMITS.md)). Your own
   `submodule.<name>.update = !<command>` in the repository's configuration does not run in a run either: set
   it in your global configuration. A submodule whose `.git` names a repository that no round makes again no
   longer counts as checked out once the run moves it, and a worktree whose `commondir` a turn changed stops the run

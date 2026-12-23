@@ -1077,12 +1077,32 @@
     template's included. Such a
     submodule reads no replace ref and no commit-graph file either. The `.git` directory of a submodule the
     run moved, when it is in the work tree, is made again the same way.
-    - A HEAD that is missing there or that git does not read, or no `refs/`, is mended, and the commits stay. A
-      directory there with no `objects/` of git's goes, so that the setup command clones that submodule again.
+    - A HEAD that is missing there or that git does not read, or no `refs/`, is mended, and the commits stay.
     - What you or an agent set there during the run, such as a `user.email`, a hook, a sparse checkout or an
-      unlocked git-crypt key, is gone at the next round, and so is what another tool keeps there, such as
-      git-annex's objects, a rebase in progress or the record of a `git worktree`. What the setup command
-      sets, it sets again.
+      unlocked git-crypt key, is gone at the next round. What the setup command sets, it sets again.
+    - **What a round does not know there is moved aside, not deleted.** A round deletes symbolic links, empty
+      directories, the index, `config.worktree`, `FETCH_HEAD`, `ORIG_HEAD`, `COMMIT_EDITMSG`, `description`,
+      and `hooks/` and `info/` when they hold files only. Anything else goes to a new directory
+      `pharn-loop-left-*`, under the path it had: in `.git/worktrees/<id>/`, beside `modules/`, or in the
+      `.git` directory of a submodule the run moved, when that one is in the work tree. There it goes with that
+      `.git` directory, once a later turn puts the submodule back at its old commit. git does not look in either
+      place, so for git it is gone. This is so for:
+      - a directory that git does not take for a repository and that a round cannot mend, such as one with no
+        HEAD and no `objects/pack/`, or whose `objects` is a link to a disk that is not mounted. The setup
+        command then clones that submodule again;
+      - what another tool keeps there, such as git-annex's objects, a rebase in progress, or the record of a
+        `git worktree` with the repositories of that worktree's own submodules;
+      - a Git LFS store at another place than `lfs/`, as a relative `lfs.storage` gives it: Git LFS downloads
+        its files again, and each round can move another copy, which takes disk space until `clean`;
+      - a directory or a file there that a link beside it named, such as the target of an `objects` link: the
+        repository does not work until the setup command clones it again.
+    - **`pharn-loop clean` does not look inside `pharn-loop-left-*`**: a commit that is only there goes with the
+      run's worktree, and neither `clean` nor the run says so. Before `clean`, look for one with
+      `ls -d .git/worktrees/<id>/pharn-loop-left-*` in your repository and `ls -d <path>/.git/pharn-loop-left-*`
+      for a submodule in the run's worktree. To get its commits back, copy the objects into a clone of the
+      submodule, with `<left>` the moved git directory: `cp -Rn <left>/objects/. <clone>/.git/objects/`, which
+      can exit 1 for objects the clone has. `git -C <clone> fsck --lost-found` then names the commits no branch
+      reaches, and `git -C <clone> branch <name> <commit>` keeps one. Any other file there can be copied out as it is.
     - In the environment of the setup command, at entry too, a `submodule.<name>.update = !<command>` and a
       `core.fsmonitor` that only the repository's own configuration sets are off: git checks the submodule
       out itself. **Your own `!<command>` in `.git/config` does not run in a run either.** Set it in your
@@ -1091,11 +1111,18 @@
       instead. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there,
       and git reads no commit-graph file.
     - Only the run's own git directories are written: those under `modules/` in the worktree's git directory,
-      and the `.git` directory of a submodule the run moved. A symbolic link there is removed, and what it
-      names stays. The run stops `terminal (git-error)` before anything is removed when the worktree's git
+      and the `.git` directory of a submodule the run moved. A symbolic link there is removed, but for
+      `objects`, and what it names stays, or is moved aside when it is in the same git directory (above). When `config`
+      is a link, the settings of the file it names are not read: the remotes and the URLs of its own
+      submodules are gone from the new `config`, and a repository that keeps its refs in a reftable shows none of
+      them, though the files stay. The run stops `terminal (git-error)` before anything is removed when the worktree's git
       directory is a symbolic link, when its `commondir` names another git directory than your
       repository's, or when another file system is mounted at `modules/` or in one of them. It stops too when
       the name of a submodule is not UTF-8.
+    - A process a turn left running can put a link in the place of one of these directories while a round writes
+      it, and the round then goes on in the directory the link names: in a repository of yours it deleted the
+      index and the hooks, and the commits stayed. Such a process runs as you, so it can delete those files
+      itself ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
     - It takes at most 0.12 s a round for one submodule and 1.5 s for 50 on the machine it was measured on
       ([measured](../measurements/setup-submodule-programs.md)).
     - Not covered: a git directory elsewhere that the setup command itself gives a submodule at entry, which
@@ -2098,6 +2125,8 @@
   that repository, not a whole command: escaped, the path would name another directory. A
   remote-tracking ref is taken as the remote's word: a commit the remote dropped since is not seen.
   The check reads only, and fetches nothing, not even for a partial clone that lacks an object.
+  What a round moved
+  aside into a `pharn-loop-left-*` directory is not read either (above): copy out what you need first.
   Only those tips are read: a commit that an earlier commit of the branch records, or that an
   earlier commit of a submodule's own history records for a nested one, is not. A copy in another of your worktrees does not count. A copy more
   than 32 levels deep, in directories or in nested submodules, makes the check fail. To drop the
@@ -2127,7 +2156,8 @@
   run that the other removed as a run it cannot read.
 - **`clean` reads only the state version of its build.** A run started by a build with another
   version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand:
-  first push any submodule commit its branch records that only its worktree holds, then `git worktree remove --force <root>`,
+  first push any submodule commit its branch records that only its worktree holds, and copy out what you need
+  of a `pharn-loop-left-*` directory (above), then `git worktree remove --force <root>`,
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`
   and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one.
