@@ -22,8 +22,8 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 // An entry it cannot read, but for a ceiling, is an error, where git can pass over it.
 // A wrong answer, or one that a file a turn wrote leads to, goes no further than here: a run's seal is kept under a name
 // made from the git common directory (src/run-seal.ts), so a state found in another one is refused. That name is made from
-// the path as it is spelled, so a path a file names keeps its spelling here, as in git (`realpathSync`, not `native`):
-// where the file system takes two spellings for one, such as `Main` and `main` on macOS, `run` asked git and kept that one.
+// the path as it is spelled, so a path a file names keeps its spelling here, as in git (`realPathOf`): where the file
+// system takes two spellings for one, such as `Main` and `main` on macOS, `run` asked git and kept that one.
 
 /** The repository a command runs in. */
 export interface Repository {
@@ -42,6 +42,9 @@ export interface Repository {
  */
 const MAX_POINTER_BYTES = 8 * 1024;
 
+/** The most symbolic links one path is followed through, as Linux follows: a path that leads back to itself has no end. */
+const MAX_LINKS = 40;
+
 /**
  * The repository `cwd` is in, in the environment `env`: the one GIT_DIR names, or the first a `.git` leads to from `cwd`
  * up, below any directory GIT_CEILING_DIRECTORIES names. Throws, saying why, when there is none, when `cwd` is in a git
@@ -50,9 +53,10 @@ const MAX_POINTER_BYTES = 8 * 1024;
 export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository {
   const here = realpathSync.native(cwd);
   const workTree = env.GIT_WORK_TREE;
-  const named = workTree === undefined || workTree === "" ? null : realpathSync(resolve(here, workTree));
+  const named = workTree === undefined || workTree === "" ? null : realPathOf(joined(here, workTree));
   if (env.GIT_DIR !== undefined) {
-    const gitDir = env.GIT_DIR === "" ? null : followed(resolve(here, env.GIT_DIR));
+    const isNamed = env.GIT_DIR !== "" && statOf(joined(here, env.GIT_DIR)) !== null;
+    const gitDir = isNamed ? followed(pathFrom(here, env.GIT_DIR)) : null;
     const commonDir = gitDir === null ? null : commonDirOf(gitDir, here, env);
     if (commonDir === null) {
       throw new Error(`cannot find the repository: GIT_DIR names no git directory: ${JSON.stringify(env.GIT_DIR)}`);
@@ -94,24 +98,75 @@ function followed(at: string): string | null {
   if (!(statOf(at)?.isFile() ?? false)) return at;
   const path = /^gitdir: (.+?)[\r\n]*$/s.exec(textOf(at) ?? "")?.[1];
   if (path === undefined) return null;
-  // The directory's own links first: `resolve` drops a `..` and the name before it, which may be one.
-  const gitDir = resolve(realpathSync(dirname(at)), path);
-  return statOf(gitDir) === null ? null : realpathSync(gitDir);
+  return realPlaceAt(dirname(at), path);
 }
 
 /**
  * The git common directory of the git directory `gitDir`: GIT_COMMON_DIR, relative to `cwd`, or what its `commondir` file
- * names, relative to `gitDir`, its links resolved, or else itself. Null when `gitDir` is no git directory: it holds no
- * `HEAD` git reads, or its common directory lacks `objects` or `refs`.
+ * names, relative to `gitDir`, or else itself. Null when `gitDir` is no git directory: it holds no `HEAD` git reads, or
+ * its common directory lacks `refs`, or `objects` where GIT_OBJECT_DIRECTORY names no other directory for them.
  */
 function commonDirOf(gitDir: string, cwd: string, env: NodeJS.ProcessEnv): string | null {
   if (!isHead(join(gitDir, "HEAD"))) return null;
-  const file = textOf(join(gitDir, "commondir"))?.replace(/[\r\n]+$/, "");
-  let shared = gitDir;
-  if (env.GIT_COMMON_DIR) shared = resolve(cwd, env.GIT_COMMON_DIR);
-  else if (file !== undefined) shared = resolve(realpathSync(gitDir), file);
-  if (!isDirectory(join(shared, "objects")) || !isDirectory(join(shared, "refs"))) return null;
-  return shared === gitDir ? gitDir : realpathSync(shared);
+  let shared: string | null = gitDir;
+  if (env.GIT_COMMON_DIR) {
+    shared = realPlaceAt(cwd, env.GIT_COMMON_DIR);
+  } else {
+    const file = textOf(join(gitDir, "commondir"))?.replace(/[\r\n]+$/, "");
+    if (file) shared = realPlaceAt(gitDir, file);
+  }
+  if (shared === null) return null;
+  const objects = env.GIT_OBJECT_DIRECTORY ? joined(cwd, env.GIT_OBJECT_DIRECTORY) : join(shared, "objects");
+  return isDirectory(objects) && isDirectory(join(shared, "refs")) ? shared : null;
+}
+
+/**
+ * The absolute path of `path`, relative to `base`, spelled as `resolve` spells it. `resolve` drops a `..` with the name
+ * before it, though, which names another place when that name is a symbolic link: the path is then the one the system
+ * opens, its links resolved. Only for a path something is at: any other is spelled as `resolve` spells it.
+ */
+export function pathFrom(base: string, path: string): string {
+  const spelled = resolve(base, path);
+  const opened = joined(base, path);
+  const there = statOf(opened);
+  if (there === null) return spelled;
+  const named = statOf(spelled);
+  return named?.ino === there.ino && named.dev === there.dev ? spelled : realPathOf(opened);
+}
+
+/** `path`, relative to `base`, with its symbolic links resolved, or null when nothing is there. */
+function realPlaceAt(base: string, path: string): string | null {
+  const opened = joined(base, path);
+  return statOf(opened) === null ? null : realPathOf(opened);
+}
+
+/** `path` from `base`, with every `..` left in, for the system to follow. */
+function joined(base: string, path: string): string {
+  return isAbsolute(path) ? path : `${base}/${path}`;
+}
+
+/**
+ * The absolute `path` with its symbolic links resolved, each other name as it is spelled, as git does it: a `..` leaves
+ * the directory that the links before it lead to. `realpathSync` drops it as text, and its `native` form gives the
+ * spelling on the disk.
+ */
+function realPathOf(path: string): string {
+  let at = "/";
+  let links = 0;
+  const names = path.split("/").reverse();
+  for (let name = names.pop(); name !== undefined; name = names.pop()) {
+    const next = join(at, name);
+    if (name === "" || name === "." || name === ".." || !lstatSync(next).isSymbolicLink()) {
+      at = next;
+      continue;
+    }
+    links += 1;
+    if (links > MAX_LINKS) throw new Error(`cannot follow ${path}: more than ${MAX_LINKS} symbolic links`);
+    const target = readlinkSync(next);
+    if (isAbsolute(target)) at = "/";
+    names.push(...target.split("/").reverse());
+  }
+  return at;
 }
 
 /**

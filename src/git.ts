@@ -51,6 +51,7 @@ import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { isNewer } from "./init/semver.js";
+import { pathFrom } from "./repository.js";
 import { shown } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
 import { guardOf } from "./worktree-path.js";
@@ -1898,7 +1899,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     }
     const named = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\n*$/s)?.[1];
     const real = named === undefined ? undefined : realpathIfPresent(resolve(path, named));
-    const commonDir = resolve(root, git(root, "rev-parse", "--git-common-dir"));
+    const commonDir = pathFrom(root, git(root, "rev-parse", "--git-common-dir"));
     // Its record must name this very path: ownGitDirs also takes one that only shares the run id's name, which a turn
     // could make elsewhere with `git worktree add` and name in the `.git` here.
     const target = placeOf(path);
@@ -2443,7 +2444,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     toplevel: (cwd) => git(cwd, "rev-parse", "--show-toplevel"),
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
     // before 2.31 does not know it and prints it back as a second line.
-    commonDir: (cwd) => resolve(cwd, git(cwd, "rev-parse", "--git-common-dir")),
+    commonDir: (cwd) => pathFrom(cwd, git(cwd, "rev-parse", "--git-common-dir")),
     worktrees,
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
@@ -2978,7 +2979,7 @@ function onlyCopiesOf(
   // The root's common git directory is found as `commonDir` finds it, with the environment `createGit` was given.
   const commonDir = spawnGit(root, ["rev-parse", "--git-common-dir"], { env });
   if (commonDir.status !== 0) throw new GitFailedError(`cannot read ${root}: ${saidBy(commonDir)}`);
-  const common = resolve(root, commonDir.stdout.trim());
+  const common = pathFrom(root, commonDir.stdout.trim());
   // Every other read runs with this environment, and reads a repository by its git directory alone: a submodule's
   // core.worktree may name a directory that is gone.
   const read: NodeJS.ProcessEnv = {
