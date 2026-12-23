@@ -301,6 +301,162 @@ describe("what a turn changed so that git takes the directory for no repository,
   });
 });
 
+describe("what can be the only copy of something is not deleted", () => {
+  /** True when the file system of the temporary directory does not tell letter case apart, as macOS's does not by default. */
+  const folds = ((): boolean => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-folds-"));
+    mkdirSync(join(dir, "a"));
+    const found = existsSync(join(dir, "A"));
+    rmSync(dir, { recursive: true });
+    return found;
+  })();
+  const AS = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+  const type = (dir: string, commit: string): string =>
+    execFileSync("git", [`--git-dir=${dir}`, `--work-tree=${dir}`, "cat-file", "-t", commit]).toString();
+  /** The one directory a round made in `top` for what it moved out of git's way. */
+  const leftIn = (top: string): string => {
+    const left = readdirSync(top).filter((name) => name.startsWith("pharn-loop-left-"));
+    expect(left).toHaveLength(1);
+    return join(top, left[0] ?? "");
+  };
+
+  test.each(["assets/objects/pack", "assets/objects/pack/one"])(
+    "a submodule named %s makes no repository of the directory that holds it and the ones beside it",
+    (name) => {
+      const repo = source();
+      const { top, dir, git, renew } = cloned(repo, name);
+      const beside = join(top, "modules/assets/textures");
+      repo.git(...ALLOW, "clone", "--quiet", "--separate-git-dir", beside, `file://${repo.dir}`, join(top, "beside"));
+      repo.git("-C", join(top, "beside"), ...AS, "commit", "--quiet", "--allow-empty", "--message", "only here");
+      const only = repo.git("-C", join(top, "beside"), "rev-parse", "HEAD").trim();
+      renew();
+      expect(readdirSync(join(top, "modules/assets")).sort()).toEqual(["objects", "textures"]);
+      expect(type(beside, only)).toBe("commit\n");
+      expect(type(dir, git("rev-parse", "HEAD").trim())).toBe("commit\n");
+    },
+  );
+
+  test.runIf(folds).each(["objects", "refs", "packed-refs", "logs", "lfs", "modules"])(
+    "%s in capitals, which git reads where the file system does not tell letter case apart, stays",
+    (name) => {
+      const repo = source();
+      const { top, dir, git, renew } = cloned(repo);
+      git("branch", "kept");
+      writeFileSync(join(top, "work/a.txt"), "b\n");
+      git(...AS, "stash", "--quiet");
+      if (name === "packed-refs") git("pack-refs", "--all");
+      for (const at of ["lfs/objects", "modules"]) mkdirSync(join(dir, at), { recursive: true });
+      writeFileSync(join(dir, "lfs/objects/x"), "content");
+      const vendor = join(dir, "modules/vendor");
+      repo.git(...ALLOW, "clone", "--quiet", "--separate-git-dir", vendor, `file://${repo.dir}`, join(top, "vendor"));
+      const seen = (): string[] => [
+        git("for-each-ref"),
+        git("reflog", "show", "refs/stash"),
+        readFileSync(join(dir, "lfs/objects/x"), "utf8"),
+        type(vendor, git("rev-parse", "HEAD").trim()),
+      ];
+      const before = seen();
+      renameSync(join(dir, name), join(dir, "other"));
+      renameSync(join(dir, "other"), join(dir, name.toUpperCase()));
+      expect(seen()).toEqual(before);
+      renew();
+      expect(seen()).toEqual(before);
+      expect(readdirSync(dir)).toContain(name);
+    },
+  );
+
+  test("a directory that is no repository any more is moved beside modules/ whole, so that git clones one there", () => {
+    const { top, dir, git, renew } = cloned(source());
+    const commit = git("rev-parse", "HEAD").trim();
+    rmSync(join(dir, "HEAD"));
+    renameSync(join(dir, "objects/pack"), join(dir, "objects/packs"));
+    renew();
+    expect(existsSync(dir)).toBe(false);
+    const left = join(leftIn(top), "modules/lib");
+    renameSync(join(left, "objects/packs"), join(left, "objects/pack"));
+    writeFileSync(join(left, "HEAD"), "ref: refs/heads/main\n");
+    expect(type(left, commit)).toBe("commit\n");
+    // Nothing is left to move the next time.
+    renew();
+    leftIn(top);
+  });
+
+  test("a directory git does not put in a repository is moved too, such as the one an objects link names", () => {
+    const { top, dir, git, renew } = cloned(source());
+    const commit = git("rev-parse", "HEAD").trim();
+    renameSync(join(dir, "objects"), join(dir, "store"));
+    symlinkSync("store", join(dir, "objects"));
+    renew();
+    const left = join(leftIn(top), "modules/lib");
+    expect(readdirSync(left)).toEqual(["store"]);
+    expect(readdirSync(join(left, "store"))).toContain("pack");
+    renameSync(join(left, "store"), join(dir, "store"));
+    expect(type(dir, commit)).toBe("commit\n");
+  });
+
+  test("the file a packed-refs link names, a linked worktree's own submodules and a directory in hooks/ are moved too", () => {
+    const repo = source();
+    const { top, dir, git, renew } = cloned(repo);
+    const commit = git("rev-parse", "HEAD").trim();
+    git("branch", "kept");
+    git("pack-refs", "--all");
+    renameSync(join(dir, "packed-refs"), join(dir, "packed.real"));
+    symlinkSync("packed.real", join(dir, "packed-refs"));
+    const inner = join(dir, "worktrees/w/modules/inner");
+    mkdirSync(dirname(inner), { recursive: true });
+    repo.git(...ALLOW, "clone", "--quiet", "--separate-git-dir", inner, `file://${repo.dir}`, join(top, "inner"));
+    mkdirSync(join(dir, "hooks/store"), { recursive: true });
+    writeFileSync(join(dir, "hooks/store/x"), "content");
+    renew();
+    const left = join(leftIn(top), "modules/lib");
+    expect(readdirSync(left).sort()).toEqual(["hooks", "packed.real", "worktrees"]);
+    expect(readFileSync(join(left, "packed.real"), "utf8")).toContain("refs/heads/kept");
+    expect(type(join(left, "worktrees/w/modules/inner"), commit)).toBe("commit\n");
+    expect(readFileSync(join(left, "hooks/store/x"), "utf8")).toBe("content");
+    expect(existsSync(join(dir, "hooks/store"))).toBe(false);
+  });
+
+  test("what git writes again is deleted, and so is an empty directory: nothing is moved", () => {
+    const { top, dir, git, renew } = cloned(source());
+    // As an older `git init` makes it.
+    mkdirSync(join(dir, "branches"));
+    git("fetch", "--quiet");
+    git("config", "extensions.worktreeConfig", "true");
+    git("config", "--worktree", "user.name", "t");
+    writeFileSync(join(dir, "config.pharn-loop"), "half");
+    renew();
+    expect(readdirSync(top).sort()).toEqual(["modules", "work"]);
+    for (const name of ["branches", "index", "FETCH_HEAD", "config.worktree", "config.pharn-loop"])
+      expect(existsSync(join(dir, name)), name).toBe(false);
+  });
+
+  test("in a .git directory in the work tree what is moved is in that directory, and stays there the next time", () => {
+    const repo = source();
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "pharn-loop-own-")));
+    onTestFinished(() => rmSync(top, { recursive: true, force: true }));
+    repo.git(...ALLOW, "clone", "--quiet", `file://${repo.dir}`, join(top, "work"));
+    const dir = join(top, "work/.git");
+    const holders = { modules: [], repositories: [dir] };
+    const renew = (): void =>
+      renewRepositories(holders, top, (cwd, args) =>
+        execFileSync("git", [...args], { cwd, env: repo.env }).toString("latin1"),
+      );
+    mkdirSync(join(dir, "annex"));
+    writeFileSync(join(dir, "annex/x"), "content");
+    renew();
+    renew();
+    expect(readFileSync(join(leftIn(dir), "annex/x"), "utf8")).toBe("content");
+    expect(existsSync(join(dir, "annex"))).toBe(false);
+  });
+
+  test("a push URL stays, such as one that keeps a push from the real repository", () => {
+    const { git, renew } = cloned(source());
+    git("remote", "set-url", "--push", "origin", "no_push");
+    renew();
+    expect(git("remote", "get-url", "--push", "origin")).toBe("no_push\n");
+  });
+});
+
 test("configText writes what git reads back: quotes, a comment's signs, line ends and a dot in a name", () => {
   const repo = source();
   const settings: [string, string][] = [
@@ -414,6 +570,8 @@ describe("which directories are the run's", () => {
       "real/lib/lfs/x",
       "real/lib/modules/vendor/refs/x",
       "own/.git/logs/x",
+      // What a round moved out of git's way: a turn cannot give a submodule a git directory there.
+      "own/.git/pharn-loop-left-x/modules/lib",
       "reality/x",
     ];
     for (const at of [...inside, ...outside]) repository(at);

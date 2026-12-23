@@ -757,6 +757,27 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
   );
 
   test(
+    "ones named assets/objects/pack and assets/textures, whose git directories are beside each other, end green (CORE-1375)",
+    async () => {
+      const lib = createFixtureRepo({ file: "library\n" });
+      onTestFinished(lib.cleanup);
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      for (const path of ["assets/objects/pack", "assets/textures"])
+        repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, path);
+      repo.git("commit", "--quiet", "--message", "add two submodules");
+      const agent = "echo x >> code.txt";
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, gates: [WRITES_COVERAGE], cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(state.notCheckedOutBeforeTurns).toEqual({});
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "one the setup command makes sparse once, whose patterns a turn rewrites, makes no round red, nor does the fix turn that turns its sparse checkout off (CORE-1376, CORE-1375)",
     async () => {
       const repo = withSparseLib();

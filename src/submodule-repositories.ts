@@ -16,7 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { configRecords } from "./conversions.js";
 
 // The git directories of the submodules a run's worktree checks out, `.git/worktrees/<id>/modules/`, as a round leaves
@@ -36,13 +36,27 @@ const KEPT = new Set(["HEAD", "objects", "refs", "packed-refs", "reftable", "sha
  * `extensions.worktreeConfig` has git read a second file.
  */
 const KEPT_SETTINGS =
-  /^(?:core\.(?:repositoryformatversion|worktree)|extensions\.(?!(?:worktreeconfig|submodulepathconfig)$)[^.]+|remote\..+\.(?:url|fetch|tagopt|promisor|partialclonefilter)|branch\..+\.(?:remote|merge)|submodule\..+\.url)$/s;
+  /^(?:core\.(?:repositoryformatversion|worktree)|extensions\.(?!(?:worktreeconfig|submodulepathconfig)$)[^.]+|remote\..+\.(?:url|pushurl|fetch|tagopt|promisor|partialclonefilter)|branch\..+\.(?:remote|merge)|submodule\..+\.url)$/s;
 
 /** What `git config --null --list` gives of a new repository that says how the old one is stored, which it need not. */
 const STORAGE = /^(?:core\.repositoryformatversion|extensions\..+)$/s;
 
 /** What a renewed repository has from a new one, a person's own template included. */
 const FROM_NEW = ["hooks", "info", "description"];
+
+/**
+ * What a round deletes of a repository besides links and empty directories: a new one has it from git, git writes it
+ * again, or it is a setting. A directory of these goes only when it holds no directory: git puts files only in them.
+ */
+const MADE_AGAIN = new Set([
+  ...FROM_NEW,
+  ...["index", "config.worktree", "FETCH_HEAD", "ORIG_HEAD", "COMMIT_EDITMSG"],
+  // What a driver killed while it wrote them left (`replace`).
+  ...["config.pharn-loop", "HEAD.pharn-loop"],
+]);
+
+/** What the names of the directories start with that hold what a round moved out of git's way (renewRepositories). */
+const LEFT = "pharn-loop-left-";
 
 type Settings = [key: string, value: string][];
 
@@ -85,16 +99,24 @@ export interface Holders {
 const HEAD_TEXT = /^(?:ref:[ \t\n\r]*refs\/|[0-9a-fA-F]{40})/;
 const HEAD_BYTES = 255;
 
+const holdsDirectory = (dir: string): boolean =>
+  readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isDirectory());
+
+/**
+ * True when git keeps packs in `dir`: a directory itself, with no directory in it. A submodule can be named
+ * `assets/objects/pack`: its git directory, or one below it, holds directories. Git puts one there only for an incremental
+ * multi-pack-index: without a HEAD such a repository is moved aside, not mended.
+ */
+const holdsPacks = (dir: string): boolean => isRealDirectory(dir) && !holdsDirectory(dir);
+
 /**
  * True when `dir` is a repository, or was one until a turn changed it: it has an `objects/` that git can enter, with a HEAD
  * beside it or the `pack/` git makes in it. One without a HEAD can still hold the only copy of a commit, so `renew` mends it.
- * By the names the directory lists: where the file system takes `OBJECTS` for `objects`, git does too, and `renew` would
- * remove it. What `renew` leaves of one is a repository to git, so git puts no other submodule's inside it
+ * As the file system finds the names, which is how git does: `renew` gives each the letter case git writes (nameAsGit).
+ * What `renew` leaves of one is a repository to git, so git puts no other submodule's inside it
  * (`validate_submodule_git_dir`).
  */
 function isRepository(dir: string): boolean {
-  const names = readdirSync(dir);
-  if (!names.includes("objects")) return false;
   const objects = join(dir, "objects");
   if (statSync(objects, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
   try {
@@ -102,7 +124,22 @@ function isRepository(dir: string): boolean {
   } catch {
     return false;
   }
-  return (names.includes("HEAD") && !isRealDirectory(join(dir, "HEAD"))) || isRealDirectory(join(objects, "pack"));
+  const head = lstatSync(join(dir, "HEAD"), { throwIfNoEntry: false });
+  return (head !== undefined && !head.isDirectory()) || holdsPacks(join(objects, "pack"));
+}
+
+/**
+ * Gives each entry of the repository `dir` that git reads under a name of KEPT, or as its `config`, that very name. A file
+ * system that takes `REFS` for `refs` gives git the refs of the one a turn renamed, and `renew` goes by the name.
+ */
+function nameAsGit(dir: string): void {
+  const names = readdirSync(dir);
+  const folded = (name: string): string => name.toLowerCase().toUpperCase();
+  for (const name of [...KEPT, "config"]) {
+    if (names.includes(name) || lstatSync(join(dir, name), { throwIfNoEntry: false }) === undefined) continue;
+    const listed = names.find((other) => folded(other) === folded(name));
+    if (listed !== undefined) renameSync(join(dir, listed), join(dir, name));
+  }
 }
 
 /**
@@ -175,8 +212,11 @@ export function isRenewed(holders: Holders, repository: string): boolean {
 
 /**
  * Makes each repository of `holders`, and each one's own under its `modules/`, as git clones one: its hooks, its `info/`
- * and the settings of a new repository, with KEPT and KEPT_SETTINGS of its own. It has no index then. What is no repository
- * there goes, and so does a symbolic link, never what it names. The caller has checked that each holder is the run's
+ * and the settings of a new repository, with KEPT and KEPT_SETTINGS of its own. It has no index then. A symbolic link goes,
+ * never what it names. Of the rest only MADE_AGAIN is deleted. Anything else, such as a directory that is no repository or
+ * one git does not put there, can be the only copy of something: it is moved out of git's way, to a directory
+ * `pharn-loop-left-*` beside the `modules/` it was in, or in the `.git` directory it was in, and goes with the run's
+ * worktree. The caller has checked that each holder is the run's
  * (directoryIn): everything in it is written or removed, and nothing out of it. `run` runs git in a directory and gives
  * its output as Latin-1; the new repository is made in one in `scratchIn`.
  */
@@ -195,36 +235,61 @@ export function renewRepositories(
     run(scratch, ["init", "--quiet"]);
     const made = join(scratch, ".git");
     const own = list(join(made, "config")).filter(([key]) => !STORAGE.test(key) && key !== "core.worktree");
+    // On the file system of what is moved there: the caller refuses another one mounted in a holder.
+    let leftIn = "";
+    let left: string | undefined;
+    const isLeft = (path: string): boolean => path.startsWith(join(leftIn, LEFT)) && isRealDirectory(path);
+    const setAside = (path: string): void => {
+      left ??= mkdtempSync(join(leftIn, LEFT));
+      const to = join(left, relative(leftIn, path));
+      mkdirSync(dirname(to), { recursive: true });
+      try {
+        renameSync(path, to);
+      } catch (error) {
+        // A git still at work there removes its own files, such as a lock.
+        if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) throw error;
+      }
+    };
+    /** Takes what is at `path` out of git's way. Deleted: a link, an empty directory, and, with `madeAgain`, git's files. */
+    const clear = (path: string, madeAgain = false): void => {
+      const stats = lstatSync(path, { throwIfNoEntry: false });
+      if (stats === undefined) return;
+      if (stats.isDirectory() && readdirSync(path).length === 0) rmdirSync(path);
+      else if (stats.isSymbolicLink() || (madeAgain && !(stats.isDirectory() && holdsDirectory(path)))) remove(path);
+      else setAside(path);
+    };
     // Beside the old one, which the new one replaces at once: a driver killed here leaves one or the other. In a file of
     // its own: a link a turn put at that name goes first.
     const replace = (path: string, content: string): void => {
       const text = `${path}.pharn-loop`;
-      remove(text);
+      clear(text, true);
       writeFileSync(text, content, { encoding: "latin1", flag: "wx" });
       renameSync(text, path);
     };
     const renew = (dir: string): void => {
+      nameAsGit(dir);
       const config = join(dir, "config");
       const kept = isRealFile(config) ? list(config).filter(([key]) => KEPT_SETTINGS.test(key)) : [];
       // Where the file system takes `CONFIG` for `config`, the new one would get that name, and go below.
-      if (!readdirSync(dir).includes("config") || isRealDirectory(config)) remove(config);
+      if (!readdirSync(dir).includes("config") || isRealDirectory(config)) clear(config);
       replace(config, configText([...own, ...kept, ...AS_RECORDED]));
       const head = join(dir, "HEAD");
       const text = headText(head);
       const listed = readdirSync(dir).includes("HEAD");
       if (!listed || !isRealFile(head) || text === null) {
-        if (!listed || isRealDirectory(head)) remove(head);
+        if (!listed || isRealDirectory(head)) clear(head);
         replace(head, text ?? readFileSync(join(made, "HEAD"), "latin1"));
       }
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (entry.name === "config") continue;
         // `objects` may be a link: git reads each object by its id (CORE-1383).
         if (KEPT.has(entry.name) && (!entry.isSymbolicLink() || entry.name === "objects")) continue;
-        remove(join(dir, entry.name));
+        const at = join(dir, entry.name);
+        if (!isLeft(at)) clear(at, MADE_AGAIN.has(entry.name));
       }
       // Without it git would take `dir` for no repository, and another submodule's could be in it.
       if (!isRealDirectory(join(dir, "refs"))) {
-        remove(join(dir, "refs"));
+        clear(join(dir, "refs"));
         mkdirSync(join(dir, "refs"));
       }
       for (const name of FROM_NEW) {
@@ -233,27 +298,35 @@ export function renewRepositories(
       }
       if (isRealDirectory(join(dir, "modules"))) renewNamed(join(dir, "modules"));
     };
-    /** Each repository in `dir`, a `modules/` or a directory in one: a submodule's name can have a `/`. */
-    const renewNamed = (dir: string): void => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const at = join(dir, entry.name);
-        if (!entry.isDirectory()) {
-          remove(at);
-          continue;
-        }
-        // U+FFFD: Node read a byte of the name that is not UTF-8, so `at` names another directory, if any.
+    const directoriesIn = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        if (!entry.isDirectory()) return [];
+        // U+FFFD: Node read a byte of the name that is not UTF-8, so the path names another directory, if any.
         if (entry.name.includes("\ufffd"))
           throw new Error(`cannot read ${dir}: the name of a directory in it is not UTF-8`);
+        return [join(dir, entry.name)];
+      });
+    const holdsRepository = (dir: string): boolean =>
+      directoriesIn(dir).some((at) => isRepository(at) || holdsRepository(at));
+    /** Each repository in `dir`, a `modules/` or a directory in one: a submodule's name can have a `/`. */
+    const renewNamed = (dir: string): void => {
+      for (const at of directoriesIn(dir)) {
+        if (isLeft(at)) continue;
         if (isRepository(at)) renew(at);
-        else {
-          renewNamed(at);
-          // An empty directory at a submodule's name is a repository git cannot read: with none there, it clones one.
-          if (readdirSync(at).length === 0) rmdirSync(at);
-        }
+        else if (holdsRepository(at)) renewNamed(at);
+        // A directory at a submodule's name is a repository git cannot read: with none there, it clones one.
+        else clear(at);
+      }
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) clear(join(dir, entry.name));
       }
     };
-    for (const dir of holders.modules) renewNamed(dir);
+    for (const dir of holders.modules) {
+      [leftIn, left] = [dirname(dir), undefined];
+      renewNamed(dir);
+    }
     for (const dir of holders.repositories) {
+      [leftIn, left] = [dir, undefined];
       if (isRepository(dir)) renew(dir);
       else renewNamed(dir);
     }
