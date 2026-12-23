@@ -86,35 +86,36 @@ const HEAD_TEXT = /^(?:ref:[ \t\n\r]*refs\/|[0-9a-fA-F]{40})/;
 const HEAD_BYTES = 255;
 
 /**
- * True when `dir` is a repository, or was one until a turn changed it: it has a HEAD and an `objects/` that git can enter.
- * By the names the directory lists: where the file system takes `head` for HEAD, git does too, and `renew` would remove it.
- * What `renew` leaves of one is a repository to git, so git puts no other submodule's inside it (`validate_submodule_git_dir`).
+ * True when `dir` is a repository, or was one until a turn changed it: it has an `objects/` that git can enter, with a HEAD
+ * beside it or the `pack/` git makes in it. One without a HEAD can still hold the only copy of a commit, so `renew` mends it.
+ * By the names the directory lists: where the file system takes `OBJECTS` for `objects`, git does too, and `renew` would
+ * remove it. What `renew` leaves of one is a repository to git, so git puts no other submodule's inside it
+ * (`validate_submodule_git_dir`).
  */
 function isRepository(dir: string): boolean {
   const names = readdirSync(dir);
-  if (!names.includes("HEAD") || !names.includes("objects")) return false;
-  if (isRealDirectory(join(dir, "HEAD"))) return false;
+  if (!names.includes("objects")) return false;
   const objects = join(dir, "objects");
   if (statSync(objects, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
   try {
     accessSync(objects, constants.X_OK);
-    return true;
   } catch {
     return false;
   }
+  return (names.includes("HEAD") && !isRealDirectory(join(dir, "HEAD"))) || isRealDirectory(join(objects, "pack"));
 }
 
 /**
  * The content git reads of the HEAD at `path`: of a file its own, and of a symbolic link to a ref, which git writes with
- * `core.preferSymlinkRefs`, the same as a file. Null for one git does not take, with which `dir` would be no repository.
+ * `core.preferSymlinkRefs`, the same as a file. Null for none, and for one git does not take, with which its directory would be no repository.
  */
 function headText(path: string): string | null {
-  const stats = lstatSync(path);
-  if (stats.isSymbolicLink()) {
+  const stats = lstatSync(path, { throwIfNoEntry: false });
+  if (stats?.isSymbolicLink()) {
     const to = readlinkSync(path);
     return to.startsWith("refs/") ? `ref: ${to}\n` : null;
   }
-  const text = stats.isFile() ? readFileSync(path, "latin1") : "";
+  const text = stats?.isFile() ? readFileSync(path, "latin1") : "";
   return HEAD_TEXT.test(text.slice(0, HEAD_BYTES)) ? text : null;
 }
 
@@ -209,9 +210,11 @@ export function renewRepositories(
       if (!readdirSync(dir).includes("config") || isRealDirectory(config)) remove(config);
       replace(config, configText([...own, ...kept, ...AS_RECORDED]));
       const head = join(dir, "HEAD");
-      if (!isRealFile(head) || headText(head) === null) {
-        const text = headText(head) ?? readFileSync(join(made, "HEAD"), "latin1");
-        replace(head, text);
+      const text = headText(head);
+      const listed = readdirSync(dir).includes("HEAD");
+      if (!listed || !isRealFile(head) || text === null) {
+        if (!listed || isRealDirectory(head)) remove(head);
+        replace(head, text ?? readFileSync(join(made, "HEAD"), "latin1"));
       }
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (entry.name === "config") continue;

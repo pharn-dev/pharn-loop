@@ -1077,8 +1077,8 @@
     template's included. Such a
     submodule reads no replace ref and no commit-graph file either. The `.git` directory of a submodule the
     run moved, when it is in the work tree, is made again the same way.
-    - A HEAD git does not read there, or no `refs/`, is mended, and the commits stay. A directory there that
-      holds no repository goes, so that the setup command clones that submodule again.
+    - A HEAD that is missing there or that git does not read, or no `refs/`, is mended, and the commits stay. A
+      directory there with no `objects/` of git's goes, so that the setup command clones that submodule again.
     - What you or an agent set there during the run, such as a `user.email`, a hook, a sparse checkout or an
       unlocked git-crypt key, is gone at the next round, and so is what another tool keeps there, such as
       git-annex's objects, a rebase in progress or the record of a `git worktree`. What the setup command

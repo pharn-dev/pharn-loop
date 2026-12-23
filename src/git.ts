@@ -882,8 +882,9 @@ export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.Pro
   // It makes `git config`, and no other command, read only the file it names, as createGit says.
   delete judged.GIT_CONFIG;
   const args = ["config", "--null", "--show-scope", "--get-regexp", SETUP_PROGRAMS];
-  // Status 0 at least: every git call here sets `core.fsmonitor` itself (DRIVER_CONFIG), which is not the repository's.
-  const listed = outputOf(args, spawnGit(cwd, args, { env: judged }));
+  // Status 0 at least: every git call here sets `core.fsmonitor` itself (DRIVER_CONFIG). That one, the last of the listing,
+  // is nobody's configuration, so it does not count.
+  const listed = outputOf(args, spawnGit(cwd, args, { env: judged })).replace(/command\0core\.fsmonitor\n\0$/, "");
   const modules = (): string => {
     const own = ["rev-parse", "--absolute-git-dir"];
     return join(outputOf(own, spawnGit(cwd, own, { env: judged })).replace(/\n$/, ""), "modules");

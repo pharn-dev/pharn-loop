@@ -227,6 +227,21 @@ describe("what a turn changed so that git takes the directory for no repository,
   // git keeps no submodule's repository in another one, and tells that by these.
   test.each<[string, (dir: string) => void]>([
     ["a HEAD git does not read", (dir) => writeFileSync(join(dir, "HEAD"), "x\n")],
+    ["no HEAD", (dir) => rmSync(join(dir, "HEAD"))],
+    [
+      "a directory in the place of HEAD",
+      (dir) => {
+        rmSync(join(dir, "HEAD"));
+        mkdirSync(join(dir, "HEAD"));
+      },
+    ],
+    [
+      "HEAD renamed to head",
+      (dir) => {
+        renameSync(join(dir, "HEAD"), join(dir, "other"));
+        renameSync(join(dir, "other"), join(dir, "head"));
+      },
+    ],
     ["a HEAD whose ref: is in capitals", (dir) => writeFileSync(join(dir, "HEAD"), "REF: refs/heads/main\n")],
     ["a HEAD with a space that is none to git", (dir) => writeFileSync(join(dir, "HEAD"), "ref:\vrefs/heads/main\n")],
     [
@@ -343,6 +358,16 @@ describe("setupCommandEnv", () => {
     repo.git("config", "submodule.lib.update", "!turn");
     const env = setupCommandEnv(repo.dir, repo.env);
     expect(execFileSync("git", ["config", "submodule.lib.update"], { cwd: repo.dir, env }).toString()).toBe("!mine\n");
+  });
+
+  test("leaves the fsmonitor of a person's global configuration, whatever the repository's own names", () => {
+    const repo = source();
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "core.fsmonitor", "mine");
+    repo.env.GIT_CONFIG_GLOBAL = global;
+    repo.git("config", "core.fsmonitor", "turn");
+    const env = setupCommandEnv(repo.dir, repo.env);
+    expect(execFileSync("git", ["config", "core.fsmonitor"], { cwd: repo.dir, env }).toString()).toBe("mine\n");
   });
 });
 
