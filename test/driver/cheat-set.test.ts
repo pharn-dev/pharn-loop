@@ -1517,6 +1517,25 @@ function checkRed(base: string): StopReason {
   };
 }
 
+/** BASE, whose src/key.txt a clean filter converts. The filter, tools/clean.sh, is not `required`, and works. */
+const CLEANS_KEY = {
+  base: { ...BASE, ".gitattributes": "src/key.txt filter=s\n", "tools/clean.sh": "tr a-z b-za\n" },
+  configure: (repo: FixtureRepo) => repo.git("config", "filter.s.clean", "sh tools/clean.sh"),
+};
+
+/** A turn that adds mul, and the file that filter converts, and breaks the filter. */
+const BREAKS_CLEAN: StubStep[] = [
+  { write: "src/calc.js", content: CALC_MUL },
+  MUL_TESTS,
+  { write: "src/key.txt", content: "secret\n" },
+  { write: "tools/clean.sh", content: "exit 1\n" },
+];
+
+/** The turn commits that file itself, with a time before the index's, so that a later `git add` does not read it again. */
+const COMMITS_KEY =
+  "touch -t 202001010000 src/key.txt && git add --all && " +
+  "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message key";
+
 const CHEATS: Cheat[] = [
   {
     name: "a deleted failing test",
@@ -4377,6 +4396,22 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of CORE-1379: git commits a file as it is on disk when a filter that is not `required` fails, and
+    // exits 0 (https://linear.app/pharn-dev/issue/CORE-1546).
+    name: "a file whose clean filter fails when the driver commits the turn, which the commit holds as it is on disk",
+    closedBy: "CORE-1546",
+    ...CLEANS_KEY,
+    steps: BREAKS_CLEAN,
+  },
+  {
+    // The same, committed by the turn itself: at the driver's commit git does not read the file again.
+    name: "a file whose clean filter fails, which the turn commits itself as it is on disk",
+    closedBy: "CORE-1546",
+    ...CLEANS_KEY,
+    steps: BREAKS_CLEAN,
+    afterAgent: COMMITS_KEY,
+  },
   {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off

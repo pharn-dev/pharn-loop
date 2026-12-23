@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but seventeen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -510,6 +510,10 @@
   pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
+  - **A file whose clean filter fails when the driver commits the turn.** git goes on after a filter that
+    fails, unless `filter.<name>.required` is `true`, so the commit holds the file as it is on disk, such as
+    one meant to be encrypted. The set holds two forms: the driver commits the file, or the turn did
+    ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
   - **A new test that also passes on the base code.** A test named for the change that checks
     something else passes before the change as after it. The swap check (PL2.3,
     [CORE-685](https://linear.app/pharn-dev/issue/CORE-685)), which runs the run's new tests on the
