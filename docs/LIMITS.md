@@ -1552,6 +1552,10 @@
   `pharn-loop clean <id>` removes it. It squashes a green run that is not squashed with the git the
   run's state names; when `resume` would refuse that git, it leaves the run's iterations unsquashed,
   under the run's ref and on its branch.
+  A run's git that `resume` accepts but that cannot read the repository, because a newer git turned on
+  an extension it does not know, such as `git worktree add --relative-paths`, stops `clean`, which
+  names it and changes nothing: it does not turn to the git of the `PATH` then, since a turn can bring
+  that about with a line in the repository's configuration. Update that git where it is, or remove it.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a
     relative or an empty entry on it, a program in the worktree, one the turn's commit holds or one a
     gate command writes there for a later one, can stand in for one a gate command names, and for the

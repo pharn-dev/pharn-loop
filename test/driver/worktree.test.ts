@@ -888,6 +888,30 @@ describe("the git a run started with (CORE-1356)", () => {
     expect(without.stdout).toContain(`config: cannot be read at ${base}: `);
   });
 
+  test("clean names the run's git when that one cannot read the repository, and changes nothing; clean removes the run once it is gone", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const { id, root } = await stoppedRun(repo, { steps: [] }, ["true"]);
+    plant(repo, id, { git: own.git });
+    // As a git older than an extension a newer one turned on since (`git worktree add --relative-paths`, 2.48).
+    const refuses = [
+      "#!/bin/sh",
+      'for arg in "$@"; do [ "$arg" = --version ] && { echo git version 2.44.0; exit 0; }; done',
+      "echo 'fatal: unknown repository extension found' >&2",
+      "exit 128",
+      "",
+    ].join("\n");
+    writeFileSync(own.git, refuses, { mode: 0o755 });
+
+    const kept = await runCli(["clean", id], repo);
+    expect(kept).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(kept.stderr).toContain(`fatal: unknown repository extension found, asked ${JSON.stringify(own.git)}\n`);
+    expect(existsSync(root)).toBe(true);
+    rmSync(own.git);
+    expect(await runCli(["clean", id], repo)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(existsSync(root)).toBe(false);
+  });
+
   test("resume refuses a run whose git is gone, changing nothing, and says what to do; clean then removes it", async () => {
     const repo = newRepo();
     const own = loggingGit(repo, "own");

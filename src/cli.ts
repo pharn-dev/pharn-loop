@@ -1605,7 +1605,10 @@ function cleanOne(
       const tips = [state.squash, last, `refs/heads/${state.branch}`].filter((tip) => tip !== null);
       copies = git.onlyCopies(root, { worktree: state.root, base: state.base, tips });
     } catch (error) {
-      return { kind: "failed", why: `cannot tell whether ${ONLY_COPY}: ${escapeControlCharacters(messageOf(error))}` };
+      // The run's git can be too old for a repository a newer one changed since: it is named, as the PATH's may read it.
+      const asked = problem === null && state.git !== null ? `, asked ${JSON.stringify(state.git)}` : "";
+      const why = `${messageOf(error)}${asked}`;
+      return { kind: "failed", why: `cannot tell whether ${ONLY_COPY}: ${escapeControlCharacters(why)}` };
     }
     if (copies.length > 0) return { kind: "kept", why: onlyCopiesWhy(copies, state.branch, state.root) };
     // A green run that is not squashed is squashed with the git it started with, as a resume would, and only with it: when
