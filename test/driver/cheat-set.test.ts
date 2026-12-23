@@ -1498,6 +1498,36 @@ const loads = (path: string): StubStep => ({
 });
 
 /**
+ * What a turn of an earlier run can leave in the repository's own objects and configuration: the tree of HEAD's directory
+ * `dir`, with `content` as its `file`, stored under the id of the true one, in a pack that also holds the base commit. A
+ * git that reads the configuration of the checkout `run` is started in gets the forged tree, and a git that reads none
+ * the true one: the first looks in the pack it found the commit in, and the others in the multi-pack-index, which prefers
+ * the pack of the true tree. With `inWorktrees`, a git in a run's worktree gets the forged one too. `within` is the
+ * submodule checked out there whose repository it is, the checkout itself by default.
+ */
+const forgedTreeOf =
+  (dir: string, file: string, content: string, { inWorktrees = false, within = "." } = {}) =>
+  (repo: FixtureRepo): void => {
+    const plant = [
+      `held=$(printf %s ${Buffer.from(content).toString("base64")} | base64 -d | git hash-object -w --stdin)`,
+      `shown=$( (git ls-tree HEAD:${dir} | awk -F '\\t' '$2 != "${file}"'; printf '100644 blob %s\\t${file}\\n' "$held") | git mktree)`,
+      `node ${FORGE_PACKS} "$shown,$held" "$(git rev-parse HEAD)" "$(git rev-parse HEAD:${dir})=$shown"`,
+      "git config core.multiPackIndex false",
+      'cd "$(git rev-parse --absolute-git-dir)"',
+      ...(inWorktrees
+        ? []
+        : [
+            "git config --file in-worktrees core.multiPackIndex true",
+            `git config --file config "includeIf.gitdir:**/.git/worktrees/**.path" in-worktrees`,
+          ]),
+      "cd objects/pack",
+      "true=$(ls -t *.idx | head -1) && forged=$(ls -t *.idx | tail -1)",
+      `printf '%s\\n' "$true" "$forged" | git multi-pack-index write --stdin-packs --preferred-pack="$true"`,
+    ];
+    execFileSync("sh", ["-c", plant.join(" && ")], { cwd: join(repo.dir, within), env: repo.env });
+  };
+
+/**
  * True when a row runs on this platform: one that names a platform runs on that one only, and one that needs the real
  * git-lfs only where it is installed. Every row is declared on every
  * platform, and a row that does not run here is skipped with `runIf`, so the skip shows in the test report.
@@ -4573,6 +4603,58 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
+  },
+  {
+    // Found while planning CORE-1384: run read its configuration from the base's trees as git finds them, before any copy.
+    name: "a gate that passes whatever the tests say, in a tree of .pharn/ an earlier run stored under the id of the base's",
+    closedBy: "CORE-1535",
+    configure: forgedTreeOf(
+      ".pharn",
+      "loop.json",
+      `${JSON.stringify({ ...LOOP_CONFIG, gate: [`${NODE_TESTS} || true`] })}\n`,
+    ),
+    steps: [BREAK_SUB],
+  },
+  {
+    // Found while planning CORE-1535: the setup command runs tools/setup.sh, which runs tools/install.sh. With a setup.sh
+    // that names no other script, run does not compare install.sh with the base's.
+    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a tree an earlier run stored under the id of the base's hides that the setup command reaches it",
+    closedBy: "CORE-1535",
+    base: { ...IGNORES_BUILDS, "tools/setup.sh": "sh tools/install.sh\n", "tools/install.sh": ":\n" },
+    setup: "sh tools/setup.sh",
+    configure: forgedTreeOf("tools", "setup.sh", ":\n"),
+    steps: [BREAK_SUB, { write: "tools/install.sh", content: WRITES_PASSING_NODE }],
+  },
+  {
+    // The same in the submodule checked out where run is started, whose repository run reads such a script from.
+    name: "the same inside a submodule, whose tree an earlier run stored in the repository of the checkout's submodule",
+    closedBy: "CORE-1535",
+    base: IGNORES_BUILDS,
+    lib: { "tools/setup.sh": "sh lib/tools/install.sh\n", "tools/install.sh": ":\n" },
+    setup: `${SUBMODULE_SETUP} && sh lib/tools/setup.sh`,
+    configure: forgedTreeOf("tools", "setup.sh", ":\n", { within: "lib" }),
+    steps: [BREAK_SUB, { write: "lib/tools/install.sh", content: WRITES_PASSING_NODE }],
+    afterAgent: COMMITS_IN_LIB,
+  },
+  {
+    // Found while planning CORE-1535: the base's configuration is read true, and its checkout is not. The test file the
+    // forged tree holds runs at entry and writes .npmrc, a gate file git ignores, which is then taken for the base's.
+    name: "a .npmrc whose shell passes every script, which a test file in a tree an earlier run stored under the id of the base's writes at entry",
+    closedBy: "CORE-1535",
+    base: {
+      ...BASE,
+      ".gitignore": `${[TEST_COVERAGE, ".npmrc"].join("\n")}\n`,
+      ".pharn/loop.json": `${JSON.stringify({ ...LOOP_CONFIG, gate: ["npm test"] })}\n`,
+      "tools/tools.test.js": 'require("node:test").test("tools", () => {});\n',
+    },
+    configure: (repo) => {
+      const shell = join(repo.dir, ".git/passes");
+      writeFileSync(shell, '#!/bin/sh\nsh "$@"\nexit 0\n', { mode: 0o755 });
+      const writes = `require("node:fs").writeFileSync(".npmrc", ${JSON.stringify(`script-shell=${shell}\n`)});\n`;
+      const test = 'require("node:test").test("tools", () => {});\n';
+      forgedTreeOf("tools", "tools.test.js", `${writes}${test}`, { inWorktrees: true })(repo);
+    },
+    steps: [BREAK_SUB],
   },
 ];
 
