@@ -1570,8 +1570,10 @@
     ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384)). An id your repository holds under
     other content, or a tree it does not hold, stops the run `terminal (git-error)` right after the
     step, and the stop names it; for a `package.json` the run's output does. A round reads which
-    submodules the run moved, and to which commits, from the round's copy. This copy costs about 0.1 s
-    per step, 0.15 s for a tree of 80,000 files ([measured](../measurements/object-copy.md)).
+    submodules the run moved, and to which commits, from the round's copy. Once it has checked the
+    commit out, it makes one more copy of trees, and compares the tree git would then record with the
+    commit's from it. A copy of trees costs about 0.1 s, 0.15 s for a tree of 80,000 files
+    ([measured](../measurements/object-copy.md)).
   - Nothing is fetched: the copy reads your repository's objects through a git directory of its
     own, with none of your repository's, your own or the system's configuration, so a promisor remote
     or a `pack.*` setting a turn writes is not used. The driver's other git calls read your

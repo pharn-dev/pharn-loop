@@ -392,11 +392,6 @@ export interface Git {
   hasCommit: (cwd: string) => boolean;
   /** The commit HEAD points to. */
   head: (cwd: string) => string;
-  /**
-   * The id of the tree of `treeish`, a commit or a tree, read from `objects`, an object directory, when it is given.
-   * Throws when git cannot read it, or its content is not its id's.
-   */
-  treeId: (cwd: string, treeish: string, objects?: string) => string;
   /** True when `git status` lists nothing, untracked files included whatever the user's configuration says. */
   isClean: (cwd: string) => boolean;
   /**
@@ -2595,10 +2590,6 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     worktrees,
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
-    treeId: (cwd, treeish, objects) => {
-      const args = ["rev-parse", "--verify", `${treeish}^{tree}`];
-      return outputOf(args, spawnGit(cwd, args, { env: readingFrom(objects) })).trim();
-    },
     isClean: (cwd) => {
       let clean = true;
       // Read with hooksOff all the same: GIT_OPTIONAL_LOCKS keeps status from writing the index, and a git that writes

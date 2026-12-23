@@ -662,15 +662,25 @@ describe("a step whose trees git cannot copy from their content to compare them 
     return { state, removed, compared, output: ports.collected() };
   }
 
-  test("every compared step reads one copy, of the base, the commit and the trees it left and started from, removed after it", async () => {
+  test("every compared step reads one copy, of the base and the commit and the tree it left, and a round one of its own, each removed after it", async () => {
     const repo = driverRepo();
     onTestFinished(repo.cleanup);
     const requests: { commits: readonly string[]; trees: readonly string[] }[] = [];
     const copies: string[] = [];
-    const read = new Set<string | undefined>();
+    // What each comparison was given, by the port's name: a comparison that names no copy shows here as undefined.
+    const read: Record<string, (string | undefined)[]> = { gateChanges: [], changedFiles: [], nonTestFiles: [] };
     const submodules: { treeish: string; objects: string | undefined }[] = [];
+    let counts = 0;
     const real = fixturePorts(repo);
     const ports = fixturePorts(repo, {
+      // The base's tests pass, and the one the test turn writes is red.
+      tests: {
+        clear: () => {},
+        read: () => {
+          counts += 1;
+          return { tests: 1, failed: counts === 1 ? 0 : 1, assertion: counts === 1 ? 0 : 1, missing: 0 };
+        },
+      },
       copyTrees: async (request) => {
         requests.push(request);
         const copy = await real.copyTrees(request);
@@ -678,13 +688,16 @@ describe("a step whose trees git cannot copy from their content to compare them 
         return copy;
       },
       gateChanges: (request) => {
-        read.add(request.objects);
+        read.gateChanges?.push(request.objects);
         return real.gateChanges(request);
       },
       changedFiles: (request) => {
-        // A round compares the tree it left with the commit's itself, without a copy: that call names none.
-        if ("objects" in request) read.add(request.objects);
+        read.changedFiles?.push(request.objects);
         return real.changedFiles(request);
+      },
+      nonTestFiles: (request) => {
+        read.nonTestFiles?.push(request.objects);
+        return real.nonTestFiles(request);
       },
       unrecordedSubmodules: (request) => {
         submodules.push({ treeish: request.treeish, objects: request.objects });
@@ -699,28 +712,46 @@ describe("a step whose trees git cannot copy from their content to compare them 
         return real.notCheckedOut(request);
       },
     });
-    const run = fixtureRun(repo, { task: "t", testFirst: "never", setup: "true" });
+    // The test turn writes a test, and the build turn, which finds it there, a file.
+    const agent = `if [ -e a.test.js ]; then ${WRITES_FEATURE}; else echo test > a.test.js; fi`;
+    // Red after the test turn, and green on the base and after the build turn.
+    const gates = ["[ ! -e a.test.js ] || [ -e feature.txt ]"];
+    const run = fixtureRun(repo, { task: "t", testFirst: "auto", setup: "true", junit: ["junit.xml"], agent, gates });
     const done = await startRun(run, ports);
-    expect(done.stop).toMatchObject({ stop: "green" });
-    const build = done.steps.find((step) => step.kind === "build");
-    const baseTree = repo.git("rev-parse", `${run.base}^{tree}`).trim();
-    const compared = done.steps.filter((step) => step.kind !== "check");
-    expect(requests).toHaveLength(compared.length);
-    for (const [at, { commit, tree }] of compared.entries()) {
-      expect(requests[at]?.commits).toEqual([...new Set([run.base, commit])]);
-      expect(requests[at]?.trees).toContain(tree);
-    }
-    expect(requests.find(({ commits }) => commits.length === 2)?.trees).toEqual([build?.tree, baseTree]);
+    expect(done.stop, ports.collected()).toMatchObject({ stop: "green" });
+    const compared = done.steps.filter(({ kind }) => !kind.startsWith("check"));
+    expect(compared.map(({ kind }) => kind)).toEqual(["setup", "entry", "test", "test-run", "build", "setup", "gate"]);
+    const [, , tested, , built] = compared.map(({ commit, tree }) => ({ commit, tree }));
+    const { base } = run;
+    const baseTree = repo.git("rev-parse", `${base}^{tree}`).trim();
+    // The tree a step started from is copied only when what it changed is compared with that one: not for the build turn.
+    expect(requests).toEqual([
+      { commits: [base], trees: [baseTree] },
+      { commits: [base], trees: [baseTree] },
+      { commits: [base, tested?.commit], trees: [tested?.tree, baseTree] },
+      { commits: [base, tested?.commit], trees: [tested?.tree] },
+      { commits: [base, built?.commit], trees: [built?.tree] },
+      // The round's own, once it checked its commit out: that and the tree the checkout left.
+      { commits: [built?.commit], trees: [built?.tree] },
+      { commits: [base, built?.commit], trees: [built?.tree] },
+      { commits: [base, built?.commit], trees: [built?.tree] },
+    ]);
+    const [setup, entry, test, testRun, build, round, later, gate] = copies;
+    expect(read).toEqual({
+      gateChanges: [setup, entry, test, testRun, build, later, gate],
+      changedFiles: [entry, testRun, round, later, gate],
+      nonTestFiles: [test],
+    });
     // The record from before the first turn is read without a copy: no turn of the run could store anything yet.
-    const copyOf = (kind: string): string | undefined =>
-      copies[compared.findIndex((step) => step.kind === kind && step.iteration === 1)];
-    const [before, after] = [
-      { treeish: baseTree, objects: undefined },
-      { treeish: build?.commit, objects: copyOf("build") },
-    ];
-    const setup = { treeish: build?.commit, objects: copyOf("setup") };
-    expect(submodules).toEqual([before, before, before, after, after, setup, setup]);
-    expect([...read]).toEqual(copies);
+    const before = { treeish: baseTree, objects: undefined };
+    const after = { treeish: built?.commit, objects: build };
+    const again = { treeish: built?.commit, objects: later };
+    expect(submodules).toEqual([
+      ...[before, before, before],
+      { treeish: tested?.commit, objects: test },
+      ...[after, after],
+      ...[again, again],
+    ]);
     expect(copies.filter((objects) => existsSync(objects))).toEqual([]);
   });
 
@@ -770,6 +801,29 @@ describe("a step whose trees git cannot copy from their content to compare them 
 
 describe("a round whose commit git cannot copy from the objects' content", () => {
   const ROUND = `gate ${JSON.stringify("true")} (iteration 1)`;
+
+  test("the copy a round compares its own checkout from, when it names an object, stops the run, naming it on the output", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const id = "a".repeat(40);
+    const removed: string[] = [];
+    const real = fixturePorts(repo);
+    const ports = fixturePorts(repo, {
+      // Every other copy of trees holds the base.
+      copyTrees: async (request) =>
+        request.commits.includes(run.base)
+          ? real.copyTrees(request)
+          : { objects: "/no/such/copy", mismatched: [id], missing: [], remove: () => removed.push("copy") },
+    });
+    const state = await startRun(run, ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: ROUND });
+    expect(state.steps.at(-1)?.kind).toBe("build");
+    expect(removed).toEqual(["copy"]);
+    expect(ports.collected()).toContain(
+      `pharn-loop: cannot leave the commit alone in the work tree before ${ROUND}: git's objects ${id} do not hold what their ids name\n`,
+    );
+  });
 
   test("a round copies the turn's commit and the tree the run held before its first turn", async () => {
     const repo = driverRepo();

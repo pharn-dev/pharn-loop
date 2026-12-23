@@ -113,6 +113,62 @@ test("a round holds the turn's commit and what the setup command installs, and n
   expect(later).toMatchObject({ timeoutMs: 120_000, changedFiles: [] });
 });
 
+/**
+ * Commits gen/, whose tree git wrote with zero-padded modes for directories, or with a file's mode as 100664, as trees in
+ * old histories have them: git reads the same files there, and writes them under another id when it writes that tree.
+ */
+function oldTree(repo: FixtureRepo, [directory, file]: [string, string]): void {
+  const git = (args: string[], input?: string | Buffer): string =>
+    execFileSync("git", args, { cwd: repo.dir, env: repo.env, input, encoding: "utf8" }).trim();
+  const blob = git(["hash-object", "-w", "--stdin"], "x\n");
+  const tree = (mode: string, name: string, id: string): string =>
+    git(
+      ["hash-object", "-t", "tree", "-w", "--stdin", "--literally"],
+      Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]),
+    );
+  const gen = tree(directory, "sub", tree(file, "x.txt", blob));
+  const root = git(["mktree"], `${git(["ls-tree", "HEAD"])}\n040000 tree ${gen}\tgen\n`);
+  git(["reset", "--quiet", "--hard", git(["commit-tree", root, "-p", "HEAD", "-m", "an old tree"])]);
+}
+
+test.each([
+  ["a directory's mode as 040000", ["040000", "100644"]],
+  ["a file's mode as 100664", ["40000", "100664"]],
+] as [string, [string, string]][])(
+  "a base that holds a tree with %s, which git writes under another id today, goes on as any other",
+  async (_, modes) => {
+    // git status refreshes the index, which keeps gen/'s own id for the turn's commit. The round's checkout writes the
+    // index anew, and git then gives the same files another id.
+    const repo = driverRepo(FILES);
+    onTestFinished(repo.cleanup);
+    oldTree(repo, modes);
+    const ports = fixturePorts(repo);
+    const agent = "git status > /dev/null && echo changed > code.txt";
+    const state = await startRun(fixtureRun(repo, { agent, testFirst: "never" }), ports);
+    expect(state.stop, ports.collected()).toMatchObject({ stop: "green" });
+    // The two ids differ, or the run would show nothing.
+    const [turn, gate] = ["build", "gate"].map((kind) => state.steps.find((step) => step.kind === kind)?.tree);
+    expect(gate).not.toBe(turn);
+  },
+);
+
+test("a fix turn that prunes what no commit holds, the tree the setup command before it left too, goes on", async () => {
+  // The first turn has the setup command write a file git does not ignore: that round is red, and no commit holds its tree.
+  // Nothing the fix turn leaves is compared with it.
+  const repo = driverRepo(FILES);
+  onTestFinished(repo.cleanup);
+  const ports = fixturePorts(repo);
+  const setup = "[ ! -e asks ] || echo x > generated.txt";
+  const commits = "git add --all && git commit --quiet --message fix && git prune --expire=now";
+  const agent = `if [ -e asks ]; then rm asks && ${commits}; else echo changed > code.txt && : > asks; fi`;
+  const state = await startRun(fixtureRun(repo, { setup, agent, testFirst: "never" }), ports);
+  expect(state.stop, ports.collected()).toMatchObject({ stop: "green" });
+  expect(state.steps.find((step) => step.iteration === 1 && step.kind === "setup")?.changedFiles).toEqual([
+    "generated.txt",
+  ]);
+  expect(state.iteration).toBe(2);
+});
+
 test("with no setup command a round starts with the first gate command, on the commit alone", async () => {
   const { state } = await run({
     setup: null,

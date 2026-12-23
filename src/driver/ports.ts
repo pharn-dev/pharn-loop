@@ -297,7 +297,7 @@ export interface Ports {
   /**
    * A copy like `copyObjects`' of `commits` and `trees` without their files' contents: what `gateChanges`,
    * `nonTestFiles`, `changedFiles`, `unrecordedSubmodules`, `alteredSubmodules` and `notCheckedOut` read as `objects`
-   * after a step (CORE-1384). Throws as `copyObjects` does.
+   * after a step, and `changedFiles` once a round checked its commit out (CORE-1384). Throws as `copyObjects` does.
    */
   copyTrees: (request: { commits: readonly string[]; trees: readonly string[] }) => Promise<ObjectCopy>;
   /**
@@ -358,16 +358,12 @@ export interface Ports {
   }) => readonly string[];
   /**
    * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, or a commit for
-   * `from`, relative to its root: added, removed or changed, a report the run names like any other file. When the submodules' part of the ids
-   * differs, every submodule either tree records, by its path and a `/`. Empty when the two ids are the same. Throws when
+   * `from`, relative to its root: added, removed or changed, a report the run names like any other file. When the
+   * submodules' part of the ids differs, every submodule either tree records, by its path and a `/`. Empty when the two
+   * ids are the same, or name the same files. Read from `objects`, a copy `copyTrees` made, which holds both. Throws when
    * git cannot compare them. The driver never reads the entries: it stops the run when there is one, and records them.
    */
-  changedFiles: (request: {
-    root: string;
-    from: string;
-    to: string;
-    objects?: string | undefined;
-  }) => readonly string[];
+  changedFiles: (request: { root: string; from: string; to: string; objects: string }) => readonly string[];
   /**
    * The stat of each file git does not ignore in the work tree at `root`, tracked or not, those of its checked-out
    * submodules included, and the times of each directory above one, the root and the one above it included: what

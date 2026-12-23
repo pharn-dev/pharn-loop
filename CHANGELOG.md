@@ -379,7 +379,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   nested script to pass, break the code in the test turn so that its test was red, or have the gate run
   on a submodule commit the run did not record, and the run ended green. The driver now reads the trees
   it compares from a copy git wrote from their content, and hashes each `package.json` it compares. Such
-  a run stops `terminal (git-error)`. It costs about 0.1 s per step
+  a run stops `terminal (git-error)`, or as the change it hid does when the copy gets the true object. It
+  costs about 0.1 s per step, and once more per round
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)).
 
 ## [0.3.0] - 2026-12-20

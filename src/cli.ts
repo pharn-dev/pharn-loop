@@ -2005,7 +2005,8 @@ export function nonTestFiles(
  * gave: a tree, then, when submodules are checked out, a `+` and the id of their own work trees. No file is left out, a
  * report the run names neither: git must ignore it. When the submodule part differs, every submodule either tree records
  * is named by its path with a `/`: the port cannot tell which one changed, or whether one was checked out or removed. So
- * the result is empty only when the ids are the same.
+ * the result is empty only when the ids are the same, or are two of the same files: git reads a tree an older git wrote
+ * with a mode as `040000` or `100664`, and writes the same files under another id.
  */
 export function changedFiles(
   git: Git,
@@ -2020,10 +2021,6 @@ export function changedFiles(
     for (const tree of [fromTree, toTree]) {
       for (const { path } of git.gitlinks(root, tree, objects)) changed.add(`${path}/`);
     }
-  }
-  // `from` may be a commit. git hashes a commit whose tree it is asked for, and not the trees a diff reads.
-  if (changed.size === 0 && fromTree !== toTree && git.treeId(root, fromTree, objects) !== toTree) {
-    throw new Error(`git names no file that differs between ${fromTree} and ${toTree}, which are not the same tree`);
   }
   return [...changed];
 }

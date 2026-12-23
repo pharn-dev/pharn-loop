@@ -79,17 +79,12 @@ describe("a tree of the base stored with the content of the turn's", () => {
     expect(nonTestFiles(git, request)).toEqual([]);
     expect(nonTestFiles(git, { ...request, objects })).toEqual(["src/a.js"]);
     expect(changedFiles(git, { root: repo.dir, from, to, objects })).toEqual(["src/a.js"]);
-    // Without a copy the diff names no file, and two trees with other ids are not the same: it is never "none".
-    expect(() => changedFiles(git, { root: repo.dir, from, to })).toThrow(
-      `git names no file that differs between ${from} and ${to}, which are not the same tree`,
-    );
   });
 });
 
 test("a commit and its own tree differ in nothing", async () => {
   const { repo, base, turn, git, id } = twoCommits({ "a.js": "a\n" }, { "a.js": "b\n" });
   const request = { root: repo.dir, from: turn, to: id(`${turn}^{tree}`) };
-  expect(changedFiles(git, request)).toEqual([]);
   expect(changedFiles(git, { ...request, objects: await treesOf(repo, [base, turn]) })).toEqual([]);
 });
 

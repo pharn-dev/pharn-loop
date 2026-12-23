@@ -28,7 +28,8 @@ was written by hand.
 | Generated, 80,000 files (a tree the size of Linux's) | 80,003 | 84,274 | about 970 MB (420 MB packed) | 7.7–7.8 s | 3.3–4.3 s | 15.9–17.6 s |
 | The same, objects new since the base only | | 71 | 0.8 MB | 0.07 s | 0.1 s | |
 
-The commits and trees alone, without the files, which the driver copies after each step it compares
+The commits and trees alone, without the files, which the driver copies after each step it compares, and
+once more per round after the checkout
 ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384)), measured on 2026-12-23 on the same laptop with
 the same versions, with other processes running beside it:
 

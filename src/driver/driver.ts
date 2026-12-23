@@ -523,7 +523,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         break;
       }
       try {
-        roundTree = leaveCommitAlone(ports, state, step, othersFiles, copy.objects);
+        roundTree = await leaveCommitAlone(ports, state, step, othersFiles, copy.objects);
       } finally {
         copy.remove();
       }
@@ -664,8 +664,13 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // changed a gate file git ignores, which neither HEAD nor the tree shows, and the build turn must not start on it.
     const ran = promptPath === null ? exitCode !== null : !asked && committed;
     const isCheck = step.kind === "check" || step.kind === "check-tests";
-    // The tree a gate command or a later setup command started from, when the driver made it.
-    const startTree = laterSetup ? commitTree : roundTree;
+    // The tree the step started from, when what it changed is compared with that: a gate command and a later setup
+    // command, from the one the driver made when it made one, and a test turn. Another agent turn may have pruned it.
+    const startTree =
+      gateCommand || laterSetup || step.kind === "test"
+        ? ((laterSetup ? commitTree : roundTree) ??
+          (state.steps.length === 0 ? state.baseTree : (state.steps.at(-1)?.tree ?? null)))
+        : null;
     // What is compared is read from a copy of the commits and trees that git wrote from their content: git reads a tree by
     // the id it is stored under, and an agent turn or a gate command can store another under it (CORE-1384).
     const copy = !isCheck && workTree !== null && ran ? await copyTrees(ports, state, step, workTree, startTree) : null;
@@ -822,7 +827,7 @@ function readGateChanges(
   state: RunState,
   step: Step,
   tree: string,
-  objects: string | undefined,
+  objects: string,
 ): string[] | "unreadable" {
   try {
     const { root, base, watch, ignoredGateFiles: ignored, conversions } = state;
@@ -858,13 +863,13 @@ function recordedOtherwise(paths: readonly string[]): string {
  * every file back is not the commit's (CORE-1345). Null when the port could not, or the tree is another: why is written
  * to the output. The commit is checked out from `objects`, the copy `copyRoundObjects` made.
  */
-function leaveCommitAlone(
+async function leaveCommitAlone(
   ports: Ports,
   state: RunState,
   step: Step,
   setAside: boolean,
   objects: string,
-): string | null {
+): Promise<string | null> {
   try {
     const keep = Object.keys(state.ignoredGateFiles ?? {});
     const before = committedTree(treeBeforeTurns(state));
@@ -881,10 +886,23 @@ function leaveCommitAlone(
     }
     const tree = ports.tree(state.root, state.conversions);
     const commit = state.steps.at(-1)?.commit ?? ports.head(state.root);
-    // Not from `objects`, which does not hold a tree that is not the commit's. Two trees that differ are never the same to
-    // the port, whatever the repository holds under their ids.
-    const other = ports.changedFiles({ root: state.root, from: commit, to: committedTree(tree) });
-    if (other.length > 0) throw new Error(recordedOtherwise(other));
+    // Not from `objects`, which does not hold a tree that is not the commit's: from a copy of the trees alone. The two ids
+    // alone do not say it: git keeps a tree an older git wrote, such as one with a mode of `040000`, under its id until a
+    // file there is staged again, and then writes the same files under another.
+    const trees = await ports.copyTrees({ commits: [commit], trees: [committedTree(tree)] });
+    try {
+      const lacks = lackedBy(trees, "that the driver compares, and a run fetches nothing");
+      if (lacks !== null) throw new Error(lacks);
+      const other = ports.changedFiles({
+        root: state.root,
+        from: commit,
+        to: committedTree(tree),
+        objects: trees.objects,
+      });
+      if (other.length > 0) throw new Error(recordedOtherwise(other));
+    } finally {
+      trees.remove();
+    }
     return tree;
   } catch (error) {
     ports.output(
@@ -928,30 +946,31 @@ async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Prom
 
 /** `copy`, or, once it is removed, the stop that names the objects it lacks: those the repository lacks are `needed`. */
 function wholeCopy(copy: ObjectCopy, step: Step, needed: string): ObjectCopy | { stop: string } {
-  const { mismatched, missing } = copy;
-  if (mismatched.length === 0 && missing.length === 0) return copy;
+  const lacks = lackedBy(copy, needed);
+  if (lacks === null) return copy;
   copy.remove();
-  return {
-    stop:
-      mismatched.length > 0
-        ? `${stepName(step)}: git's objects ${namedObjects(mismatched)} do not hold what their ids name`
-        : `${stepName(step)}: the repository does not hold git's objects ${namedObjects(missing)} ${needed}`,
-  };
+  return { stop: `${stepName(step)}: ${lacks}` };
+}
+
+/** The objects `copy` lacks, as a stop names them, those the repository lacks as `needed`; null when it lacks none. */
+function lackedBy({ mismatched, missing }: ObjectCopy, needed: string): string | null {
+  if (mismatched.length > 0) return `git's objects ${namedObjects(mismatched)} do not hold what their ids name`;
+  if (missing.length > 0) return `the repository does not hold git's objects ${namedObjects(missing)} ${needed}`;
+  return null;
 }
 
 /**
  * A copy of the commits and the trees, without their files, that the driver compares after `step`, that git wrote from
- * their content: the base, the commit and the tree `step` left, and the tree it started from, `startTree` or the one the
- * step before it left. Or the step a stop names when there is none, as `copyRoundObjects` says it.
+ * their content: the base, the commit and the tree `step` left, and `from`, the tree it started from, null when nothing
+ * is compared with that. Or the step a stop names when there is none, as `copyRoundObjects` says it.
  */
 async function copyTrees(
   ports: Ports,
   state: RunState,
   step: Step,
   { commit, tree }: { commit: string; tree: string },
-  startTree: string | null,
+  from: string | null,
 ): Promise<ObjectCopy | { stop: string }> {
-  const from = startTree ?? (state.steps.length === 0 ? state.baseTree : (state.steps.at(-1)?.tree ?? null));
   const trees = [...new Set([tree, ...(from === null ? [] : [from])].map(committedTree))];
   const commits = [...new Set([state.base, commit])];
   let copy: ObjectCopy;
@@ -967,7 +986,7 @@ async function copyTrees(
 /**
  * The files git does not ignore that `step`, a gate command or a later setup command, changed in the work tree, whose
  * tree id is now `tree`, or "unreadable" when the port could not say: why is written to the output. They are compared with
- * `roundTree`, the tree of the commit the driver left alone there before the step, else with the tree the previous
+ * `from`, the tree of the commit the driver left alone there before the step, else the tree the previous
  * step left, the base's before any step, also when the driver removed the reports before the command: a tree that then
  * holds a report is one whose commit holds it, or that the setup command left it in, and the tests may load code from
  * there that the command wrote, so the report is named whether the command wrote it again with other bytes or left it
@@ -977,12 +996,10 @@ function readChangedFiles(
   ports: Ports,
   state: RunState,
   step: Step,
-  roundTree: string | null,
+  from: string | null,
   tree: string,
-  objects: string | undefined,
+  objects: string,
 ): string[] | "unreadable" {
-  const last = state.steps.at(-1);
-  const from = roundTree ?? (last === undefined ? state.baseTree : last.tree);
   try {
     if (from === null) throw new Error("the step before it recorded no tree");
     return [...ports.changedFiles({ root: state.root, from, to: tree, objects })];
@@ -1062,7 +1079,7 @@ function readNonTests(
   state: RunState,
   step: Step,
   { commit, tree }: { commit: string; tree: string },
-  objects: string | undefined,
+  objects: string,
 ): string[] | "unreadable" {
   const from = state.steps.at(-1)?.tree ?? state.baseTree;
   try {
@@ -1173,13 +1190,7 @@ function readSubmodulesBeforeTurns(
  * at another commit just before the run's first agent turn. With `leftOut`, one whose index leaves a file off the disk
  * counts as not checked out. Throws when the port does.
  */
-function readNotCheckedOut(
-  ports: Ports,
-  state: RunState,
-  commit: string,
-  objects: string | undefined,
-  leftOut = false,
-): string[] {
+function readNotCheckedOut(ports: Ports, state: RunState, commit: string, objects: string, leftOut = false): string[] {
   const before = state.notCheckedOutBeforeTurns ?? {};
   return newlyUnrecorded(before, ports.notCheckedOut({ root: state.root, treeish: commit, before, leftOut, objects }));
 }
@@ -1196,7 +1207,7 @@ function readUnrecorded(
   state: RunState,
   step: Step,
   commit: string,
-  objects: string | undefined,
+  objects: string,
 ): { unrecorded: string[]; notCheckedOut: string[] } | "unreadable" {
   try {
     // The setup command may add what files it likes in a submodule, as at entry. A file of the recorded commit it leaves
