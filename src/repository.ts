@@ -4,17 +4,20 @@ import {
   fstatSync,
   lstatSync,
   openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
   statSync,
 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import type { RepositoryPlaces } from "./worktree-path.js";
 
 // Where the repository of a directory is, found from its files alone: no git is started (CORE-1366). `resume`, `answer`,
 // `clean` and `status` run the git that a run's state names, and the state is in the repository. A git of the PATH asked
 // where that is would run first, as the user: one an agent turn put in an earlier directory of the PATH, such as the
-// checkout's node_modules/.bin, could name itself in the state then, and judge the run.
+// checkout's node_modules/.bin, could name itself in the state then, and judge the run. `host` and `init` start no git at
+// all for the same reason, and `run` finds here which directories no git may come from (`placesOf`, CORE-1536).
 //
 // It finds what git finds (gitrepository-layout, and GIT_DIR in git's manual), with two differences, since it reads no
 // configuration: `core.worktree` does not move the root, and a GIT_DIR that names a bare repository is not refused. Nor
@@ -79,6 +82,24 @@ export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository 
       throw new Error(`not inside a git work tree: no git repository at ${here} or above it`);
     }
   }
+}
+
+/**
+ * The directories of `repository`: its work tree, its git common directory, and its worktrees as `git worktree list`
+ * names them, read from the files git reads them from, with no git started. The main worktree, the first, is the directory
+ * that holds a common directory named `.git`, whether or not the configuration calls that one bare. git does not record
+ * where the main worktree of any other common directory is: it is named as a bare repository then, which is no work tree.
+ */
+export function placesOf({ root, commonDir }: Repository): RepositoryPlaces {
+  const bare = basename(commonDir) !== ".git";
+  const main = { path: bare ? commonDir : dirname(commonDir), bare };
+  const records = join(commonDir, "worktrees");
+  const linked = (absentAsNull(() => readdirSync(records)) ?? []).flatMap((id) => {
+    const record = join(records, id);
+    const dotGit = textOf(join(record, "gitdir"))?.replace(/[\r\n]+$/, "");
+    return dotGit ? [{ path: dirname(pathFrom(record, dotGit)), bare: false }] : [];
+  });
+  return { checkout: root, gitDir: commonDir, worktrees: [main, ...linked] };
 }
 
 /** The directory a ceiling names, symbolic links resolved. None when it cannot be read: git leaves such a ceiling out. */

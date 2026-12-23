@@ -36,8 +36,9 @@ and reads `status`.
   validates the configuration file against the schema and holds the table of its keys and their
   options, `text.ts` shows text from outside as text, `task.ts` reads the task from an argument, a
   file or standard input and finds its acceptance criteria, `repository.ts` finds the repository
-  for `resume`, `answer`, `clean` and `status` from its files, starting no git, `git.ts` finds the git
-  that judges a run, and for those four puts the one the run's state names in its place,
+  and its worktrees from its files for every command, starting no git, `git.ts` finds the git
+  that judges a run, outside the repository, and for `resume`, `answer`, `clean`
+  and `status` puts the one the run's state names in its place,
   reads git facts, makes a run's git writes (worktree, commits, squash, clean), runs each git of a turn's
   commit in a process group of its own, killed once it ends, and holds the oldest
   git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree,

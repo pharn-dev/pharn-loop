@@ -3,7 +3,16 @@
 // Edges E1 to E12 are the table in src/driver/machine.ts. After every run, the developer's checkout is as it was, and the
 // run's branch holds exactly what the stub agent wrote, committed: the driver writes nothing of its own in a work tree.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -380,7 +389,8 @@ describe("a run that cannot start", () => {
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const env = { ...isolatedGitEnv(), GIT_CEILING_DIRECTORIES: tmpdir() };
     const result = await runCli(["run", TASK, "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE], dir, env);
-    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: "pharn-loop: not inside a git work tree\n" });
+    const why = `not inside a git work tree: no git repository at ${realpathSync(dir)} or above it`;
+    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}\n` });
   });
 
   test("is not blocked by a run whose driver's process id now names another process", async () => {

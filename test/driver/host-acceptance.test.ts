@@ -398,32 +398,33 @@ describe("pharn-loop host", () => {
   test("outside a work tree, host accepts nothing", async () => {
     const repo = newRepo();
     const ran = await onHost(["host", "accept"], { ...repo, dir: repo.stateHome });
-    expect(ran).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: "pharn-loop: not inside a git work tree\n" });
+    const why = `not inside a git work tree: no git repository at ${repo.stateHome} or above it`;
+    expect(ran).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}\n` });
     expect(readdirSync(repo.home)).toEqual([]);
   });
 
-  // host lists the worktrees with `git worktree list --porcelain -z`, which git before 2.36 refuses (CORE-1391).
-  test("accept, revoke and status refuse a git older than 2.36.0 before they ask git anything, and change nothing", async () => {
-    const tooOld = {
-      code: EXIT_STOPPED,
-      stdout: "",
-      stderr: "pharn-loop: git 2.35.9 is older than 2.36.0, the oldest git this pharn-loop runs: install a newer git\n",
-    };
+  // They refused such a git while they listed the worktrees with `git worktree list -z` (CORE-1391). They read the
+  // repository's files now, and start no git (CORE-1536).
+  test("accept, revoke and status start no git: one older than 2.36.0 on the PATH, or none, does not stop them", async () => {
     const repo = newRepo();
-    const record = await accept(repo);
-    const text = readFileSync(record, "utf8");
-    const old = { PATH: fakeGit(repo, "2.35.9").PATH };
-    for (const action of ["accept", "revoke", "status"]) {
-      expect(await onHost(["host", action], repo, old)).toEqual(tooOld);
+    // A newline in its name: the older list form cuts a path short there.
+    const linked = join(repo.stateHome, "a\nlinked worktree");
+    repo.git("worktree", "add", "--quiet", "--detach", linked);
+    const record = recordPath(repo);
+    for (const PATH of [fakeGit(repo, "2.35.9").PATH, "/no/such/directory"]) {
+      for (const dir of [repo.dir, linked]) {
+        const at = { ...repo, dir };
+        const accepted = await onHost(["host", "accept"], at, { PATH });
+        expect(accepted).toMatchObject({ code: EXIT_OK, stderr: "" });
+        expect(accepted.stdout).toContain(`\nrecord: ${record}\n`);
+        const shown = await onHost(["host", "status"], at, { PATH });
+        expect(shown).toMatchObject({ code: EXIT_OK, stderr: "" });
+        expect(shown.stdout).toContain("host execution: accepted on ");
+        const revoked = await onHost(["host", "revoke"], at, { PATH });
+        expect(revoked).toMatchObject({ code: EXIT_OK, stderr: "" });
+        expect(existsSync(record)).toBe(false);
+      }
     }
-    expect(readFileSync(record, "utf8")).toBe(text);
-    // Before it looks for the work tree, and after the usage errors.
-    expect(await onHost(["host", "status"], { ...repo, dir: repo.stateHome }, old)).toEqual(tooOld);
-    expect((await onHost(["host", "allow"], repo, old)).code).toBe(EXIT_USAGE);
-
-    const fresh = newRepo();
-    expect(await onHost(["host", "accept"], fresh, { PATH: fakeGit(fresh, "2.35.9").PATH })).toEqual(tooOld);
-    expect(readdirSync(fresh.home)).toEqual([]);
   });
 
   test("accept and revoke exit 1 and say why when the place cannot be changed", async () => {

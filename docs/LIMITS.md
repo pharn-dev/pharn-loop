@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but nineteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fourteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -490,7 +490,9 @@
   in a directory of the `PATH`, the worktree's or the checkout's `node_modules/.bin`, does not hide a
   deleted failing test, while the same command goes on with the run or once `answer` goes on with
   it after the turn asked a question, also when that `git` would write its own path into the run's
-  state as soon as anything starts it, and when `status` shows the questions first; and an `sh` it
+  state as soon as anything starts it, and when `status`, `host status`, `init --check`, or `status` or
+  `clean` for another run whose own git is gone, runs before `answer`. Nor does a `git` that an earlier
+  run's turn left in the checkout's `node_modules/.bin`, for the next run to find; and an `sh` it
   puts there does not stand in for pharn-guard (below). A
   turn that stores other content under the id of a file its commit holds, the base's test file
   under the id of the test file it wrote, or its test file without the failing test under the id
@@ -560,17 +562,6 @@
     every form. A file the test writes into the directory of a submodule that is not checked out, and
     removes again, is the same. So is one at the path of a file that the sparse checkout your setup
     command sets in a submodule leaves out in every round: no gate command ever runs on that file.
-  - **A `git` put in an earlier directory of the `PATH`, started by another command before `answer`, or
-    by the next `run`.**
-    A turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
-    question. `answer`, `status`, `resume` and `clean` do not start it for that run. But `run`, `init`
-    and every `host` command start the git of their `PATH`, and so do `clean` and `status` for another
-    run whose own git is gone: started once, it writes its own path into the state of the run that
-    waits, and the state's seal, as any program that runs as your user in no sandbox can. `answer` then
-    runs it as the run's git, and it hides a deleted failing test. The set holds the form with
-    `host status`, `init --check`, and `status` and `clean` for such a run. The next `run` is judged by
-    the `git` a turn left there too, which the set holds as a fifth form
-    ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)).
   - **Code that a process in a process group or session of its own writes where git ignores it, while the
     gate runs.** An agent turn that exits by itself, or a filter when the driver commits the turn, can
     start such a process. No kill of the turn's or the commit's group reaches it. It can wait for a gate
@@ -1810,7 +1801,8 @@
   directory a program starts in: in the worktree, a `git` an agent turn wrote there would answer for
   the run ([CORE-1282](https://linear.app/pharn-dev/issue/CORE-1282)). So `run` looks
   git up before it asks it anything, only in the absolute directories of the
-  `PATH` that are not in a run's worktree, and reads that git's version. The driver's own calls, the
+  `PATH` that are not in a run's worktree and whose `git` is not in your repository (below), and
+  reads that git's version. The driver's own calls, the
   check's and pharn-guard's then all start that one file, also when an earlier directory of the
   `PATH` gets a `git` meanwhile. pharn-guard starts git by its name: a script in the check's git
   directory, first on its `PATH`, starts that file. When that script cannot be started, since the
@@ -1822,7 +1814,7 @@
   program only such an entry leads to does not run: git prints an error, which pharn-loop does not
   show, and goes on, so the commit holds the raw file. Set `filter.<name>.required` to `true` to make
   it a stop: git then fails, and the command ends with its error. When only a relative or an empty
-  entry leads to a git, `run`, `host` and `init` refuse to start. `run` keeps the path it
+  entry leads to a git, `run` refuses to start. `run` keeps the path it
   found git at in the run's state, as it is on the `PATH`, not where a link there leads
   ([CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356)); with no `PATH` it keeps none, and git
   is the system's own. `resume`, `answer`, `clean` and `status` start no git to find the repository
@@ -1851,6 +1843,26 @@
   an extension it does not know, such as `git worktree add --relative-paths`, stops `clean`, which
   names it and changes nothing: it does not turn to the git of the `PATH` then, since a turn can bring
   that about with a line in the repository's configuration. Update that git where it is, or remove it.
+  - No `pharn-loop` command runs a `git` of the `PATH` that is in your repository
+    ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)): in the checkout, the main worktree, a
+    linked worktree or the git directory, or reached through a symbolic link there. An agent turn can
+    have written it, as in the checkout's `node_modules/.bin`, which `npx` puts first. `host` and `init`
+    start no git at all, and find the repository from its files, as above. `run`, `resume`, `answer`,
+    `clean` and `status` pass over such an entry of the `PATH`, name the first one on standard error, and
+    find the next git; when there is none, `run` refuses, and so does `clean` for a run whose own git cannot
+    be used. The driver's git and pharn-guard then run without that entry, so a `python3` beside that
+    `git` is not the one that reads your Python tests. An entry of the repository that holds no `git`, such as
+    `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it, is passed over too,
+    and the next one, which may be older, judges the run: to use another, install it outside the
+    repository and put it on the `PATH`. A run whose state already names a git in the repository, started by
+    an earlier pharn-loop, goes on with it. A worktree record in the git directory that names a directory
+    above your git, which a turn can write, has your git passed over too: the line names that directory.
+  - Since `init` reads no configuration, it writes its files at the root the files of the repository give, in two
+    rare layouts at another place than git's: with `core.worktree` set, beside `.git` and not in the directory
+    it names; and with a `GIT_DIR` that names a bare repository, in the directory you run it in, where it
+    refused before. Neither `init` nor `host` asks who owns the repository (`safe.directory`). `host accept`
+    takes the directory that holds a `.git` for a work tree also when the configuration calls that repository
+    bare, and records nothing when your account's home is in it: use `--accept-host-execution` there.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a
     relative or an empty entry on it, a program in the worktree, one the turn's commit holds or one a
     gate command writes there for a later one, can stand in for one a gate command names, and for the
@@ -1870,6 +1882,15 @@
     symbolic link. That is checked just before each use, not by the open itself, since Node offers no
     `openat`: a link put in place of one of those directories between the check and the open is not
     caught.
+  - Not covered: a `git` that a turn writes outside your repository, in a directory of the `PATH` such as
+    `~/bin`: the line is drawn at the repository, where an agent is meant to write, and a new run has only
+    the `PATH` to find a git with. `npx` also puts the `node_modules/.bin` of every directory above the
+    project on the `PATH`. The checkout of a superproject, when you run pharn-loop in its submodule, is
+    another repository, and a work tree that only `core.worktree` names is not looked for. Nor is any program but
+    git covered in the checkout's `node_modules/.bin`: with `npx` or `pnpm exec` a `node` there runs in
+    place of pharn-loop itself, on Linux `run` can find a `bwrap` there, and pharn-guard a `python3`.
+    So look at that directory after a run of an agent you do not trust, or start pharn-loop from an
+    install outside the repository.
   - Not covered: a command that writes outside the worktree as your user, as a gate command, a
     command template, an agent in no sandbox, or a command your user's or managed settings exclude
     from Claude Code's sandbox can. So can a Claude Code turn whose user's or managed settings let
@@ -1880,16 +1901,10 @@
     pharn-guard's own files, or the run's state, which names that git, and its seal both, and
     `resume`, `answer` and `clean` run it. `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it. In an earlier
-    absolute directory of
-    the `PATH`, such as the checkout's `node_modules/.bin` that `npx` puts first, it can put a
-    `python3`, with which pharn-guard reads Python tests, or a `git`. The next `run` you start with that
-    `PATH` finds that `git` first and is judged by it, since a new run has no git of its own yet (not
-    tested). `resume`, `answer`, `clean` and `status` do not start it for the run it is put there in,
-    whose state names another. But `run`, `host` and `init` do, and so do `clean` and `status` for a run
-    whose own git is gone, and once started it can name itself in the state of the run that waits for
-    your answers, which `answer` then goes on with (a known gap of the cheat set above). Look at that
-    directory before you start any of these, and before you answer a run's questions. A `git` that is a
-    wrapper, and starts the next
+    absolute directory of the `PATH` outside the repository, such as `~/bin`, it can put a `git`. The next
+    `run` you start with that `PATH` is judged by it, and `clean` and `status` start it for a run whose own
+    git is gone: once started, it can name itself in the state of the run that waits for your answers,
+    which `answer` then goes on with. A `git` that is a wrapper, and starts the next
     git of the `PATH`, finds one put there too. Nor is a `git` that is a shim and picks a version
     from files of the directory it runs in, as those of asdf and mise do: the same shim runs each
     time, and a turn that edits such a file in the worktree can make it start another git there. Put
@@ -2273,15 +2288,15 @@ the run's state keeps them. What this does not do:
 
 macOS and Linux. On Windows, through WSL.
 
-git 2.36.0 or later. `run` and `host` read the version of the git on the `PATH` before
-they ask git anything else, and `resume`, `answer` and `clean` that of the git the run started with
+git 2.36.0 or later. `run` reads the version of the git on the `PATH` before
+it asks git anything else, and `resume`, `answer` and `clean` that of the git the run started with
 (`clean` that of the `PATH`'s when it cannot use the run's). They refuse an older git, or one whose
 version they cannot read: nothing is made or changed. The one exception is `clean` with an old git of
 the run's and a newer one on the `PATH`: it goes on with the newer one. A run refused this way goes
 on once git is newer: `resume`, `answer` and `clean` work on it as before. `status` does not read the version: it shows a
-run on any git. The
+run on any git. `host` and `init` start no git, so they work with any, or none. The
 newest options the driver uses: `git worktree list --porcelain -z` (2.36), which `run` reads to
-place the run's worktree, `host` to place the acceptance, and `clean` and a run that cannot start
+place the run's worktree, and `clean` and a run that cannot start
 to find the worktree; `git add --sparse` (2.34), in a sparse checkout;
 `git rev-parse --path-format` (2.31); `git diff --no-relative` (2.28); `git init --object-format`
 (2.27); `git add --pathspec-from-file` (2.25); `git config --type` (2.18).

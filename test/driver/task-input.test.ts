@@ -1,7 +1,16 @@
 // A task enters the loop as an argument, a file or standard input, with its acceptance criteria: the acceptance
 // criteria of PL1.10 (CORE-699), on the real driver. How the task is read and what is a criterion is in
 // test/unit/task.test.ts.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -235,9 +244,12 @@ describe("a task that is refused", () => {
         stderr += text;
       },
     };
-    const code = await main(["run", "-", ...GREEN], io, { cwd: outside(), env: isolatedGitEnv(), stdin });
+    const cwd = outside();
+    const code = await main(["run", "-", ...GREEN], io, { cwd, env: isolatedGitEnv(), stdin });
     expect(code).toBe(EXIT_STOPPED);
-    expect(stderr).toBe("pharn-loop: not inside a git work tree\n");
+    expect(stderr).toBe(
+      `pharn-loop: not inside a git work tree: no git repository at ${realpathSync(cwd)} or above it\n`,
+    );
     expect(read).toBe(false);
   });
 });

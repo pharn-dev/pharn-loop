@@ -57,7 +57,7 @@ import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
 import { shown } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
-import { guardOf } from "./worktree-path.js";
+import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
@@ -207,6 +207,8 @@ const FIND_OBJECTS = ["rev-parse", "--path-format=absolute", "--git-path", "obje
 interface Lookup {
   path: string;
   git: string | null;
+  /** The words that say the first git in the repository is passed over (passOverRepository), or null when none is. */
+  passedOver: string | null;
 }
 
 /** The lookup of each PATH this process has judged with. */
@@ -225,18 +227,45 @@ let noPathGit: string | null = null;
  * once in this process for each PATH, by the version check before a run's first step, so a git that an agent turn or a
  * gate command puts in a directory of the PATH is not the one that runs. `resume`, `answer`, `clean` and `status` are
  * new processes: they find the repository without git (findRepository), and put the git the run's state names in place
- * of the one found before they start any (useRecordedGit), with no PATH too.
+ * of the one found before they start any (useRecordedGit), with no PATH too. With `places`, the lookup is made again
+ * without the entries whose git is in the repository there, and kept for the later calls (passOverRepository).
  */
-function lookupOf(path: string): Lookup {
-  const known = lookups.get(path);
+function lookupOf(path: string, places?: RepositoryPlaces): Lookup {
+  const known = places === undefined ? lookups.get(path) : undefined;
   if (known !== undefined) return known;
-  const kept = path.split(delimiter).filter(isOutsideRuns);
+  let passedOver: string | null = null;
+  const kept = path.split(delimiter).filter((entry) => {
+    if (!isOutsideRuns(entry)) return false;
+    const git = `${entry}/git`;
+    const inside = places === undefined || !isProgram(git) ? null : placeOnWay(git, places);
+    if (inside === null) return true;
+    passedOver ??= `the git at ${JSON.stringify(git)} is passed over: it is reached through ${inside.label} ${inside.dir}`;
+    return false;
+  });
   // Not `join`, which drops a `..` and the name before it: the system follows that name first when it is a link.
   const git = kept.map((entry) => `${entry}/git`).find((file) => isProgram(file) && isOutsideRuns(file)) ?? null;
-  const lookup = { path: kept.length === 0 ? NO_DIRECTORY : kept.join(delimiter), git };
+  const lookup = { path: kept.length === 0 ? NO_DIRECTORY : kept.join(delimiter), git, passedOver };
   lookups.set(path, lookup);
   lookups.set(lookup.path, lookup);
   return lookup;
+}
+
+/**
+ * Has this process pass over each git of the PATH of `env` that is in the repository at `places`, or that is reached
+ * through a symbolic link there, with the entry that leads to it: an agent turn can write it (CORE-1536). Called before
+ * anything starts a git, it starts none. Returns what says so of the first one, or null when there is none.
+ */
+export function passOverRepository(env: NodeJS.ProcessEnv, places: RepositoryPlaces): string | null {
+  return env.PATH === undefined ? null : lookupOf(env.PATH, places).passedOver;
+}
+
+/** The directory of `places` that `program`, or a symbolic link on the way to it, is in, or null when none is. */
+function placeOnWay(program: string, places: RepositoryPlaces): ReturnType<typeof guardOf> {
+  for (const dir of directoriesOnWay(program) ?? []) {
+    const inside = guardOf(dir, places);
+    if (inside !== null) return inside;
+  }
+  return null;
 }
 
 /**
@@ -330,7 +359,7 @@ export function useRecordedGit(env: NodeJS.ProcessEnv, git: string | null): () =
   const found = lookupOf(env.PATH);
   const keys = [env.PATH, found.path];
   const before = keys.map((key) => lookups.get(key));
-  const pinned = { path: found.path, git };
+  const pinned = { ...found, git };
   for (const key of keys) lookups.set(key, pinned);
   return () => {
     for (const [index, key] of keys.entries()) {
@@ -382,8 +411,6 @@ export interface TreeFiles {
 }
 
 export interface Git {
-  /** Why git cannot be found, as `gitVersionProblem` says it, or null when it can. Starts no process. */
-  missing: () => string | null;
   /** The top of the work tree that contains `cwd`. Throws when `cwd` is not inside a work tree. */
   toplevel: (cwd: string) => string;
   /** The absolute path of the repository's common git directory. In a linked worktree it is the main `.git`. */
@@ -2994,7 +3021,6 @@ export function createGit(
     if (lstatIfPresent(Buffer.from(to)) === undefined) symlinkSync(from, to);
   };
   return {
-    missing: () => gitMissing(env),
     toplevel: (cwd) => git(cwd, "rev-parse", "--show-toplevel"),
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
     // before 2.31 does not know it and prints it back as a second line.
@@ -3799,12 +3825,12 @@ function onlyCopiesOf(
   return found;
 }
 
-// The oldest git the driver runs. `run`, `resume`, `answer`, `clean` and `host` read `git --version` before they ask
+// The oldest git the driver runs. `run`, `resume`, `answer` and `clean` read `git --version` before they ask
 // git anything else, and refuse an older git: a run started on one could fail partway, or never be cleaned.
 
 /**
  * The oldest git the driver runs, set by `git worktree list --porcelain -z` (2.36), which is read by `run` to place the
- * run's worktree, by `host` to place the acceptance, and by `clean` and a run that cannot start to find the worktree.
+ * run's worktree, and by `clean` and a run that cannot start to find the worktree.
  * The next newest the driver uses: `git add --sparse` (2.34), `git rev-parse --path-format` (2.31), `git diff
  * --no-relative` (2.28), `git init --object-format` (2.27), `git add --pathspec-from-file` (2.25) and `git config
  * --type` (2.18). The versions come from git's Documentation/RelNotes, and 2.27, which they do not give, from
@@ -3871,7 +3897,12 @@ function firstLine(text: string): string {
 
 /** Why no git can judge a run in `env`, or null when one can: no directory of its PATH that is searched holds a git. */
 function gitMissing(env: NodeJS.ProcessEnv): string | null {
-  if (env.PATH === undefined || lookupOf(env.PATH).git !== null) return null;
+  if (env.PATH === undefined) return null;
+  const { git, passedOver } = lookupOf(env.PATH);
+  if (git !== null) return null;
+  if (passedOver !== null) {
+    return "cannot find git outside this repository: put the directory of a git an agent turn cannot write on the PATH";
+  }
   return "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched";
 }
 

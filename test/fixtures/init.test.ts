@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -491,7 +492,8 @@ describe("init refuses", () => {
       ...isolatedGitEnv(),
       GIT_CEILING_DIRECTORIES: dirname(dir),
     });
-    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: "pharn-loop: not inside a git work tree\n" });
+    const why = `not inside a git work tree: no git repository at ${realpathSync(dir)} or above it`;
+    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}\n` });
     expect(readdirSync(dir)).toEqual([]);
   });
 

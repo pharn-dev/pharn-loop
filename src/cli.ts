@@ -68,6 +68,7 @@ import {
   gitVersionProblem,
   judgingGit,
   type OnlyCopy,
+  passOverRepository,
   pathBytes,
   placeOf,
   recordedGitProblem,
@@ -107,7 +108,7 @@ import {
   placementOf,
   RUNNER_VARIABLE,
 } from "./place.js";
-import { findRepository } from "./repository.js";
+import { findRepository, placesOf, type Repository } from "./repository.js";
 import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
@@ -506,6 +507,8 @@ async function run(
   // A command template on the command line takes its model from the command line alone: the file's is not read.
   const givenPairing = cli["agent-command"] === undefined ? null : templateModelProblem(cli, (flag) => `--${flag}`);
   if (givenPairing !== null) return usageError(io, givenPairing);
+  // git is asked for the root below, as ever: this only settles which git that is.
+  repositoryOf(io, context);
 
   // It may fetch: in a partial clone the base is read, and the worktree made, before any agent turn of this run. What an
   // earlier run's turn left in the repository's configuration is read all the same (docs/LIMITS.md). From then on
@@ -761,6 +764,20 @@ function hostAcceptance(flag: boolean, local: boolean, request: AcceptanceReques
     : { kind: found.kind, why: escapeControlCharacters(found.why) };
 }
 
+/**
+ * The repository this directory is in, found from its files alone, with every git in it passed over on the PATH from here
+ * on: an agent turn can put one there, which would judge the next run, or name itself in the state of a run that waits
+ * (CORE-1536). Called before any `createGit`, which takes the PATH as it is then.
+ */
+function repositoryOf(io: Io, context: Context): Repository {
+  const repository = findRepository(context.cwd, context.env);
+  const passedOver = passOverRepository(context.env, placesOf(repository));
+  if (passedOver !== null) {
+    io.stderr(`pharn-loop: ${escapeControlCharacters(passedOver)}, where an agent turn can write\n`);
+  }
+  return repository;
+}
+
 /** What the acceptance of this host is looked up by, for the repository at `places`. */
 function acceptanceRequest(context: Context, places: RepositoryPlaces): AcceptanceRequest {
   return { env: context.env, home: context.home ?? accountHome(), repository: places };
@@ -775,18 +792,8 @@ function host(rest: readonly string[], io: Io, context: Context): number {
   if (extra.length > 0 || (action !== "accept" && action !== "revoke" && action !== "status")) {
     return usageError(io, "host takes one of accept, revoke, status");
   }
-  const git = createGit(context.env);
-  // git's version is read before git is asked anything else: `host` lists the worktrees with `git worktree list
-  // --porcelain -z`, which a git older than the driver needs refuses.
-  const oldGit = gitVersionProblem(context.env);
-  if (oldGit !== null) return refuse(io, oldGit);
-  let root: string;
-  try {
-    root = git.toplevel(context.cwd);
-  } catch {
-    return refuse(io, "not inside a git work tree");
-  }
-  const places = { checkout: root, gitDir: git.commonDir(root), worktrees: git.worktrees(root) };
+  // No git is started: one of the PATH that a turn planted could write to a run that waits (CORE-1536).
+  const places = placesOf(findRepository(context.cwd, context.env));
   const request = acceptanceRequest(context, places);
   const print = (...lines: string[]): void => io.stdout(`${lines.map(escapeControlCharacters).join("\n")}\n`);
   if (action === "accept") {
@@ -1121,15 +1128,8 @@ function init(
   const names = Object.keys(AGENT_SKILLS);
   const unknown = given.find((agent) => !Object.hasOwn(AGENT_SKILLS, agent));
   if (unknown !== undefined) return usageError(io, `--agent takes one of ${names.join(", ")}, not ${shown(unknown)}`);
-  const git = createGit(context.env);
-  const missing = git.missing();
-  if (missing !== null) return refuse(io, missing);
-  let root: string;
-  try {
-    root = realpathSync(git.toplevel(context.cwd));
-  } catch {
-    return refuse(io, "not inside a git work tree");
-  }
+  // No git is started, as in `host` (CORE-1536).
+  const { root } = findRepository(context.cwd, context.env);
   // Without --agent, the agents whose skill is installed already, found through no symbolic link.
   const agents = [...new Set(given)];
   if (agents.length === 0) agents.push(...installedAgents(root));
@@ -1198,7 +1198,7 @@ function status(rest: readonly string[], io: Io, context: Context): number {
   if (rest.length > 1) return usageError(io, "status takes at most one run id");
   const [given] = rest;
   if (given !== undefined && !isRunId(given)) return usageError(io, `not a run id: ${shown(given)}`);
-  const { root, commonDir } = findRepository(context.cwd, context.env);
+  const { root, commonDir } = repositoryOf(io, context);
   const store = storeOf(root, commonDir, context);
   if (typeof store === "string") return refuse(io, store);
   const ids = store.list();
@@ -1248,7 +1248,7 @@ async function resume(rest: readonly string[], io: Io, context: Context): Promis
   const [id, ...extra] = rest;
   if (id === undefined || extra.length > 0) return usageError(io, "resume takes one run id");
   if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
-  const { root, commonDir } = findRepository(context.cwd, context.env);
+  const { root, commonDir } = repositoryOf(io, context);
   const store = storeOf(root, commonDir, context);
   if (typeof store === "string") return refuse(io, store);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
@@ -1302,7 +1302,7 @@ async function answer(rest: readonly string[], files: readonly string[], io: Io,
   if (!isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
   const source = answerSource(sources, files);
   if ("error" in source) return usageError(io, source.error);
-  const { root, commonDir } = findRepository(context.cwd, context.env);
+  const { root, commonDir } = repositoryOf(io, context);
   const store = storeOf(root, commonDir, context);
   if (typeof store === "string") return refuse(io, store);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
@@ -1524,7 +1524,7 @@ function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Contex
   const [id, ...extra] = rest;
   if (extra.length > 0) return usageError(io, "clean takes at most one run id");
   if (id !== undefined && !isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
-  const { root, commonDir } = findRepository(context.cwd, context.env);
+  const { root, commonDir } = repositoryOf(io, context);
   const store = storeOf(root, commonDir, context);
   if (typeof store === "string") return refuse(io, store);
   const where = { git: createGit(context.env), root, commonDir, store };

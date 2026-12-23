@@ -132,7 +132,7 @@ function identity(path: string): string | null {
     return `${stat.dev}:${stat.ino}`;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "EACCES") return null;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return null;
     throw error;
   }
 }

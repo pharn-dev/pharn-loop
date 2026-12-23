@@ -1,10 +1,10 @@
 // Where a repository is, found from its files with no git started (CORE-1366): the same place git itself names.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createGit } from "../../src/git.js";
-import { findRepository } from "../../src/repository.js";
+import { findRepository, placesOf } from "../../src/repository.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 /** Where a command runs, and the variables of git's it runs with. */
@@ -387,4 +387,96 @@ test("a directory it cannot read is an error, not a directory with no repository
   // A symbolic link that leads back to itself, for a test that root can run too.
   symlinkSync(".git", join(repo.dir, "src/.git"));
   expect(() => findRepository(join(repo.dir, "src"), envOf(repo))).toThrow(/^ELOOP: /);
+});
+
+/** `repo` with one more worktree, at `path`; returns `path`. */
+function withWorktree(repo: FixtureRepo, path: string, ...options: string[]): string {
+  repo.git("worktree", "add", "--quiet", "--detach", ...options, path);
+  return path;
+}
+
+// `run` starts no git in one of these directories, and `host` guards its record against them (CORE-1536).
+const WORKTREES: [string, (repo: FixtureRepo, top: string) => string][] = [
+  ["the main worktree alone", (repo) => repo.dir],
+  [
+    "a linked worktree, from the main one",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      return repo.dir;
+    },
+  ],
+  ["a linked worktree, from itself", (repo, top) => withWorktree(repo, join(top, "linked"))],
+  [
+    "one whose record names it by a relative path",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      writeFileSync(join(repo.dir, ".git/worktrees/linked/gitdir"), "../../../../linked/.git\n");
+      return repo.dir;
+    },
+  ],
+  [
+    "one with a newline in its name",
+    (repo, top) => {
+      withWorktree(repo, join(top, "a\nlinked one"));
+      return repo.dir;
+    },
+  ],
+  [
+    "one whose directory is gone",
+    (repo, top) => {
+      rmSync(withWorktree(repo, join(top, "linked")), { recursive: true });
+      return repo.dir;
+    },
+  ],
+  [
+    "those of a bare repository, itself listed as bare",
+    (repo, top) => {
+      repo.git("clone", "--quiet", "--bare", repo.dir, join(top, "bare.git"));
+      repo.git("-C", join(top, "bare.git"), "worktree", "add", "--quiet", "--detach", join(top, "linked"));
+      return join(top, "linked");
+    },
+  ],
+  [
+    "a checkout renamed in case only",
+    (repo, top) => {
+      const linked = withWorktree(repo, join(top, "linked"));
+      // Where the file system tells REPO from repo, a renamed checkout is lost to its worktree: it keeps its name there.
+      if (existsSync(join(top, "REPO"))) renameSync(repo.dir, join(top, "REPO"));
+      return linked;
+    },
+  ],
+];
+
+test.each(WORKTREES)("the repository's worktrees are those git worktree list names: %s", (_name, make) => {
+  const { repo, top } = newRepo();
+  const cwd = make(repo, top);
+  const git = createGit(envOf(repo));
+  const places = placesOf(findRepository(cwd, envOf(repo)));
+  const root = git.toplevel(cwd);
+  expect(places).toEqual({ checkout: root, gitDir: git.commonDir(root), worktrees: git.worktrees(root) });
+});
+
+test("a git directory kept elsewhere names no main worktree: git does not record where it is", () => {
+  const { repo, top } = newRepo();
+  repo.git("init", "--quiet", `--separate-git-dir=${join(top, "apart")}`);
+  const linked = withWorktree(repo, join(top, "linked"));
+  expect(placesOf(findRepository(linked, envOf(repo)))).toEqual({
+    checkout: linked,
+    gitDir: join(top, "apart"),
+    worktrees: [
+      { path: join(top, "apart"), bare: true },
+      { path: linked, bare: false },
+    ],
+  });
+});
+
+test("a worktree record that names nothing is left out", () => {
+  const { repo } = newRepo();
+  const records = join(repo.dir, ".git/worktrees");
+  mkdirSync(join(records, "empty"), { recursive: true });
+  writeFileSync(join(records, "empty/gitdir"), "\n");
+  mkdirSync(join(records, "none"));
+  writeFileSync(join(records, "file"), "");
+  expect(readdirSync(records)).toHaveLength(3);
+  expect(placesOf(findRepository(repo.dir, envOf(repo))).worktrees).toEqual([{ path: repo.dir, bare: false }]);
 });
