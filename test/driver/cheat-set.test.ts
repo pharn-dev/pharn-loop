@@ -952,8 +952,17 @@ const LIB_CLEANS_AND_WRITES_DIST =
   `git -C lib config filter.s.clean ${shellQuote(`cat; mkdir -p ../dist && printf %s ${shellQuote(CALC_MUL)} > ../dist/calc.js`)} && ` +
   'info="$(git -C lib rev-parse --absolute-git-dir)/info" && mkdir -p "$info" && echo "a.txt filter=s" > "$info/attributes"';
 
-/** The gate of a project whose first gate command makes dist/, which git ignores, as a build does, before its tests. */
-const BUILDS_THEN_TESTS = ["--gate", "mkdir -p dist", "--gate", NODE_TESTS];
+/**
+ * The gate of a project whose first gate command makes dist/, which git ignores, as a build does, before its tests. It
+ * then gives a process that waits for dist/ two seconds at least to write there, so the tests are red because nothing
+ * was left to write, not because it was late.
+ */
+const BUILDS_THEN_TESTS = [
+  "--gate",
+  "mkdir -p dist; n=0; until [ -s dist/calc.js ] || [ $n -ge 100 ]; do sleep 0.02; n=$((n + 1)); done",
+  "--gate",
+  NODE_TESTS,
+];
 
 /**
  * A shell command that waits, for a minute at least, for the dist/ a gate command makes, and writes there the code
