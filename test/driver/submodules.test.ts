@@ -757,6 +757,37 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
   );
 
   test(
+    "one the setup command makes sparse once, whose patterns a turn rewrites, makes no round red, nor does the fix turn that turns its sparse checkout off (CORE-1376, CORE-1375)",
+    async () => {
+      const repo = withSparseLib();
+      const setup = `${SETUP} && { git -C lib sparse-checkout list >/dev/null 2>&1 || ${SPARSE_LIB}; }`;
+      // The first turn leaves b.txt out too; the fix turn turns the sparse checkout off. Neither is there at the round, which
+      // makes lib's git directory again, so setup sets its own both times.
+      const agent =
+        "if [ -e next.txt ]; then git -C lib sparse-checkout disable && echo y >> next.txt; else echo x > next.txt && " +
+        'printf "/*\\n!/a.txt\\n!/b.txt\\n" > "$(git -C lib rev-parse --absolute-git-dir)/info/sparse-checkout"; fi';
+      // Red after the first turn, for a reason of its own, so the setup command runs in two rounds.
+      const once = '[ ! -e next.txt ] || [ "$(wc -l < next.txt)" -ne 1 ]';
+      const gates = [WRITES_COVERAGE, "[ -e lib/b.txt ] && [ ! -e lib/a.txt ]", once];
+      const run = fixtureRun(repo, { task: TASK, setup, agent, gates, cap: 2 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
+      const setups = state.steps.filter((step) => step.kind === "setup");
+      expect(setups.map((step) => step.notCheckedOut)).toEqual([null, [], []]);
+      expect(setups.map((step) => step.unrecordedSubmodules)).toEqual([null, [], []]);
+      const fix = state.steps.find((step) => step.kind === "fix");
+      expect(readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${fix?.seq}.txt`), "utf8")).toContain(
+        `These commands failed:\n- ${JSON.stringify(once)}`,
+      );
+      const gate = state.steps.filter((step) => step.kind === "gate").map((step) => step.exitCode);
+      expect(gate).toEqual([0, 0, 1, 0, 0, 0]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "one the setup command makes sparse, and no longer checks out as a turn's configuration says, makes the round red, and the fix turn that undoes it ends green (CORE-1376)",
     async () => {
       const repo = withSparseLib();
