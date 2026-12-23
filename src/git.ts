@@ -728,7 +728,8 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
   // out, so it is spread in. git then leads a new process group. Where a Node did not read it, git would stay in the
   // driver's group and endGroupOf would find no group to kill.
   const group = { detached: call.ownGroup === true };
-  const result = spawnSync(gitProgram(call.env), [...DRIVER_CONFIG, ...args], {
+  const names = cwd !== undefined && tellsLetterCaseApart(cwd) ? NAMES_APART : [];
+  const result = spawnSync(gitProgram(call.env), [...DRIVER_CONFIG, ...names, ...args], {
     ...group,
     cwd,
     env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
@@ -742,6 +743,25 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
   });
   if (call.ownGroup === true) endGroupOf(result.pid);
   return result.error === undefined ? result : { ...result, status: null };
+}
+
+/**
+ * What git runs with in a work tree whose file system tells letter case apart, whatever `core.ignoreCase` the
+ * repository sets. git sets it for the file system of the repository, and a run's worktree can be on another; a turn can
+ * set it too. With it, `git add --all` passes over `Impl.js` beside a tracked `impl.js`: the commit would lack a file
+ * the turn wrote, or both names of one it renamed, and a file a gate command wrote would not show (CORE-1372).
+ */
+const NAMES_APART = ["-c", "core.ignoreCase=false"];
+
+/**
+ * True when `dir` is the top of a work tree whose file system takes `.git` and `.GIT` for two names. An entry of the
+ * second name may be there beside the first, one a turn made: both are then listed.
+ */
+function tellsLetterCaseApart(dir: string): boolean {
+  if (lstatIfPresent(join(dir, ".git")) === undefined) return false;
+  if (lstatIfPresent(join(dir, ".GIT")) === undefined) return true;
+  const names = readdirSync(dir);
+  return names.includes(".git") && names.includes(".GIT");
 }
 
 /**
@@ -1429,6 +1449,44 @@ export function notAsCommittedMessage(paths: readonly string[]): string {
   );
 }
 
+/** Two paths the file system takes for one: that of a file, or of a directory it is in, and what is there instead. */
+export type TakenForOne = readonly [path: string, other: string];
+
+/** `path` as JSON, each character that is not printable ASCII as its escape. */
+function escaped(path: string): string {
+  const asEscape = (unit: string): string => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  return JSON.stringify(path).replace(/[^\x20-\x7e]/g, asEscape);
+}
+
+/**
+ * The message of a checkout that left files of the commit off the disk because the file system takes two of its paths for
+ * one: `pairs` gives, for each file that is not on disk as the commit holds it, the two (CORE-1372). Two that differ only
+ * in Unicode form look the same, so their characters are shown as escapes.
+ */
+export function takenForOneMessage(pairs: ReadonlyMap<string, TakenForOne>): string {
+  const { list, them } = namedPaths([...pairs.keys()]);
+  const [[path, other] = ["", ""]] = pairs.values();
+  const show = path.normalize() === other.normalize() ? escaped : JSON.stringify;
+  const pair = `${show(path)} and ${show(other)}`;
+  const taken = pairs.size === 1 ? `${pair} for one path` : `two paths of the commit for one, such as ${pair}`;
+  return (
+    `git wrote ${list} otherwise than the commit holds ${them}: the file system takes ${taken}, and holds only one of ` +
+    "the two. Rename one, or run on a file system that tells them apart, as Linux's do"
+  );
+}
+
+/**
+ * The messages of a checkout that wrote `converted` otherwise than the commit holds them, those of `folded` because the
+ * file system takes two paths for one. `remedy` goes after the message of the others.
+ */
+function writtenOtherwiseMessages({ converted, folded }: Otherwise, remedy = ""): string[] {
+  const others = converted.filter((path) => !folded.has(path));
+  return [
+    ...(others.length > 0 ? [`${notAsCommittedMessage(others)}${remedy}`] : []),
+    ...(folded.size > 0 ? [takenForOneMessage(folded)] : []),
+  ];
+}
+
 /** The message of a commit that holds `paths`, which the run changed or added and git-crypt encrypts, not as it must. */
 function editedMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
@@ -1476,10 +1534,19 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
   );
 }
 
-/** What readBack found: the files that are not the commit's, and what it recorded of those a filter converts. */
-interface ReadBack {
-  /** Those git's checkout wrote otherwise than the commit holds them, as pathText gives them, in order. */
+/** The files that a checkout wrote otherwise than the commit holds them, as pathText gives them. */
+interface Otherwise {
+  /** All of them, in order. */
   converted: string[];
+  /**
+   * Those that are not on disk because the file system takes another path of the commit, whose file is there, for theirs
+   * or for that of a directory they are in, each with the two. One that is not there at all is not in `converted`.
+   */
+  folded: Map<string, TakenForOne>;
+}
+
+/** What readBack found: the files that are not the commit's, and what it recorded of those a filter converts. */
+interface ReadBack extends Otherwise {
   /** With `record`, the filter the commit's own `.gitattributes` give each file that has one, by its path. */
   filters: Map<string, string>;
   /** Those the run changed that git-crypt encrypts, and that cannot be judged, in order. */
@@ -2026,17 +2093,17 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
    * The files of `commit` that the work tree at `cwd` holds otherwise than the commit does: a regular file with other
    * bytes or another executable bit, a symbolic link with another target, or a file of another type. git reads the
    * commit through the worktree's git directory `gitDir`, in `reads`, and fetches no object a partial clone lacks. A
-   * file that is not there is not counted: the checkout before the call writes every file whatever sparse checkout is set
-   * (CORE-1342), so only something after it removes one, and the tree git would then record names it
-   * (leaveCommitAlone in the driver). What a submodule holds is not read: submoduleReadBack does that. Each
-   * file is read once (CORE-1345), one a filter converts twice: its blob id is hashed, or, for a file that the
-   * `.gitattributes` of `before`, a commit or a tree, and the commit's own both keep in Git LFS and whose blob is a
-   * pointer, the SHA-256 the pointer names, when the file has the size the pointer names. Such a file that holds the
-   * content its pointer names counts as the commit's, and so does one that git writes the same way from the commit and
-   * its own `.gitattributes` alone, such as `*.bat text eol=crlf` or `ident`. Both are told in a git directory made for
-   * the call outside the repository, which reads the objects of `objects`, the repository's object directory, and no
-   * configuration but what `git init` writes there: not the repository's, the user's or the system's, nor an attributes
-   * file.
+   * file that is not there is not counted: the checkout before the call writes every file whatever sparse checkout is
+   * set (CORE-1342), so only something after it removes one, or the file system, which takes a file `foo` and a
+   * directory `Foo` for one, and the tree git would then record names it (leaveCommitAlone in the driver). What a
+   * submodule holds is not read: submoduleReadBack does that. Each file is read once (CORE-1345), one a filter converts
+   * twice: its blob id is hashed, or, for a file that the `.gitattributes` of `before`, a commit or a tree, and the
+   * commit's own both keep in Git LFS and whose blob is a pointer, the SHA-256 the pointer names, when the file has the
+   * size the pointer names. Such a file that holds the content its pointer names counts as the commit's, and so does
+   * one that git writes the same way from the commit and its own `.gitattributes` alone, such as `*.bat text eol=crlf`
+   * or `ident`. Both are told in a git directory made for the call outside the repository, which reads the objects of
+   * `objects`, the repository's object directory, and no configuration but what `git init` writes there: not the
+   * repository's, the user's or the system's, nor an attributes file.
    *
    * So do two kinds of files that a filter converts, one the commit's own `.gitattributes` name and `conversions`
    * records from before the run's first step (CORE-1369). A file with the same blob and the same bytes as the base's
@@ -2239,12 +2306,16 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       }
       const differ: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       const edited: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
+      const gone: Buffer[] = [];
       eachFile((mode, id, path) => {
         const at = within(cwd, path);
         const stat = lstatIfPresent(at);
-        // Not there: removed after the checkout, which writes every file whatever sparse checkout is set (CORE-1342). The
-        // tree git would then record names it.
-        if (stat === undefined) return;
+        // Not there: removed after the checkout, which writes every file whatever sparse checkout is set (CORE-1342), or
+        // the file system takes another path of the commit for its own. The tree git would then record names it.
+        if (stat === undefined) {
+          gone.push(path);
+          return;
+        }
         const lfs = inLfs.get(names(path));
         let onDisk: string | null;
         if (lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size) {
@@ -2377,7 +2448,43 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       if (record) {
         for (const [path, filter] of filterOf) filters.set(pathText(Buffer.from(path, "latin1")), filter);
       }
-      return { converted: paths(converted), filters, edited: paths(unjudged), files };
+      // Those the file system left out for another path of the commit: looked for only when a file is not there or is not
+      // the commit's.
+      const folded = new Map<string, TakenForOne>();
+      const suspects = [...converted.map(({ path }) => path), ...gone];
+      if (suspects.length > 0) {
+        /** Calls `each` with each directory `path` is in, from the top, then `path`, up to the first that is none. */
+        const eachPlace = (path: Buffer, each: (place: Buffer, id: string, isDirectory: boolean) => void): void => {
+          for (let end = path.indexOf(SLASH); ; end = path.indexOf(SLASH, end + 1)) {
+            const place = end === -1 ? path : path.subarray(0, end);
+            const stat = lstatIfPresent(within(cwd, place));
+            if (stat === undefined) return;
+            each(place, `${stat.dev}:${stat.ino}`, stat.isDirectory());
+            if (end === -1 || !stat.isDirectory()) return;
+          }
+        };
+        // What is there in place of each, by its id: at its path, or a file or a link at that of a directory it is in.
+        const inPlace = new Map<string, { place: Buffer; id: string }>();
+        for (const path of suspects) {
+          eachPlace(path, (place, id, isDirectory) => {
+            if (place.length === path.length || !isDirectory) inPlace.set(names(path), { place, id });
+          });
+        }
+        const theirs = new Map([...inPlace.values()].map(({ id }) => [id, ""]));
+        const notTheirs = new Set([...suspects, ...[...unjudged].map(({ path }) => path)].map(names));
+        eachFile((_mode, _id, path) => {
+          if (notTheirs.has(names(path))) return;
+          eachPlace(path, (place, id) => {
+            if (theirs.get(id) === "") theirs.set(id, pathText(place));
+          });
+        });
+        for (const path of suspects) {
+          const { place, id } = inPlace.get(names(path)) ?? { place: path, id: "" };
+          const other = theirs.get(id) ?? "";
+          if (other !== "") folded.set(pathText(path), [pathText(place), other]);
+        }
+      }
+      return { converted: paths(converted), folded, filters, edited: paths(unjudged), files };
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
@@ -2388,12 +2495,12 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
    * Git LFS: those of an earlier commit count for the superproject because pharn-guard judges its change, and it reads
    * nothing inside a submodule. No converted file or key is recorded for a submodule, so none but Git LFS explains one.
    */
-  const submoduleReadBack = (dir: string, repository: string, treeish: string): string[] => {
+  const submoduleReadBack = (dir: string, repository: string, treeish: string): Otherwise => {
     const reads = withoutFetch(worktreeEnv(env));
     const args = [`--git-dir=${repository}`, "rev-parse", "--git-path", "objects"];
     const objects = resolve(dir, outputOf(args, spawnGit(dir, args, { env: reads })).replace(/\n$/, ""));
     const request = { gitDir: repository, commit: treeish, before: treeish, reads, objects };
-    return readBack(dir, { ...request, conversions: NO_CONVERSIONS }).converted;
+    return readBack(dir, { ...request, conversions: NO_CONVERSIONS });
   };
   /**
    * An id of what is at `path`, a file git tracks: for a regular file its content and its executable bit, the one git
@@ -2416,7 +2523,8 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       if (!isCheckedOut(at)) continue;
       const dir = startablePath(at);
       const head = treeOf(dir, "HEAD");
-      const files = head === null ? [] : submoduleReadBack(dir, git(dir, "rev-parse", "--absolute-git-dir"), head);
+      const files =
+        head === null ? [] : submoduleReadBack(dir, git(dir, "rev-parse", "--absolute-git-dir"), head).converted;
       if (head === null || files.length > 0 || head !== treeOf(dir, commit)) {
         const held = records(files.flatMap((file) => [pathBytes(file), Buffer.from(trackedId(join(dir, file)))]));
         // The recorded commit first, as in `unrecorded`: the same files held against another commit are another change.
@@ -2513,7 +2621,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     const keys = Object.fromEntries(digests);
     const conversions = { filters, files: {}, keys: {} };
     const read = { gitDir, commit, before: commit, reads: quiet, objects, conversions, record: true };
-    const { converted, filters: by, files } = readBack(path, read);
+    const { converted, folded, filters: by, files } = readBack(path, read);
     /** Refuses the base for the files of `paths` whose filter is one of `among`, when there are any. */
     const refuseFor = (paths: readonly string[], among: ReadonlySet<string | undefined>): void => {
       const unknown = paths.filter((file) => by.has(file) && among.has(by.get(file)));
@@ -2527,10 +2635,11 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     };
     // A filter that git runs and the record leaves out is named first: its attribute is in the commit already.
     const run = new Set(configRecords(listing).map(({ key }) => filterKey(key)?.name));
-    refuseFor(converted, new Set([...run].filter((name) => name !== undefined && !smudges(filters, name))));
-    if (converted.length > 0) {
-      const how = 'commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
-      throw new Error(`${notAsCommittedMessage(converted)}: ${how}`);
+    const others = converted.filter((file) => !folded.has(file));
+    refuseFor(others, new Set([...run].filter((name) => name !== undefined && !smudges(filters, name))));
+    if (converted.length + folded.size > 0) {
+      const how = ': commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
+      throw new Error(writtenOtherwiseMessages({ converted, folded }, how).join("; "));
     }
     const extensions = lfsExtensions(listing);
     if (extensions.length > 0 && run.has(LFS_NAME) && [...by.values()].includes(LFS_NAME)) {
@@ -2846,15 +2955,17 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       };
       const read = objects ?? join(commonDir, "objects");
       const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
-      const { converted, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
+      const { converted, folded, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
       // An attribute in a submodule's own git directory converts its files at the checkout above too (CORE-1368).
       for (const { path: at, commit, repository } of moved) {
         const files = submoduleReadBack(startablePath(join(path, at)), repository, commit);
-        converted.push(...files.map((file) => `${at}/${file}`));
+        converted.push(...files.converted.map((file) => `${at}/${file}`));
+        for (const [file, [own, other]] of files.folded)
+          folded.set(`${at}/${file}`, [`${at}/${own}`, `${at}/${other}`]);
       }
-      if (converted.length + edited.length > 0) {
+      if (converted.length + folded.size + edited.length > 0) {
         const said = [
-          ...(converted.length > 0 ? [notAsCommittedMessage(converted)] : []),
+          ...writtenOtherwiseMessages({ converted, folded }),
           ...(edited.length > 0 ? [editedMessage(edited)] : []),
         ];
         const moved =

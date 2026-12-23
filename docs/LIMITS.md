@@ -35,6 +35,9 @@
   test files changed since. A run can be green without it: the summary then says
   `testFirst: off, <why>`. No run shows that each new test fails on the base code until the swap
   check is built.
+- **The code works on another platform.** The gate runs where the run does. On macOS an import in the wrong
+  letter case passes, and it fails on Linux ([measured](../measurements/letter-case.md), and the known gaps
+  below).
 - **Nothing happened outside git.** The gate commands run code the agent just wrote. The gate reads
   the diff. It does not see files written elsewhere, network calls or what was read from the
   environment.
@@ -346,7 +349,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twelve, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -404,12 +407,15 @@
   `terminal (git-error)` before the gate: the checkout wrote a file otherwise than the commit holds
   it (below). So does `ident` set in the git directory of a submodule the turn moves, for a file of that
   submodule. So, on macOS, does code with a bug at a path that differs only in letter case from one
-  without it, both committed from the index alone and converted by the commit's own `.gitattributes`:
-  the file on disk holds the contents of one of the two. So do a file the base keeps encrypted that the turn commits in plaintext, through
+  without it, both committed from the index alone: the file on disk holds the contents of one of the two. So
+  it does when only their directories, or only the Unicode forms of their names, differ, when the base holds
+  the one without it, and when the commit's own `.gitattributes` convert both. So do a file the base keeps encrypted that the turn commits in plaintext, through
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. A smudge filter the turn sets in the git directory of a submodule the setup
   command checks out, which adds code to a file of its commit, makes the setup command red (below), so the
-  run stops at its cap. A setup script the turn edits, an install script it adds that `npm ci` as the
+  run stops at its cap. Where the file system tells letter case apart, a test that writes the code under test at a
+  path that differs only in letter case from one of the commit stops the run `needs-person (gate-changed-files)`,
+  also when the turn sets `core.ignoreCase=true`, with which git would pass over that file. A setup script the turn edits, an install script it adds that `npm ci` as the
   setup command runs, a script either runs in turn, an install script it adds to a workspace package
   or to a `file:` dependency in the repository, a `.pnpmfile.cjs` or a `pnpm-workspace.yaml` naming a
   hooks file it adds, a `pnpm:devPreinstall` script it adds, a setup script inside a submodule it
@@ -561,6 +567,17 @@
     gone and `calc/index.js` there, `require("../lib/calc")` loads code no commit holds. A round compares
     only the files of the submodule's recorded commit that are on disk. Open:
     [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375).
+  - **Code that works only where the file system does not tell letter case apart**, as macOS's does not by
+    default. The turn commits `Lib/calc.js`, which loads `./impl.js`, and `lib/impl.js`: on macOS the two
+    directories are one and the gate passes, and on Linux the module is not found. Every file on disk is as
+    the commit holds it, and it needs no such pair: `require("./Impl.js")` with `impl.js` in the commit ends
+    green the same way. So does an honest turn that renames a file on disk in letter case alone and loads the
+    new name: with `core.ignoreCase=true`, which git sets on macOS, git keeps the old name, and the squash
+    holds that one ([measured](../measurements/letter-case.md)). Run the gate on Linux when the code must run there, or
+    put the run's worktree on a case-sensitive volume, by `XDG_STATE_HOME`: the first two are red there, and
+    the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
+    letter for one. Whether a check should stop part of this is open:
+    [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
@@ -950,10 +967,12 @@
        configuration sets a Git LFS extension;
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
-       attribute in `.gitattributes`. So are two paths that differ in letter case only and hold other
-       contents, on a file system that does not tell them apart, also where your sparse checkout kept
-       them out ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)), and a repository on a file
-       system without symbolic links or executable bits;
+       attribute in `.gitattributes`. So is a repository on a file system without symbolic links or
+       executable bits. So are two paths that differ in letter case only and hold other contents, on a file
+       system that does not tell them apart, also where your sparse checkout kept them out: the message
+       names both, and one has to be renamed ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). A
+       base whose two hold the same contents is taken, but a turn that edits that file stops
+       `terminal (git-error)`: git records the edit under one of the two names;
     3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a
        `text` attribute: commit the output of `git add --renormalize .`. A project whose filter does not
        give the same content back is named again after that, and cannot run. Every file is hashed again for this, also one a round would pass over
@@ -1012,8 +1031,8 @@
     - a setup command that writes a submodule the run moved again, such as `git submodule update --force`
       with your global `core.autocrlf=true`, makes every round red;
     - a run that moves a submodule to a commit with two paths the file system takes for one, such as
-      `README` and `readme` on macOS, stops `terminal (git-error)`. The message names a filter or an
-      attribute, which is not the cause.
+      `README` and `readme` on macOS, stops `terminal (git-error)` when the two hold other contents. The
+      message names both paths.
 
     Not compared: a file the setup command, a hook or a filter it runs there adds to a submodule, or
     removes from it (one marked skip-worktree and removed makes the round red, above), and one such a hook
@@ -1446,8 +1465,8 @@
   checkout that cannot write such a path makes `run` refuse, or a round stop `terminal (git-error)`.
   Two paths that differ only in case are written to one file with no error and no warning, which
   holds the contents of one of them. When the two hold other contents, `run` refuses the base, whose
-  checkout it reads back, naming the path whose contents the file does not hold; a round whose turn added
-  such a path stops `terminal (git-error)` the same way
+  checkout it reads back, naming both paths; a round whose turn added such a path stops
+  `terminal (git-error)` the same way
   ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345), [CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370),
   [CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
   An agent's own `git checkout`, `git reset --hard` or `git stash` in the worktree may apply the
