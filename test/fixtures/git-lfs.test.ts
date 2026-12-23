@@ -1,8 +1,8 @@
 // A run on a project whose own configuration sets Git LFS up, with the real git-lfs: git runs its `process` filter
 // (CORE-1369), and no round runs an extension of Git LFS (CORE-1393), or a program that only the repository's configuration
-// has git-lfs start (CORE-1380).
-import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// has git-lfs start (CORE-1380), or downloads an object (CORE-1531).
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createGit } from "../../src/git.js";
@@ -124,6 +124,58 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     mkdirSync(join(repo.dir, ".git/lfs/objects"));
     expect(() => run.round()).toThrow(/data\.bin/);
     expect(ran()).toBe(false);
+  });
+
+  test.each<[string, (path: string) => Record<string, string>]>([
+    [
+      "a custom transfer agent of the global configuration",
+      (path) => ({ "lfs.customtransfer.x.path": path, "lfs.standalonetransferagent": "x" }),
+    ],
+    [
+      "an ssh of the global configuration",
+      (path) => ({ "lfs.url": "ssh://git@127.0.0.1:1/x", "core.sshCommand": path }),
+    ],
+    [
+      // With `access` set git-lfs asks for a password before any request, so no server has to answer.
+      "a credential helper of the global configuration",
+      (path) => ({
+        "lfs.url": "https://127.0.0.1:1/x",
+        "lfs.https://127.0.0.1:1/x.access": "basic",
+        "credential.helper": path,
+      }),
+    ],
+    ["the git-lfs of the PATH, for a file:// server,", () => ({ "lfs.url": "file:///nowhere" })],
+  ])("%s does not run for an object that is gone: the checkout fails, and says why (CORE-1531)", (_, settings) => {
+    const repo = lfsRepo();
+    const { path, ran } = program(repo);
+    setGlobally(repo, { ...settings(path), "lfs.transfer.maxretries": "1" });
+    const bin = join(dirname(repo.dir), "bin-first");
+    mkdirSync(bin);
+    repo.env.PATH = `${bin}${delimiter}${repo.env.PATH}`;
+    const run = startRun(repo);
+    // Only now: the run recorded the real one.
+    copyFileSync(path, join(bin, "git-lfs"));
+    rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
+    expect(() => run.round()).toThrow(/data\.bin/);
+    expect(ran()).toBe(false);
+    expect(() => run.round()).toThrow(/a round downloads no Git LFS object/);
+  });
+
+  test("run downloads the base's objects the repository lacks, and a round then needs no server (CORE-1531)", () => {
+    const repo = lfsRepo();
+    const server = join(dirname(repo.dir), "server.git");
+    repo.git("clone", "--quiet", "--bare", repo.dir, server);
+    cpSync(join(repo.dir, ".git/lfs/objects"), join(server, "lfs/objects"), { recursive: true });
+    rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
+    repo.git("config", "remote.origin.url", `file://${server}`);
+    const run = startRun(repo);
+    expect(run.read("data.bin")).toBe(CONTENT);
+
+    rmSync(server, { recursive: true });
+    run.write("code.txt", "changed\n");
+    run.commit();
+    expect(run.round()).toBeNull();
+    expect(run.read("data.bin")).toBe(CONTENT);
   });
 
   test.each<[string, (repo: FixtureRepo, settings: Record<string, string>) => void]>([

@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but eighteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but sixteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -398,7 +398,10 @@
   is code that a filter of your global configuration writes where git ignores it
   ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)): through a script of the repository the
   turn rewrites, also as a Git LFS extension, a Python module it adds that `python3 -m nbstripout` loads, or
-  a `git-lfs` it puts first on the `PATH`. So is code that a process a filter left running wrote where
+  a `git-lfs` it puts first on the `PATH`. So is code that a program git-lfs would start to download a
+  missing object writes there ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)): a script of the
+  repository that your global `core.sshCommand` runs, or, for a `file://` server, a `git-lfs` the turn puts
+  first on the `PATH`. So is code that a process a filter left running wrote where
   git ignores it, once a gate command had made its directory: the driver kills that process when git ends,
   unless the driver is stopped meanwhile, and then the run is not judged
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So is code that a clean filter the turn sets in the git
@@ -615,13 +618,6 @@
     the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
     letter for one. Whether a check should stop part of this is open:
     [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
-  - **Code that a program git-lfs starts to download a missing object writes where git ignores it.** A turn
-    can commit a pointer to an object nobody has. The round's checkout then has git-lfs download it with the
-    `core.sshCommand` of your global configuration, which may run a script of the repository that the turn
-    rewrote ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
-  - **The same with no global configuration.** For a `file://` server git-lfs starts the `git-lfs` of the
-    `PATH`, and for an `ssh://` one the `ssh` there, which a turn can put in the checkout's
-    `node_modules/.bin` ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
   - **Code that works only on the pointer of a file in Git LFS.** With `git config lfs.fetchexclude '*'`,
     which a turn can run, git-lfs leaves the pointer in place of the content at a round's checkout, though the
     object is there. The read-back takes it, since the commit holds the pointer, and a clone gets the content.
@@ -958,13 +954,18 @@
        Git LFS starts programs of its own settings too, and a turn can write those
        ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), or change what they run. At a round's
        checkout and when the driver reads a tree id, an extension (`lfs.extension.*`) copies its input,
-       whatever configuration names it, and there is no custom transfer agent
-       (`lfs.customtransfer.*`, `lfs.standalonetransferagent`) that only the repository's own configuration
-       names. When a round's checkout downloads an object the repository lacks, git-lfs
-       uses the `core.sshCommand`, `core.askPass` and credential helpers of your global or system
-       configuration only, so a download that needs the repository's own fails and stops the run
-       `terminal (git-error)`. `run` downloads the base's objects before the first step with all of them,
-       and Git LFS keeps what a turn commits, so a round downloads only what was deleted since.
+       whatever configuration names it, and git-lfs has no server and no transfer agent, so a round
+       downloads no object ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)) and starts nothing to
+       do it with: no `ssh`, credential helper, askpass or transfer agent, and no `git-lfs` of the `PATH`,
+       whatever names the server or the program. `run` downloads the base's objects before the first step,
+       with your whole configuration, and Git LFS keeps what a turn commits. An object missing at a round
+       fails its checkout, and the run stops `terminal (git-error)`, naming the file. That stops an honest
+       run in three rare cases: when a person deletes the objects during the run, such as with
+       `git lfs prune --force` on another branch (a new run downloads those of its base again); when a turn
+       commits a pointer without its content, such as with `GIT_LFS_SKIP_SMUDGE=1` in the agent's shell; and
+       when the run moves a submodule whose `lfs.storage` is relative, at the round after (the item on
+       `pharn-loop-left-*` below). Where `filter.lfs.required` is not `true`, or
+       `lfs.skipdownloaderrors` is, the pointer's text is left instead, and the gate runs on that.
     2. **Every file of the commit is read back after the checkout**: its bytes, a symbolic link's
        target, its type and its executable bit. One that differs stops the run `terminal (git-error)`
        before the setup command, and the output names it, unless one of these holds:
@@ -1038,11 +1039,8 @@
     since git then does not say where it is; what git-lfs and git-crypt do, which a
     turn can change by writing outside the worktree, such as in your home directory
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); a git that the setup command or a gate
-    command starts, which runs the filters of your configuration as it would for you; a program that
-    git-lfs starts to download an object the repository lacks at a round's checkout, when your global or
-    system configuration names it (`core.sshCommand`, `core.askPass`, a credential helper, a custom
-    transfer agent) and a turn can change it, as it can one found by its name through the checkout's
-    `node_modules/.bin`; a process a turn, or its
+    command starts, which runs the filters of your configuration as it would for you, and has git-lfs
+    download an object as it would for you; a process a turn, or its
     filter when the driver commits the turn, started in a process group or session of its own
     ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); the
     files a checked-out submodule holds beside those of its commit (next paragraph); and a setup command
@@ -1118,8 +1116,10 @@
         command then clones that submodule again;
       - what another tool keeps there, such as git-annex's objects, a rebase in progress, or the record of a
         `git worktree` with the repositories of that worktree's own submodules;
-      - a Git LFS store at another place than `lfs/`, as a relative `lfs.storage` gives it: Git LFS downloads
-        its files again, and each round can move another copy, which takes disk space until `clean`;
+      - a Git LFS store at another place than `lfs/`, as a relative `lfs.storage` gives it: the setup
+        command's Git LFS downloads its files again, and each round can move another copy, which takes disk
+        space until `clean`. For a submodule the run moved, the next round's checkout, which downloads nothing,
+        stops the run `terminal (git-error)`;
       - a directory or a file there that a link beside it named, such as the target of an `objects` link: the
         repository does not work until the setup command clones it again.
     - **`pharn-loop clean` does not look inside `pharn-loop-left-*`**: a commit that is only there goes with the

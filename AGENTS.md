@@ -55,6 +55,7 @@ and reads `status`.
   command, as git clones them, and says which directories are the run's own,
   `conversions.ts` says which filters a base's `.gitattributes` name and which of them a run may record and
   run in its rounds, those Git LFS and git-crypt set up themselves, and which programs git-lfs may not start there,
+  where it downloads nothing,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,

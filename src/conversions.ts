@@ -106,6 +106,17 @@ export function transportSettings(listing: string): [key: string, value: string]
   return [...settings, ["credential.helper", ""], ...outer.map(({ key, value }): [string, string] => [key, value])];
 }
 
+/**
+ * The settings that leave git-lfs no server and no transfer agent (CORE-1531): it then downloads nothing, whatever git's
+ * configuration, a `.lfsconfig` or a remote says, and starts none of the programs it does that with, whoever names them. The
+ * empty URL is one no `url.<base>.insteadOf` rewrites, as a turn could have it rewrite any other. An agent needs no server,
+ * so it is off too. They go after lfsSettings and transportSettings, since the last value of a key counts.
+ */
+export const NO_LFS_DOWNLOAD: readonly (readonly [key: string, value: string])[] = [
+  ["lfs.url", ""],
+  ["lfs.standalonetransferagent", ""],
+];
+
 /** The name git gave a submodule's git directory, in the directory `modules/` that `submodule.<name>.gitdir` says. */
 const GIT_DIR_NAME = /(?:^|\/)modules\/((?!\.{1,2}$)[^/]+)$/s;
 

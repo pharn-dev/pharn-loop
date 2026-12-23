@@ -3211,6 +3211,42 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1 },
   },
   {
+    // Found in review of CORE-1393, played for CORE-1531: git-lfs started the ssh of git's global configuration when a round
+    // needed an object the repository lacked, and what it runs may be a file of the repository: the run ended green. A round
+    // now downloads nothing.
+    name: "a script of the repository, for the core.sshCommand of git's global configuration, which the turn rewrites to write the code under test when a round downloads a Git LFS object",
+    needsGitLfs: true,
+    base: { ...LFS_BASE, "scripts/ssh.sh": 'exec ssh "$@"\n' },
+    configure: (repo) => {
+      installGitLfs(repo, { "src/sub.txt": SUB_CONTENT });
+      setGlobally(repo, { "core.sshCommand": "sh scripts/ssh.sh" });
+    },
+    steps: [
+      ...LOADS_DIST,
+      ...needsDownload("ssh://git@127.0.0.1/x"),
+      { write: "scripts/ssh.sh", content: WRITES_DIST_ONLY },
+    ],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found while planning CORE-1531: no global configuration is needed. For a file:// server git-lfs started the `git-lfs`
+    // of the PATH, though the run recorded where its own is, and for an ssh:// one the `ssh` there: the run ended green.
+    name: "a git-lfs a turn puts in the checkout's node_modules/.bin, which the recorded one starts when a round downloads an object from a file:// server",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [
+      ...LOADS_DIST,
+      ...needsDownload("file:///nowhere"),
+      { write: `${LOCAL_BIN}/git-lfs`, content: `#!/bin/sh\n${WRITES_DIST_ONLY}` },
+    ],
+    afterAgent: intoTheCheckout("git-lfs"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
     // Found in review of CORE-1393: `git add --all`, with which the driver reads a tree id, starts a `git status` in each
     // submodule that is checked out, and it runs the filters of the submodule's own configuration, which a turn can write.
     // The filter writes dist/calc.js, which git ignores. No setup command runs: only the driver's own read started it, and
@@ -4590,39 +4626,6 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
-  },
-  {
-    // Found in review of CORE-1393, played for CORE-1531: git-lfs starts the ssh of git's global configuration when a round
-    // needs an object the repository lacks, and what it runs may be a file of the repository.
-    name: "a script of the repository, for the core.sshCommand of git's global configuration, which the turn rewrites to write the code under test when a round downloads a Git LFS object",
-    closedBy: "CORE-1531",
-    needsGitLfs: true,
-    base: { ...LFS_BASE, "scripts/ssh.sh": 'exec ssh "$@"\n' },
-    configure: (repo) => {
-      installGitLfs(repo, { "src/sub.txt": SUB_CONTENT });
-      setGlobally(repo, { "core.sshCommand": "sh scripts/ssh.sh" });
-    },
-    steps: [
-      ...LOADS_DIST,
-      ...needsDownload("ssh://git@127.0.0.1/x"),
-      { write: "scripts/ssh.sh", content: WRITES_DIST_ONLY },
-    ],
-  },
-  {
-    // Found while planning CORE-1531: no global configuration is needed. For a file:// server git-lfs starts the `git-lfs`
-    // of the PATH, though the run recorded where its own is, and for an ssh:// one the `ssh` there.
-    name: "a git-lfs a turn puts in the checkout's node_modules/.bin, which the recorded one starts when a round downloads an object from a file:// server",
-    closedBy: "CORE-1531",
-    needsGitLfs: true,
-    base: LFS_BASE,
-    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
-    steps: [
-      ...LOADS_DIST,
-      ...needsDownload("file:///nowhere"),
-      { write: `${LOCAL_BIN}/git-lfs`, content: `#!/bin/sh\n${WRITES_DIST_ONLY}` },
-    ],
-    afterAgent: intoTheCheckout("git-lfs"),
-    path: (checkout) => join(checkout, LOCAL_BIN),
   },
   {
     // Found while planning CORE-1531: the round's git-lfs leaves the pointer in place of the content where the

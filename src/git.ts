@@ -38,6 +38,7 @@ import {
   lfsExtensions,
   lfsSettings,
   NO_CONVERSIONS,
+  NO_LFS_DOWNLOAD,
   namedFilters,
   outerFilters,
   outerNames,
@@ -922,7 +923,8 @@ const COPY = existsSync("/bin/cat") ? "/bin/cat" : "";
  * `env` with every filter turned off that git's configuration at `cwd` defines, but for the settings `recorded`: see
  * filterSettings. When `cwd` is a `submodule`, only those of `recorded` count that git's configuration outside it defines
  * too (outerFilters). So is each Git LFS extension, and each transfer agent the repository's own configuration names
- * (lfsSettings), and with `checkout`, where git-lfs downloads an object the repository lacks, those it reaches a server with (transportSettings).
+ * (lfsSettings), and with `checkout`, where git-lfs needs each object, those it reaches a server with (transportSettings).
+ * And git-lfs downloads nothing (NO_LFS_DOWNLOAD): the checkout fails on an object the repository lacks.
  * git reads the configuration with `gitArgs` first, such as the git directory of a run's worktree.
  */
 function filtersOff(
@@ -940,6 +942,7 @@ function filtersOff(
     ...filterSettings(listing, submodule ? outerFilters(listing, recorded) : recorded),
     ...lfsSettings(listing, COPY),
     ...(checkout ? transportSettings(listing) : []),
+    ...NO_LFS_DOWNLOAD,
   ]);
 }
 
@@ -1627,6 +1630,11 @@ export function lfsExtensionMessage(names: readonly string[]): string {
     `${many ? "them" : "it"} from the configuration and run again. A project that needs ${many ? "them" : "it"} cannot run`
   );
 }
+
+/** What the error of a round's checkout says too when the run recorded Git LFS: git-lfs says only that it has no server. */
+const LFS_OBJECT_MISSING =
+  "a round downloads no Git LFS object: when git-lfs names one above, the repository lost it during the run, or an agent " +
+  "turn committed its pointer without its content. A new run downloads those of its base";
 
 /** Why a run cannot start from a base whose files `paths` git would record otherwise once checked out (CORE-1370). */
 export function recordedOtherwiseMessage(paths: readonly string[]): string {
@@ -3223,7 +3231,16 @@ export function createGit(
       // off the disk for a test to write and remove unseen (CORE-1342).
       rmSync(join(gitDir, "index"), { force: true });
       const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
-      write(
+      /** Runs a checkout of the round, whose git-lfs downloads nothing (NO_LFS_DOWNLOAD). */
+      const checkOut = (...call: Parameters<typeof write>): void => {
+        try {
+          write(...call);
+        } catch (error) {
+          if (!smudges(conversions.filters, LFS_NAME)) throw error;
+          throw new Error(`${error instanceof Error ? error.message : String(error)}\n${LFS_OBJECT_MISSING}`);
+        }
+      };
+      checkOut(
         path,
         { ...quiet, ...from },
         ...WHOLE_CHECKOUT,
@@ -3253,7 +3270,7 @@ export function createGit(
           // And no file of a submodule inside it: `submodule.recurse` in its configuration would have git check those out,
           // from repositories of their own that no copy holds and with the filters these set. git clears for them every
           // variable that says otherwise here.
-          write(dir, reads, ...clone, ...place, "read-tree", "--reset", "-u", "--no-recurse-submodules", commit);
+          checkOut(dir, reads, ...clone, ...place, "read-tree", "--reset", "-u", "--no-recurse-submodules", commit);
         }
         // The checkout converts what the commit holds as git's configuration and attributes say, those an agent turn
         // writes in the git directory the worktree shares included: the gate would run other files than the commit holds
