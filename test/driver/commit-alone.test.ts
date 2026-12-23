@@ -137,18 +137,23 @@ test.each([
 ] as [string, [string, string]][])(
   "a base that holds a tree with %s, which git writes under another id today, goes on as any other",
   async (_, modes) => {
-    // git status refreshes the index, which keeps gen/'s own id for the turn's commit. The round's checkout writes the
-    // index anew, and git then gives the same files another id.
+    // The turn's own commit holds gen/ under the id the base does. The round's checkout writes the index anew, and git then
+    // gives the same files another id. A plain git commit keeps gen/'s id too with some versions of git, and not with
+    // others, so the turn makes the tree of its commit from the base's.
     const repo = driverRepo(FILES);
     onTestFinished(repo.cleanup);
     oldTree(repo, modes);
     const ports = fixturePorts(repo);
-    const agent = "git status > /dev/null && echo changed > code.txt";
+    const agent = [
+      "echo changed > code.txt && git add code.txt && blob=$(git rev-parse :code.txt)",
+      'tree=$(git ls-tree HEAD | sed "/code.txt/s/blob [0-9a-f]*/blob $blob/" | git mktree)',
+      'git update-ref HEAD "$(git commit-tree "$tree" -p HEAD -m turn)"',
+    ].join(" && ");
     const state = await startRun(fixtureRun(repo, { agent, testFirst: "never" }), ports);
     expect(state.stop, ports.collected()).toMatchObject({ stop: "green" });
     // The two ids differ, or the run would show nothing.
-    const [turn, gate] = ["build", "gate"].map((kind) => state.steps.find((step) => step.kind === kind)?.tree);
-    expect(gate).not.toBe(turn);
+    const gate = state.steps.find((step) => step.kind === "gate");
+    expect(gate?.tree).not.toBe(repo.git("rev-parse", `${gate?.commit}^{tree}`).trim());
   },
 );
 
