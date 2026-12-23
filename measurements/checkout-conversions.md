@@ -45,6 +45,7 @@ holds of the file the filter converts.
 | E3 | `core.eol=crlf`, `* text=auto` committed | terminal (git-error) | green |
 | A1 | `*.bat text eol=crlf` in `.git/info/attributes` | terminal (git-error) | refused at `run`: its `.gitattributes` do not convert the file |
 | A2 | a filter that only cleans, as nbstripout's, a turn that edits its file | green, `a.ipynb` as the base | green, `a.ipynb` as the base |
+| A4 | the same filter in the global configuration | green, `a.ipynb` as the base | green, `a.ipynb` as the base |
 | A3 | a file committed with CRLF line ends before `* text` was | green | refused at `run`: git would record the file otherwise |
 | R1 | real Git LFS, `git lfs install --local` | cap (iteration-cap), 2 red gate rounds | green, `data.bin` as the base |
 | R2 | real git-crypt, `git-crypt init` | refused at `run`: the filter fails | green, `secret.txt` as the base |
@@ -53,6 +54,8 @@ holds of the file the filter converts.
   real git-lfs 3.8.1 and git-crypt 0.8.0 on 2026-12-22, on the same system, and end as L1 and G1 do. They are skipped
   where the program is not installed. The git-crypt stand-in does what git-crypt's source
   (`commands.cpp`) says of the key's place, of encrypting what is already encrypted, and of the key's versions.
+- **A4** was added for [CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393), and measured on 2026-12-22. Its "Before"
+  is `main` at 300464d, where a round still ran a filter of the global configuration.
 - **X5 before**: the real pharn-guard may be red on an empty change. The driver's own check (E12), which
   runs before it, did not see that the change was empty.
 - **A3 before**: whether such a run stopped at a round depended on the times of its files.

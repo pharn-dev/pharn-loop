@@ -273,9 +273,9 @@ export interface Ports {
    * setting outside the commit's own `.gitattributes` says, a file that the base's and the commit's `.gitattributes` both
    * keep in Git LFS that holds the content its pointer names
    * aside: the gate would run other files than a green run delivers (CORE-1345). The same holds for the files of a
-   * submodule left checked out, against the commit recorded for it (CORE-1368). No filter only the repository's own
-   * configuration defines runs at the checkout, but those `conversions` recorded before the run's first step, whose
-   * files it takes as it says there (CORE-1369); it throws when the run changed one it cannot judge.
+   * submodule left checked out, against the commit recorded for it (CORE-1368). No filter runs at the checkout but those
+   * `conversions` recorded before the run's first step, whose files it takes as it says there (CORE-1369); it throws when
+   * the run changed one it cannot judge.
    */
   checkOutAlone: (request: {
     root: string;
@@ -324,8 +324,7 @@ export interface Ports {
    * The id of the tree the work tree at `root` holds, untracked files included. Throws when it cannot be read. It is the
    * git tree a commit of the work tree would hold, followed, when submodules are checked out or the directory of one that
    * is not holds files, by a "+" and a hash of what they hold: the empty-change check (E12) compares only the part before
-   * the "+". No filter only the repository's own configuration defines runs while it is read, but those
-   * `conversions` recorded before the run's first step.
+   * the "+". No filter runs while it is read but those `conversions` recorded before the run's first step.
    */
   tree: (root: string, conversions: Conversions) => string;
   /**
@@ -337,8 +336,9 @@ export interface Ports {
    * What the work tree at `root` changed of the gate's definition from `base`, read from `tree`, the id `tree` gave
    * after the step: each entry names a package script of `watch.scripts` or a key of `watch.keys` whose value differs, a
    * file that matches `watch.files`, or, when `ignored` is not null, a file git ignores that matches them and differs
-   * from `ignored`. Empty when nothing did. Throws when git cannot read it. The driver never reads the entries: it stops
-   * the run when there is one, and records them.
+   * from `ignored`. Empty when nothing did. A submodule is read with those filters of `conversions` that hold there, as
+   * `tree` reads it. Throws when git cannot read it. The driver never reads the entries: it stops the run when there is
+   * one, and records them.
    */
   gateChanges: (request: {
     root: string;
@@ -346,6 +346,7 @@ export interface Ports {
     tree: string;
     watch: GateWatch;
     ignored: Record<string, string> | null;
+    conversions: Conversions;
   }) => readonly string[];
   /**
    * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, or a commit for
@@ -387,7 +388,11 @@ export interface Ports {
    * commit would then hold, and after a build or fix turn, against the turn's commit, counts only the paths whose id
    * differs from that record; it never reads the paths or the ids.
    */
-  unrecordedSubmodules: (request: { root: string; treeish: string }) => Record<string, string>;
+  unrecordedSubmodules: (request: {
+    root: string;
+    treeish: string;
+    conversions: Conversions;
+  }) => Record<string, string>;
   /**
    * The checked-out submodules `treeish`, a commit or a tree, records, at any depth, that hold a file otherwise than the
    * commit recorded for them does, by the bytes on disk, each by its path relative to the root with an id of the recorded

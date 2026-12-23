@@ -21,7 +21,9 @@ import {
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { NO_CONVERSIONS } from "../../src/conversions.js";
 import { newRunId } from "../../src/driver/run-id.js";
+import type { Conversions } from "../../src/driver/state.js";
 import { blobIdOnDisk, createGit } from "../../src/git.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import {
@@ -43,6 +45,8 @@ interface Worktree {
   git: ReturnType<typeof createGit>;
   /** `checkOutAlone` on the worktree, or on `path`, as before the first round of a run. */
   alone: (request?: { keep?: string[]; before?: string; setAside?: boolean; path?: string }) => string | null;
+  /** The filters of `global`, as a run records the Git LFS set up there: `alone` runs them, and no other. */
+  conversions: Conversions;
 }
 
 /**
@@ -66,9 +70,11 @@ function withWorktree(
   repo.git("worktree", "add", "--quiet", "--detach", root);
   const git = createGit(repo.env);
   const common = join(repo.dir, ".git");
+  const filters = Object.fromEntries(Object.entries(settings).filter(([key]) => key.startsWith("filter.")));
+  const conversions = { ...NO_CONVERSIONS, filters };
   const alone: Worktree["alone"] = ({ keep = [], before = "HEAD", setAside = false, path = root } = {}) =>
-    git.checkOutAlone(common, path, { keep, before, setAside });
-  return { repo, root, common, git, alone };
+    git.checkOutAlone(common, path, { keep, before, setAside, conversions });
+  return { repo, root, common, git, alone, conversions };
 }
 
 function write(root: string, path: string, content = "x\n"): void {
@@ -1097,13 +1103,13 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
   });
 
-  test("Git LFS in the global configuration runs; git add of a file kept there commits its pointer, and the tree is the commit's", () => {
-    const { repo, root, git, alone, before, content } = withLfs("committed");
+  test("Git LFS in the global configuration runs as recorded; git add of a file kept there commits its pointer, and the tree is the commit's", () => {
+    const { repo, root, git, alone, before, content, conversions } = withLfs("committed");
     expect(alone({ before })).toBeNull();
     expect(readFileSync(join(root, "data.bin"), "utf8")).toBe(content);
     const later = new Date(Date.now() + 10_000);
     utimesSync(join(root, "data.bin"), later, later);
-    const [held = ""] = git.tree(root).split("+");
+    const [held = ""] = git.tree(root, conversions).split("+");
     expect(held).toBe(repo.git("-C", root, "rev-parse", "HEAD^{tree}").trim());
   });
 
@@ -1186,10 +1192,10 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
   });
 
   test("throws, naming the file, when a committed file it wrote has another executable bit, whatever core.fileMode says", () => {
-    // A smudge filter of git's global configuration, which zz.txt's own attributes name, runs after tool.sh is written.
+    // The program of a recorded Git LFS, which zz.txt's own attributes name, runs after tool.sh is written.
     const { repo, root, alone } = withWorktree(
-      { ...FILES, ".gitattributes": "zz.txt filter=g\n", "zz.txt": "z\n" },
-      { "filter.g.smudge": "chmod +x tool.sh; cat" },
+      { ...FILES, ".gitattributes": "zz.txt filter=lfs\n", "zz.txt": "z\n" },
+      { "filter.lfs.smudge": "chmod +x tool.sh; cat" },
     );
     repo.git("-C", root, "config", "core.fileMode", "false");
     expect(thrown(() => alone())).toMatch(/^git wrote "tool\.sh" otherwise than the commit holds it: /);

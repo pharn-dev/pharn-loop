@@ -389,6 +389,7 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
   const NOT_AS_COMMITTED =
     /^git wrote "\S+" otherwise than the commit holds it: .* goes in a \.gitattributes the commit holds: /;
   const RECORDED = /^git would record "a\.t" otherwise than the base holds it once checked out: /;
+  const RENORMALIZE = new RegExp(`${RECORDED.source}.* Commit the output of git add --renormalize \\. and run again`);
 
   test.each<[string, RegExp, (base: Base) => void]>([
     [
@@ -415,6 +416,36 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         commit({ "a.t": "a out\n" });
         commit({ ".gitattributes": "*.t filter=strip\n" });
         set("global", STRIP);
+      },
+    ],
+    // As nbstripout sets its filter up: `smudge = cat` writes the file at a checkout, unchanged.
+    [
+      "a clean filter of git's global configuration with a smudge that changes nothing",
+      RENORMALIZE,
+      ({ set, commit }) => {
+        commit({ "a.t": "a out\n" });
+        commit({ ".gitattributes": "*.t filter=strip\n" });
+        set("global", { ...STRIP, "filter.strip.smudge": "cat", "filter.strip.required": "true" });
+      },
+    ],
+    // As `nbstripout --install --global` does: the global attributes file names it, and the commit does not.
+    [
+      "a clean filter of git's global configuration that the global attributes file names",
+      RENORMALIZE,
+      ({ repo, set, commit }) => {
+        commit({ "a.t": "a out\n" });
+        const attributes = join(dirname(repo.dir), "attributes");
+        writeFileSync(attributes, "*.t filter=strip\n");
+        set("global", { ...STRIP, "core.attributesFile": attributes });
+      },
+    ],
+    [
+      "a clean filter of git's global configuration that only .git/info/attributes names",
+      RENORMALIZE,
+      ({ set, commit, info }) => {
+        commit({ "a.t": "a out\n" });
+        set("global", STRIP);
+        info("*.t filter=strip");
       },
     ],
     ...(["global", "local"] as const).map((scope): [string, RegExp, (base: Base) => void] => [
@@ -646,6 +677,41 @@ describe("commitAll", () => {
 
     expect(git.changedPaths(repo.dir, base, "HEAD", [":(top)"])).toEqual(["l*b"]);
     expect(repo.git("rev-parse", "HEAD:l*b")).toBe(repo.git("-C", "l*b", "rev-parse", "HEAD"));
+    expect(git.tree(repo.dir).split("+")[0]).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
+  });
+
+  test("stages each submodule as git does: one moved, removed, replaced by a file, emptied, and added", () => {
+    const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+    onTestFinished(lib.cleanup);
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    const paths = ["same", "moved", "gone", "file", "empty"];
+    for (const path of paths) {
+      repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, path);
+    }
+    repo.git("commit", "--quiet", "--message", "add the submodules");
+    const identity = ["-c", "user.name=agent", "-c", "user.email=agent@example.invalid"];
+    repo.git("-C", "moved", ...identity, "commit", "--quiet", "--allow-empty", "--message", "moved");
+    for (const path of ["gone", "file", "empty"]) rmSync(join(repo.dir, path), { recursive: true });
+    writeFileSync(join(repo.dir, "file"), "a file\n");
+    mkdirSync(join(repo.dir, "empty"));
+    repo.git("clone", "--quiet", lib.dir, "added");
+    writeFileSync(join(repo.dir, "a.txt"), "b\n");
+    const git = createGit(repo.env);
+
+    git.commitAll(repo.dir, "pharn-loop: iteration 1 (build)");
+
+    const listed = repo.git("ls-tree", "HEAD", "a.txt", "added", ...paths);
+    const at = (path: string): string => repo.git("-C", path, "rev-parse", "HEAD").trim();
+    const blob = (path: string): string => repo.git("hash-object", path).trim();
+    expect(listed.trimEnd().split("\n")).toEqual([
+      `100644 blob ${blob("a.txt")}\ta.txt`,
+      `160000 commit ${at("added")}\tadded`,
+      `160000 commit ${at("same")}\tempty`,
+      `100644 blob ${blob("file")}\tfile`,
+      `160000 commit ${at("moved")}\tmoved`,
+      `160000 commit ${at("same")}\tsame`,
+    ]);
     expect(git.tree(repo.dir).split("+")[0]).toBe(repo.git("rev-parse", "HEAD^{tree}").trim());
   });
 

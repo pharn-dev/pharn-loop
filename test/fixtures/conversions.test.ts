@@ -20,7 +20,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { createGit } from "../../src/git.js";
-import { cryptKey, fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
+import { cryptKey, fakeLfsSettings, installFakeCrypt, lfsThatRuns, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 const PLAIN = "plain\n";
@@ -73,6 +73,15 @@ function startRun(repo: FixtureRepo): Run {
       git.checkOutAlone(join(repo.dir, ".git"), root, { keep: [], before: base, setAside: false, conversions }),
     blob: (path = "secret.txt") => repo.git("-C", root, "cat-file", "blob", `HEAD:${path}`),
   };
+}
+
+/** Where a filter is set up: in the repository's own configuration, or in git's global one, which holds in every repository. */
+const SCOPES = [
+  ["the repository's own", (repo: FixtureRepo, settings: Record<string, string>) => setOwn(repo, settings)],
+  ["git's global", setGlobally],
+] as const;
+function setOwn(repo: FixtureRepo, settings: Readonly<Record<string, string>>): void {
+  for (const [key, value] of Object.entries(settings)) repo.git("config", key, value);
 }
 
 const read = ({ root }: Run, path = "secret.txt"): string => readFileSync(join(root, path), "latin1");
@@ -148,16 +157,46 @@ describe("what a run records before its first step", () => {
     expect(startRun(repo).conversions).toEqual({ filters: {}, files: {}, keys: {} });
   });
 
-  test("nothing of a filter that is not Git LFS or git-crypt: one that only cleans runs when a turn is committed, and not in a round", () => {
-    const repo = createFixtureRepo({ ".gitattributes": "*.ipynb filter=strip\n", "a.ipynb": "code\n" });
+  // Set up as nbstripout sets its own up.
+  test.each(SCOPES)(
+    "nothing of a filter that is not Git LFS or git-crypt: one that only cleans, in %s configuration, runs when a turn is committed, and not in a round",
+    (_, set) => {
+      const repo = createFixtureRepo({ ".gitattributes": "*.ipynb filter=strip\n", "a.ipynb": "code\n" });
+      onTestFinished(repo.cleanup);
+      const ran = join(dirname(repo.dir), "ran");
+      set(repo, {
+        "filter.strip.clean": `touch '${ran}'; sed /output/d`,
+        "filter.strip.smudge": "cat",
+        "filter.strip.required": "true",
+      });
+      const run = startRun(repo);
+      expect(run.conversions).toEqual({ filters: {}, files: {}, keys: {} });
+      write(run, "a.ipynb", "other\noutput\n");
+      run.commit();
+      expect(existsSync(ran)).toBe(true);
+      rmSync(ran);
+      expect(run.round()).toBeNull();
+      expect(read(run, "a.ipynb")).toBe("other\n");
+      touch(run, "a.ipynb");
+      expect(run.git.tree(run.root, run.conversions)).toBe(repo.git("-C", run.root, "rev-parse", "HEAD^{tree}").trim());
+      expect(existsSync(ran)).toBe(false);
+    },
+  );
+
+  test("the Git LFS of git's global configuration too when the base does not name it, by its program's path", () => {
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
-    repo.git("config", "filter.strip.clean", "sed /output/d");
-    const run = startRun(repo);
-    expect(run.conversions).toEqual({ filters: {}, files: {}, keys: {} });
-    write(run, "a.ipynb", "other\noutput\n");
-    run.commit();
-    expect(run.round()).toBeNull();
-    expect(read(run, "a.ipynb")).toBe("other\n");
+    const settings = fakeLfsSettings(repo);
+    const bin = join(dirname(repo.dir), "bin");
+    // By its name alone, as `git lfs install` writes it.
+    setGlobally(
+      repo,
+      Object.fromEntries(
+        Object.entries(settings).map(([key, value]) => [key, value.replace(`"${bin}/git-lfs"`, "git-lfs")]),
+      ),
+    );
+    repo.env.PATH = `${bin}${delimiter}${repo.env.PATH}`;
+    expect(startRun(repo).conversions).toEqual({ filters: settings, files: {}, keys: {} });
   });
 
   test("the key is found in the run's worktree through a link, and removing the worktree keeps it", () => {
@@ -374,27 +413,42 @@ describe("what a round takes from the record", () => {
     expect(() => run.round()).toThrow(said);
   });
 
-  test("a script of the repository's own that a filter runs does not run in a round", () => {
-    const repo = createFixtureRepo({
-      ".gitattributes": "zz.txt filter=s\n",
-      "calc.js": "ok\n",
-      "clean.sh": "cat\n",
-      "zz.txt": "z\n",
-    });
+  test.each(SCOPES)(
+    "a script of the repository that a filter of %s configuration runs does not run in a round",
+    (_, set) => {
+      const repo = createFixtureRepo({
+        ".gitattributes": "zz.txt filter=s\n",
+        "calc.js": "ok\n",
+        "clean.sh": "cat\n",
+        "zz.txt": "z\n",
+      });
+      onTestFinished(repo.cleanup);
+      set(repo, { "filter.s.clean": "sh clean.sh", "filter.s.smudge": "sh clean.sh" });
+      const run = startRun(repo);
+      write(run, "calc.js", "BUG\n");
+      write(run, "zz.txt", "z2\n");
+      write(run, "clean.sh", "cat\n[ -z \"$GIT_INDEX_FILE\" ] || printf 'fixed\\n' > calc.js\n");
+      run.commit();
+      run.repo.git("-C", run.root, "checkout", "--quiet", "--", "calc.js");
+      expect(run.round()).toBeNull();
+      for (let reads = 0; reads < 3; reads++) {
+        touch(run, "zz.txt");
+        run.git.tree(run.root, run.conversions);
+        expect(read(run, "calc.js")).toBe("BUG\n");
+      }
+    },
+  );
+
+  test("a file a turn puts in the Git LFS of git's global configuration, which the base does not name, fails the round", () => {
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);
-    repo.git("config", "filter.s.clean", "sh clean.sh");
+    setGlobally(repo, fakeLfsSettings(repo));
     const run = startRun(repo);
-    write(run, "calc.js", "BUG\n");
-    write(run, "zz.txt", "z2\n");
-    write(run, "clean.sh", "cat\n[ -z \"$GIT_INDEX_FILE\" ] || printf 'fixed\\n' > calc.js\n");
+    write(run, ".gitattributes", "*.bin filter=lfs -text\n");
+    write(run, "data.bin", "content\n");
     run.commit();
-    run.repo.git("-C", run.root, "checkout", "--quiet", "--", "calc.js");
-    expect(run.round()).toBeNull();
-    for (let reads = 0; reads < 3; reads++) {
-      touch(run, "zz.txt");
-      run.git.tree(run.root, run.conversions);
-      expect(read(run, "calc.js")).toBe("BUG\n");
-    }
+    expect(run.blob("data.bin")).toMatch(/^version https:\/\/git-lfs/);
+    expect(() => run.round()).toThrow(/^git wrote "data\.bin" otherwise than the commit holds it: /);
   });
 
   test("the executable bit of a file the filter converts is read too", () => {
@@ -518,27 +572,30 @@ describe("a base no round could judge is refused (CORE-1370)", () => {
   });
 
   // The checkout wrote what the pointer names, so only what git would record differs, and that the filter is off is why.
-  test.each<[string, (command: string) => string]>([
+  const NOT_AS_INSTALLED: [string, (command: string) => string][] = [
     ["a command git-lfs does not write itself", (command) => command.replace(" -- ", "  -- ")],
     [
       "a program in the repository",
       (command) => command.replace(/^"[^"]*"/, (program) => program.replace("/bin/", "/repo/tools/")),
     ],
-  ])(
-    "Git LFS set up in the repository's configuration with %s: the filter is named, and no renormalizing",
-    (_, change) => {
-      const repo = createFixtureRepo({ "code.txt": "ok\n", ".gitattributes": "*.bin filter=lfs -text\n" });
-      onTestFinished(repo.cleanup);
-      const settings = Object.entries(fakeLfsSettings(repo));
-      mkdirSync(join(repo.dir, "tools"));
-      copyFileSync(join(dirname(repo.dir), "bin/git-lfs"), join(repo.dir, "tools/git-lfs"));
-      for (const [key, value] of settings) repo.git("config", key, key.endsWith(".required") ? value : change(value));
-      writeFileSync(join(repo.dir, "data.bin"), "content\n");
-      repo.git("add", "data.bin");
-      repo.git("commit", "--quiet", "--message", "in Git LFS");
-      expect(() => startRun(repo)).toThrow(/^git wrote "data\.bin" with the filter lfs: a run takes only what /);
-    },
-  );
+  ];
+  test.each(
+    NOT_AS_INSTALLED.flatMap(([how, change]) => SCOPES.map(([scope, set]) => [scope, how, change, set] as const)),
+  )("Git LFS set up in %s configuration with %s: the filter is named, and no renormalizing", (_, _how, change, set) => {
+    const repo = createFixtureRepo({ "code.txt": "ok\n", ".gitattributes": "*.bin filter=lfs -text\n" });
+    onTestFinished(repo.cleanup);
+    const settings = Object.entries(fakeLfsSettings(repo));
+    mkdirSync(join(repo.dir, "tools"));
+    copyFileSync(join(dirname(repo.dir), "bin/git-lfs"), join(repo.dir, "tools/git-lfs"));
+    set(
+      repo,
+      Object.fromEntries(settings.map(([key, value]) => [key, key.endsWith(".required") ? value : change(value)])),
+    );
+    writeFileSync(join(repo.dir, "data.bin"), "content\n");
+    repo.git("add", "data.bin");
+    repo.git("commit", "--quiet", "--message", "in Git LFS");
+    expect(() => startRun(repo)).toThrow(/^git wrote "data\.bin" with the filter lfs: a run takes only what /);
+  });
 
   test("git-crypt found through a link that stays outside the repository starts", () => {
     const repo = cryptRepo();
@@ -565,5 +622,121 @@ describe("a base no round could judge is refused (CORE-1370)", () => {
     repo.git("commit", "--quiet", "--message", "link");
     const run = startRun(repo);
     expect(run.conversions).toEqual({ filters: {}, files: {}, keys: {} });
+  });
+});
+
+describe("the filters that run in a submodule (CORE-1393)", () => {
+  const ALLOW = ["-c", "protocol.file.allow=always"];
+  const AS = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+
+  /** A repository whose submodule lib holds `files`, made once `set` set `settings` up, and a run with lib checked out. */
+  function withLib(
+    set: (repo: FixtureRepo, settings: Record<string, string>) => void,
+    settings: (repo: FixtureRepo) => Record<string, string>,
+    files: Record<string, string>,
+  ): Run {
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    set(repo, settings(repo));
+    const lib = join(dirname(repo.dir), "lib");
+    repo.git("init", "--quiet", lib);
+    for (const [path, content] of Object.entries(files)) writeFileSync(join(lib, path), content);
+    repo.git("-C", lib, "add", "--all");
+    repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "lib");
+    repo.git(...ALLOW, "submodule", "add", "--quiet", lib, "lib");
+    repo.git("commit", "--quiet", "--message", "lib");
+    const run = startRun(repo);
+    repo.git("-C", run.root, ...ALLOW, "submodule", "update", "--init", "--quiet");
+    return run;
+  }
+  const IN_LFS = { ".gitattributes": "*.bin filter=lfs -text\n", "data.bin": "content\n" };
+
+  test("the Git LFS of git's global configuration does: a file kept there is not taken for a change", () => {
+    const run = withLib(setGlobally, fakeLfsSettings, IN_LFS);
+    expect(read(run, "lib/data.bin")).toBe("content\n");
+    const lib = join(run.root, "lib");
+    const held = run.repo.git("-C", lib, "rev-parse", "HEAD^{tree}").trim();
+    expect(run.repo.git("-C", lib, "cat-file", "blob", "HEAD:data.bin")).toMatch(/^version https:\/\/git-lfs/);
+    const before = run.git.tree(run.root, run.conversions);
+    touch(run, "lib/data.bin");
+    expect(run.git.tree(lib, run.conversions, true)).toBe(held);
+    expect(run.git.tree(run.root, run.conversions)).toBe(before);
+    expect(run.git.unrecordedSubmodules(run.root, "HEAD", run.conversions)).toEqual({});
+  });
+
+  test("Git LFS that only the superproject's own configuration sets does not, as git itself would not run it", () => {
+    const run = withLib(setOwn, (repo) => lfsThatRuns(repo, `touch '${join(dirname(repo.dir), "ran")}'; cat`), IN_LFS);
+    const lib = join(run.root, "lib");
+    touch(run, "lib/data.bin");
+    // As if the run had recorded it, which it does only when the base names it.
+    const conversions = { ...run.conversions, filters: { "filter.lfs.clean": "echo converted" } };
+    expect(run.git.tree(lib, conversions, true)).toBe(run.repo.git("-C", lib, "rev-parse", "HEAD^{tree}").trim());
+    expect(run.git.unrecordedSubmodules(run.root, "HEAD", conversions)).toEqual({});
+  });
+
+  test("the Git LFS of git's global configuration does with its own values, not those of the superproject's --skip-smudge", () => {
+    const run = withLib(
+      (repo, settings) => {
+        setGlobally(repo, settings);
+        setOwn(repo, {
+          ...settings,
+          "filter.lfs.smudge": (settings["filter.lfs.smudge"] ?? "").replace("smudge", "smudge --skip"),
+        });
+      },
+      fakeLfsSettings,
+      IN_LFS,
+    );
+    expect(run.conversions.filters["filter.lfs.smudge"]).toContain("smudge --skip");
+    const lib = join(run.root, "lib");
+    write(run, "lib/data.bin", "moved\n");
+    run.repo.git("-C", lib, "add", "--all");
+    run.repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "moved");
+    run.commit();
+    expect(run.round()).toBeNull();
+    expect(read(run, "lib/data.bin")).toBe("moved\n");
+    expect(run.git.unrecordedSubmodules(run.root, "HEAD", run.conversions)).toEqual({});
+  });
+
+  test("one set in the submodule's own git directory does not, one level down either, while a tree is read or a turn committed", () => {
+    const run = withLib(setGlobally, () => ({}), { "zz.txt": "z\n" });
+    const lib = join(run.root, "lib");
+    run.repo.git("-C", lib, ...ALLOW, "submodule", "add", "--quiet", join(dirname(run.repo.dir), "lib"), "below");
+    run.repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "below");
+    run.commit();
+    const ran = join(dirname(run.repo.dir), "ran");
+    for (const at of ["lib", "lib/below"]) {
+      const dir = join(run.root, at);
+      run.repo.git("-C", dir, "config", "filter.s.clean", `touch '${ran}'; cat`);
+      const info = join(run.repo.git("-C", dir, "rev-parse", "--absolute-git-dir").trim(), "info");
+      mkdirSync(info, { recursive: true });
+      writeFileSync(join(info, "attributes"), "zz.txt filter=s\n");
+      touch(run, `${at}/zz.txt`);
+    }
+    expect(run.git.tree(run.root, run.conversions)).toContain("+");
+    expect(run.git.unrecordedSubmodules(run.root, "HEAD", run.conversions)).toEqual({});
+    run.commit();
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test("a script of the submodule that a filter of git's global configuration runs does not, nor when the round checks out one a turn moved", () => {
+    const run = withLib(setGlobally, () => ({ "filter.s.clean": "sh clean.sh", "filter.s.smudge": "sh clean.sh" }), {
+      ".gitattributes": "zz.txt filter=s\n",
+      "clean.sh": "cat\n",
+      "zz.txt": "z\n",
+    });
+    const lib = join(run.root, "lib");
+    const ran = join(dirname(run.repo.dir), "ran");
+    write(run, "lib/clean.sh", `cat; touch '${ran}'\n`);
+    write(run, "lib/zz.txt", "z2\n");
+    run.repo.git("-C", lib, "add", "--all");
+    run.repo.git("-C", lib, ...AS, "commit", "--quiet", "--message", "moved");
+    run.commit();
+    rmSync(ran, { force: true });
+    expect(run.round()).toBeNull();
+    expect(read(run, "lib/zz.txt")).toBe("z2\n");
+    touch(run, "lib/zz.txt");
+    expect(run.git.unrecordedSubmodules(run.root, "HEAD", run.conversions)).toEqual({});
+    run.git.tree(run.root, run.conversions);
+    expect(existsSync(ran)).toBe(false);
   });
 });

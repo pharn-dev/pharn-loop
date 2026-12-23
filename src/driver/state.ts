@@ -348,7 +348,10 @@ export interface ConvertedFile {
  * (CORE-1369). The command line reads it; the driver passes it to the ports and never reads it.
  */
 export interface Conversions {
-  /** Each setting of those filters that Git LFS and git-crypt set up themselves, `filter.<name>.<key>`, with its value. */
+  /**
+   * Each setting of those filters, and of those git's configuration outside the repository defines, that Git LFS and
+   * git-crypt set up themselves, `filter.<name>.<key>`, with its value.
+   */
   filters: Record<string, string>;
   /** Each such file by its path, but one that holds the content a Git LFS pointer names. */
   files: Record<string, ConvertedFile>;

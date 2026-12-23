@@ -1,10 +1,12 @@
 // A run on a project whose own configuration sets Git LFS up, with the real git-lfs: git runs its `process` filter
-// (CORE-1369), and no round runs a program that only the repository's configuration has git-lfs start (CORE-1380).
+// (CORE-1369), and no round runs an extension of Git LFS (CORE-1393), or a program that only the repository's configuration
+// has git-lfs start (CORE-1380).
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createGit } from "../../src/git.js";
+import { setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 
@@ -124,11 +126,22 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(ran()).toBe(false);
   });
 
-  test("a base is refused when the repository's configuration sets an extension, which no round would run", () => {
-    const repo = lfsRepo();
-    repo.git("config", "lfs.extension.caseinverter.clean", "tr a-z A-Z");
-    expect(() => startRun(repo)).toThrow(
-      /^the repository's configuration sets the Git LFS extension caseinverter: a run does not run its program, /,
-    );
-  });
+  test.each<[string, (repo: FixtureRepo, settings: Record<string, string>) => void]>([
+    [
+      "the repository's",
+      (repo, settings) => {
+        for (const [key, value] of Object.entries(settings)) repo.git("config", key, value);
+      },
+    ],
+    ["the global", setGlobally],
+  ])(
+    "a base with a file in it is refused when %s configuration sets an extension, which no round would run",
+    (_, set) => {
+      const repo = lfsRepo();
+      set(repo, { "lfs.extension.caseinverter.clean": "tr a-z A-Z" });
+      expect(() => startRun(repo)).toThrow(
+        /^git's configuration sets the Git LFS extension caseinverter: a run does not run its program, /,
+      );
+    },
+  );
 });
