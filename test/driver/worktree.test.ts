@@ -47,6 +47,7 @@ import {
   whereLines,
   writeRunState,
 } from "../support/driver-harness.js";
+import { fakeAgents } from "../support/fake-agents.js";
 import { fakeGit } from "../support/fake-git.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { logHooks } from "../support/hook-log.js";
@@ -717,6 +718,51 @@ describe("the oldest git (CORE-1281)", () => {
     expect(existsSync(state.root)).toBe(true);
     expect(await runCli(["clean", id], repo, old)).toMatchObject({ code: EXIT_OK, stderr: "" });
     expect(existsSync(state.root)).toBe(false);
+  });
+
+  // The git the run started with, once it is that old, and the one on the PATH too: no other is left to run. The run
+  // stopped on a question, so `answer` gets as far as its git.
+  test("resume, answer and clean refuse a git older than 2.36.0 and change nothing; status still reads the run", async () => {
+    const repo = newRepo();
+    const stub = writeScenario({ steps: [{ print: `${JSON.stringify({ questions: ["Which bug?"] })}\n` }] });
+    const fake = fakeAgents(repo.env, stub.path, { rawMessage: true });
+    onTestFinished(() => {
+      fake.cleanup();
+      stub.cleanup();
+    });
+    const ran = await runCli(["run", TASK, "--agent", "claude-code", "--gate", WRITES_COVERAGE], repo, fake.env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop?.cause).toBe("task-unclear");
+    const { id } = state;
+    const old = fakeGit(repo, "2.35.9");
+    const git = join((old.PATH ?? "").split(":")[0] as string, "git");
+    plant(repo, id, { git });
+    const refs = (): string => repo.git("for-each-ref", `refs/heads/${state.branch}`, runRefs(id));
+    const stateBytes = readFileSync(statePath(repo, id));
+    const refsBefore = refs();
+    expect(refsBefore).not.toBe("");
+
+    const tooOld = TOO_OLD.slice("pharn-loop: ".length, TOO_OLD.lastIndexOf(": "));
+    const why = `the git it started with, ${JSON.stringify(git)}: ${tooOld}`;
+    const goOn = `${why}: put git 2.36.0 or later at that path, or pharn-loop clean ${id} removes it\n`;
+    const cannotClean = `pharn-loop: cannot clean run ${id}: ${why}, and ${TOO_OLD.slice("pharn-loop: ".length)}`;
+    for (const [argv, stdout, stderr] of [
+      [["resume", id], "", `pharn-loop: cannot resume run ${id}: ${goOn}`],
+      [["answer", id, "yes"], "", `pharn-loop: cannot answer run ${id}: ${goOn}`],
+      [["clean", id], "", cannotClean],
+      [["clean", "--dry-run"], "would remove 0 runs; would keep 1\n", cannotClean],
+      [["clean"], "removed 0 runs; kept 1\n", cannotClean],
+    ] as const) {
+      expect(await runCli(argv, repo, old)).toEqual({ code: EXIT_STOPPED, stdout, stderr });
+    }
+    expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(existsSync(state.root)).toBe(true);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(state.root);
+    expect(refs()).toBe(refsBefore);
+    // The lock's directory stays after a run; a holder's file in it is what holds the run.
+    const lock = lockPath(join(repo.dir, ".git"), id);
+    expect(existsSync(lock) ? readdirSync(lock) : []).toEqual([]);
+    expect((await runCli(["status", id], repo, old)).code).toBe(EXIT_OK);
   });
 
   test("clean refuses a git older than 2.36.0 when only that one is left to remove the run with, and changes nothing", async () => {
