@@ -3891,6 +3891,25 @@ const KNOWN_GAPS: KnownGap[] = [
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
   },
+  {
+    // Found in review of CORE-1372: with core.ignoreCase=true, which a turn can set, git passes over src/Impl.js beside the
+    // src/impl.js of the commit. The test writes it with the right code, which no commit holds, and the round's tree is the
+    // same before the command and after it. On macOS they are one file, which the test then changes.
+    name: "code the test writes beside a file whose name differs only in letter case, with core.ignoreCase set by the turn",
+    closedBy: "CORE-1372",
+    platform: "linux",
+    steps: [
+      loads("./Impl.js"),
+      { write: "src/impl.js", content: BREAK_SUB.content },
+      {
+        write: "src/calc.test.js",
+        content:
+          `require("node:fs").writeFileSync(require("node:path").join(__dirname, "Impl.js"), ${JSON.stringify(CALC_MUL)});\n` +
+          `${MUL_TESTS.content}for (const f of Object.values(require("./impl.js"))) f(1, 1);\n`,
+      },
+    ],
+    afterAgent: "git config core.ignoreCase true",
+  },
 ];
 
 for (const gap of KNOWN_GAPS) {
