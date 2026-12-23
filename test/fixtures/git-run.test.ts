@@ -1,6 +1,6 @@
 // The git writes of a run, against a real repository: its worktree and branch, a commit per agent turn, the squash, and
 // what `clean` removes. None of them pushes, runs a hook or signs.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -17,12 +17,14 @@ import {
 import { devNull, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { isAlive } from "../../src/command-ports.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { fakeLfsSettings } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
+import { waitFor } from "../support/wait.js";
 
 const REF = "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/iterations";
 const BRANCH = "pharn-loop/feature-a1b2c3";
@@ -625,6 +627,34 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
 });
 
 describe("commitAll", () => {
+  test("kills what a filter leaves running in the background, and nothing else of the driver's own process group", async () => {
+    const { git, path, repo } = withWorktree();
+    const pids = join(repo.stateHome, "pids");
+    const info = join(repo.dir, ".git/info");
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, "attributes"), "README.md filter=x\n");
+    // Each start of the filter leaves a process that holds none of git's streams, so git does not wait for it.
+    repo.git("config", "filter.x.clean", `cat; sleep 30 < /dev/null > /dev/null 2>&1 & echo $! >> '${pids}'`);
+    // Another process of the driver's group, as the `tee` of a person's `pharn-loop run | tee log` is.
+    const tee = spawn("sleep", ["30"], { stdio: "ignore" });
+    onTestFinished(() => {
+      tee.kill("SIGKILL");
+    });
+    writeFileSync(join(path, "README.md"), "# changed\n");
+
+    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+
+    // The filter ran, and its output was committed.
+    expect(repo.git("-C", path, "show", "HEAD:README.md")).toBe("# changed\n");
+    const left = readFileSync(pids, "utf8").trim().split("\n").map(Number);
+    onTestFinished(() => {
+      for (const pid of left) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    expect(left.length).toBeGreaterThan(0);
+    await waitFor(() => left.every((pid) => !isAlive(pid)), "what the filter left running to be gone");
+    expect(isAlive(tee.pid as number)).toBe(true);
+  });
+
   test("commits every change, untracked files included, on the run's branch", () => {
     const { git, base, path, repo } = withWorktree();
     writeFileSync(join(path, "README.md"), "# changed\n");
