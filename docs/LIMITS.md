@@ -1905,7 +1905,8 @@
     `run` you start with that `PATH` is judged by it, and `clean` and `status` start it for a run whose own
     git is gone: once started, it can name itself in the state of the run that waits for your answers,
     which `answer` then goes on with. A `git` that is a wrapper, and starts the next
-    git of the `PATH`, finds one put there too. Nor is a `git` that is a shim and picks a version
+    git of the `PATH`, finds one put there too, and one put in the repository while the run goes on, in an
+    entry that held no `git` when the command started. Nor is a `git` that is a shim and picks a version
     from files of the directory it runs in, as those of asdf and mise do: the same shim runs each
     time, and a turn that edits such a file in the worktree can make it start another git there. Put
     the directory of the git itself before the shims' one.
