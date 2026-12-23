@@ -1,6 +1,6 @@
 // Where a repository is, found from its files with no git started (CORE-1366): the same place git itself names.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { findRepository } from "../../src/repository.js";
@@ -82,6 +82,62 @@ const FOUND: [string, (repo: FixtureRepo, top: string) => Place][] = [
     },
   ],
   [
+    "a checkout whose .git is a symbolic link to the git directory of a linked worktree",
+    (repo, top) => {
+      repo.git("worktree", "add", "--quiet", "--detach", join(top, "linked"));
+      mkdirSync(join(top, "other"));
+      symlinkSync(join(repo.dir, ".git/worktrees/linked"), join(top, "other/.git"));
+      return { cwd: join(top, "other") };
+    },
+  ],
+  [
+    "a GIT_DIR that is a symbolic link to the git directory of a linked worktree",
+    (repo, top) => {
+      repo.git("worktree", "add", "--quiet", "--detach", join(top, "linked"));
+      symlinkSync(join(repo.dir, ".git/worktrees/linked"), join(top, "link"));
+      return { cwd: join(top, "linked"), set: { GIT_DIR: join(top, "link") } };
+    },
+  ],
+  [
+    "a GIT_DIR that names a relative .git file through a symbolic link",
+    (repo, top) => {
+      repo.git("worktree", "add", "--quiet", "--detach", join(top, "in/linked"));
+      writeFileSync(join(top, "in/linked/.git"), "gitdir: ../../repo/.git/worktrees/linked\n");
+      symlinkSync(join(top, "in/linked"), join(top, "link"));
+      return { cwd: join(top, "in/linked"), set: { GIT_DIR: join(top, "link/.git") } };
+    },
+  ],
+  [
+    "a directory whose own .git holds a HEAD that names no ref or commit, which is passed over",
+    (repo) => {
+      for (const name of ["objects", "refs"]) mkdirSync(join(repo.dir, "src/.git", name), { recursive: true });
+      writeFileSync(join(repo.dir, "src/.git/HEAD"), "nothing git reads\n");
+      return { cwd: join(repo.dir, "src") };
+    },
+  ],
+  [
+    "a directory whose own .git holds a HEAD that is a symbolic link to a file, not to a ref, which is passed over",
+    (repo) => {
+      for (const name of ["objects", "refs"]) mkdirSync(join(repo.dir, "src/.git", name), { recursive: true });
+      symlinkSync(join(repo.dir, ".git/HEAD"), join(repo.dir, "src/.git/HEAD"));
+      return { cwd: join(repo.dir, "src") };
+    },
+  ],
+  [
+    "a directory of sources that holds head, objects and refs",
+    (repo) => {
+      for (const name of ["head", "objects", "refs"]) mkdirSync(join(repo.dir, "src", name));
+      return { cwd: join(repo.dir, "src") };
+    },
+  ],
+  [
+    "a ceiling that cannot be read, which git leaves out",
+    (repo, top) => {
+      symlinkSync("loop", join(top, "loop"));
+      return { cwd: join(repo.dir, "src"), set: { GIT_CEILING_DIRECTORIES: `${join(top, "loop")}:${dirname(top)}` } };
+    },
+  ],
+  [
     "a repository with no commit",
     (repo, top) => {
       repo.git("init", "--quiet", join(top, "unborn"));
@@ -126,6 +182,17 @@ test.each(FOUND)("finds the repository git finds: %s", (_name, make) => {
   const { repo, top } = newRepo();
   const place = make(repo, top);
   expect(findRepository(place.cwd, envOf(repo, place.set))).toEqual(saidByGit(repo, place));
+});
+
+// The key of the seals is made from the path as it is spelled: with another spelling, no state would match its seal.
+test("names the git directory as git does after the checkout was renamed in case only", () => {
+  const { repo, top } = newRepo();
+  repo.git("worktree", "add", "--quiet", "--detach", join(top, "linked"));
+  // Where the file system tells REPO from repo, a renamed checkout is lost to its worktree: it keeps its name there.
+  if (existsSync(join(top, "REPO"))) renameSync(repo.dir, join(top, "REPO"));
+  const place = { cwd: join(top, "linked") };
+  expect(findRepository(place.cwd, envOf(repo))).toEqual(saidByGit(repo, place));
+  expect(findRepository(place.cwd, envOf(repo)).commonDir).toBe(join(repo.dir, ".git"));
 });
 
 const REFUSED: [string, (repo: FixtureRepo, top: string) => Place, RegExp][] = [
@@ -197,6 +264,17 @@ describe("where it differs from git", () => {
     execFileSync("mkfifo", [join(repo.dir, ".git/commondir")]);
     expect(findRepository(repo.dir, envOf(repo)).commonDir).toBe(join(repo.dir, ".git"));
   });
+});
+
+test("a .git and a commondir file full of line ends do not hold it", () => {
+  const { repo } = newRepo();
+  const lines = `${"\n".repeat(200_000)}x`;
+  writeFileSync(join(repo.dir, "src/.git"), `gitdir: a${lines}`);
+  writeFileSync(join(repo.dir, ".git/commondir"), lines);
+  const from = performance.now();
+  expect(() => findRepository(join(repo.dir, "src"), envOf(repo))).toThrow(/ names no git directory$/);
+  expect(findRepository(repo.dir, envOf(repo)).commonDir).toBe(join(repo.dir, ".git"));
+  expect(performance.now() - from).toBeLessThan(2_000);
 });
 
 test("a directory it cannot read is an error, not a directory with no repository", () => {
