@@ -8,13 +8,14 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 26 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+- The run state is version 27 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
   [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
   [CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367),
   [CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369),
-  [CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)): a run that an earlier version started cannot
+  [CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368),
+  [CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)): a run that an earlier version started cannot
   be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
@@ -348,6 +349,17 @@ All notable changes to pharn-loop are recorded here. The format follows
   the gate, as one that leaves it not checked out is, and a setup command that leaves such a file out
   again, in the worktree or a checked-out submodule, through a sparse checkout the turn set,
   configuration it set there, or a hook it wrote, makes the round red.
+- A submodule your setup command makes sparse is held to the files it left out before the first agent
+  turn ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)). It was exempt from the check above
+  while its recorded commit stayed the same, so a turn could rewrite its patterns, or its configuration so
+  that the setup command no longer checked out the submodule, or one inside it: a test wrote the missing file
+  fixed, loaded it and removed it, and the run ended green. The run now records which files were not there,
+  and a later round's setup command after which others are missing, or the submodule is gone, makes the round
+  red. So does one after which a submodule that only a turn checked out, also inside another, leaves out a file.
+  A test turn that makes a submodule leave out other files stops the run `needs-person (non-test-change)`: its
+  tests could be red for the missing files alone. A setup command that makes a submodule sparse the same way
+  each time stays green. Where it sets the sparse checkout only when none is set, a turn that changes the
+  patterns is red until a turn undoes that, with `git -C <submodule> sparse-checkout disable`.
 - A filter, an attribute or a git setting an agent turn writes to the repository's git directory can no
   longer make the gate run other code than the run's commit holds ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). git converts a file when
   the driver commits a turn, when a round checks the commit out and when the driver reads a tree id, as
