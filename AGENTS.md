@@ -43,7 +43,7 @@ and reads `status`.
   `work-tree-files.ts` empties it before a gate round, once `git.ts` has checked that it is the
   run's own, finds a file system mounted in it, and marks beside it when the driver last left it
   with no step running, for a resume to tell a person's files; `git.ts` then checks the commit out,
-  with no filter the repository's own configuration defines but the Git LFS and git-crypt ones the
+  with no filter, whatever configuration defines it, but the Git LFS and git-crypt ones the
   run recorded, and reads every file back, so a round whose checkout git converted in any other way
   stops, `objects.ts` copies the objects of the commits a round checks
   out and the check reads into an object directory of their own, as git writes them from their

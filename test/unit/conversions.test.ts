@@ -4,12 +4,14 @@ import { describe, expect, test } from "vitest";
 import {
   configRecords,
   filterKey,
+  filtersLeftOff,
   gitCryptKey,
   knownFilters,
+  lfsExtensions,
   lfsSettings,
   namedFilters,
-  ownFiltersOff,
-  ownLfsExtensions,
+  outerFilters,
+  outerNames,
   smudges,
   transportSettings,
 } from "../../src/conversions.js";
@@ -170,7 +172,7 @@ describe("gitCryptKey", () => {
 const listed = (...records: [scope: string, key: string, value: string][]): string =>
   records.map(([scope, key, value]) => `${scope}\0${key}\n${value}\0`).join("");
 
-describe("what git-lfs may start of the repository's own configuration (CORE-1380)", () => {
+describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
   test.each<[string, string, [string, string][]]>([
     [
       "an extension copies its input",
@@ -181,9 +183,9 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
       ],
     ],
     [
-      "an extension of the global configuration runs as set there",
+      "an extension of the global configuration too, once",
       listed(["global", "lfs.extension.x.clean", "good %f"], ["local", "lfs.extension.x.clean", "evil"]),
-      [["lfs.extension.x.clean", "good %f"]],
+      [["lfs.extension.x.clean", "/bin/cat"]],
     ],
     [
       "a custom transfer agent is none, in any letter case and for one server too",
@@ -201,7 +203,7 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
       ],
     ],
     [
-      "a setting that names no program, and the global configuration's own, stay",
+      "a setting that names no program, and the global configuration's transfer agent, stay",
       listed(
         ["local", "lfs.url", "https://a.example"],
         ["local", "lfs.storage", "/store"],
@@ -233,7 +235,7 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
     expect(transportSettings(listed(["global", "credential.helper", "store"]))).toEqual([]);
   });
 
-  test("ownLfsExtensions names each extension only the repository's configuration sets, once", () => {
+  test("lfsExtensions names each extension any configuration sets a program of, once", () => {
     const listing = listed(
       ["local", "lfs.extension.b.clean", "b"],
       ["local", "lfs.extension.b.smudge", "b"],
@@ -242,16 +244,47 @@ describe("what git-lfs may start of the repository's own configuration (CORE-138
       ["local", "lfs.extension.c.clean", "c2"],
       ["local", "lfs.customtransfer.x.path", "x"],
     );
-    expect(ownLfsExtensions(listing)).toEqual(["a", "b"]);
+    expect(lfsExtensions(listing)).toEqual(["a", "b", "c"]);
   });
 });
 
-test("ownFiltersOff names the filters of the repository's configuration that write a file and are not recorded", () => {
+test("filtersLeftOff names the filters of any configuration that write a file and are not recorded", () => {
   const listing = listed(
+    ["global", "filter.lfs.smudge", "git-lfs smudge -- %f"],
     ["local", "filter.lfs.smudge", "tools/git-lfs smudge -- %f"],
     ["local", "filter.git-crypt.smudge", "git-crypt smudge"],
     ["local", "filter.strip.clean", "strip"],
     ["global", "filter.up.smudge", "up"],
+    ["system", "filter.gone.smudge", "gone"],
+    ["local", "filter.gone.smudge", ""],
   );
-  expect(ownFiltersOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs"]));
+  expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
+});
+
+test("outerFilters gives the recorded filters as a configuration other than the repository's own sets them, by the recorded program", () => {
+  const listing = listed(
+    ["global", "filter.lfs.clean", "git-lfs clean -- %f"],
+    ["global", "filter.lfs.smudge", "/opt/bin/git-lfs smudge -- %f"],
+    ["global", "filter.lfs.required", "true"],
+    ["global", "filter.git-crypt-a.clean", "sh wrapper.sh clean"],
+    ["local", "filter.lfs.smudge", "evil"],
+    ["command", "filter.given.clean", "x"],
+    ["system", "filter.shared.smudge", "x"],
+    ["local", "filter.git-crypt.clean", "git-crypt clean"],
+    ["worktree", "filter.own.clean", "x"],
+    ["global", "core.sshcommand", "ssh"],
+  );
+  expect(outerNames(listing)).toEqual(new Set(["lfs", "git-crypt-a", "given", "shared"]));
+  const recorded = {
+    "filter.lfs.clean": '"/bin/git-lfs" clean -- %f',
+    // The superproject's own, which no submodule has.
+    "filter.lfs.smudge": '"/bin/git-lfs" smudge --skip -- %f',
+    "filter.git-crypt.clean": '"/bin/git-crypt" clean',
+    "filter.git-crypt-a.clean": '"/bin/git-crypt" clean --key-name=a',
+  };
+  expect(outerFilters(listing, recorded)).toEqual({
+    "filter.lfs.clean": '"/bin/git-lfs" clean -- %f',
+    "filter.lfs.smudge": '"/bin/git-lfs" smudge -- %f',
+    "filter.lfs.required": "true",
+  });
 });

@@ -48,7 +48,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    unattended and who accepted the host go into the run's state, `status` and the summary, and
    nothing reads them again. The driver records the base commit, creates a git worktree and a branch for the run,
    reads the checkout back, and records the settings of Git LFS and git-crypt, when the base's own
-   `.gitattributes` name them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
+   `.gitattributes` name them or git's global or system configuration defines them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
    there, is refused with what to do, and nothing is left of the run. It then
    asks the agent port whether it starts the run's agent: one it does not, such as a Claude
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
@@ -62,9 +62,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
    every other file from the worktree, those git ignores included, checks out every file of the
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
-   that the directory is the run's own worktree, as `clean` does. The checkout runs no filter the
-   repository's own configuration defines, but Git LFS and git-crypt, as the run
-   recorded them before its first step, has Git LFS start no program that only that configuration names, and
+   that the directory is the run's own worktree, as `clean` does. The checkout runs no filter but Git LFS and
+   git-crypt, as the run recorded them before its first step, whatever configuration defines another, has
+   Git LFS start no extension, nor another program that only the repository's own configuration names, and
    writes line ends as a clone does. A submodule the run
    moved or added stays checked out, at its recorded commit. Then it reads every file of the commit back, and checks that git would record
    the commit's tree there: a file git wrote otherwise than the commit holds it, through an

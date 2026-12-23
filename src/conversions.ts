@@ -1,15 +1,18 @@
+import { basename } from "node:path";
 import type { Conversions } from "./driver/state.js";
 
-// What a run records of the filters its base's own `.gitattributes` name (CORE-1369): which programs git runs for them,
-// and which files of the base its checkout wrote as other bytes. `git.ts` reads and applies the record. The functions
+// What a run records of the filters its base's own `.gitattributes` name (CORE-1369), and of the Git LFS and git-crypt of
+// git's configuration outside the repository (CORE-1393): which programs git runs for them, and which files of the base
+// its checkout wrote as other bytes. `git.ts` reads and applies the record. The functions
 // here only read text.
 //
 // Only the filters that Git LFS and git-crypt set up themselves are recorded, and so run in a round. A filter may run
 // anything, and what it runs may be a file an agent turn can write: a script of the repository, one in its git directory,
-// as transcrypt's is, or a module an interpreter finds in the work tree. Such a file could write the work tree after a
+// as transcrypt's is, or a module an interpreter finds in the work tree, as `python -m nbstripout` does. So it does not matter which
+// configuration defines the filter, nor whether its command names a file of the repository. Such a file could write the work tree after a
 // round's checkout was read back, and the gate would run other code than the commit holds.
 
-/** The record of a run whose base names no filter. */
+/** The record of a run whose base names no filter, and whose git has no Git LFS or git-crypt set up outside the repository. */
 export const NO_CONVERSIONS: Conversions = { filters: {}, files: {}, keys: {} };
 
 /** The keys of a filter driver whose values run a program, or make one that fails, or none, fatal. */
@@ -62,9 +65,9 @@ const CREDENTIAL_HELPER = /^credential\.(?:.+\.)?helper$/i;
 
 /**
  * Each key of `listing` that `pins` holds of and the repository's own configuration sets, with the last value git's other
- * configuration gives it, or `none`.
+ * configuration gives it, or an empty one.
  */
-function pinned(listing: string, pins: (key: string) => boolean, none: (key: string) => string): [string, string][] {
+function pinned(listing: string, pins: (key: string) => boolean): [string, string][] {
   const outer = new Map<string, string>();
   const own = new Set<string>();
   for (const { scope, key, value } of configRecords(listing)) {
@@ -72,21 +75,22 @@ function pinned(listing: string, pins: (key: string) => boolean, none: (key: str
     if (isOwnScope(scope)) own.add(key);
     else outer.set(key, value);
   }
-  return [...own].map((key) => [key, outer.get(key) ?? none(key)]);
+  return [...own].map((key) => [key, outer.get(key) ?? ""]);
 }
 
 /**
- * The settings that keep git-lfs from starting a program only the repository's own configuration names, which an agent
- * turn can set (CORE-1380), from a listing of PROGRAM_SETTINGS (configRecords): each is pinned to git's other
- * configuration, as filterSettings pins a filter. Where that has none, an extension runs `copy`, a program that prints
- * what it reads, so git-lfs writes the pointer it writes with no extension, and a custom transfer agent is none.
+ * The settings that keep git-lfs from starting a program an agent turn can set or change, from a listing of
+ * PROGRAM_SETTINGS (configRecords). An extension, whatever configuration names it, runs `copy`, a program that prints what
+ * it reads, so git-lfs writes the pointer it writes with no extension: git-lfs starts one each time it cleans a file, and
+ * what it runs may be a file of the work tree, as a filter's may (CORE-1393). A custom transfer agent only the repository's
+ * own configuration names is none (CORE-1380).
  */
 export function lfsSettings(listing: string, copy: string): [key: string, value: string][] {
-  return pinned(
-    listing,
-    (key) => LFS_EXTENSION.test(key) || LFS_TRANSFER.test(key),
-    (key) => (LFS_EXTENSION.test(key) ? copy : ""),
-  );
+  const keys = new Set(configRecords(listing).map(({ key }) => key));
+  return [
+    ...[...keys].filter((key) => LFS_EXTENSION.test(key)).map((key): [string, string] => [key, copy]),
+    ...pinned(listing, (key) => LFS_TRANSFER.test(key)),
+  ];
 }
 
 /**
@@ -95,35 +99,57 @@ export function lfsSettings(listing: string, copy: string): [key: string, value:
  * so git's other ones follow it.
  */
 export function transportSettings(listing: string): [key: string, value: string][] {
-  const settings = pinned(
-    listing,
-    (key) => TRANSPORT.test(key),
-    () => "",
-  );
+  const settings = pinned(listing, (key) => TRANSPORT.test(key));
   const helpers = configRecords(listing).filter(({ key }) => CREDENTIAL_HELPER.test(key));
   if (!helpers.some(({ scope }) => isOwnScope(scope))) return settings;
   const outer = helpers.filter(({ scope }) => !isOwnScope(scope));
   return [...settings, ["credential.helper", ""], ...outer.map(({ key, value }): [string, string] => [key, value])];
 }
 
-/** The Git LFS extensions whose program only the repository's own configuration names in `listing`: no round runs it. */
-export function ownLfsExtensions(listing: string): string[] {
-  const names = lfsSettings(listing, "").flatMap(([key, value]) =>
-    value === "" ? [LFS_EXTENSION.exec(key)?.[1]] : [],
-  );
-  return [...new Set(names.filter((name) => name !== undefined))].sort();
+/** The Git LFS extensions git's configuration sets a program of in `listing`: no round runs it (lfsSettings). */
+export function lfsExtensions(listing: string): string[] {
+  const names = configRecords(listing).flatMap(({ key }) => LFS_EXTENSION.exec(key)?.[1] ?? []);
+  return [...new Set(names)].sort();
 }
 
 /**
- * The filters that write a file at a checkout, by the repository's own configuration in `listing`, and that `recorded`
- * leaves out: no round runs them (filterSettings).
+ * The filters that write a file at a checkout, by the last value of each setting in `listing`, and that `recorded` leaves
+ * out: no round runs them (filterSettings).
  */
-export function ownFiltersOff(listing: string, recorded: Readonly<Record<string, string>>): Set<string> {
-  const own = new Map<string, string>();
-  for (const { scope, key, value } of configRecords(listing)) if (isOwnScope(scope)) own.set(key, value);
-  const settings = Object.fromEntries(own);
-  const names = [...own.keys()].flatMap((key) => filterKey(key)?.name ?? []);
+export function filtersLeftOff(listing: string, recorded: Readonly<Record<string, string>>): Set<string> {
+  const settings = Object.fromEntries(configRecords(listing).map(({ key, value }) => [key, value]));
+  const names = Object.keys(settings).flatMap((key) => filterKey(key)?.name ?? []);
   return new Set(names.filter((name) => smudges(settings, name) && !smudges(recorded, name)));
+}
+
+/**
+ * The names of the filters a configuration other than the repository's own sets in `listing`: the user's or the system's,
+ * or a `-c` of the run's environment. Such a filter holds in each repository, a submodule's too.
+ */
+export function outerNames(listing: string): Set<string> {
+  return new Set(
+    configRecords(listing).flatMap(({ scope, key }) => (isOwnScope(scope) ? [] : (filterKey(key)?.name ?? []))),
+  );
+}
+
+/**
+ * The settings of the filters `recorded` holds, those a run recorded, that hold in a submodule whose configuration
+ * `listing` is: as git's configuration outside a repository sets them, each program by the path the run recorded. The
+ * values `recorded` has may be the superproject's own, such as those of `git lfs install --local --skip-smudge`, and git
+ * runs none of them in a submodule.
+ */
+export function outerFilters(listing: string, recorded: Readonly<Record<string, string>>): Record<string, string> {
+  const names = new Set(Object.keys(recorded).map((key) => filterKey(key)?.name));
+  const programs = new Map<string, string>();
+  for (const [key, value] of Object.entries(recorded)) {
+    const program = filterKey(key)?.part === "required" ? "" : programOf(value);
+    if (program !== "") programs.set(basename(program), program);
+  }
+  return known(
+    [...outerNames(listing)].filter((name) => names.has(name)),
+    configRecords(listing).filter(({ scope }) => !isOwnScope(scope)),
+    (named) => programs.get(basename(named)) ?? null,
+  );
 }
 
 /**
@@ -158,6 +184,12 @@ const GIT_CRYPT_COMMANDS: Readonly<Record<string, RegExp>> = {
  */
 const PROGRAM = /^(?:"([^"\\$`%\n]+)"|'([^'%\n]+)'|([\w./@+-]+))/;
 
+/** The program at the start of the command `value`, without its quotes, or an empty text when PROGRAM finds none. */
+function programOf(value: string): string {
+  const match = value.match(PROGRAM);
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
+}
+
 /**
  * `value`, when it is what the program `program` sets for `part`, with the program as the absolute path `find` gives it;
  * null for any other command, or when `find` gives none.
@@ -170,9 +202,8 @@ function ownCommand(
   find: FindProgram,
 ): string | null {
   if (part === "required") return value;
-  const match = value.match(PROGRAM);
-  const named = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
-  const rest = value.slice(match?.[0].length ?? 0);
+  const named = programOf(value);
+  const rest = value.slice(value.match(PROGRAM)?.[0].length ?? 0);
   if (named !== program && !(named.startsWith("/") && named.endsWith(`/${program}`))) return null;
   if (commands[part]?.test(rest) !== true) return null;
   const path = find(named);
@@ -195,9 +226,14 @@ export type FindProgram = (named: string) => string | null;
  * whole.
  */
 export function knownFilters(names: readonly string[], listing: string, find: FindProgram): Record<string, string> {
+  return known(names, configRecords(listing), find);
+}
+
+/** What knownFilters gives, from the records of a listing. */
+function known(names: readonly string[], listed: readonly ConfigRecord[], find: FindProgram): Record<string, string> {
   const settings = new Map<string, string>();
   const unknown = new Set<string>();
-  for (const { key, value } of configRecords(listing)) settings.set(key, value);
+  for (const { key, value } of listed) settings.set(key, value);
   const found: [key: string, value: string][] = [];
   for (const [key, value] of settings) {
     const parts = filterKey(key);
