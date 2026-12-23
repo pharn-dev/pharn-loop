@@ -1494,7 +1494,10 @@
     the setup and gate commands start, which fetches as the repository's configuration says; and what
     a turn of an earlier run left in that configuration, which outlives its run. The next `run` reads
     the base and makes its worktree with a git that may fetch, so a program named there runs then, and
-    can write a file into the new worktree before the entry round.
+    can write a file into the new worktree before the entry round. A gate file git ignores there, such
+    as a `.npmrc` whose `script-shell` passes every script, is taken for the base's and stays in every
+    round, and that run can end green on a change its tests would fail. After a run of an agent you do
+    not trust, read `.git/config` before you start another.
   - At each check, the base's and HEAD's trees and the commits between them are copied, and
     pharn-guard and the check's own git read the copy. The base, and each commit at the boundary of
     that range, is read as a shallow commit: no commit before the base is read, so a commit stored
