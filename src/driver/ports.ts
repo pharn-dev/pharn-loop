@@ -253,6 +253,7 @@ export interface Ports {
     from: string;
     to: string;
     commit: string;
+    objects?: string | undefined;
   }) => readonly string[];
   gate: GatePort;
   check: CheckPort;
@@ -293,6 +294,12 @@ export interface Ports {
    * or a commit or a tree is not in the repository.
    */
   copyObjects: (request: { commits: readonly string[]; trees?: readonly string[] }) => Promise<ObjectCopy>;
+  /**
+   * A copy like `copyObjects`' of `commits` and `trees` without their files' contents: what `gateChanges`,
+   * `nonTestFiles`, `changedFiles`, `unrecordedSubmodules`, `alteredSubmodules` and `notCheckedOut` read as `objects`
+   * after a step, and `changedFiles` once a round checked its commit out (CORE-1384). Throws as `copyObjects` does.
+   */
+  copyTrees: (request: { commits: readonly string[]; trees: readonly string[] }) => Promise<ObjectCopy>;
   /**
    * True when anything in the work tree at `root`, a file git ignores included, was made, changed or moved there after
    * the driver last left it with no step running (`markIdle`), or when that time cannot be read. Throws when the work
@@ -347,14 +354,16 @@ export interface Ports {
     watch: GateWatch;
     ignored: Record<string, string> | null;
     conversions: Conversions;
+    objects?: string | undefined;
   }) => readonly string[];
   /**
    * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, or a commit for
-   * `from`, relative to its root: added, removed or changed, a report the run names like any other file. When the submodules' part of the ids
-   * differs, every submodule either tree records, by its path and a `/`. Empty when the two ids are the same. Throws when
+   * `from`, relative to its root: added, removed or changed, a report the run names like any other file. When the
+   * submodules' part of the ids differs, every submodule either tree records, by its path and a `/`. Empty when the two
+   * ids are the same, or name the same files. Read from `objects`, a copy `copyTrees` made, which holds both. Throws when
    * git cannot compare them. The driver never reads the entries: it stops the run when there is one, and records them.
    */
-  changedFiles: (request: { root: string; from: string; to: string }) => readonly string[];
+  changedFiles: (request: { root: string; from: string; to: string; objects: string }) => readonly string[];
   /**
    * The stat of each file git does not ignore in the work tree at `root`, tracked or not, those of its checked-out
    * submodules included, and the times of each directory above one, the root and the one above it included: what
@@ -392,6 +401,7 @@ export interface Ports {
     root: string;
     treeish: string;
     conversions: Conversions;
+    objects?: string | undefined;
   }) => Record<string, string>;
   /**
    * The checked-out submodules `treeish`, a commit or a tree, records, at any depth, that hold a file otherwise than the
@@ -402,7 +412,11 @@ export interface Ports {
    * tree the work tree's commit would then hold, and after a later round's setup command, against the turn's commit,
    * counts only the paths whose id differs from that record; it never reads the paths or the ids.
    */
-  alteredSubmodules: (request: { root: string; treeish: string }) => Record<string, string>;
+  alteredSubmodules: (request: {
+    root: string;
+    treeish: string;
+    objects?: string | undefined;
+  }) => Record<string, string>;
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, that are not checked out in the work tree at
    * `root`, whether their directory holds files or none, or whose repository sets a sparse checkout, each by its path
@@ -426,6 +440,7 @@ export interface Ports {
     treeish: string;
     before: Readonly<Record<string, string>>;
     leftOut?: boolean;
+    objects?: string | undefined;
   }) => Record<string, string>;
   /**
    * The files the index of the work tree at `root` marks skip-worktree that the work tree does not hold, each by its path

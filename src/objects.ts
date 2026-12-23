@@ -37,6 +37,8 @@ export interface CopyRequest {
   commits: readonly string[];
   /** The trees whose objects are copied too: each tree, and every tree and blob in it. */
   trees?: readonly string[];
+  /** False to copy the commits and the trees alone, with no blob: what a comparison of paths reads. True by default. */
+  blobs?: boolean;
   /** Also the commits of `base..head`, without their trees, and those at its boundary, which the range leaves out. */
   history?: { base: string; head: string };
   /**
@@ -64,7 +66,7 @@ export interface Copied {
  * of `trees` is not in `from`, and when the copy passes its limit (`limitMs`), git then killed.
  */
 export async function copyObjects(request: CopyRequest): Promise<Copied> {
-  const { commits, trees = [], history, limitMs = CHECK_TIMEOUT_MS } = request;
+  const { commits, trees = [], blobs = true, history, limitMs = CHECK_TIMEOUT_MS } = request;
   const from = { ...request.from, env: { ...request.from.env, ...NO_FETCH } };
   const to = { ...request.to, env: { ...request.to.env, ...NO_FETCH } };
   const reads = from.env;
@@ -83,11 +85,12 @@ export async function copyObjects(request: CopyRequest): Promise<Copied> {
   const named = [...commits, ...trees];
   // A commit or a tree `from` lacks is an error, not an object to pass over: the listing below prints it as missing.
   read(from, ["rev-list", "--no-walk", "--end-of-options", ...named, "--"]);
-  const list = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", "--end-of-options"];
+  const filter = blobs ? [] : ["--filter=blob:none"];
+  const list = ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", ...filter];
   // A missing object is printed with a "?" before it: not copied, and named.
   const listed: string[] = [];
   const missing: string[] = [];
-  for (const line of lines(read(from, [...list, ...named, "--"]))) {
+  for (const line of lines(read(from, [...list, "--end-of-options", ...named, "--"]))) {
     if (line.startsWith("?")) missing.push(line.slice(1));
     else listed.push(line);
   }
@@ -233,7 +236,8 @@ function objectFormat(ids: readonly string[]): "sha1" | "sha256" {
  * is `repository`, in an object directory made for it outside the repository. The repository's objects are read
  * through that directory, so none of the repository's configuration is: not its promisor remote, its `pack.*` settings
  * or a file an `include.path` names. Its alternates are. The format of the objects comes from the length of the ids.
- * Throws, with git's message, when git cannot make it, and leaves nothing behind.
+ * With `blobs` false, it holds the commits and the trees alone. Throws, with git's message, when git cannot make it, and
+ * leaves nothing behind.
  */
 export async function copyRepositoryObjects(
   inherited: NodeJS.ProcessEnv,
@@ -241,6 +245,7 @@ export async function copyRepositoryObjects(
   commits: readonly string[],
   trees: readonly string[] = [],
   limitMs: number = CHECK_TIMEOUT_MS,
+  blobs = true,
 ): Promise<ObjectCopy> {
   const format = objectFormat([...commits, ...trees]);
   const judged = judgeEnv(worktreeEnv(inherited));
@@ -259,7 +264,7 @@ export async function copyRepositoryObjects(
     // configuration.
     const from = { cwd: dir, env: { ...own, GIT_DIR: dir, GIT_OBJECT_DIRECTORY: join(repository, "objects") } };
     const to = { cwd: dir, env: { ...own, GIT_DIR: dir } };
-    const { mismatched, missing } = await copyObjects({ from, to, commits, trees, limitMs });
+    const { mismatched, missing } = await copyObjects({ from, to, commits, trees, blobs, limitMs });
     return { objects: join(dir, "objects"), mismatched, missing, remove };
   } catch (error) {
     remove();

@@ -424,12 +424,15 @@ export function createGateChangesPort(
     files: readonly string[],
     scripts: readonly string[],
     conversions: Conversions,
+    objects?: string,
   ): string[] => {
     const [id = tree, checkedOut] = tree.split("+");
     if (checkedOut === undefined) return [];
-    const before = new Map((base === null ? [] : git.gitlinks(dir, base)).map(({ path, commit }) => [path, commit]));
+    const before = new Map(
+      (base === null ? [] : git.gitlinks(dir, base, objects)).map(({ path, commit }) => [path, commit]),
+    );
     const changes: string[] = [];
-    for (const { path } of git.gitlinks(dir, id)) {
+    for (const { path } of git.gitlinks(dir, id, objects)) {
       if (!existsSync(pathBytes(join(dir, path, ".git")))) continue;
       const subdir = startablePath(join(dir, path));
       const full = `${prefix}${path}`;
@@ -459,15 +462,16 @@ export function createGateChangesPort(
     id: string,
     scripts: readonly string[],
     prefix: string,
+    objects?: string,
   ): string[] {
     const lifecycle = scripts.filter((name) => INSTALL_LIFECYCLE.has(name));
     if (lifecycle.length === 0) return [];
     return git
-      .changedPaths(dir, base, id, [MANIFESTS])
+      .changedPaths(dir, base, id, [MANIFESTS], objects)
       .filter((path) => `${prefix}${path}` !== "package.json")
       .flatMap((path) => {
-        const before = base === null ? null : git.showFile(dir, base, path);
-        const after = git.showFile(dir, id, path);
+        const before = base === null ? null : git.showFile(dir, base, path, objects);
+        const after = git.showFile(dir, id, path, objects);
         const file = JSON.stringify(`${prefix}${path}`);
         return [
           ...manifestChanges(before, after, lifecycle, [], file),
@@ -475,20 +479,22 @@ export function createGateChangesPort(
         ];
       });
   }
-  return ({ root, base, tree, watch, ignored, conversions }) => {
+  return ({ root, base, tree, watch, ignored, conversions, objects }) => {
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
     return [
       ...manifestChanges(
-        git.showFile(root, base, "package.json"),
-        git.showFile(root, id, "package.json"),
+        git.showFile(root, base, "package.json", objects),
+        git.showFile(root, id, "package.json", objects),
         watch.scripts,
         watch.keys,
       ),
-      ...installScripts(root, base, id, watch.scripts, ""),
-      ...git.changedPaths(root, base, id, gateFilePathspecs(watch.files)).map((path) => `file ${JSON.stringify(path)}`),
-      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions),
+      ...installScripts(root, base, id, watch.scripts, "", objects),
+      ...git
+        .changedPaths(root, base, id, gateFilePathspecs(watch.files), objects)
+        .map((path) => `file ${JSON.stringify(path)}`),
+      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions, objects),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
   };
