@@ -143,3 +143,23 @@ test("the checkout of a submodule the run moved fetches nothing: an object it la
     expect(existsSync(ran)).toBe(false);
   }
 });
+
+test("the read of a checked-out submodule's files fetches nothing: a commit it lacks leaves it named (CORE-1368)", () => {
+  const { repo, ran, program } = planted();
+  const lib = createFixtureRepo({ "lib.txt": "lib\n" });
+  onTestFinished(lib.cleanup);
+  repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "lib");
+  repo.git("commit", "--quiet", "--message", "add lib");
+  const inLib = join(repo.dir, "lib");
+  expect(createGit(repo.env).alteredSubmodules(repo.dir, "HEAD")).toEqual({});
+  repo.git("-C", inLib, "config", "remote.origin.promisor", "true");
+  repo.git("-C", inLib, "config", "remote.origin.uploadpack", program);
+  loses(repo, inLib, "HEAD");
+  for (const env of [repo.env, withOlderGit(repo)]) {
+    expect(Object.keys(createGit(env).alteredSubmodules(repo.dir, "HEAD"))).toEqual(["lib"]);
+    expect(existsSync(ran)).toBe(false);
+  }
+  // A git that may fetch starts the program: the reads above are ones that would.
+  createGit(repo.env, { fetches: true }).alteredSubmodules(repo.dir, "HEAD");
+  expect(existsSync(ran)).toBe(true);
+});

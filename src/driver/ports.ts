@@ -272,8 +272,10 @@ export interface Ports {
    * It throws too when git wrote a file of the commit otherwise than the commit holds it, as a filter, an attribute or a
    * setting outside the commit's own `.gitattributes` says, a file that the base's and the commit's `.gitattributes` both
    * keep in Git LFS that holds the content its pointer names
-   * aside: the gate would run other files than a green run delivers (CORE-1345). No filter runs at the checkout but those
-   * `conversions` recorded before the run's first step, whose files it takes as it says there (CORE-1369); it throws when the run changed one it cannot judge.
+   * aside: the gate would run other files than a green run delivers (CORE-1345). The same holds for the files of a
+   * submodule left checked out, against the commit recorded for it (CORE-1368). No filter runs at the checkout but those
+   * `conversions` recorded before the run's first step, whose files it takes as it says there (CORE-1369); it throws when
+   * the run changed one it cannot judge.
    */
   checkOutAlone: (request: {
     root: string;
@@ -391,6 +393,16 @@ export interface Ports {
     treeish: string;
     conversions: Conversions;
   }) => Record<string, string>;
+  /**
+   * The checked-out submodules `treeish`, a commit or a tree, records, at any depth, that hold a file otherwise than the
+   * commit recorded for them does, by the bytes on disk, each by its path relative to the root with an id of the recorded
+   * commit and what its files hold: git shows no change where a filter, an attribute or a setting in the submodule's own
+   * git directory converts a file at its checkout (CORE-1368). Files that are not tracked, or not there, are not read.
+   * Throws when git cannot read it. The driver records the answer just before the run's first agent turn, against the
+   * tree the work tree's commit would then hold, and after a later round's setup command, against the turn's commit,
+   * counts only the paths whose id differs from that record; it never reads the paths or the ids.
+   */
+  alteredSubmodules: (request: { root: string; treeish: string }) => Record<string, string>;
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, that are not checked out in the work tree at
    * `root`, whether their directory holds files or none, or whose repository sets a sparse checkout, each by its path

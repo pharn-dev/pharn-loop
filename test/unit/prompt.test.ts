@@ -601,7 +601,10 @@ describe("the agent prompt", () => {
     expect(line({ changedFiles: [], notCheckedOut: ["lib"] })).toBe(
       `${red}- "npm ci": the submodule "lib" is not checked out at the commit the run's commits record for it\n`,
     );
-    expect(line({ changedFiles: [], notCheckedOut: [] })).toBe(red);
+    expect(line({ changedFiles: [], unrecordedSubmodules: ["a", "b"], notCheckedOut: ["lib"] })).toBe(
+      `${red}- "npm ci": the submodules "a", "b" hold files the run's commits do not record, and the submodule "lib" is not checked out at the commit the run's commits record for it\n`,
+    );
+    expect(line({ changedFiles: [], unrecordedSubmodules: [], notCheckedOut: [] })).toBe(red);
   });
 
   test("of a fix turn names the red commands of a gate that ran after a turn with no submodule left unrecorded", () => {

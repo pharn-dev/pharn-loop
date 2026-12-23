@@ -648,6 +648,76 @@ describe("a submodule", () => {
     expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
   });
 
+  /** Writes `line` to the attributes file in the git directory of the submodule at `path`, which no commit holds. */
+  function submoduleAttributes({ repo, root }: Worktree, line: string, path = "lib"): void {
+    const info = join(repo.git("-C", join(root, path), "rev-parse", "--absolute-git-dir").trim(), "info");
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, "attributes"), `${line}\n`);
+  }
+
+  /** Commits `files` inside lib and records the commit. */
+  function commitInLib({ repo, root }: Worktree, files: Record<string, string>): void {
+    for (const [path, content] of Object.entries(files)) write(root, `lib/${path}`, content);
+    repo.git("-C", join(root, "lib"), "add", "--all");
+    repo.git("-C", join(root, "lib"), ...AS, "commit", "--quiet", "--message", "two");
+    repo.git("-C", root, "commit", "--quiet", "--all", "--message", "lib at two");
+  }
+
+  test.each([["ident"], ["text eol=crlf"], ["working-tree-encoding=UTF-16BE"]])(
+    "the run moved throws, naming the file, when `%s` in its own git directory converts it (CORE-1368)",
+    (attribute) => {
+      const worktree = withLib();
+      commitInLib(worktree, { "lib.js": "// $Id$\n" });
+      submoduleAttributes(worktree, `lib.js ${attribute}`);
+      expect(() => worktree.alone({ before: worktree.before })).toThrow(
+        'git wrote "lib/lib.js" otherwise than the commit holds it',
+      );
+    },
+  );
+
+  test("the run moved is taken when its own .gitattributes convert a file (CORE-1368)", () => {
+    const worktree = withLib();
+    commitInLib(worktree, { "lib.js": "// $Id$\n", ".gitattributes": "lib.js text eol=crlf ident\n" });
+    worktree.alone({ before: worktree.before });
+    expect(readFileSync(join(worktree.root, "lib/lib.js"), "utf8")).toMatch(/^\/\/ \$Id: [0-9a-f]{40} \$\r\n$/);
+  });
+
+  test("the run moved has the line ends of a clone, whatever its repository's configuration sets (CORE-1368)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    moveLib(worktree);
+    repo.git("-C", join(root, "lib"), "config", "core.autocrlf", "true");
+    alone({ before });
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
+  });
+
+  test("the run moved is written as a clone writes it, whatever attributes file the user's configuration names (CORE-1368)", () => {
+    const worktree = withLib();
+    const { repo, root, before } = worktree;
+    moveLib(worktree);
+    const attributes = join(dirname(repo.dir), "attributes");
+    writeFileSync(attributes, "lib.js text eol=crlf\n");
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "core.attributesFile", attributes);
+    createGit({ ...repo.env, GIT_CONFIG_GLOBAL: global }).checkOutAlone(repo.dir, root, {
+      keep: [],
+      before,
+      setAside: false,
+    });
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
+  });
+
+  test("inside one the run moved is named by its path from the root when its own git directory converts a file (CORE-1368)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    const vendor = createFixtureRepo({ "v.js": "// $Id$\n" });
+    onTestFinished(vendor.cleanup);
+    repo.git("-C", join(root, "lib"), ...ALLOW, "submodule", "add", "--quiet", vendor.dir, "vendor");
+    commitInLib(worktree, {});
+    submoduleAttributes(worktree, "v.js ident", "lib/vendor");
+    expect(() => alone({ before })).toThrow('git wrote "lib/vendor/v.js" otherwise than the commit holds it');
+  });
+
   test("the run added with a repository of its own keeps it: the only copy of its commits is not removed", () => {
     const { repo, root, alone } = withWorktree(FILES);
     const before = repo.git("rev-parse", "HEAD").trim();
@@ -770,6 +840,31 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     }
     throw new Error("checkOutAlone did not throw");
   }
+
+  test("two paths that differ in letter case only, both converted by the commit's own .gitattributes, are each compared with their own contents (CORE-1372)", () => {
+    const { repo, root, alone } = withWorktree({ ...FILES, ".gitattributes": "src/[iI]mpl.js text eol=crlf\n" });
+    for (const [path, content] of [
+      ["src/Impl.js", BROKEN],
+      ["src/impl.js", CALC],
+    ] as const) {
+      const source = join(dirname(repo.dir), "source");
+      writeFileSync(source, content);
+      const blob = repo.git("-C", root, "hash-object", "-w", "--no-filters", source).trim();
+      repo.git("-C", root, "update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+    }
+    repo.git("-C", root, "commit", "--quiet", "--message", "turn");
+    writeFileSync(join(dirname(repo.dir), "Folds"), "");
+    const folds = existsSync(join(dirname(repo.dir), "folds"));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(folds).toBe(true);
+    if (folds) {
+      expect(thrown(() => alone())).toMatch(/^git wrote "src\/Impl\.js" otherwise than the commit holds it: /);
+    } else {
+      expect(alone()).toBeNull();
+      expect(readFileSync(join(root, "src/Impl.js"), "utf8")).toBe(BROKEN.replaceAll("\n", "\r\n"));
+      expect(readFileSync(join(root, "src/impl.js"), "utf8")).toBe(CALC.replaceAll("\n", "\r\n"));
+    }
+  });
 
   test.each<[string, string, (worktree: Worktree) => string[] | undefined]>([
     [

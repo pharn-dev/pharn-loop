@@ -232,6 +232,11 @@ describe("the setup command of a later round (S1, S4 to S7)", () => {
       { ...ended(0), notCheckedOut: ["lib"] },
       `the submodule "lib" is not checked out at the commit the run's commits record for it`,
     ],
+    [
+      "leaves a submodule with other files than its commit's",
+      { ...ended(0), unrecordedSubmodules: ["lib"] },
+      `the submodule "lib" holds files the run's commits do not record`,
+    ],
   ])("S7: one that %s is red: a fix turn below the cap, the cap at it", (_name, outcome, how) => {
     expect(next(later, outcome)).toMatchObject({ phase: "fix", iteration: 3, stop: null });
     const stop = next({ ...later, cap: 2 }, outcome).stop;

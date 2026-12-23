@@ -34,7 +34,10 @@ import { type Cause, stopReason } from "./stops.js";
 //                                           the commit off the disk,
 //                                           or left a submodule not
 //                                           checked out that was
-//                                           before the first turn
+//                                           before the first turn,
+//                                           or one whose files are
+//                                           not as its commit holds
+//                                           them
 //   E1  entry or gate, more commands left   any but cannot-start   same phase, next command (not after a kill
 //                                                                  at entry: that ends the entry round)
 //   E2  entry, round done                   all 0                  entry check, gate timeouts measured
@@ -185,7 +188,9 @@ import { type Cause, stopReason } from "./stops.js";
 // so the run's change made it fail, such as a dependency added without its lockfile: the round is red and the next turn
 // gets the end of its output (S7). So is one after which the work tree holds other files than the commit: the gate would
 // judge those. So is one that no longer checks out a submodule it checked out at entry, as after a turn that edited a
-// script it runs: the gate would run without it. It has a time limit there, taken from its duration at entry as a gate command's is: it runs what the turn
+// script it runs: the gate would run without it. So is one after which a checked-out submodule holds a file otherwise
+// than its recorded commit does, as a filter or an attribute a turn set in that submodule's git directory writes it, but
+// for what it held just before the first agent turn (CORE-1368). It has a time limit there, taken from its duration at entry as a gate command's is: it runs what the turn
 // wrote, such as a package's install script.
 // E18 comes after E14 and before E12 and the gate: a build or fix turn after which a submodule's directory holds other
 // files than the turn's commit records for it is red without the gate, as an empty change is. The driver commits a turn
@@ -324,7 +329,8 @@ export interface StepOutcome {
   offHistory: string | null;
   /**
    * For a committed build or fix turn, the submodules whose directory holds other files than the turn's commit records
-   * for them, and other than just before the run's first agent turn (`newlyUnrecorded`); empty for any other step and
+   * for them, and other than just before the run's first agent turn (`newlyUnrecorded`). For the setup command of a later
+   * round, those that hold a file otherwise than their recorded commit does, and than then. Empty for any other step and
    * when there is none. Only counted, never read.
    */
   unrecordedSubmodules: readonly string[];
@@ -554,7 +560,7 @@ function afterRoundSetup(state: RunState, step: Step, outcome: StepOutcome): Run
   }
   if (outcome.exitCode !== 0) return redGate(state, `${stepName(step)} exited ${outcome.exitCode}`); // S7
   if (changedByCommand(outcome)) return redGate(state, changedStep(step, outcome)); // S7
-  const submodules = submodulesLine([], outcome.notCheckedOut);
+  const submodules = submodulesLine(outcome.unrecordedSubmodules, outcome.notCheckedOut);
   if (submodules !== null) return redGate(state, `${stepName(step)}: ${submodules}`); // S7
   return { ...state, phase: "gate", gateIndex: 0, round: [] }; // S1
 }
@@ -730,8 +736,8 @@ function namedSubmodules(paths: readonly string[]): string {
 /**
  * The submodules of `now`, as the `unrecordedSubmodules` port gave them after a turn, that held other files than in
  * `before`, its record from just before the run's first agent turn, sorted: what the setup command left in a submodule
- * is not the turn's. The same for the `notCheckedOut` port and its record: those that were checked out then, not there,
- * or recorded at another commit. A run with no record counts every one. Only own entries are read, so a path such as
+ * is not the turn's. The same for the `alteredSubmodules` port and its record, and for the `notCheckedOut` port and its
+ * record: those that were checked out then, not there, or recorded at another commit. A run with no record counts every one. Only own entries are read, so a path such as
  * `__proto__` is a path.
  */
 export function newlyUnrecorded(

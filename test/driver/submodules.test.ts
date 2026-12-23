@@ -705,6 +705,41 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
   );
 
   test(
+    "one the setup command checks out as an attribute the turn set in its git directory says makes the round red, and the fix turn that undoes it ends green (CORE-1368)",
+    async () => {
+      const { repo } = withLib();
+      // The first turn sets the attribute; the fix turn, which finds it, removes it and checks the file out again.
+      const agent =
+        'a="$(git -C lib rev-parse --absolute-git-dir)/info/attributes" && if [ -e "$a" ]; then rm "$a" lib/file && git -C lib checkout --quiet -- file; else ' +
+        'mkdir -p "$(dirname "$a")" && echo "file text eol=crlf" > "$a" && echo x > code.txt; fi';
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 2 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
+      expect(trace(state)).toEqual([
+        "setup 0",
+        "entry 0",
+        "check 0",
+        "build 1",
+        "setup 1",
+        "fix 2",
+        "setup 2",
+        "gate 2",
+        "check 2",
+      ]);
+      expect(state.alteredSubmodulesBeforeTurns).toEqual({});
+      const setups = state.steps.filter((step) => step.kind === "setup");
+      expect(setups.map((step) => step.unrecordedSubmodules)).toEqual([null, ["lib"], []]);
+      const fix = state.steps.find((step) => step.kind === "fix");
+      expect(readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${fix?.seq}.txt`), "utf8")).toContain(
+        `These commands failed:\n- ${JSON.stringify(SETUP)}: ${UNRECORDED}\n`,
+      );
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "is a change that is not a test when the test turn empties it: a test red for that alone stops the run (T2)",
     async () => {
       const { repo } = withLib();
@@ -777,6 +812,42 @@ describe("a report the run names inside a checked-out submodule (CORE-1279)", ()
 });
 
 describe("what the setup command writes or checks out before the first agent turn", () => {
+  test.each([
+    ["changes another file", WRITES_FEATURE],
+    ["commits inside the submodule", `printf 'mul\\n' > lib/file && ${COMMIT_IN_LIB} && echo x > code.txt`],
+  ])(
+    "the line ends a person's own configuration gives a submodule are not the agent's: a turn that %s ends green (CORE-1368)",
+    async (_how, agent) => {
+      const { repo } = withLib();
+      const global = join(dirname(repo.dir), "gitconfig");
+      repo.git("config", "--file", global, "core.autocrlf", "true");
+      repo.env.GIT_CONFIG_GLOBAL = global;
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(Object.keys(state.alteredSubmodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      expect(state.steps.findLast((step) => step.kind === "setup")?.unrecordedSubmodules).toEqual([]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "a tracked file of a submodule that setup changes the same way each time is not the agent's: the run ends green (CORE-1368)",
+    async () => {
+      const { repo } = withLib();
+      const setup = `${SETUP} && echo patched >> lib/file`;
+      const run = fixtureRun(repo, { task: TASK, setup, agent: WRITES_FEATURE, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(Object.keys(state.alteredSubmodulesBeforeTurns ?? {})).toEqual(["lib"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   const setups = [
     ["writes a file git does not ignore", () => "echo generated > setup.txt"],
     ["moves the commit a submodule records", (next: string) => `${SETUP} && git -C lib checkout --quiet ${next}`],
