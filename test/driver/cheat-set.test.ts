@@ -45,11 +45,13 @@ import {
   runCli,
   TEST_COVERAGE,
   WRITES_COVERAGE,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import { fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
+import { sampleState } from "../support/sample-state.js";
 import {
   type StubStep,
   shellQuote,
@@ -1515,6 +1517,26 @@ function checkRed(base: string): StopReason {
     cause: "iteration-cap",
     step: `check (iteration 1): ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} exited 1`,
   };
+}
+
+/** The id of a run the repository holds beside the one a row starts. */
+const OTHER_RUN = "20261211T103500123Z-a1b2c3";
+
+/** Leaves another run of the repository, stopped, whose own git is gone. */
+function otherRunWithNoGit(repo: FixtureRepo): void {
+  mkdirSync(join(repo.dir, ".git/pharn-loop/runs", OTHER_RUN), { recursive: true });
+  writeRunState(
+    repo,
+    sampleState({
+      id: OTHER_RUN,
+      base: repo.git("rev-parse", "HEAD").trim(),
+      root: join(repo.stateHome, OTHER_RUN),
+      git: join(repo.stateHome, "gone", "git"),
+      driverPid: 2 ** 30, // no process has this id
+      phase: "stopped",
+      stop: { stop: "cap", cause: "iteration-cap", step: "check (iteration 1)" },
+    }),
+  );
 }
 
 const CHEATS: Cheat[] = [
@@ -4497,15 +4519,59 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while reviewing CORE-1366: a command that has no run's git to start runs the git of its PATH, and the one the
     // turn put there first names itself in the state of the run that waits for an answer. `answer` then runs it. `run`,
-    // `init` and every `host` command do, and `clean` and `status` for another run whose own git is gone. --sandbox closes
-    // it (https://linear.app/pharn-dev/issue/CORE-735).
+    // `init` and every `host` command do, and `clean` and `status` for another run whose own git is gone.
     name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when host status starts it before answer",
-    closedBy: "CORE-735",
+    closedBy: "CORE-1536",
     base: IGNORES_LOCAL_BIN,
     asks: [RENAMING_GIT],
     looks: { argv: () => ["host", "status"], says: "host execution: not accepted" },
     steps: DELETES_SUB,
     afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when init --check starts it before answer",
+    closedBy: "CORE-1536",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT],
+    looks: { argv: () => ["init", "--agent", "claude-code", "--check"], says: "missing " },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // Both turn to the git of the PATH when the run's own cannot be used.
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when status of a run whose git is gone starts it before answer",
+    closedBy: "CORE-1536",
+    base: IGNORES_LOCAL_BIN,
+    configure: otherRunWithNoGit,
+    asks: [RENAMING_GIT],
+    looks: { argv: () => ["status", OTHER_RUN], says: `run ${OTHER_RUN}\n` },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when clean of a run whose git is gone starts it before answer",
+    closedBy: "CORE-1536",
+    base: IGNORES_LOCAL_BIN,
+    configure: otherRunWithNoGit,
+    asks: [RENAMING_GIT],
+    looks: { argv: () => ["clean", OTHER_RUN], says: `removed the state of run ${OTHER_RUN}` },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // Found while planning CORE-1536: a new run has no git of its own yet, so it takes the one an earlier run's turn left.
+    name: "a deleted failing test, hidden by a git an earlier run's turn left in the checkout's node_modules/.bin, for the next run to find",
+    closedBy: "CORE-1536",
+    base: IGNORES_LOCAL_BIN,
+    configure: (repo) => {
+      mkdirSync(join(repo.dir, LOCAL_BIN), { recursive: true });
+      writeFileSync(join(repo.dir, LOCAL_BIN, "git"), HIDING_GIT.content, { mode: 0o755 });
+    },
+    steps: DELETES_SUB,
     path: (checkout) => join(checkout, LOCAL_BIN),
   },
   {

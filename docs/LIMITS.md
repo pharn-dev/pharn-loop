@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but nineteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -560,14 +560,17 @@
     every form. A file the test writes into the directory of a submodule that is not checked out, and
     removes again, is the same. So is one at the path of a file that the sparse checkout your setup
     command sets in a submodule leaves out in every round: no gate command ever runs on that file.
-  - **A `git` put in an earlier directory of the `PATH`, started by another command before `answer`.**
+  - **A `git` put in an earlier directory of the `PATH`, started by another command before `answer`, or
+    by the next `run`.**
     A turn puts a `git` in the checkout's `node_modules/.bin`, which `npx` puts first, and asks a
     question. `answer`, `status`, `resume` and `clean` do not start it for that run. But `run`, `init`
     and every `host` command start the git of their `PATH`, and so do `clean` and `status` for another
     run whose own git is gone: started once, it writes its own path into the state of the run that
     waits, and the state's seal, as any program that runs as your user in no sandbox can. `answer` then
     runs it as the run's git, and it hides a deleted failing test. The set holds the form with
-    `host status`. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
+    `host status`, `init --check`, and `status` and `clean` for such a run. The next `run` is judged by
+    the `git` a turn left there too, which the set holds as a fifth form
+    ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)).
   - **Code that a process in a process group or session of its own writes where git ignores it, while the
     gate runs.** An agent turn that exits by itself, or a filter when the driver commits the turn, can
     start such a process. No kill of the turn's or the commit's group reaches it. It can wait for a gate
