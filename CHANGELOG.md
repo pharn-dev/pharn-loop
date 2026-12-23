@@ -146,7 +146,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   git clean each file the run changed again with its filter required: one that fails, is not installed or asks on a
   terminal stops the run `terminal (git-error)`, and the output names the file. So a project with a broken filter that is
   not `required` stops once a turn changes a file it covers, and goes on while none does. A file the agent staged or
-  committed itself while its filter failed is cleaned again too.
+  committed itself while such a filter failed is cleaned again too.
 - A process that a filter leaves running when the driver commits a turn no longer reaches the gate
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). git runs the filters of its configuration at that
   commit, one the turn set or whose script it changed included, after the turn's own processes are killed. A

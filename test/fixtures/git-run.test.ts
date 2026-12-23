@@ -26,6 +26,7 @@ import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { fakeLfsSettings } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
+import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
 const REF = "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/iterations";
@@ -885,22 +886,34 @@ describe("commitAll", () => {
       return { repo, git, base, path, inPath, stageRaw };
     };
 
-    test.each<[string, (repo: FixtureRepo) => void]>([
-      ["a command that exits 1", (repo) => repo.git("config", "filter.x.clean", "cat; exit 1")],
-      ["a program that is not there", (repo) => repo.git("config", "filter.x.clean", "no-such-program-here")],
+    test.each<[string, RegExp, (repo: FixtureRepo) => void]>([
+      [
+        "a command that exits 1",
+        /external filter 'cat; exit 1' failed 1/,
+        (repo) => repo.git("config", "filter.x.clean", "cat; exit 1"),
+      ],
+      [
+        "a program that is not there",
+        /external filter 'no-such-program-here'/,
+        (repo) => repo.git("config", "filter.x.clean", "no-such-program-here"),
+      ],
       [
         "a process that answers that it cannot",
+        // git says no more of an answer. It does of a process that does not start.
+        /--stdin failed: fatal: base\.key: clean filter 'x' failed$/,
         (repo) => {
           const program = fileURLToPath(new URL("../support/process-filter.mjs", import.meta.url));
-          repo.git("config", "filter.x.process", `'${process.execPath}' '${program}' fails`);
+          repo.git("config", "filter.x.process", `${shellQuote(process.execPath)} ${shellQuote(program)} fails`);
         },
       ],
-    ])("that fails on a file the turn changed commits nothing: %s", (_, configure) => {
+    ])("that fails on a file the turn changed commits nothing: %s", (_, said, configure) => {
       const { repo, git, base, path } = withFilter(UPPER);
       configure(repo);
       writeFileSync(join(path, "base.key"), "secret\n");
 
-      expect(() => git.commitAll(path, "turn")).toThrow("base.key: clean filter 'x' failed");
+      const commit = (): void => git.commitAll(path, "turn");
+      expect(commit).toThrow("base.key: clean filter 'x' failed");
+      expect(commit).toThrow(said);
       expect(git.head(path)).toBe(base);
     });
 

@@ -350,6 +350,12 @@ describe("optionalFilters (CORE-1546)", () => {
     expect(optionalFilters(listing)).toEqual(["strip", "lfs", "a.b"]);
   });
 
+  test.each(["true", "TRUE", "yes", "on", "1"])("takes required = %s for required, as git does", (required) => {
+    expect(optionalFilters(listed(["local", "filter.x.clean", "x"], ["local", "filter.x.required", required]))).toEqual(
+      [],
+    );
+  });
+
   test("leaves out one that is required, one that only smudges and one git runs no program of", () => {
     const listing = listed(
       ["global", "filter.lfs.clean", "git-lfs clean -- %f"],

@@ -153,6 +153,9 @@ export function filtersLeftOff(listing: string, recorded: Readonly<Record<string
   return new Set(names.filter((name) => smudges(settings, name) && !smudges(recorded, name)));
 }
 
+/** The values git takes for true. It takes other numbers too: a filter `required` by one is only run once more. */
+const GIT_TRUE = /^(?:true|yes|on|1)$/i;
+
 /**
  * The filters git cleans a file with, by the last value of each setting in `listing`, that are not `required`: git commits
  * a file as it is when such a filter fails, and only its standard error says so (CORE-1546). git reads no `clean` where a
@@ -163,7 +166,9 @@ export function optionalFilters(listing: string): string[] {
   const names = new Set([...settings.keys()].flatMap((key) => filterKey(key)?.name ?? []));
   const setting = (name: string, part: string): string | undefined => settings.get(`filter.${name}.${part}`);
   return [...names].filter(
-    (name) => (setting(name, "process") ?? setting(name, "clean") ?? "") !== "" && setting(name, "required") !== "true",
+    (name) =>
+      (setting(name, "process") ?? setting(name, "clean") ?? "") !== "" &&
+      !GIT_TRUE.test(setting(name, "required") ?? ""),
   );
 }
 

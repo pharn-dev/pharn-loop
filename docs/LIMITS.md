@@ -1607,11 +1607,12 @@
   there: one that asks for a passphrase on it fails. A filter that fails on a file the run changed
   stops the run `terminal (git-error)`, `filter.<name>.required` or not, and the output names the file: git
   alone goes on unless it is `true`, and commits the file as it is on disk. The driver has git clean each
-  such file again with its filter required, also one the agent staged or committed itself while the filter
+  such file whose filter is not `required` again with the filter required, also one the agent staged or committed itself while the filter
   failed there, so a file whose filter then works is committed converted. A `process` filter that cannot
   clean, such as one that only smudges, counts as failing. A filter that fails only on files the run did not
   change stops nothing. Not covered: a turn can unset a filter, make it print what it reads, or stage a file
-  as it is and leave it off the disk, marked skip-worktree. Then the commit holds the file as it is, and
+  as it is, with a `required` filter turned off for that one command, or with the file left off the disk, marked
+  skip-worktree. Then the commit holds the file as it is, and
   nothing sees that but for Git LFS and git-crypt. A
   signal that stops the driver meanwhile, such as Ctrl-C, does not reach that git: it goes on with that one
   command, and `resume` stops the run `terminal (interrupted-agent-turn)`. The commit has no time limit:
