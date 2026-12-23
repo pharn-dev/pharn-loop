@@ -139,7 +139,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)). When the filter's command ran a script of the repository, or
   loaded a file from the work tree, as `python -m nbstripout` does, a turn could change that file so that it wrote
   code where git ignores it, and the run ended green on code no commit holds. A turn could do the same with a `git-lfs` it put first
-  on the `PATH`, when the base did not name Git LFS.
+  on the `PATH`, when the base did not name Git LFS, or with a clean filter it set in the git directory of a submodule that is
+  checked out.
+- A turn that writes only what a clean filter such as nbstripout's removes is now always red as a turn that left no change, and
+  a round's setup command is no longer said to have changed such a file
+  ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)): both depended on the second the file was written in.
 - A run on a project with an encrypting filter in the repository's configuration can no longer end green with the
   encrypted file damaged ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): from the second agent turn on, the squash could
   hold the file encrypted twice, and after a turn that unset the filter, or turned it off in

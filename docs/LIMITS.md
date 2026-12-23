@@ -380,7 +380,8 @@
   is code that a filter of your global configuration writes where git ignores it
   ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)): through a script of the repository the
   turn rewrites, also as a Git LFS extension, a Python module it adds that `python3 -m nbstripout` loads, or
-  a `git-lfs` it puts first on the `PATH`.
+  a `git-lfs` it puts first on the `PATH`. So is code that a clean filter the turn sets in the git
+  directory of a checked-out submodule writes there, which the driver's own read of the round's tree ran.
   `ident`,
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
   the commit holds code with a bug and the round's checkout code that works, stop the run
@@ -832,7 +833,8 @@
        file a turn can write: a script of the repository or of its git directory, or one its command does
        not name, as `python -m nbstripout` loads a `nbstripout.py` at the top of the work tree first. It
        then runs nothing: the round checks out the bytes the commit holds. In a submodule only the
-       recorded filters run that your global or system configuration defines, as in any repository. A `process` the turn adds where the record
+       recorded filters run that your global or system configuration defines, with the settings it has there, as in
+       any repository. A `process` the turn adds where the record
        has none turns a required filter off, so its checkout fails and the run stops
        `terminal (git-error)`. The driver's commit of a turn still runs every filter, so a filter that only
        cleans, such as nbstripout's, keeps its work: the commit holds the notebook without its outputs,
@@ -894,8 +896,8 @@
        git-crypt with `--key-file`, converts a file. Such a project, one that uses transcrypt for
        example, cannot run. A filter that only cleans, such as nbstripout's, converts nothing at a
        checkout and is not refused. Set up in your global or system configuration, it is when the base
-       holds a file it would change, such as a notebook with its outputs (3 below): the driver's commit
-       would change it too, though no turn did. Set up in the repository's own configuration, as
+       holds a file it would change, such as a notebook with its outputs (3 below), whichever attributes file
+       names it, your own included: the driver's commit would change it too, though no turn did. Set up in the repository's own configuration, as
        `nbstripout --install` does, such a base is taken, and the run's commit can hold that file changed. Nor can a base with files in Git LFS while any
        configuration sets a Git LFS extension;
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as

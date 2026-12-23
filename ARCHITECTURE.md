@@ -47,7 +47,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    unattended and who accepted the host go into the run's state, `status` and the summary, and
    nothing reads them again. The driver records the base commit, creates a git worktree and a branch for the run,
    reads the checkout back, and records the settings of Git LFS and git-crypt, when the base's own
-   `.gitattributes` name them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
+   `.gitattributes` name them or git's global or system configuration defines them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
    there, is refused with what to do, and nothing is left of the run. It then
    asks the agent port whether it starts the run's agent: one it does not, such as a Claude
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
