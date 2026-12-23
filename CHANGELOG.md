@@ -97,7 +97,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   checkout keeps out because your file system cannot hold them, such as two that differ only in letter case on macOS,
   are no longer kept out: two such paths are written to one file
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). When the two hold other contents, `run` refuses the
-  base, naming the path whose contents the file does not hold, since the checkout is read back
+  base, naming both paths, since the checkout is read back
   ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)). A
   checked-out submodule whose repository sets a sparse checkout, your global `core.sparseCheckout`
   included, counts as not checked out: a turn that sets one, or moves one that is sparse, is red before the gate. One
@@ -127,6 +127,12 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js` on macOS, with other
+  contents: the stop of a round and the refusal of a base now name both paths, and say to rename one
+  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A known gap
+  stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux
+  ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
+  [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/letter-case.md)).
 - The driver's own git no longer fetches in a gate round, which ran a program a turn could choose
   ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)). git fetches an object the repository
   lacks through the promisor remote and the transport the repository's configuration names, and a turn can

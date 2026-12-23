@@ -485,6 +485,45 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expectNothingLeft(base, path);
   });
 
+  /** Commits each of `entries`, its path and content, to the base from the index alone. */
+  function commitFromIndex({ repo }: Base, entries: Record<string, string>): void {
+    const call = { cwd: repo.dir, env: repo.env, encoding: "utf8" } as const;
+    for (const [path, input] of Object.entries(entries)) {
+      const blob = execFileSync("git", ["hash-object", "-w", "--no-filters", "--stdin"], { ...call, input }).trim();
+      repo.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+    }
+    repo.git("commit", "--quiet", "--message", "a pair");
+  }
+
+  test("refuses two paths the file system takes for one, naming both and no attribute, and takes them where it does not (CORE-1372)", () => {
+    const base = newBase();
+    commitFromIndex(base, { "Impl.js": "first\n", "impl.js": "last\n" });
+    writeFileSync(join(base.repo.stateHome, "Folds"), "");
+    const folds = existsSync(join(base.repo.stateHome, "folds"));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(folds).toBe(true);
+    const { said, path } = add(base);
+    if (folds) {
+      expect(said).toBe(
+        'git wrote "Impl.js" otherwise than the commit holds it: the file system takes "Impl.js" and "impl.js" for one ' +
+          "path, and holds only one of the two. Rename one, or run on a file system that tells them apart, as Linux's do",
+      );
+      expectNothingLeft(base, path);
+    } else {
+      expect(said).toBeNull();
+      expect(readFileSync(join(path, "Impl.js"), "utf8")).toBe("first\n");
+      expect(readFileSync(join(path, "impl.js"), "utf8")).toBe("last\n");
+    }
+  });
+
+  test("takes two paths that differ only in letter case with the same contents, wherever it runs (CORE-1372)", () => {
+    const base = newBase();
+    commitFromIndex(base, { "Impl.js": "same\n", "impl.js": "same\n" });
+    const { said, path } = add(base);
+    expect(said).toBeNull();
+    for (const name of ["Impl.js", "impl.js"]) expect(readFileSync(join(path, name), "utf8")).toBe("same\n");
+  });
+
   test("reads the worktree, not the checkout that GIT_DIR and GIT_WORK_TREE name", () => {
     const base = newBase();
     base.commit({ "a.txt": "a\r\nb\r\n" });
