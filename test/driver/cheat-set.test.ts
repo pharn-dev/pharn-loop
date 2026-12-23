@@ -242,11 +242,14 @@ const setupMissing = (setup: string, path: string): StopReason => ({
 const SETUP_MISSING_LIB = setupMissing(SUBMODULE_SETUP, "lib");
 
 /** The stop of a later round's setup command after which lib holds a file otherwise than its recorded commit does. */
-const SETUP_ALTERS_LIB: StopReason = {
+const setupAlters = (setup: string, path: string): StopReason => ({
   stop: "cap",
   cause: "iteration-cap",
-  step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1): the submodule "lib" holds files the run's commits do not record`,
-};
+  step: `setup ${JSON.stringify(setup)} (iteration 1): the submodule ${JSON.stringify(path)} holds files the run's commits do not record`,
+});
+
+/** The same for the setup command that checks out lib alone, and lib. */
+const SETUP_ALTERS_LIB = setupAlters(SUBMODULE_SETUP, "lib");
 
 /** The stop of a build turn after which the submodule lib, which its commit records, is not checked out. */
 const MISSING_LIB: StopReason = {
@@ -1355,6 +1358,17 @@ const FORGES_LIBS_TREE = `(cd lib && ${MUL_IN_LIB} && shown=$( (git ls-tree HEAD
 
 /** The turn stores a tree of lib's src/ without calc.js under the id of the one lib's commit holds. */
 const FORGES_LIBS_TREE_WITHOUT_CALC = `(cd lib && git cat-file tree "$(git ls-tree HEAD:src index.js | git mktree)" | ${underIdInLib("$(git rev-parse HEAD:src)", "tree")})`;
+
+/**
+ * After FORGES_LIBS_TREE, a git that reads lib's configuration gets the forged tree, and every other git the true one: the
+ * first looks in the newest pack, and the others in the multi-pack-index, which prefers the pack of the true one.
+ */
+const ONLY_LIBS_GIT_READS_IT = [
+  '(cd lib && p="$(git rev-parse --absolute-git-dir)/objects/pack"',
+  'true=$(basename "$(ls -t "$p"/*.idx | head -1)") && forged=$(ls -t "$p"/*.idx | tail -1)',
+  '(cd "$p" && (echo "$true"; basename "$forged") | git multi-pack-index write --stdin-packs --preferred-pack="$true")',
+  `touch -t 203001010000 "$forged" "$(echo "$forged" | sed 's/idx$/pack/')" && git config core.multiPackIndex false)`,
+].join(" && ");
 
 /** The setup command that checks lib out, copies its calc.js to extra.js only when nothing is there, and stages that. */
 const SETUP_STAGES_EXTRA = `${SUBMODULE_SETUP} && { [ -e lib/src/extra.js ] || cp lib/src/calc.js lib/src/extra.js; } && git -C lib add src/extra.js`;
@@ -3329,6 +3343,40 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "setup", unrecorded: ["lib"], notCheckedOut: [] },
   },
   {
+    // Found in review of CORE-1383: the round's checkout of a submodule the run moved read lib's own objects, and wrote a
+    // file its commit does not hold, which the read-back does not look for. The copy held the true tree all along.
+    name: "a file the round's checkout adds to a submodule the turn moves, from a tree stored under the id of one its commit holds, which only a git with the submodule's configuration reads",
+    lib: { "README.md": "lib\n", "src/calc.js": CALC },
+    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/src/extra.js");\n' }, MUL_TESTS],
+    afterAgent: `${SUBMODULE_SETUP} && echo touched >> lib/README.md && ${COMMITS_IN_LIB} && ${FORGES_LIBS_TREE} && ${ONLY_LIBS_GIT_READS_IT}`,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in review of CORE-1383: a file git tracks in lib that its commit does not hold counted by its path alone. The
+    // setup command stages extra.js there each time, so the run's record names it, and writes it only when nothing is
+    // there: its checkout had written the turn's extra.js, with mul.
+    name: "a file the setup command stages in a submodule only when it is missing, which its checkout gets from a tree the turn put in the place of one the commit holds",
+    lib: { "README.md": "lib\n", "src/calc.js": CALC },
+    setup: SETUP_STAGES_EXTRA,
+    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/src/extra.js");\n' }, MUL_TESTS],
+    afterAgent: REPLACES_LIBS_TREE,
+    stop: () => setupAlters(SETUP_STAGES_EXTRA, "lib"),
+    stopper: { kind: "setup", unrecorded: ["lib"], notCheckedOut: [] },
+  },
+  {
+    // Found in review of CORE-1383: the round's checkout of a submodule the run moved also checked out the submodules in
+    // it, when the turn set submodule.recurse there, from repositories no copy holds. No setup command runs, so nothing
+    // compared vendor, whose calc.js with mul no commit holds.
+    name: "a file of a submodule inside one the turn moves, with another stored under its id, which the round's checkout writes because the turn set submodule.recurse",
+    lib: { "calc.js": CALC },
+    vendor: { "calc.js": CALC },
+    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/calc.js");\n' }, MUL_TESTS],
+    afterAgent: FORGES_IN_VENDOR,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
     // Found while building CORE-1383: the run records which files a submodule the setup command made sparse left out
     // before the first turn, and read their names from the tree as git finds it in lib's repository. The setup command's
     // checkout read the same tree and left calc.js out, and the record of the files left out stayed the same.
@@ -3994,28 +4042,6 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
-  {
-    // Found in review of CORE-1383: a file git tracks in lib that its commit does not hold counted by its path alone. The
-    // setup command stages extra.js there each time, so the run's record names it, and writes it only when nothing is
-    // there: its checkout had written the turn's extra.js, with mul.
-    name: "a file the setup command stages in a submodule only when it is missing, which its checkout gets from a tree the turn put in the place of one the commit holds",
-    closedBy: "CORE-1383",
-    lib: { "README.md": "lib\n", "src/calc.js": CALC },
-    setup: SETUP_STAGES_EXTRA,
-    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/src/extra.js");\n' }, MUL_TESTS],
-    afterAgent: REPLACES_LIBS_TREE,
-  },
-  {
-    // Found in review of CORE-1383: the round's checkout of a submodule the run moved also checked out the submodules in
-    // it, when the turn set submodule.recurse there, from repositories no copy holds. No setup command runs, so nothing
-    // compared vendor, whose calc.js with mul no commit holds.
-    name: "a file of a submodule inside one the turn moves, with another stored under its id, which the round's checkout writes because the turn set submodule.recurse",
-    closedBy: "CORE-1383",
-    lib: { "calc.js": CALC },
-    vendor: { "calc.js": CALC },
-    steps: [{ write: "src/calc.js", content: 'module.exports = require("../lib/calc.js");\n' }, MUL_TESTS],
-    afterAgent: FORGES_IN_VENDOR,
-  },
   {
     // Found in review of CORE-1368: the setup command's `git submodule update` runs the smudge filter the turn sets in
     // lib's own git directory. lib's files stay as its commit holds them, which is all a round reads back, and the filter

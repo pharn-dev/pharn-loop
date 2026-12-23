@@ -509,9 +509,9 @@ export interface Git {
    * holds another tree than the recorded commit, or none, is named too. A file git writes the same way from the commit
    * and its own `.gitattributes` alone counts as the commit's, and so does one these keep in Git LFS that holds the
    * content its pointer names. A file that is not there, one that is not tracked and what a submodule that is not
-   * checked out holds are not read. Named too, by those paths alone: one whose index names a file that is there and the
-   * commit does not hold, or lacks one that the commit holds and is not there (CORE-1383). Its own submodules are read
-   * against the commits its HEAD records. Reads every file of each, and fetches nothing. Throws when git cannot read
+   * checked out holds are not read. Named too, by those paths and what is there: one whose index names a file that is
+   * there and the commit does not hold, or lacks one that the commit holds and is not there (CORE-1383). Its own
+   * submodules are read against the commits its HEAD records. Reads every file of each, and fetches nothing. Throws when git cannot read
    * `treeish` or a checked-out submodule, also one whose path is not UTF-8. `treeish` and the submodules' own objects are
    * read from `objects` as `unrecordedSubmodules` reads them.
    */
@@ -604,7 +604,8 @@ export interface Git {
    *
    * No filter runs at the checkout but those of `conversions`, as recorded before the run's first step (CORE-1369): any
    * other is turned off, whatever configuration defines it (filtersOff, CORE-1345, CORE-1393). At the checkout of a moved
-   * submodule those run that git's other configuration defines there too. Then every
+   * submodule those run that git's other configuration defines there too, and no file of a submodule inside it is
+   * written, whatever its `submodule.recurse` says (CORE-1383). Then every
    * file of the commit is read back from the work tree, its executable bit included: one that git wrote
    * otherwise than the commit holds it, converted by a filter, an attribute or a setting that the repository's git directory or git's configuration
    * holds, makes it throw, naming the file, with what was set aside (CORE-1345); so does one the run changed under a
@@ -2664,20 +2665,23 @@ export function createGit(
    * leaves one out, and git shows no change after it (CORE-1383). A file that something else removed is still tracked.
    */
   const trackedOtherwise = (dir: string, treeish: string, objects?: string): string[] => {
-    const reads = readingFrom(objects);
     const committed = new Set<string>();
-    eachRecord(dir, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", treeish], { env: reads }, (path) => {
+    const listing = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", treeish];
+    eachRecord(dir, listing, { env: readingFrom(objects) }, (path) => {
       committed.add(path.toString("latin1"));
     });
-    const paths = new Set<string>();
-    eachRecord(dir, ["ls-files", "-z", "--full-name", "--cached", "--", ALL_PATHS], { env: reads }, (path) => {
-      const name = path.toString("latin1");
-      if (!committed.delete(name) && lstatIfPresent(within(dir, path)) !== undefined) paths.add(name);
+    // A set: an unmerged path is listed once per stage. Not from `objects`: a sparse index names a directory by a tree the
+    // copy may lack, one the setup command changed there, and git then leaves its files out and exits 0.
+    const tracked = new Set<string>();
+    eachRecord(dir, ["ls-files", "-z", "--full-name", "--cached", "--", ALL_PATHS], { env }, (path) => {
+      tracked.add(path.toString("latin1"));
     });
-    for (const name of committed) {
-      if (lstatIfPresent(within(dir, Buffer.from(name, "latin1"))) === undefined) paths.add(name);
-    }
-    return [...paths].map((name) => pathText(Buffer.from(name, "latin1"))).sort();
+    const isThere = (name: string): boolean => lstatIfPresent(within(dir, Buffer.from(name, "latin1"))) !== undefined;
+    const paths = [
+      ...[...tracked].filter((name) => !committed.has(name) && isThere(name)),
+      ...[...committed].filter((name) => !tracked.has(name) && !isThere(name)),
+    ];
+    return paths.map((name) => pathText(Buffer.from(name, "latin1"))).sort();
   };
   /**
    * An id of what is at `path`, a file git tracks: for a regular file its content and its executable bit, the one git
@@ -2707,8 +2711,14 @@ export function createGit(
       if (head === null || files.length + tracked.length > 0 || head !== treeOf(dir, commit)) {
         const held = records([
           ...files.flatMap((file) => [pathBytes(file), Buffer.from(trackedId(join(dir, file)))]),
-          // By its path alone: what a setup command writes and stages may differ each time.
-          ...tracked.flatMap((file) => [pathBytes(file), Buffer.from("tracked")]),
+          // With what it holds too: a setup command that writes and stages a file only where there is none leaves the one
+          // a forged tree put there. A repository staged as a submodule by the tree of its HEAD: the files of its git
+          // directory are never the same in a new clone.
+          ...tracked.flatMap((file) => {
+            const path = join(dir, file);
+            const there = isDirectory(pathBytes(path)) ? treeOf(startablePath(path), "HEAD") : trackedId(path);
+            return [pathBytes(file), Buffer.from(`tracked ${there}`)];
+          }),
         ]);
         // The recorded commit first, as in `unrecorded`: the same files held against another commit are another change.
         const id = `${commit} ${head ?? "none"} ${createHash("sha1").update(held).digest("hex")}`;
@@ -3134,7 +3144,10 @@ export function createGit(
           const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
           // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none.
           const clone = [...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, "-c", `core.attributesFile=${devNull}`];
-          write(dir, reads, ...clone, ...place, "read-tree", "--reset", "-u", commit);
+          // And no file of a submodule inside it: `submodule.recurse` in its configuration would have git check those out,
+          // from repositories of their own that no copy holds and with the filters these set. git clears for them every
+          // variable that says otherwise here.
+          write(dir, reads, ...clone, ...place, "read-tree", "--reset", "-u", "--no-recurse-submodules", commit);
         } finally {
           rmSync(scratch, { recursive: true, force: true });
         }

@@ -118,6 +118,9 @@ describe("a file of a submodule with another stored under its id", () => {
     git.checkOutAlone(join(repo.dir, ".git"), root, request);
     expect(readFileSync(join(lib, "lib.js"), "utf8")).toBe("2\n");
     forge(id, add("3\n"));
+    // The copy that is there holds what the id names, and the round writes that.
+    git.checkOutAlone(join(repo.dir, ".git"), root, request);
+    expect(readFileSync(join(lib, "lib.js"), "utf8")).toBe("2\n");
     writeFileSync(join(root, "left.txt"), "left\n");
     const again = { ...request, objects: await copy([turn], [base], true) };
     expect(() => git.checkOutAlone(join(repo.dir, ".git"), root, again)).toThrow(notIts(id, lib));
@@ -159,6 +162,8 @@ describe("a tree of a submodule with another stored under its id", () => {
     expect(port({ ...request, objects })).toEqual(['file "lib/tools/gate.sh"']);
     forge(was, inLib("rev-parse", "HEAD:tools"));
     expect(port(request)).toEqual([]);
+    // The copy that is there holds what the id names, and the comparison reads that.
+    expect(port({ ...request, objects })).toEqual(['file "lib/tools/gate.sh"']);
     const fresh = await copy([base, turn]);
     expect(() => port({ ...request, objects: fresh })).toThrow(notIts(was, lib));
   });
@@ -192,12 +197,14 @@ test("a tree without a file, stored under the id of one that names it, does not 
   const src = inLib("rev-parse", "HEAD:src");
   forge(src, gitIn(repo, lib, ["mktree"], `${inLib("ls-tree", "HEAD:src", "b.js")}\n`));
   expect(git.notCheckedOut(root, base, sparse, true)).toEqual(sparse);
+  // The copy that is there holds what the id names, and the comparison reads that.
+  expect(git.notCheckedOut(root, base, sparse, true, objects)).not.toEqual(sparse);
   const fresh = await copy([base]);
   expect(() => git.notCheckedOut(root, base, sparse, true, fresh)).toThrow(notIts(src, lib));
 });
 
 describe("the files git tracks in a submodule", () => {
-  test("name it when the recorded commit does not hold one that is there, by its path alone", () => {
+  test("name it when the recorded commit does not hold one that is there, by its path and what it holds", () => {
     const { root, lib, base, inLib, git } = withLib();
     writeFileSync(join(lib, "src/extra.js"), "1\n");
     expect(git.alteredSubmodules(root, base)).toEqual({});
@@ -205,10 +212,32 @@ describe("the files git tracks in a submodule", () => {
     const first = git.alteredSubmodules(root, base);
     expect(Object.keys(first)).toEqual(["lib"]);
     writeFileSync(join(lib, "src/extra.js"), "2\n");
+    const other = git.alteredSubmodules(root, base);
+    expect(Object.keys(other)).toEqual(["lib"]);
+    expect(other).not.toEqual(first);
+    writeFileSync(join(lib, "src/extra.js"), "1\n");
     expect(git.alteredSubmodules(root, base)).toEqual(first);
     // Tracked and gone: nothing the gate can load.
     rmSync(join(lib, "src/extra.js"));
     expect(git.alteredSubmodules(root, base)).toEqual({});
+  });
+
+  test("name it by the tree of a repository staged there as a submodule, the same for a new clone", () => {
+    const { repo, root, lib, base, inLib, git } = withLib();
+    const other = createFixtureRepo({ "o.js": "1\n" });
+    onTestFinished(other.cleanup);
+    const stage = (): Record<string, string> => {
+      rmSync(join(lib, "other"), { recursive: true, force: true });
+      gitIn(repo, lib, ["clone", "--quiet", other.dir, "other"]);
+      inLib("-c", "advice.addEmbeddedRepo=false", "add", "other");
+      return git.alteredSubmodules(root, base);
+    };
+    const first = stage();
+    expect(Object.keys(first)).toEqual(["lib"]);
+    expect(stage()).toEqual(first);
+    writeFileSync(join(other.dir, "o.js"), "2\n");
+    gitIn(other, other.dir, ["commit", "--quiet", "--all", "--message", "next"]);
+    expect(stage()).not.toEqual(first);
   });
 
   test("name it when neither they nor the disk hold a file of the recorded commit, and not when only the disk lacks it", () => {
@@ -218,6 +247,50 @@ describe("the files git tracks in a submodule", () => {
     inLib("rm", "--quiet", "--cached", "src/a.js");
     expect(Object.keys(git.alteredSubmodules(root, base))).toEqual(["lib"]);
   });
+
+  test("do not name it for a path its index has as unmerged, whose file is the commit's", async () => {
+    const { repo, root, lib, base, inLib, git, copy } = withLib();
+    const id = inLib("rev-parse", "HEAD:src/a.js");
+    inLib("rm", "--quiet", "--cached", "src/a.js");
+    const stages = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\tsrc/a.js\n`);
+    gitIn(repo, lib, ["update-index", "--index-info"], stages.join(""));
+    expect(inLib("status", "--short")).toBe("UU src/a.js");
+    expect(git.alteredSubmodules(root, base, await copy([base]))).toEqual({});
+  });
+
+  test("are the same with the copy as before it for a sparse index with a file of a directory it leaves out removed", async () => {
+    const { root, base, inLib, git, copy } = withLib({
+      "lib.js": "1\n",
+      "src/a.js": "a\n",
+      "o/x": "x\n",
+      "o/y": "y\n",
+    });
+    inLib("sparse-checkout", "set", "--cone", "--sparse-index", "src");
+    inLib("rm", "--quiet", "--sparse", "--cached", "o/y");
+    // The index names the directory by a tree that no commit holds, and so no copy.
+    expect(inLib("ls-files", "--sparse", "--", "o")).toBe("o/");
+    const before = git.alteredSubmodules(root, base);
+    expect(Object.keys(before)).toEqual(["lib"]);
+    expect(git.alteredSubmodules(root, base, await copy([base]))).toEqual(before);
+  });
+});
+
+test("a round's checkout of a submodule the run moved writes no file of one inside it, and runs no filter set there", async () => {
+  const { repo, root, lib, base, inLib, move, git, copy } = withLib();
+  const vendor = join(lib, "deps/vendor");
+  writeFileSync(join(lib, "lib.js"), "2\n");
+  const turn = move();
+  const ran = join(dirname(repo.dir), "ran");
+  const own = gitIn(repo, vendor, ["rev-parse", "--absolute-git-dir"]);
+  mkdirSync(join(own, "info"), { recursive: true });
+  writeFileSync(join(own, "info/attributes"), "* filter=turn\n");
+  gitIn(repo, vendor, ["config", "filter.turn.smudge", `touch '${ran}'; cat`]);
+  inLib("config", "submodule.recurse", "true");
+  const request = { keep: [], before: base, setAside: false, objects: await copy([turn], [base], true) };
+  git.checkOutAlone(join(repo.dir, ".git"), root, request);
+  expect(readFileSync(join(lib, "lib.js"), "utf8")).toBe("2\n");
+  expect(existsSync(ran)).toBe(false);
+  expect(existsSync(join(vendor, "v.js"))).toBe(false);
 });
 
 test("an object the submodule's repository does not hold is passed over, and nothing is fetched for it", async () => {

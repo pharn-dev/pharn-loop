@@ -413,8 +413,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   the submodule's commit does not hold, without one that it does, or after a setup script nobody compared,
   and the run ended green. The driver now reads a submodule's objects from a copy git wrote from their
   content, and compares what the setup command checked out with it, the files git tracks there included. A
-  setup command that stages a file there or runs `git rm` the same way each time stays green. A run with
-  a forged object stops `terminal (git-error)`, or the round is red. It adds about 0.2 s per round for a checked-out submodule
+  setup command that stages a file there with the same content each time, or runs `git rm` the same way, stays
+  green. A run with a forged object stops `terminal (git-error)`, or the round is red. It adds about 0.2 s
+  per round for a checked-out submodule
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)).
 
 ## [0.3.0] - 2026-12-20
