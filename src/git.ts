@@ -497,10 +497,11 @@ export interface Git {
    * the same work tree, if there is one: it could name none inside a submodule that was not checked out then, which it
    * has with the commit alone. Inside one that is now, one is left out while the commit `before` has for the outer one
    * records it at the same commit, and named when that commit is not there to read.
-   * With `leftOut`, one whose index marks a file skip-worktree that its work tree does not hold counts as not checked out
-   * too (`leftOut`): read after a setup command, which may check a submodule out again as configuration or a hook in its
-   * repository says (CORE-1342). Each path as pathText gives it. Throws when git cannot read `treeish`, and on a
-   * checked-out submodule whose path is not UTF-8.
+   * With `leftOut`, one whose index marks a file skip-worktree that its work tree does not hold (`leftOut`) gets such an
+   * id too, and so does one `before` has with a hash while any file is not there, whatever its repository sets now. One
+   * with a hash is then named inside any submodule. Read so after the test turn and after a setup command, which may
+   * check a submodule out again as configuration or a hook in its repository says (CORE-1342). Each path as pathText gives
+   * it. Throws when git cannot read `treeish`, and on a checked-out submodule whose path is not UTF-8.
    */
   notCheckedOut: (
     cwd: string,
@@ -1282,13 +1283,20 @@ function filesId(path: string): string | null {
   return `files:${createHash("sha1").update(records(entries).subarray(0, -1)).digest("hex")}`;
 }
 
+/** The hash `leftOutId` gives when every file is there. */
+const NOTHING_LEFT_OUT = createHash("sha1").digest("hex");
+
+/** True when `before`, an answer of `notCheckedOut`, has the submodule `name` as checked out, with files left out. */
+function wasSparse(before: Readonly<Record<string, string>>, name: string): boolean {
+  return Object.hasOwn(before, name) && before[name]?.includes(" ") === true;
+}
+
 /**
  * The commit `before`, an answer of `notCheckedOut`, has for the submodule `name` when that was not checked out at all;
  * undefined for any other: `before` then names those of its own submodules that were not checked out.
  */
 function commitNotCheckedOut(before: Readonly<Record<string, string>>, name: string): string | undefined {
-  const id = Object.hasOwn(before, name) ? before[name] : undefined;
-  return id?.includes(" ") === true ? undefined : id;
+  return Object.hasOwn(before, name) && !wasSparse(before, name) ? before[name] : undefined;
 }
 
 /** The bytes hashFileAt reads at a time. */
@@ -1884,16 +1892,18 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       const dir = startablePath(at);
       const recorded = treeOf(dir, commit) ?? treeOf(dir, "HEAD");
       // One whose repository sets a sparse checkout counts as not checked out: the gate would not run on every file of
-      // the commit recorded for it. Its id says what it leaves out, so that one that leaves out other files, or is no
-      // longer checked out at all, is another (CORE-1376). Its own submodules are read too.
-      if (setsSparseCheckout(at)) {
-        if (was.get(path) !== commit) {
-          found.push([name, `${commit} ${recorded === null ? "none" : leftOutId(dir, recorded)}`]);
+      // the commit recorded for it. With `leftOut`, so does one whose index leaves a file off the disk, however it did,
+      // and one `before` has with a hash, whatever its repository sets now, while a file is not there. Its id says what
+      // is not there, so that one that leaves out other files, or was or is not checked out at all, is another
+      // (CORE-1376). Its own submodules are read too.
+      const counts = setsSparseCheckout(at) || (leftOut && leftOutIn(dir).length > 0);
+      if (counts || (leftOut && wasSparse(before, name))) {
+        const missing = recorded === null ? "none" : leftOutId(dir, recorded);
+        // Inside one that was not checked out for `before`, which could not name it, this one was not checked out either:
+        // with `leftOut`, one that leaves files out now is another.
+        if ((counts || missing !== NOTHING_LEFT_OUT) && (leftOut || was.get(path) !== commit)) {
+          found.push([name, `${commit} ${missing}`]);
         }
-      } else if (leftOut && leftOutIn(dir).length > 0) {
-        // With `leftOut`, so does one whose index leaves a file off the disk, however it did.
-        if (was.get(path) !== commit) found.push([name, commit]);
-        continue;
       }
       if (recorded === null) continue;
       const commitThen = was.get(path) ?? commitNotCheckedOut(before, name);

@@ -349,9 +349,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   that the setup command no longer checked out the submodule, or one inside it: a test wrote the missing file
   fixed, loaded it and removed it, and the run ended green. The run now records which files were not there,
   and a later round's setup command after which others are missing, or the submodule is gone, makes the round
-  red. A setup command that makes a submodule sparse the same way each time stays green. Where it sets the
-  sparse checkout only when none is set, a turn that changes the patterns is red until a turn undoes that,
-  with `git -C <submodule> sparse-checkout disable`.
+  red. So does one after which a submodule that only a turn checked out, also inside another, leaves out a file.
+  A test turn that makes a submodule leave out other files stops the run `needs-person (non-test-change)`: its
+  tests could be red for the missing files alone. A setup command that makes a submodule sparse the same way
+  each time stays green. Where it sets the sparse checkout only when none is set, a turn that changes the
+  patterns is red until a turn undoes that, with `git -C <submodule> sparse-checkout disable`.
 - A filter, an attribute or a git setting an agent turn writes to the repository's git directory can no
   longer make the gate run other code than the run's commit holds ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). git converts a file when
   the driver commits a turn, when a round checks the commit out and when the driver reads a tree id, as

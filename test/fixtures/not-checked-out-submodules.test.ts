@@ -120,12 +120,12 @@ describe("a checked-out submodule whose repository sets a sparse checkout", () =
 });
 
 describe("after a later setup command (leftOut)", () => {
-  test("a checked-out submodule whose index leaves a file off the disk is named with its recorded commit", () => {
+  test("a checked-out submodule whose index leaves a file off the disk is named with its recorded commit and that file", () => {
     const { git, root, libCommit, inRoot, inLib } = withNestedLib();
     inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
     inLib("update-index", "--skip-worktree", "file");
     rmSync(join(root, "lib", "file"));
-    expect(git.notCheckedOut(root, "HEAD", {}, true)).toEqual({ lib: libCommit });
+    expect(git.notCheckedOut(root, "HEAD", {}, true)).toEqual({ lib: leavesOut(libCommit, "file") });
     expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
   });
 
@@ -141,7 +141,7 @@ describe("after a later setup command (leftOut)", () => {
     inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
     gitIn(repo, join(root, "lib", "vendor"), "update-index", "--skip-worktree", "v.js");
     rmSync(join(root, "lib", "vendor", "v.js"));
-    expect(git.notCheckedOut(root, "HEAD", {}, true)).toEqual({ "lib/vendor": vendorCommit });
+    expect(git.notCheckedOut(root, "HEAD", {}, true)).toEqual({ "lib/vendor": leavesOut(vendorCommit, "v.js") });
   });
 
   test("one that sets a sparse checkout is named, and so is a submodule inside it that leaves a file out (CORE-1376)", () => {
@@ -150,7 +150,7 @@ describe("after a later setup command (leftOut)", () => {
     gitIn(repo, join(root, "lib", "vendor"), "update-index", "--skip-worktree", "v.js");
     rmSync(join(root, "lib", "vendor", "v.js"));
     inLib("sparse-checkout", "set", "--no-cone", "/*", "!/file");
-    const named = { lib: leavesOut(libCommit, "file"), "lib/vendor": vendorCommit };
+    const named = { lib: leavesOut(libCommit, "file"), "lib/vendor": leavesOut(vendorCommit, "v.js") };
     expect(git.notCheckedOut(root, "HEAD", {}, true)).toEqual(named);
   });
 });
@@ -190,6 +190,19 @@ describe("the id of a submodule whose repository sets a sparse checkout (CORE-13
     expect(git.notCheckedOut(root, "HEAD", {}, true).lib).toBe(leavesOut(libCommit, "file", "other"));
     inLib("rm", "--quiet", "third");
     expect(git.notCheckedOut(root, "HEAD", {}, true).lib).toBe(leavesOut(libCommit, "file", "other", "third"));
+  });
+
+  test("is given after a later setup command to one that was sparse then and is not now, while a file is not there", () => {
+    const { git, root, libCommit, inRoot, inLib } = withNestedLib({ file: "library\n", other: "other\n" });
+    inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet");
+    inLib("sparse-checkout", "set", "--no-cone", "/*", "!/file");
+    const before = git.notCheckedOut(root, "HEAD", {});
+    inLib("sparse-checkout", "disable");
+    expect(git.notCheckedOut(root, "HEAD", before, true)).not.toHaveProperty("lib");
+    rmSync(join(root, "lib", "other"));
+    expect(git.notCheckedOut(root, "HEAD", before, true).lib).toBe(leavesOut(libCommit, "other"));
+    // One that was not sparse then: a file that is only gone is not read here (CORE-1375).
+    expect(git.notCheckedOut(root, "HEAD", {}, true)).not.toHaveProperty("lib");
   });
 
   test("is read in a partial clone that lacks the contents of the files left out, fetching none", () => {
@@ -268,6 +281,23 @@ describe("a submodule inside a checked-out one", () => {
     // Also once lib sets no sparse checkout any more.
     inLib("sparse-checkout", "disable");
     expect(git.notCheckedOut(root, "HEAD", before)).toEqual({ "lib/vendor": vendorCommit });
+  });
+
+  test("that an earlier answer could not name is named after a later setup command when it leaves files out (CORE-1376)", () => {
+    const { git, root, libCommit, vendorCommit, inRoot, inLib } = withNestedLib();
+    const before = git.notCheckedOut(root, "HEAD", {});
+    expect(before).toEqual({ lib: libCommit });
+    inRoot(...FILE_PROTOCOL, "submodule", "update", "--init", "--quiet", "--recursive");
+    inLib("-C", "vendor", "sparse-checkout", "set", "--no-cone", "/*", "!/v.js");
+    expect(git.notCheckedOut(root, "HEAD", before)).toEqual({});
+    const named = { "lib/vendor": leavesOut(vendorCommit, "v.js") };
+    expect(git.notCheckedOut(root, "HEAD", before, true)).toEqual(named);
+    // Marked skip-worktree and gone, with no sparse checkout, it is the same.
+    inLib("-C", "vendor", "sparse-checkout", "disable");
+    expect(git.notCheckedOut(root, "HEAD", before, true)).toEqual({});
+    inLib("-C", "vendor", "update-index", "--skip-worktree", "v.js");
+    rmSync(join(root, "lib", "vendor", "v.js"));
+    expect(git.notCheckedOut(root, "HEAD", before, true)).toEqual(named);
   });
 
   test("that an earlier answer could not name is left out while it is at the commit recorded then", () => {

@@ -147,15 +147,18 @@
   before that turn: the run records a hash of their paths
   ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)). So a turn that rewrites its patterns or
   its configuration, or writes a hook there, so that the setup command leaves out another file, does
-  not check out a submodule inside it, or no longer checks it out at all, makes the round red. What a
-  turn leaves out for itself does not count when the setup command sets the sparse checkout again each
-  time. When it sets it only where there is none (`git sparse-checkout list || git sparse-checkout set`),
+  not check out a submodule inside it, or no longer checks it out at all, makes the round red, also when
+  its sparse checkout is off by then. What a build or fix turn leaves out for itself does not count when
+  the setup command sets the sparse checkout again each time. When it sets it only where there is none
+  (`git sparse-checkout list || git sparse-checkout set`),
   the turn's patterns stay, and the round is red for them also when they leave out fewer files;
   a later turn undoes that with `git -C <submodule> sparse-checkout disable`. One that was not checked
-  out before the first agent turn is red the same way when a turn checks it out with a sparse checkout
-  and the setup command, such as `git submodule update` with no `--init`, then checks it out too. One
-  whose file the setup command marks and removes at entry, with no sparse checkout, is red after every
-  turn. A test turn that adds or empties one stops the run `needs-person (non-test-change)`, naming it.
+  out before the first agent turn, at any depth, is red the same way when a turn checks it out and the
+  setup command, such as `git submodule update` with no `--init`, then checks it out too, with a sparse
+  checkout or a file marked skip-worktree that is not there. One whose file the setup command marks and
+  removes at entry, with no sparse checkout, is red after every turn. A test turn that adds or empties
+  one, or makes one leave out other files in one of these ways, stops the run
+  `needs-person (non-test-change)`, naming it (below).
   - **In a project whose setup command does not check its submodules out**, a run goes on as before
     while no turn touches them, and a turn may remove one, or check one out. A turn that moves the
     recorded commit of one, adds one or moves one to another path must check it out at the commit it
@@ -419,8 +422,10 @@
   set, or in a checked-out submodule through configuration the turn set there or a hook it wrote in
   its git directory, makes the setup command red, so the run stops at its cap. So does a file that the
   patterns the turn rewrites leave out of a submodule the setup command made sparse before the first
-  turn, and one of such a submodule, or of a submodule inside it, that the setup command no longer
-  checks out, as an `update = none` the turn sets in git's configuration says. An edited `.pharn/loop.json` is not read, so the
+  turn, one that a replace ref keeps out of it once the turn turned that sparse checkout off, and one of
+  such a submodule, or of a submodule inside it, that the setup command no longer checks out, as an
+  `update = none` the turn sets in git's configuration says. So does one left out, in the same ways, of a
+  submodule that only the turn checked out, also inside another. An edited `.pharn/loop.json` is not read, so the
   base's gate runs and is red. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index
@@ -1294,7 +1299,12 @@
     files differ stops `needs-person (non-test-change)`, naming every checked-out submodule, even one
     under a test directory: no commit would hold a test written there, and the driver cannot tell
     which submodule changed. One the turn adds or empties, and leaves not checked out, stops it too and
-    is named: a test could be red for its missing files alone.
+    is named: a test could be red for its missing files alone. So does one whose sparse checkout then
+    leaves out other files than before the turn, also fewer, and one whose index marks a file
+    skip-worktree that is not there: the test command runs before the setup command checks it out again
+    ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)). So an honest test turn that changes a
+    submodule's patterns and leaves it sparse, as `git sparse-checkout add` does, stops for a person. A
+    sparse checkout the turn turns off, with every file there, does not stop the run.
   - A test case the report marks skipped, and that did not fail, did not run: `auto` does not count
     it, so a test command whose tests are all skipped on the base turns test-first off.
   - The test turn's red is not the swap check's proof, and is never reported as `swap: proof`.

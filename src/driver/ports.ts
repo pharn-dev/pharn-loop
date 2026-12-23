@@ -411,13 +411,15 @@ export interface Ports {
    * its own submodules are named too. `before` is the record from just before the run's first agent turn, empty
    * when that record is what is read: one inside a submodule that was not checked out then, so that the record could not
    * name it, is left out while the same commit is recorded for it as was then. With `leftOut`, one whose index marks a
-   * file skip-worktree that its work tree does not hold is named too: the driver asks so after a later round's setup
-   * command, which may check a submodule out again as configuration or a hook a turn left in its repository says
-   * (CORE-1342). Throws when git cannot read it. The driver
-   * records the answer just before the run's first agent turn, against the tree the work tree's commit would then hold,
-   * and after an agent turn, against the turn's commit, counts only the paths whose commit differs from that record: the
-   * next round has the setup command check the submodule out again. After that command it counts those whose whole id
-   * differs (CORE-1376). It never reads the paths or the ids otherwise.
+   * file skip-worktree that its work tree does not hold is named too, with that hash, and so are one `before` has with a
+   * hash while any file is not there, and one with a hash inside a submodule that was not checked out then: the driver
+   * asks so after the test turn, whose tests run in the work tree as it is, and after a later round's setup command,
+   * which may check a submodule out again as configuration or a hook a turn left in its repository says (CORE-1342).
+   * Throws when git cannot read it. The driver records the answer just before the run's first agent turn, against the
+   * tree the work tree's commit would then hold, and after a build or fix turn, against the turn's commit, counts only
+   * the paths whose commit differs from that record: the next round has the setup command check the submodule out
+   * again. After that command, and after the test turn, it counts those whose whole id differs (CORE-1376). It never
+   * reads the paths or the ids otherwise.
    */
   notCheckedOut: (request: {
     root: string;

@@ -848,6 +848,46 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
     },
     RUN_TIMEOUT_MS,
   );
+
+  test.each([
+    ["empties a sparse one", SPARSE_LIB, "git submodule --quiet deinit --force lib"],
+    ["has a sparse one leave another file out", SPARSE_LIB, `${SPARSE_LIB} '!/b.txt'`],
+    [
+      "marks a file of one skip-worktree and removes it",
+      "true",
+      "git -C lib update-index --skip-worktree b.txt && rm lib/b.txt",
+    ],
+  ])(
+    "is a change that is not a test when the test turn %s: a test red for that alone stops the run (T2, CORE-1376)",
+    async (_how, sparse, turn) => {
+      const repo = withSparseLib();
+      // The gate's one test passes only while lib/b.txt is there, as it is on the base.
+      const failure = `$([ -e lib/b.txt ] || echo '<failure type="AssertionError"/>')`;
+      const gates = [
+        `echo "<testsuites><testsuite><testcase name='t'>${failure}</testcase></testsuite></testsuites>" > junit.xml && [ -e lib/b.txt ]`,
+      ];
+      writeFileSync(join(repo.dir, ".gitignore"), `${readFileSync(join(repo.dir, ".gitignore"), "utf8")}junit.xml\n`);
+      repo.git("commit", "--quiet", "--all", "--message", "ignore the JUnit report");
+      const run = fixtureRun(repo, {
+        task: TASK,
+        setup: `${SETUP} && ${sparse}`,
+        agent: `if [ -e a.test.mjs ]; then echo x > code.txt; else echo t > a.test.mjs && ${turn}; fi`,
+        gates,
+        junit: ["junit.xml"],
+        testFirst: "always",
+        cap: 1,
+      });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({
+        stop: "needs-person",
+        cause: "non-test-change",
+        step: 'test turn: "lib/" changed and not tests',
+      });
+    },
+    RUN_TIMEOUT_MS,
+  );
 });
 
 describe("a report the run names inside a checked-out submodule (CORE-1279)", () => {
