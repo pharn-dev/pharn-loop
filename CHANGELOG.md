@@ -126,6 +126,13 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- The driver's own git no longer fetches in a gate round, which ran a program a turn could choose
+  ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)). git fetches an object the repository
+  lacks through the promisor remote and the transport the repository's configuration names, and a turn can
+  write both. That program could write code where git ignores it after the round's checkout, and the run
+  ended green on it. Once `run` has made the worktree, no git call of the driver fetches, nor does one of
+  `resume`, `answer`, `status` or `clean`. In a partial clone, a turn whose commit names an object the clone
+  never fetched can stop the run `terminal (git-error)` one step earlier, with git's own message.
 - `run` starts sooner when the setup command is an install ([CORE-1371](https://linear.app/pharn-dev/issue/CORE-1371)). It
   reads every `package.json` of the base and the files their install scripts name, to any depth. In a partial clone it
   fetched them one at a time, and now fetches those of each level together. In any clone it started three git processes
@@ -332,7 +339,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   with no configuration, or both the base's and the commit's `.gitattributes` keep it in Git LFS and it
   holds the content its pointer names. The read-back fetches nothing in a partial clone, and reads each
   file once. Not covered: a process a turn or its filter left
-  running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), a fetch a partial clone makes at the round's checkout ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)), and what a
+  running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), and what a
   submodule holds ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
 
 ## [0.3.0] - 2026-12-20

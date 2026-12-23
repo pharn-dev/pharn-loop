@@ -57,8 +57,8 @@ import { guardOf } from "./worktree-path.js";
 
 // The git facts the command line and the driver read, and the few writes a run makes: its worktree and branch, a
 // commit per agent turn, the squash and what `clean` removes. Every call passes git an argument list, never a shell
-// string. Nothing here pushes, and only the checkout of a new worktree talks to a remote: in a partial clone it fetches
-// what the clone lacks, asking for no password, within a time limit. A listing of the index, of a tree or of a checkout's status grows
+// string. Nothing here pushes, and only a git that may fetch (createGit), which `run` has until the worktree is made,
+// talks to a remote: in a partial clone it fetches what the clone lacks. Any other fetches nothing (NO_FETCH). A listing of the index, of a tree or of a checkout's status grows
 // with the repository: git writes it to a file, read a record at a time. Any other output is read whole, up to
 // GIT_BUFFER. Every git call goes through spawnGit, and none runs a hook of the repository or of its configuration. A
 // path git gives is read as bytes: the driver gives those bytes back to git and to the file system, and turns them into
@@ -365,8 +365,8 @@ export interface TreeFiles {
   /**
    * The text of each file of `paths` that is there, by its path, or undefined for one of more than `largest` bytes, by
    * default the most a git call may print. In a partial clone, the contents of all of them the clone lacks are fetched
-   * together, in one fetch. Throws with git's error when a content cannot be read or fetched, and when the time limit
-   * is reached.
+   * together, in one fetch, by a git that may fetch (createGit). Throws with git's error when a content cannot be read
+   * or fetched, and when the time limit is reached.
    */
   texts: (paths: Iterable<string>, largest?: number) => Map<string, string | undefined>;
 }
@@ -411,9 +411,9 @@ export interface Git {
   treeWithout: (cwd: string, paths: readonly string[], conversions?: Conversions) => string;
   /**
    * The text of the file at `path`, relative to the root, in `commit`, which may be any commit or tree id, or null when
-   * it has no file there. Throws when git cannot read `commit` itself, or the file, such as one a partial clone cannot
-   * fetch: a read that fails is never taken for a file that is absent. Asks for no password, and is killed at
-   * BASE_READ_TIMEOUT_MS.
+   * it has no file there. Throws when git cannot read `commit` itself, or the file, such as one a partial clone lacks
+   * and cannot fetch, or may not (createGit): a read that fails is never taken for a file that is absent. Asks for no
+   * password, and is killed at BASE_READ_TIMEOUT_MS.
    */
   showFile: (cwd: string, commit: string, path: string) => string | null;
   /**
@@ -507,8 +507,8 @@ export interface Git {
   canCommit: (cwd: string) => boolean;
   /**
    * Creates branch `branch` at `base` and checks it out in a new worktree at `path`, every file of it, whatever sparse
-   * checkout the checkout at `root` has: in a partial clone, git fetches the contents it lacks, asking for no password,
-   * and the checkout is killed after `limitMs` (WORKTREE_CHECKOUT_TIMEOUT_MS by default). The parent directory is
+   * checkout the checkout at `root` has: in a partial clone, git fetches the contents it lacks, when it may (createGit),
+   * asking for no password, and the checkout is killed after `limitMs` (WORKTREE_CHECKOUT_TIMEOUT_MS by default). The parent directory is
    * created. Returns what git converts in `base` through the filters its own `.gitattributes` name, and the settings of
    * Git LFS and git-crypt in git's configuration, which the run records before its first step and every other call here
    * takes (CORE-1369). Throws too, saying what to do, for a base
@@ -541,8 +541,8 @@ export interface Git {
    * followed. With `setAside`, only the files of the commit are removed, which the caller knows to be as the commit holds
    * them, and any other is moved to a new directory beside the worktree, whose path is returned; null when none was.
    * With `objects`, an object directory, the commit is checked out from the objects there instead of the repository's,
-   * and every file is read back against it. The checkout fetches nothing: an object neither `objects` nor the repository
-   * holds fails it.
+   * and every file is read back against it. Neither that checkout nor a moved submodule's fetches anything: an object
+   * neither `objects` nor the repository holds, or the submodule's lacks, fails it.
    * Throws when something cannot go, or the commit cannot be checked out.
    *
    * No filter runs at the checkout but those of `conversions`, as recorded before the run's first step (CORE-1369): any
@@ -990,10 +990,24 @@ function eachAttribute(
 /**
  * What a read that must fetch nothing runs with. A partial clone fetches an object it lacks from its promisor remote
  * when a read asks for it: that reaches the network, through a transport the repository's configuration names, and
- * writes to the repository. No transport is allowed at all, so a git older than 2.44, which does not know
- * GIT_NO_LAZY_FETCH, cannot fetch either: it then says the object is missing.
+ * writes to the repository. GIT_NO_LAZY_FETCH came with git 2.45.0, which still makes some fetches with it set, and the
+ * fix releases 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1 and 2.45.1. For an older git no transport is allowed at
+ * all, which every git the driver runs obeys: it starts `git fetch`, which refuses, and then says the object is missing.
+ * Where the repository's configuration is read, NO_FETCH_SETTINGS goes with it: withoutFetch sets both.
  */
 export const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } as const;
+
+/**
+ * The setting NO_FETCH needs where git reads a configuration an agent turn can write. From git 2.40, `git fetch`
+ * downloads what `fetch.bundleURI` names before it asks whether a transport is allowed, and for a proxy's password that
+ * runs the credential helper the configuration names. Empty, it names nothing.
+ */
+const NO_FETCH_SETTINGS = [["fetch.bundleURI", ""]] as const;
+
+/** `env` for a git that fetches nothing, whatever the configuration it reads says: NO_FETCH and NO_FETCH_SETTINGS. */
+export function withoutFetch(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return withSettings({ ...env, ...NO_FETCH }, NO_FETCH_SETTINGS);
+}
 
 /** `ids`, each on a line of its own: what `git cat-file --batch` reads. */
 function lines(ids: readonly string[]): Buffer {
@@ -1400,10 +1414,20 @@ interface ReadBack {
   files: Record<string, ConvertedFile>;
 }
 
-export function createGit(inherited: NodeJS.ProcessEnv): Git {
+/**
+ * The git of a run, in the environment `inherited`. It fetches nothing: an object the repository lacks is an error, or is
+ * named as missing. A fetch would start the transport the repository's configuration names, a program an agent turn can
+ * choose, while the driver reads the work tree between two steps (CORE-1381). No partial clone is needed for it: a turn
+ * can name a promisor remote, and an object nothing holds.
+ *
+ * With `fetches`, git fetches what a partial clone lacks, as it does for a person. Only `run` asks for it, to read the
+ * base and make the worktree, before the first agent turn of that run: from then on every file of the base is there.
+ */
+export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { fetches?: boolean } = {}): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
-  const env = judgeEnv(inherited);
+  const judged = judgeEnv(inherited);
+  const env = fetches ? judged : withoutFetch(judged);
   // GIT_CONFIG makes `git config`, and no other command, read only the file it names: hooksOff would miss the hooks.
   delete env.GIT_CONFIG;
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
@@ -1633,7 +1657,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         const lacked = wanted.filter((id) => lacking().has(id));
         if (lacked.length > 0) fetchTogether(lacked);
         // What is still missing is an error: read with no fetch of its own, one object at a time.
-        const held = { ...reads, ...NO_FETCH };
+        const held = withoutFetch(reads);
         const small: string[] = [];
         const check = ["cat-file", "--batch-check"];
         limited((timeout) =>
@@ -1946,7 +1970,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       record?: boolean;
     },
   ): ReadBack => {
-    const read = { ...reads, ...NO_FETCH };
+    const read = withoutFetch(reads);
     const gitArgs = [`--git-dir=${gitDir}`];
     const listing = [...gitArgs, "ls-tree", "-r", "-z", "--full-tree"];
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-checkout-"));
@@ -2958,11 +2982,8 @@ function onlyCopiesOf(
     // No variable points git at another repository or other objects: GIT_OBJECT_DIRECTORY or
     // GIT_ALTERNATE_OBJECT_DIRECTORIES would hide a commit a copy holds, or show one it does not.
     ...worktreeEnv(env),
-    // A partial clone fetches an object it lacks from its promisor remote when a read asks for it. That reaches the
-    // network, writes to the repository, and would show a commit the copy did not hold.
-    GIT_NO_LAZY_FETCH: "1",
-    // No transport at all, so a git older than 2.44, which does not know GIT_NO_LAZY_FETCH, cannot fetch either.
-    GIT_ALLOW_PROTOCOL: "",
+    // A fetch would show a commit the copy did not hold.
+    ...NO_FETCH,
   };
   const inRepository =
     (repository: string): GitIn =>

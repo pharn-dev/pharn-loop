@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { gitProgram, judgeEnv, worktreeEnv } from "../git.js";
+import { gitProgram, judgeEnv, NO_FETCH, withoutFetch, worktreeEnv } from "../git.js";
 import { copyObjects } from "../objects.js";
 import { readGit } from "./git-read.js";
 import { shellWord } from "./shell.js";
@@ -64,7 +64,8 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository
   // Three lines: the format of the objects' ids, the git directory the repository's worktrees share, whose path may
   // itself hold a line break, and HEAD's commit.
   const asked = ["rev-parse", "--show-object-format", "--path-format=absolute", "--git-common-dir", "HEAD"];
-  const judged = judgeEnv(worktreeEnv(inherited));
+  // Read with the repository's configuration, where a turn can name what a fetch starts (CORE-1381).
+  const judged = withoutFetch(judgeEnv(worktreeEnv(inherited)));
   const said = readGit(cwd, judged, asked).toString().replace(/\n$/, "");
   const format = said.slice(0, said.indexOf("\n"));
   const head = said.slice(said.lastIndexOf("\n") + 1);
@@ -91,6 +92,8 @@ export function makeGitDir(inherited: NodeJS.ProcessEnv, cwd: string, repository
       GIT_CONFIG_GLOBAL: devNull,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_ATTR_NOSYSTEM: "1",
+      // The configuration here names no remote to fetch from: the variables alone, as for every git of the driver.
+      ...NO_FETCH,
     };
     readGit(dir, own, ["init", "--quiet", "--bare", "--template=", `--object-format=${format}`, dir]);
     // The commits a shallow clone was cut at: git would look for their parents, which the clone does not hold.

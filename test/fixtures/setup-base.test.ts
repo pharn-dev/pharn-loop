@@ -39,7 +39,7 @@ function newRepo(files: Record<string, string>): FixtureRepo {
 
 /** What `setup` reaches of HEAD in `repo`, read as `run` reads it. */
 function reach(repo: FixtureRepo, setup = "npm ci"): ReturnType<typeof setupReach> {
-  const git = createGit(repo.env);
+  const git = createGit(repo.env, { fetches: true });
   const base = git.head(repo.dir);
   return setupReach(setup, git.showFile(repo.dir, base, "package.json"), setupBaseOf(git, repo.dir, base));
 }
@@ -107,7 +107,7 @@ describe("what an install as the setup command reaches", () => {
     origin.git("commit", "--quiet", "--message", "a submodule");
     const clone = partialClone(origin);
     expect(reach(clone, "cat vendor/lib").files).toEqual([]);
-    expect(createGit(clone.env).showFile(clone.dir, "HEAD", "vendor/lib")).toBeNull();
+    expect(createGit(clone.env, { fetches: true }).showFile(clone.dir, "HEAD", "vendor/lib")).toBeNull();
     expect(clone.fetches()).toBe(0);
   });
 
@@ -136,7 +136,7 @@ describe("what an install as the setup command reaches", () => {
     repo.git("-c", "advice.addEmbeddedRepo=false", "add", "vendor/lib");
     repo.git("commit", "--quiet", "--message", "a submodule");
     stall({ stateHome: repo.stateHome, git: (...args) => repo.git("-C", "vendor/lib", ...args) });
-    const git = createGit(repo.env);
+    const git = createGit(repo.env, { fetches: true });
     const limited = { ...git, filesOf: (cwd: string, treeish: string) => git.filesOf(cwd, treeish, 1_500) };
     const base = setupBaseOf(limited, repo.dir, "HEAD");
     expect(() => setupReach("sh vendor/lib/packages/p0/tools/build.sh", null, base)).toThrow(/killed at its limit/);
@@ -168,7 +168,7 @@ describe("filesOf", () => {
   test("gives up on a remote that does not answer, at its time limit, asking for no password", () => {
     const clone = partialClone(newRepo(workspace()));
     const { said } = stall(clone);
-    const files = createGit(clone.env).filesOf(clone.dir, "HEAD", 1_500);
+    const files = createGit(clone.env, { fetches: true }).filesOf(clone.dir, "HEAD", 1_500);
     const started = Date.now();
     expect(() => files.texts(["docs/unread.md"])).toThrow(/reading the files of HEAD was killed at its limit of 1\.5s/);
     // The remote holds the fetch for 10 s: the limit ended it before that.
@@ -181,7 +181,7 @@ describe("showFile in a partial clone", () => {
   test("throws when it cannot fetch the file, and says null only of a path that is not there", () => {
     const clone = partialClone(newRepo(workspace()));
     clone.git("remote", "set-url", "origin", `file://${join(clone.stateHome, "gone")}`);
-    const git = createGit(clone.env);
+    const git = createGit(clone.env, { fetches: true });
     expect(() => git.showFile(clone.dir, "HEAD", "docs/unread.md")).toThrow(/gone/);
     expect(git.showFile(clone.dir, "HEAD", "docs/absent.md")).toBeNull();
     expect(git.showFile(clone.dir, "HEAD", "docs")).toBeNull();

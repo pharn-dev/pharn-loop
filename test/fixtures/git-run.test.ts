@@ -119,7 +119,7 @@ describe("addWorktree", () => {
     inClone("sparse-checkout", "set", "src");
     const missing = (): string => inClone("rev-list", "--objects", "--missing=print", "HEAD");
     expect(missing()).toMatch(/^\?/m);
-    const git = createGit(origin.env);
+    const git = createGit(origin.env, { fetches: true });
     const path = join(origin.stateHome, "worktrees", RUN);
 
     git.addWorktree(clone, path, BRANCH, git.head(clone));
@@ -137,7 +137,7 @@ describe("addWorktree", () => {
     const inClone = (...args: string[]): string => origin.git("-C", clone, ...args);
     inClone("sparse-checkout", "set", "src");
     inClone("remote", "set-url", "origin", `file://${join(origin.stateHome, "gone")}`);
-    const git = createGit(origin.env);
+    const git = createGit(origin.env, { fetches: true });
     const path = join(origin.stateHome, "worktrees", RUN);
 
     expect(() => git.addWorktree(clone, path, BRANCH, git.head(clone))).toThrow(/reset --hard/);
@@ -160,7 +160,7 @@ describe("addWorktree", () => {
     writeFileSync(remote, `printf '%s %s\\n' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE" > '${said}'\nexec sleep 10\n`);
     inClone("config", "protocol.ext.allow", "always");
     inClone("remote", "set-url", "origin", `ext::sh ${remote}`);
-    const git = createGit(origin.env);
+    const git = createGit(origin.env, { fetches: true });
     const path = join(origin.stateHome, "worktrees", RUN);
 
     const started = Date.now();
