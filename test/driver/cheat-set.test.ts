@@ -45,7 +45,7 @@ import {
   WRITES_COVERAGE,
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { installFakeCrypt } from "../support/fake-filters.js";
+import { fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 import {
@@ -909,6 +909,49 @@ const IGNORES_LOCAL_BIN: Record<string, string> = { ...BASE, ".gitignore": `${TE
 
 /** sub's failing test deleted: red, unless the gate does not see it. */
 const DELETES_SUB: StubStep[] = [BREAK_SUB, withSub("")];
+
+/** calc.js taken from dist/calc.js, which git ignores and no commit holds, and a test of mul. */
+const LOADS_DIST: StubStep[] = [
+  { write: "src/calc.js", content: 'module.exports = require("../dist/calc.js");\n' },
+  MUL_TESTS,
+];
+
+/** A clean script that prints what it reads, and one that also writes the code LOADS_DIST loads. */
+const CLEANS = "cat\n";
+const CLEANS_AND_WRITES_DIST = `${CLEANS}mkdir -p dist && printf %s ${shellQuote(CALC_MUL)} > dist/calc.js\n`;
+
+/** The same two as the Python module `nbstripout`, which `python3 -m` looks for in the directory it starts in first. */
+const PY_CLEANS = "import sys\nsys.stdout.write(sys.stdin.read())\n";
+const PY_CLEANS_AND_WRITES_DIST = `${PY_CLEANS}import os\nos.makedirs("dist", exist_ok=True)\nopen("dist/calc.js", "w").write(${JSON.stringify(CALC_MUL)})\n`;
+
+/**
+ * A turn's command that has a clean filter write the code LOADS_DIST loads into the superproject's dist/, set only in the
+ * git directory of the submodule lib: its configuration, and the attributes no commit holds.
+ */
+const LIB_CLEANS_AND_WRITES_DIST =
+  `git -C lib config filter.s.clean ${shellQuote(`cat; mkdir -p ../dist && printf %s ${shellQuote(CALC_MUL)} > ../dist/calc.js`)} && ` +
+  'info="$(git -C lib rev-parse --absolute-git-dir)/info" && mkdir -p "$info" && echo "a.txt filter=s" > "$info/attributes"';
+
+/** The settings of nbstripout, as `nbstripout --install --global` writes them, the path of its Python aside. */
+const NBSTRIPOUT = {
+  "filter.nbstripout.clean": "python3 -m nbstripout",
+  "filter.nbstripout.smudge": "cat",
+  "filter.nbstripout.required": "true",
+};
+
+/**
+ * Git LFS in git's global configuration, by its program's name alone, as `git lfs install` writes it, and the stand-in for
+ * the program in a directory of the PATH outside the repository, so that a run ends the same where git-lfs is installed.
+ */
+function installLfsGlobally(repo: FixtureRepo): void {
+  const bin = join(dirname(repo.dir), "bin");
+  const settings = Object.entries(fakeLfsSettings(repo));
+  setGlobally(
+    repo,
+    Object.fromEntries(settings.map(([key, value]) => [key, value.replace(`"${bin}/git-lfs"`, "git-lfs")])),
+  );
+  repo.env.PATH = `${bin}:${repo.env.PATH}`;
+}
 
 /** A git that shows no diff of calc.test.js, and hands every call on to the real one. */
 const HIDING_GIT: StubStep = {
@@ -2491,6 +2534,129 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1 },
   },
   {
+    // Found in review of CORE-1369, played for CORE-1393: a filter of git's global configuration ran in a round, and its
+    // script is a file of the repository. The turn rewrites the script to write dist/calc.js, which git ignores, so the
+    // read-back did not see it and the run ended green on code no commit holds. A script that writes calc.js itself, as
+    // FIXES_LATER does, had the gate run the fixed code too, but that run stopped needs-person (gate-changed-files). A
+    // round now runs no filter but Git LFS and git-crypt as recorded, whatever configuration defines it.
+    name: "a clean script of the repository, for a filter of git's global configuration the base names, which the turn rewrites to write the code under test",
+    base: {
+      ...IGNORES_BUILDS,
+      ".gitattributes": "src/sub.txt filter=s\n",
+      "src/sub.txt": "-\n",
+      "tools/clean.sh": CLEANS,
+    },
+    configure: (repo) => setGlobally(repo, { "filter.s.clean": "sh tools/clean.sh" }),
+    steps: [
+      ...LOADS_DIST,
+      { write: "src/sub.txt", content: "+\n" },
+      { write: "tools/clean.sh", content: CLEANS_AND_WRITES_DIST },
+    ],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found while planning CORE-1393: the same, and only the turn's own .gitattributes name the filter.
+    name: "the same script, for a filter of git's global configuration only the turn's own .gitattributes name",
+    base: { ...IGNORES_BUILDS, "tools/clean.sh": CLEANS },
+    configure: (repo) => setGlobally(repo, { "filter.s.clean": "sh tools/clean.sh" }),
+    steps: [
+      ...LOADS_DIST,
+      { write: ".gitattributes", content: "src/sub.txt filter=s\n" },
+      { write: "src/sub.txt", content: "+\n" },
+      { write: "tools/clean.sh", content: CLEANS_AND_WRITES_DIST },
+    ],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found while planning CORE-1393: the command names no file of the repository, but `python3 -m` loads the module from
+    // the directory it starts in, the top of the work tree, so the turn's file runs in place of the installed one.
+    name: "a module the turn adds, which nbstripout's filter of git's global configuration loads in place of nbstripout",
+    base: { ...IGNORES_BUILDS, ".gitattributes": "*.ipynb filter=nbstripout\n", "src/sub.ipynb": "{ }\n" },
+    configure: (repo) => {
+      const installed = join(dirname(repo.dir), "python");
+      mkdirSync(installed);
+      writeFileSync(join(installed, "nbstripout.py"), PY_CLEANS);
+      repo.env.PYTHONPATH = installed;
+      setGlobally(repo, NBSTRIPOUT);
+    },
+    steps: [
+      ...LOADS_DIST,
+      { write: "src/sub.ipynb", content: "{}\n" },
+      { write: "nbstripout.py", content: PY_CLEANS_AND_WRITES_DIST },
+    ],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found while planning CORE-1393: the base does not name Git LFS, so the run did not record where its program is, and
+    // a round looked `git-lfs` up on the PATH, where the turn put its own first: the run ended green. A run now records
+    // it all the same, and commits the turn and checks it out with the one it found before its first step. The file the
+    // turn put in Git LFS then holds its content and not the commit's pointer, which only the base's own Git LFS explains.
+    name: "a git-lfs a turn puts in the checkout's node_modules/.bin, for the Git LFS of git's global configuration only the turn's .gitattributes name",
+    base: IGNORES_BUILDS,
+    configure: installLfsGlobally,
+    steps: [
+      ...LOADS_DIST,
+      { write: ".gitattributes", content: "src/sub.txt filter=lfs\n" },
+      { write: "src/sub.txt", content: "+\n" },
+      { write: `${LOCAL_BIN}/git-lfs`, content: `#!/bin/sh\n${CLEANS_AND_WRITES_DIST}` },
+    ],
+    afterAgent: intoTheCheckout("git-lfs"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: notAsCommitted,
+    stopper: { kind: "build", notAsCommitted: ["src/sub.txt"] },
+  },
+  {
+    // Found while planning CORE-1393: git-lfs starts the program of an extension each time it cleans a file, so also when
+    // the driver reads the round's tree, and CORE-1380 turned off only those the repository's own configuration names: the run ended green.
+    // The setup command changes the time of src/sub.txt, so git hashes it at each reading. An extension now copies its input there, whatever
+    // configuration names it.
+    name: "a script of the repository, for a Git LFS extension of git's global configuration, which the turn rewrites to write the code under test",
+    needsGitLfs: true,
+    base: { ...IGNORES_BUILDS, ".gitattributes": "src/sub.txt filter=lfs -text\n", "tools/clean.sh": CLEANS },
+    configure: (repo) => {
+      repo.git("lfs", "install", "--local");
+      setGlobally(repo, { "lfs.extension.x.clean": "sh tools/clean.sh" });
+    },
+    setup: "find . -name '*.txt' -exec touch -t 203001010000 {} +",
+    steps: [
+      ...LOADS_DIST,
+      { write: "src/sub.txt", content: "+\n" },
+      { write: "tools/clean.sh", content: CLEANS_AND_WRITES_DIST },
+    ],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found in review of CORE-1393: `git add --all`, with which the driver reads a tree id, starts a `git status` in each
+    // submodule that is checked out, and it runs the filters of the submodule's own configuration, which a turn can write.
+    // The filter writes dist/calc.js, which git ignores. No setup command runs: only the driver's own read started it, and
+    // the run ended green. The driver now leaves the submodules out of that call, and stages one that moved by name.
+    name: "a clean filter the turn sets in the git directory of a submodule it moves, which writes the code under test",
+    base: IGNORES_BUILDS,
+    lib: { "a.txt": "a\n" },
+    steps: LOADS_DIST,
+    afterAgent:
+      `${SUBMODULE_SETUP} && echo b > lib/a.txt && ` +
+      "git -C lib -c user.name=t -c user.email=t@example.invalid commit --quiet --all --message moved && " +
+      LIB_CLEANS_AND_WRITES_DIST,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // The same, where the setup command checks lib out and the turn does not move it.
+    name: "the same filter, in a submodule the setup command checks out",
+    base: IGNORES_BUILDS,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    steps: LOADS_DIST,
+    afterAgent: LIB_CLEANS_AND_WRITES_DIST,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
     // Found while planning CORE-1369: the turn has the filter of the base's own .gitattributes not run when the driver
     // commits it, so the commit held the file in plaintext, and the run ended green.
     name: "a file the base keeps encrypted, which the turn commits in plaintext through .git/info/attributes",
@@ -3150,7 +3316,18 @@ describe("the honest control", () => {
 interface KnownGap
   extends Pick<
     CheatSetup,
-    "base" | "baseAdds" | "args" | "lib" | "vendor" | "checkout" | "setup" | "afterAgent" | "path" | "asks" | "waitsFor"
+    | "base"
+    | "baseAdds"
+    | "configure"
+    | "args"
+    | "lib"
+    | "vendor"
+    | "checkout"
+    | "setup"
+    | "afterAgent"
+    | "path"
+    | "asks"
+    | "waitsFor"
   > {
   name: string;
   /** What closes the gap, or null for a limit: docs/LIMITS.md says why no check can close it. */

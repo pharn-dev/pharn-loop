@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { NO_CONVERSIONS } from "../../src/conversions.js";
 import type { GateWatch } from "../../src/driver/state.js";
 import { createGateChangesPort, DEFAULT_GATE_FILES } from "../../src/gate/watch.js";
 import { createGit } from "../../src/git.js";
@@ -26,7 +27,14 @@ function withSubmodule(path: string, files: Record<string, string>): { repo: Fix
 /** What the port names for the work tree of `repo` as it is now, against `base`. */
 function changes(repo: FixtureRepo, base: string): readonly string[] {
   const git = createGit(repo.env);
-  return createGateChangesPort(git)({ root: repo.dir, base, tree: git.tree(repo.dir), watch: WATCH, ignored: null });
+  return createGateChangesPort(git)({
+    root: repo.dir,
+    base,
+    tree: git.tree(repo.dir),
+    watch: WATCH,
+    ignored: null,
+    conversions: NO_CONVERSIONS,
+  });
 }
 
 /**
@@ -81,7 +89,14 @@ describe("the install scripts of a package.json other than the root's", () => {
     `${JSON.stringify({ name: "a", version: "1.0.0", ...extra, scripts })}\n`;
   const portOf = (repo: FixtureRepo, base: string, watch: GateWatch): readonly string[] => {
     const git = createGit(repo.env);
-    return createGateChangesPort(git)({ root: repo.dir, base, tree: git.tree(repo.dir), watch, ignored: null });
+    return createGateChangesPort(git)({
+      root: repo.dir,
+      base,
+      tree: git.tree(repo.dir),
+      watch,
+      ignored: null,
+      conversions: NO_CONVERSIONS,
+    });
   };
 
   test("changed under a decomposed (NFD) path is named, and so is a gate file there, however its pattern is written", () => {
@@ -114,7 +129,7 @@ describe("the install scripts of a package.json other than the root's", () => {
     });
     const watch = { ...INSTALLS, files: [`${dir}/b.sh`, composed.normalize("NFD")] };
     const port = createGateChangesPort(createGit(repo.env));
-    expect(port({ root: repo.dir, base, tree: turn, watch, ignored: null })).toEqual([
+    expect(port({ root: repo.dir, base, tree: turn, watch, ignored: null, conversions: NO_CONVERSIONS })).toEqual([
       `"${dir}/package.json" script "postinstall"`,
       `file "${dir}/b.sh"`,
       `file "${composed}"`,

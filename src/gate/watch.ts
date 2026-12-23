@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { Ports } from "../driver/ports.js";
-import type { GateWatch } from "../driver/state.js";
+import type { Conversions, GateWatch } from "../driver/state.js";
 import { type Git, pathBytes, ReadTimeLimitError, startablePath, type TreeFiles } from "../git.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
@@ -423,6 +423,7 @@ export function createGateChangesPort(
     tree: string,
     files: readonly string[],
     scripts: readonly string[],
+    conversions: Conversions,
   ): string[] => {
     const [id = tree, checkedOut] = tree.split("+");
     if (checkedOut === undefined) return [];
@@ -434,13 +435,14 @@ export function createGateChangesPort(
       const full = `${prefix}${path}`;
       const from = before.get(path) ?? null;
       // The submodule's work tree as it is, edits not committed in it included; its own submodules follow a "+".
-      const subtree = git.tree(subdir);
+      // Read with the filters the run recorded that hold there, as the driver reads it.
+      const subtree = git.tree(subdir, conversions, true);
       const specs = submodulePathspecs(files, full);
       const changed = git.changedPaths(subdir, from, subtree.split("+")[0] ?? subtree, specs);
       changes.push(...changed.map((file) => `file ${JSON.stringify(`${full}/${file}`)}`));
       // A submodule's package.json, its own root's included, is one an install of the superproject can run.
       changes.push(...installScripts(subdir, from, subtree.split("+")[0] ?? subtree, scripts, `${full}/`));
-      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts));
+      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts, conversions));
     }
     return changes;
   };
@@ -473,7 +475,7 @@ export function createGateChangesPort(
         ];
       });
   }
-  return ({ root, base, tree, watch, ignored }) => {
+  return ({ root, base, tree, watch, ignored, conversions }) => {
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
@@ -486,7 +488,7 @@ export function createGateChangesPort(
       ),
       ...installScripts(root, base, id, watch.scripts, ""),
       ...git.changedPaths(root, base, id, gateFilePathspecs(watch.files)).map((path) => `file ${JSON.stringify(path)}`),
-      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts),
+      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
   };

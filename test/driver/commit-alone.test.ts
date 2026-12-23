@@ -18,7 +18,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import { answerRun, resumeRun, startRun } from "../../src/driver/driver.js";
@@ -33,7 +32,7 @@ import {
   runCli,
 } from "../support/driver-harness.js";
 import { expectedHead } from "../support/expected-prompt.js";
-import { fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
+import { fakeLfsSettings, installFakeCrypt, lfsThatRuns, setGlobally } from "../support/fake-filters.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { type StubStep, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
@@ -641,14 +640,7 @@ describe("what git writes when a round checks the commit out (CORE-1345)", () =>
     onTestFinished(repo.cleanup);
     // The fake Git LFS filter, in git's global configuration before the base commit that adds data.bin, as
     // `git lfs install` puts it.
-    const store = join(dirname(repo.dir), "lfs");
-    const program = [process.execPath, fileURLToPath(new URL("../support/fake-lfs.mjs", import.meta.url))];
-    const quoted = (...parts: string[]): string => parts.map((part) => `'${part}'`).join(" ");
-    const global = join(dirname(repo.dir), "gitconfig");
-    repo.git("config", "--file", global, "filter.lfs.clean", quoted(...program, "clean", store));
-    repo.git("config", "--file", global, "filter.lfs.smudge", quoted(...program, "smudge", store));
-    repo.git("config", "--file", global, "filter.lfs.required", "true");
-    repo.env.GIT_CONFIG_GLOBAL = global;
+    setGlobally(repo, fakeLfsSettings(repo));
     writeFileSync(join(repo.dir, "data.bin"), "the content Git LFS keeps\n");
     repo.git("add", "data.bin");
     repo.git("commit", "--quiet", "--message", "data in Git LFS");
@@ -790,11 +782,53 @@ describe("a project whose checkout git converts through its configuration (CORE-
   });
 });
 
+describe("a filter that only cleans, as nbstripout's, over a file a turn writes just before it ends (CORE-1393)", () => {
+  const STRIP = {
+    "filter.strip.clean": "sed /output/d",
+    "filter.strip.smudge": "cat",
+    "filter.strip.required": "true",
+  };
+  const OUTPUTS: StubStep = { write: "a.ipynb", content: "code\noutput\n" };
+  const SCOPES: [string, (repo: FixtureRepo) => void][] = [
+    ["git's global", (repo) => setGlobally(repo, STRIP)],
+    [
+      "the repository's own",
+      (repo) => {
+        for (const [key, value] of Object.entries(STRIP)) repo.git("config", key, value);
+      },
+    ],
+  ];
+  const files = { ".gitattributes": "*.ipynb filter=strip\n", "a.ipynb": "code\n" };
+
+  test.each(SCOPES)(
+    "in %s configuration: the setup command of the round is not taken to have changed it",
+    async (_, configure) => {
+      const { repo, state } = await run({ files, configure, gates: ["true"], turns: [{ steps: [CHANGE, OUTPUTS] }] });
+      expect(state.stop?.stop).toBe("green");
+      expect(trace(state.steps)).toBe(
+        "setup 0: 0, entry 0: 0, check 0: 0, build 1: 0, setup 1: 0, gate 1: 0, check 1: 0",
+      );
+      const build = state.steps.find(({ kind }) => kind === "build");
+      expect(build?.tree).toBe(repo.git("rev-parse", `${build?.commit}^{tree}`).trim());
+      expect(repo.git("show", `${state.squash}:a.ipynb`)).toBe("code\n");
+    },
+  );
+
+  test.each(SCOPES)(
+    "in %s configuration: a turn that wrote only what it removes left no change",
+    async (_, configure) => {
+      const { state } = await run({ files, configure, gates: ["true"], turns: [{ steps: [OUTPUTS] }], cap: 1 });
+      expect(state.stop).toMatchObject({ stop: "cap", step: expect.stringContaining("hold no change from the base") });
+      expect(state.steps.at(-1)?.kind).toBe("build");
+    },
+  );
+});
+
 describe("what git would record once a round has checked the commit out (CORE-1345)", () => {
   /**
-   * A run whose turn changes code.txt and commits zz.txt with its own `.gitattributes`, which name the smudge filter `g`
-   * of git's global configuration: `smudge` runs when the round checks zz.txt out, after the files before it. Its
-   * repository is made from `files` and then `configure`d.
+   * A run whose turn changes code.txt and commits zz.txt with its own `.gitattributes`, which keep it in the Git LFS of
+   * git's global configuration: its program runs `smudge` when the round checks zz.txt out, after the files before it.
+   * No round runs a filter of another kind (CORE-1393). Its repository is made from `files` and then `configure`d.
    */
   async function smudged(
     smudge: string,
@@ -802,13 +836,11 @@ describe("what git would record once a round has checked the commit out (CORE-13
   ): Promise<Ran> {
     const repo = driverRepo({ ...FILES, ...files });
     onTestFinished(repo.cleanup);
-    const global = join(dirname(repo.dir), "gitconfig");
-    repo.git("config", "--file", global, "filter.g.smudge", smudge);
-    repo.env.GIT_CONFIG_GLOBAL = global;
+    setGlobally(repo, lfsThatRuns(repo, smudge));
     configure?.(repo);
     const turn = [
       CHANGE,
-      { write: ".gitattributes", content: "zz.txt filter=g\n" },
+      { write: ".gitattributes", content: "zz.txt filter=lfs\n" },
       { write: "zz.txt", content: "z\n" },
     ];
     const stub = writeScenario({ turns: [{ steps: turn }] });
