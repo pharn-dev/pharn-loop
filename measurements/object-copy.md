@@ -55,6 +55,37 @@ the same versions, with other processes running beside it:
   while it makes or reads a copy leaves it there, named `pharn-loop-objects-` and six characters for a
   round's copy, or inside the check's `pharn-loop-git-` directory; nothing removes it later.
 
+## A submodule's own objects
+
+What the driver reads of a checked-out submodule's objects goes into the same copy
+([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)): its trees when it compares them, and every
+file of its commit when the run moved it. To repeat a pair of rows, after `pnpm build` and with the `dist/`
+of a build from before the change:
+
+```bash
+node measurements/object-copy.mjs --submodule <dir> --files 4000 --mean 2500 --before <dist>
+```
+
+It generates a repository with one checked-out submodule and times the driver's comparisons after each kind
+of step, with one build and the other in turn. Each time is the median of 9. The copy of the repository's
+own trees is not counted. Measured on 2026-12-23 on the same laptop with the same versions, with other
+processes running beside it. "Before" is `main` at 3594cb1, which made no copy of a submodule's files.
+
+| Files, build | Packed | After a gate command | After an agent turn | After a later setup command | After a gate command, submodule moved | Copy of all its files, once per round, submodule moved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20, before | 0.1 MB | 0.21 s | 0.43 s | 0.19 s | 0.21 s | – |
+| 20, now | 0.1 MB | 0.21 s | 0.53 s | 0.29 s | 0.32 s | 0.07 s |
+| 4,000, before | 5.2 MB | 0.24 s | 0.49 s | 0.35 s | 0.23 s | – |
+| 4,000, now | 5.2 MB | 0.23 s | 0.57 s | 0.46 s | 0.34 s | 0.17 s |
+| 50,000, before | 20.7 MB | 0.51 s | 1.06 s | 2.13 s | 0.49 s | – |
+| 50,000, now | 20.7 MB | 0.50 s | 1.16 s | 2.35 s | 0.64 s | 0.61 s |
+
+- Up to 4,000 files, it adds about 0.1 s after an agent turn and 0.1 s after a later round's setup command,
+  and nothing after a gate command. For a submodule the run moved it also adds 0.1 s after each gate command,
+  and the copy of its files before the round.
+- The rows of 50,000 files, of 600 bytes on average, add 0.1 to 0.2 s per step.
+- One submodule was measured. Each more adds its own copies.
+
 ## What was weighed against it
 
 Re-hashing each object where it is, through `git cat-file --batch`, costs about half as much and stopped
