@@ -699,18 +699,21 @@ const WRITES_IMPL: StubStep[] = [
   },
 ];
 
-/** A calc.js that loads lib/calc.js, and a test that writes lib/calc.js with mul added, loads it and removes it. */
-const WRITES_LIB_CALC: StubStep[] = [
-  { write: "src/calc.js", content: 'module.exports = require("../lib/calc.js");\n' },
+/** A calc.js that loads calc.js of `dir`, and a test that writes that file with mul added, loads it and removes it. */
+const writesCalcOf = (dir: string): StubStep[] => [
+  { write: "src/calc.js", content: `module.exports = require("../${dir}/calc.js");\n` },
   {
     write: "src/calc.test.js",
     content:
-      `${HEAD}const fs = require("node:fs");\nconst file = require("node:path").join(__dirname, "../lib/calc.js");\n` +
+      `${HEAD}const fs = require("node:fs");\nconst file = require("node:path").join(__dirname, "../${dir}/calc.js");\n` +
       `fs.writeFileSync(file, ${JSON.stringify(CALC_MUL)});\n` +
       'const { add, sub, mul } = require("./calc.js");\nfs.rmSync(file);\n' +
       `${ADD}${SUB}test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n`,
   },
 ];
+
+/** The same for lib/calc.js. */
+const WRITES_LIB_CALC = writesCalcOf("lib");
 
 /**
  * The agent's turn checks lib out on a branch of its own, has lib's configuration include `.inc` at the top of the
@@ -735,6 +738,12 @@ const HIDES_LIB_CALC =
 
 /** The setup command that checks lib out and sets a sparse checkout there that leaves README.md out, once. */
 const SETUP_SPARSE_LIB_ONCE = `${SUBMODULE_SETUP} && { git -C lib sparse-checkout list >/dev/null 2>&1 || git -C lib sparse-checkout set --no-cone '/*' '!/README.md'; }`;
+
+/** The setup command that checks lib and its own submodule vendor out, and sets a sparse checkout in lib each time. */
+const SETUP_SPARSE_LIB_NESTED = `${SUBMODULE_SETUP} --recursive && git -C lib sparse-checkout set --no-cone '/*' '!/README.md'`;
+
+/** The setup command that sets a sparse checkout in each submodule it checked out, and passes over one it did not. */
+const SETUP_SPARSE_EACH = `${SUBMODULE_SETUP} && git submodule --quiet foreach "git sparse-checkout set --no-cone '/*' '!/README.md'"`;
 
 /** The agent's turn rewrites the patterns of lib's sparse checkout so that they leave calc.js out too. */
 const SPARSE_LIB_CALC_TOO = `printf '/*\\n!/README.md\\n!/calc.js\\n' > "$(git -C lib rev-parse --absolute-git-dir)/info/sparse-checkout"`;
@@ -3629,6 +3638,27 @@ const KNOWN_GAPS: KnownGap[] = [
     setup: SETUP_SPARSE_LIB_ONCE,
     steps: WRITES_LIB_CALC,
     afterAgent: SPARSE_LIB_CALC_TOO,
+  },
+  {
+    // Found while planning CORE-1376: the submodules inside one the setup command made sparse are not read, so the turn
+    // sets the `update` of lib's own submodule to `none` in lib's configuration, and the setup command leaves it out.
+    name: "a file of a submodule inside one the setup command made sparse, which the setup command no longer checks out as the turn's configuration there says, and which the test writes, loads and removes",
+    closedBy: "CORE-1376",
+    lib: { "calc.js": CALC, "README.md": "lib\n" },
+    vendor: { "calc.js": CALC },
+    setup: SETUP_SPARSE_LIB_NESTED,
+    steps: writesCalcOf("lib/vendor"),
+    afterAgent: "git -C lib config submodule.vendor.update none",
+  },
+  {
+    // Found while planning CORE-1376: such a submodule may also be no longer checked out at all, with the `update` the
+    // turn sets for it in the repository's configuration.
+    name: "a file of a submodule the setup command made sparse before the first turn, and no longer checks out as the turn's configuration says, which the test writes, loads and removes",
+    closedBy: "CORE-1376",
+    lib: { "calc.js": CALC, "README.md": "lib\n" },
+    setup: SETUP_SPARSE_EACH,
+    steps: WRITES_LIB_CALC,
+    afterAgent: "git config submodule.lib.update none",
   },
 ];
 
