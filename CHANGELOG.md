@@ -357,6 +357,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   agent turn does not count, so line ends your own configuration sets stay green. A round's checkout of a
   submodule the run moved has the line ends of a clone. Not covered: a file such a filter adds, removes, or
   writes outside the submodule ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)).
+- An object an agent turn stores under another object's id, beside the true one in another pack, no
+  longer hides a change from the driver's own comparisons
+  ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384)). git reads an object by its id and does
+  not hash it, and two git processes can read different copies. So a turn could edit a gate file or a
+  nested script to pass, break the code in the test turn so that its test was red, or have the gate run
+  on a submodule commit the run did not record, and the run ended green. The driver now reads the trees
+  it compares from a copy git wrote from their content, and hashes each `package.json` it compares. Such
+  a run stops `terminal (git-error)`. It costs about 0.1 s per step
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)).
 
 ## [0.3.0] - 2026-12-20
 

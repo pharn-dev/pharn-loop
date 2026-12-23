@@ -12,8 +12,8 @@ node measurements/object-copy.mjs <repo> <base> <head> [--round <work>] [--alter
 node measurements/object-copy.mjs --generate <dir> [--files 80000] [--mean 12000] [--commits 1000000]
 ```
 
-The first prints the row for the base's and the head's trees, named by the repository's directory, and a
-second row for the objects new since the base only. Each time is the fastest and the slowest of three runs.
+The first prints the row for the base's and the head's trees, named by the repository's directory, a row
+for their commits and trees alone, and one for the objects new since the base only. Each time is the fastest and the slowest of three runs.
 `--round <work>` also times the round's removal and `reset --hard`, in a worktree of a shared clone in
 `<work>`, and `--alternatives` the other ways below. `--generate` builds the two repositories and prints the
 commands that measure them; the same arguments build the same repositories. The first cell of each row below
@@ -28,7 +28,19 @@ was written by hand.
 | Generated, 80,000 files (a tree the size of Linux's) | 80,003 | 84,274 | about 970 MB (420 MB packed) | 7.7–7.8 s | 3.3–4.3 s | 15.9–17.6 s |
 | The same, objects new since the base only | | 71 | 0.8 MB | 0.07 s | 0.1 s | |
 
-- The row of this repository is the script's. The other rows are from the first measurement, with the
+The commits and trees alone, without the files, which the driver copies after each step it compares
+([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384)), measured on 2026-12-23 on the same laptop with
+the same versions, with other processes running beside it:
+
+| Repository | Files | Both trees: objects | Copy | Commits and trees alone: objects | Copy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| This repository, at 13ab631 | 280 | 333 | 0.19 s | 32 | 0.09 s |
+| Generated, 80,000 files of 1,200 bytes on average (`--mean 1200`) | 80,003 | 84,275 | 1.2–1.4 s | 4,249 | 0.15 s |
+
+- A step's copy holds no file, so the size of the files does not change its cost, only the number of
+  directories and entries does. The first table's generated files are ten times as large; the copy of the
+  trees alone was not measured there.
+- The first table's row of this repository is the script's. The other rows are from the first measurement, with the
   scripts this one was made from, on the same laptop the same day; their size is that of the work tree.
 - The copy is made once at the entry check, for the base's tree, and per round twice: the turn's
   commit before the round's checkout, and the base and the head at the check. That is under 1 s per

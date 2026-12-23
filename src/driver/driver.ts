@@ -664,13 +664,20 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // changed a gate file git ignores, which neither HEAD nor the tree shows, and the build turn must not start on it.
     const ran = promptPath === null ? exitCode !== null : !asked && committed;
     const isCheck = step.kind === "check" || step.kind === "check-tests";
-    const compared = !isCheck && workTree !== null && ran;
-    const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree) : null;
+    // The tree a gate command or a later setup command started from, when the driver made it.
+    const startTree = laterSetup ? commitTree : roundTree;
+    // What is compared is read from a copy of the commits and trees that git wrote from their content: git reads a tree by
+    // the id it is stored under, and an agent turn or a gate command can store another under it (CORE-1384).
+    const copy = !isCheck && workTree !== null && ran ? await copyTrees(ports, state, step, workTree, startTree) : null;
+    const notCopied = copy !== null && "stop" in copy ? copy.stop : null;
+    const objects = copy !== null && !("stop" in copy) ? copy.objects : undefined;
+    const compared = objects !== undefined && workTree !== null;
+    const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree, objects) : null;
     // A later setup command checks out submodules, which the commit records: only the trees a commit holds are compared.
     const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
     const changed =
       (gateCommand || laterSetup) && compared && treeAfter !== null
-        ? readChangedFiles(ports, state, step, laterSetup ? commitTree : roundTree, treeAfter)
+        ? readChangedFiles(ports, state, step, startTree, treeAfter, objects)
         : null;
     // A later setup command that leaves a file of the commit off the disk, marked skip-worktree, changed it too: the tree
     // still holds it, and a test could write it, load it and remove it unseen (CORE-1342).
@@ -706,15 +713,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // A committed test turn: the files its commit changed from the tree before it that are not tests.
     const nonTests =
       step.kind === "test" && !untestable && compared && workTree !== null
-        ? readNonTests(ports, state, step, workTree)
+        ? readNonTests(ports, state, step, workTree, objects)
         : null;
     // A committed build or fix turn: the submodules that hold files its commit does not record, and those it records that
     // are not checked out (E18). After a later setup command, the second, since one it checked out at entry and no longer
     // does would leave the gate to run without it, and those whose files are not as their recorded commit holds them (S7).
     const submodules =
       (step.kind === "build" || step.kind === "fix" || laterSetup) && compared && workTree !== null
-        ? readUnrecorded(ports, state, step, workTree.commit)
+        ? readUnrecorded(ports, state, step, workTree.commit, objects)
         : null;
+    if (copy !== null && !("stop" in copy)) copy.remove();
     // The JUnit reports are counted after an entry command until the test command is found, and after the test command.
     const countsTests =
       (step.kind === "entry" && state.testFirst.mode !== "never" && state.testFirst.command === null) ||
@@ -761,6 +769,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const after =
       workTree === null ||
       !committed ||
+      notCopied !== null ||
       gateChanges === "unreadable" ||
       nonTests === "unreadable" ||
       changedFiles === "unreadable" ||
@@ -768,7 +777,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       submodules === "unreadable" ||
       writtenFiles === "unreadable" ||
       offHistory === "unreadable"
-        ? stopRun(state, "git-error", stepName(step))
+        ? stopRun(state, "git-error", notCopied ?? stepName(step))
         : next(state, {
             exitCode,
             timedOut,
@@ -808,10 +817,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
  * What the work tree, whose tree id is `tree`, changed of the gate's definition from the base after `step`, or
  * "unreadable" when the port could not say: why is written to the output.
  */
-function readGateChanges(ports: Ports, state: RunState, step: Step, tree: string): string[] | "unreadable" {
+function readGateChanges(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  tree: string,
+  objects: string | undefined,
+): string[] | "unreadable" {
   try {
     const { root, base, watch, ignoredGateFiles: ignored, conversions } = state;
-    return [...ports.gateChanges({ root, base, tree, watch, ignored, conversions })];
+    return [...ports.gateChanges({ root, base, tree, watch, ignored, conversions, objects })];
   } catch (error) {
     ports.output(`pharn-loop: cannot compare the gate with the base after ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";
@@ -866,6 +881,8 @@ function leaveCommitAlone(
     }
     const tree = ports.tree(state.root, state.conversions);
     const commit = state.steps.at(-1)?.commit ?? ports.head(state.root);
+    // Not from `objects`, which does not hold a tree that is not the commit's. Two trees that differ are never the same to
+    // the port, whatever the repository holds under their ids.
     const other = ports.changedFiles({ root: state.root, from: commit, to: committedTree(tree) });
     if (other.length > 0) throw new Error(recordedOtherwise(other));
     return tree;
@@ -906,20 +923,45 @@ async function copyRoundObjects(ports: Ports, state: RunState, step: Step): Prom
     );
     return { stop: stepName(step) };
   }
-  if (copy.mismatched.length > 0) {
-    copy.remove();
-    return {
-      stop: `${stepName(step)}: git's objects ${namedObjects(copy.mismatched)} do not hold what their ids name`,
-    };
+  return wholeCopy(copy, step, "that the round reads, and a round fetches nothing");
+}
+
+/** `copy`, or, once it is removed, the stop that names the objects it lacks: those the repository lacks are `needed`. */
+function wholeCopy(copy: ObjectCopy, step: Step, needed: string): ObjectCopy | { stop: string } {
+  const { mismatched, missing } = copy;
+  if (mismatched.length === 0 && missing.length === 0) return copy;
+  copy.remove();
+  return {
+    stop:
+      mismatched.length > 0
+        ? `${stepName(step)}: git's objects ${namedObjects(mismatched)} do not hold what their ids name`
+        : `${stepName(step)}: the repository does not hold git's objects ${namedObjects(missing)} ${needed}`,
+  };
+}
+
+/**
+ * A copy of the commits and the trees, without their files, that the driver compares after `step`, that git wrote from
+ * their content: the base, the commit and the tree `step` left, and the tree it started from, `startTree` or the one the
+ * step before it left. Or the step a stop names when there is none, as `copyRoundObjects` says it.
+ */
+async function copyTrees(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  { commit, tree }: { commit: string; tree: string },
+  startTree: string | null,
+): Promise<ObjectCopy | { stop: string }> {
+  const from = startTree ?? (state.steps.length === 0 ? state.baseTree : (state.steps.at(-1)?.tree ?? null));
+  const trees = [...new Set([tree, ...(from === null ? [] : [from])].map(committedTree))];
+  const commits = [...new Set([state.base, commit])];
+  let copy: ObjectCopy;
+  try {
+    copy = await ports.copyTrees({ commits, trees });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot copy the trees to compare after ${stepName(step)}: ${message(error)}\n`);
+    return { stop: stepName(step) };
   }
-  if (copy.missing.length > 0) {
-    copy.remove();
-    const named = namedObjects(copy.missing);
-    return {
-      stop: `${stepName(step)}: the repository does not hold git's objects ${named} that the round reads, and a round fetches nothing`,
-    };
-  }
-  return copy;
+  return wholeCopy(copy, step, "that the driver compares, and a run fetches nothing");
 }
 
 /**
@@ -937,12 +979,13 @@ function readChangedFiles(
   step: Step,
   roundTree: string | null,
   tree: string,
+  objects: string | undefined,
 ): string[] | "unreadable" {
   const last = state.steps.at(-1);
   const from = roundTree ?? (last === undefined ? state.baseTree : last.tree);
   try {
     if (from === null) throw new Error("the step before it recorded no tree");
-    return [...ports.changedFiles({ root: state.root, from, to: tree })];
+    return [...ports.changedFiles({ root: state.root, from, to: tree, objects })];
   } catch (error) {
     ports.output(
       `pharn-loop: cannot compare the work tree with the one ${stepName(step)} started from: ${message(error)}\n`,
@@ -1019,11 +1062,12 @@ function readNonTests(
   state: RunState,
   step: Step,
   { commit, tree }: { commit: string; tree: string },
+  objects: string | undefined,
 ): string[] | "unreadable" {
   const from = state.steps.at(-1)?.tree ?? state.baseTree;
   try {
-    const files = ports.nonTestFiles({ root: state.root, base: state.base, from, to: tree, commit });
-    const emptied = readNotCheckedOut(ports, state, commit).map((path) => `${path}/`);
+    const files = ports.nonTestFiles({ root: state.root, base: state.base, from, to: tree, commit, objects });
+    const emptied = readNotCheckedOut(ports, state, commit, objects).map((path) => `${path}/`);
     return [...new Set([...files, ...emptied])];
   } catch (error) {
     ports.output(`pharn-loop: cannot list the files ${stepName(step)} changed: ${message(error)}\n`);
@@ -1129,9 +1173,15 @@ function readSubmodulesBeforeTurns(
  * at another commit just before the run's first agent turn. With `leftOut`, one whose index leaves a file off the disk
  * counts as not checked out. Throws when the port does.
  */
-function readNotCheckedOut(ports: Ports, state: RunState, commit: string, leftOut = false): string[] {
+function readNotCheckedOut(
+  ports: Ports,
+  state: RunState,
+  commit: string,
+  objects: string | undefined,
+  leftOut = false,
+): string[] {
   const before = state.notCheckedOutBeforeTurns ?? {};
-  return newlyUnrecorded(before, ports.notCheckedOut({ root: state.root, treeish: commit, before, leftOut }));
+  return newlyUnrecorded(before, ports.notCheckedOut({ root: state.root, treeish: commit, before, leftOut, objects }));
 }
 
 /**
@@ -1146,24 +1196,26 @@ function readUnrecorded(
   state: RunState,
   step: Step,
   commit: string,
+  objects: string | undefined,
 ): { unrecorded: string[]; notCheckedOut: string[] } | "unreadable" {
   try {
     // The setup command may add what files it likes in a submodule, as at entry. A file of the recorded commit it leaves
     // off the disk makes the submodule count as not checked out (CORE-1342), and one it writes otherwise than that commit
     // holds it, and than before the first turn, is not what the squash delivers (CORE-1368).
     if (step.kind === "setup") {
-      const notCheckedOut = readNotCheckedOut(ports, state, commit, true);
-      const altered = ports.alteredSubmodules({ root: state.root, treeish: commit });
+      const notCheckedOut = readNotCheckedOut(ports, state, commit, objects, true);
+      const altered = ports.alteredSubmodules({ root: state.root, treeish: commit, objects });
       const unrecorded = newlyUnrecorded(state.alteredSubmodulesBeforeTurns, altered);
       const missing = new Set(notCheckedOut);
       return { unrecorded: unrecorded.filter((path) => !missing.has(path)), notCheckedOut };
     }
     const unrecorded = newlyUnrecorded(
       state.submodulesBeforeTurns,
-      ports.unrecordedSubmodules({ root: state.root, treeish: commit, conversions: state.conversions }),
+      ports.unrecordedSubmodules({ root: state.root, treeish: commit, conversions: state.conversions, objects }),
     );
     const named = new Set(unrecorded);
-    return { unrecorded, notCheckedOut: readNotCheckedOut(ports, state, commit).filter((path) => !named.has(path)) };
+    const absent = readNotCheckedOut(ports, state, commit, objects);
+    return { unrecorded, notCheckedOut: absent.filter((path) => !named.has(path)) };
   } catch (error) {
     ports.output(`pharn-loop: cannot compare the submodules with the commit of ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";

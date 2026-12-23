@@ -98,7 +98,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    putting its bytes back before it exits, or leaves HEAD moved when it exits, stops the run right
    after it, whatever its exit code, unless it could not start or changed the gate's definition,
    which stop the run first: the gate judges the files the turn committed, which the squash
-   delivers. Before
+   delivers. What a step left is compared on a copy of the commits and trees that git wrote from their
+   content, and one stored under another's id stops the run after the step. Before
    pharn-guard starts, the driver holds the round's coverage report against the one the base round
    wrote at entry, which it keeps: a report that still holds the base's records for a source file
    the run changed, where the change added or moved a line a coverage tool records, was copied, not

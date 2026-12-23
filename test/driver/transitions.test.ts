@@ -10,6 +10,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
+import type { ObjectCopy } from "../../src/driver/ports.js";
 import type { Conversions, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { lockPath } from "../../src/lock.js";
@@ -631,6 +632,127 @@ describe("an agent turn whose history git cannot read", () => {
     const last = readRunLog(repo, run.id).at(-1);
     expect(last).toMatchObject({ kind: "build", exitCode: 0 });
     expect(last?.commit).not.toBe(run.base);
+  });
+});
+
+describe("a step whose trees git cannot copy from their content to compare them (CORE-1384)", () => {
+  const TURN = "build (iteration 1)";
+
+  /** A run whose copy of the trees after the build turn is what `copy` gives, and how often its trees were compared then. */
+  async function runWithCopy(copy: (removed: string[]) => Promise<ObjectCopy>) {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const removed: string[] = [];
+    let compared = 0;
+    const real = fixturePorts(repo);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const baseTree = repo.git("rev-parse", `${run.base}^{tree}`).trim();
+    const ports = fixturePorts(repo, {
+      // The turn's commit is the only one that is not the base.
+      copyTrees: (request) => (request.commits.length === 1 ? real.copyTrees(request) : copy(removed)),
+      gateChanges: (request) => {
+        if (request.tree !== baseTree) compared += 1;
+        return real.gateChanges(request);
+      },
+    });
+    const state = await startRun(run, ports);
+    // The turn is committed and recorded, and nothing it changed was compared.
+    expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, gateChanges: null });
+    expect(state.inFlight).toBeNull();
+    return { state, removed, compared, output: ports.collected() };
+  }
+
+  test("every compared step reads one copy, of the base, the commit and the trees it left and started from, removed after it", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const requests: { commits: readonly string[]; trees: readonly string[] }[] = [];
+    const copies: string[] = [];
+    const read = new Set<string | undefined>();
+    const submodules: { treeish: string; objects: string | undefined }[] = [];
+    const real = fixturePorts(repo);
+    const ports = fixturePorts(repo, {
+      copyTrees: async (request) => {
+        requests.push(request);
+        const copy = await real.copyTrees(request);
+        copies.push(copy.objects);
+        return copy;
+      },
+      gateChanges: (request) => {
+        read.add(request.objects);
+        return real.gateChanges(request);
+      },
+      changedFiles: (request) => {
+        // A round compares the tree it left with the commit's itself, without a copy: that call names none.
+        if ("objects" in request) read.add(request.objects);
+        return real.changedFiles(request);
+      },
+      unrecordedSubmodules: (request) => {
+        submodules.push({ treeish: request.treeish, objects: request.objects });
+        return real.unrecordedSubmodules(request);
+      },
+    });
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const done = await startRun(run, ports);
+    expect(done.stop).toMatchObject({ stop: "green" });
+    const build = done.steps.find((step) => step.kind === "build");
+    const baseTree = repo.git("rev-parse", `${run.base}^{tree}`).trim();
+    const compared = done.steps.filter((step) => step.kind !== "check");
+    expect(requests).toHaveLength(compared.length);
+    for (const [at, { commit, tree }] of compared.entries()) {
+      expect(requests[at]?.commits).toEqual([...new Set([run.base, commit])]);
+      expect(requests[at]?.trees).toContain(tree);
+    }
+    expect(requests.find(({ commits }) => commits.length === 2)?.trees).toEqual([build?.tree, baseTree]);
+    // The record from before the first turn is read without a copy: no turn of the run could store anything yet.
+    expect(submodules).toEqual([
+      { treeish: baseTree, objects: undefined },
+      { treeish: build?.commit, objects: copies[requests.findIndex(({ commits }) => commits.length === 2)] },
+    ]);
+    expect([...read]).toEqual(copies);
+    expect(copies.filter((objects) => existsSync(objects))).toEqual([]);
+  });
+
+  test("a copy that names objects stops the run terminal (git-error) before anything is compared, naming them", async () => {
+    const ids = ["a".repeat(40), "b".repeat(40)];
+    const { state, removed, compared } = await runWithCopy(async (log) => ({
+      objects: "/no/such/copy",
+      mismatched: ids,
+      missing: [],
+      remove: () => log.push("copy"),
+    }));
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `${TURN}: git's objects ${ids.join(", ")} do not hold what their ids name`,
+    });
+    expect({ removed, compared }).toEqual({ removed: ["copy"], compared: 0 });
+  });
+
+  test("a copy that lacks trees the repository does not hold stops the run terminal (git-error), naming them", async () => {
+    const id = "a".repeat(40);
+    const { state, removed, compared } = await runWithCopy(async (log) => ({
+      objects: "/no/such/copy",
+      mismatched: [],
+      missing: [id],
+      remove: () => log.push("copy"),
+    }));
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `${TURN}: the repository does not hold git's objects ${id} that the driver compares, and a run fetches nothing`,
+    });
+    expect({ removed, compared }).toEqual({ removed: ["copy"], compared: 0 });
+  });
+
+  test("a copy git cannot make stops the run terminal (git-error), and says why on the output", async () => {
+    const { state, compared, output } = await runWithCopy(async () => {
+      throw new Error("git index-pack: fatal: early EOF");
+    });
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: TURN });
+    expect(compared).toBe(0);
+    expect(output).toContain(
+      `pharn-loop: cannot copy the trees to compare after ${TURN}: git index-pack: fatal: early EOF\n`,
+    );
   });
 });
 

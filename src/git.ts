@@ -392,6 +392,11 @@ export interface Git {
   hasCommit: (cwd: string) => boolean;
   /** The commit HEAD points to. */
   head: (cwd: string) => string;
+  /**
+   * The id of the tree of `treeish`, a commit or a tree, read from `objects`, an object directory, when it is given.
+   * Throws when git cannot read it, or its content is not its id's.
+   */
+  treeId: (cwd: string, treeish: string, objects?: string) => string;
   /** True when `git status` lists nothing, untracked files included whatever the user's configuration says. */
   isClean: (cwd: string) => boolean;
   /**
@@ -417,9 +422,10 @@ export interface Git {
    * The text of the file at `path`, relative to the root, in `commit`, which may be any commit or tree id, or null when
    * it has no file there. Throws when git cannot read `commit` itself, or the file, such as one a partial clone lacks
    * and cannot fetch, or may not (createGit): a read that fails is never taken for a file that is absent. Asks for no
-   * password, and is killed at BASE_READ_TIMEOUT_MS.
+   * password, and is killed at BASE_READ_TIMEOUT_MS. The trees are read from `objects`, an object directory, when it is
+   * given, and the content always from the repository: it throws when that content is not the one its id names.
    */
-  showFile: (cwd: string, commit: string, path: string) => string | null;
+  showFile: (cwd: string, commit: string, path: string, objects?: string) => string | null;
   /**
    * The files `treeish`, a commit or tree id, holds, listed once, to read many of them in few git calls (TreeFiles).
    * Every call asks for no password, and git is killed once they have taken `limitMs` together, BASE_READ_TIMEOUT_MS by
@@ -431,9 +437,15 @@ export interface Git {
    * `pathspecs`: added, removed or changed. A rename is both its paths, so a file moved into or out of a pathspec is
    * listed. `from` null is the empty tree: every matching path of `to` is added. None when `pathspecs` is empty.
    * Throws when git cannot compare the two commits. Each path as pathText gives it; give it to the file system through
-   * pathBytes.
+   * pathBytes. Only trees are read, from `objects`, an object directory, when it is given.
    */
-  changedPaths: (cwd: string, from: string | null, to: string, pathspecs: readonly string[]) => string[];
+  changedPaths: (
+    cwd: string,
+    from: string | null,
+    to: string,
+    pathspecs: readonly string[],
+    objects?: string,
+  ) => string[];
   /**
    * The paths, relative to the repository root, of the files in the work tree at `cwd` that git ignores and that match
    * one of `pathspecs`. A directory git ignores as a whole is not listed, nor are the files in it, so `node_modules/`
@@ -444,9 +456,9 @@ export interface Git {
   /**
    * The submodules `treeish`, a commit or tree id, records: each one's path relative to the repository root and the
    * commit it points to. Throws when git cannot read `treeish`. Each path as pathText gives it; give it to the file
-   * system through pathBytes.
+   * system through pathBytes. Only trees are read, from `objects`, an object directory, when it is given.
    */
-  gitlinks: (cwd: string, treeish: string) => { path: string; commit: string }[];
+  gitlinks: (cwd: string, treeish: string, objects?: string) => { path: string; commit: string }[];
   /**
    * The directories `treeish`, a commit or tree id, holds at any depth, a submodule counted as one, each by its path as
    * pathText gives it: what the gate's sandbox pins, the root and the directories above it aside. Throws when git cannot
@@ -468,9 +480,15 @@ export interface Git {
    * of them, so no commit holds them. The id of what it holds is `files:` and a hash of their paths, permission bits and
    * contents. An absent or empty directory is not named. Each path as pathText gives it. Each is read as `tree` reads a
    * submodule with `conversions`. Throws when git cannot read `treeish` or a checked-out submodule, also one whose path is
-   * not UTF-8.
+   * not UTF-8. `treeish` is read from `objects`, an object directory, when it is given; a submodule's own objects are read
+   * as git finds them.
    */
-  unrecordedSubmodules: (cwd: string, treeish: string, conversions?: Conversions) => Record<string, string>;
+  unrecordedSubmodules: (
+    cwd: string,
+    treeish: string,
+    conversions?: Conversions,
+    objects?: string,
+  ) => Record<string, string>;
   /**
    * The checked-out submodules `treeish`, a commit or tree id, records at any depth that hold a file otherwise than the
    * commit recorded for them does, by the bytes on disk: a smudge filter, an attribute or a setting in the submodule's
@@ -482,9 +500,9 @@ export interface Git {
    * content its pointer names. A file that is not there, one that is not tracked and what a submodule that is not
    * checked out holds are not read. Its own submodules are read against the commits its HEAD records. Reads every file
    * of each, and fetches nothing. Throws when git cannot read `treeish` or a checked-out submodule, also one whose path
-   * is not UTF-8.
+   * is not UTF-8. `treeish` is read from `objects` as `unrecordedSubmodules` reads it.
    */
-  alteredSubmodules: (cwd: string, treeish: string) => Record<string, string>;
+  alteredSubmodules: (cwd: string, treeish: string, objects?: string) => Record<string, string>;
   /**
    * The submodules `treeish`, a commit or tree id, records at any depth that are not checked out in the work tree at
    * `cwd`, whether their directory holds files or none, or is absent: each by its path relative to `cwd`, with the commit
@@ -497,13 +515,14 @@ export interface Git {
    * With `leftOut`, one whose index marks a file skip-worktree that its work tree does not hold counts as not checked out
    * too (`leftOut`): read after a setup command, which may check a submodule out again as configuration or a hook in its
    * repository says (CORE-1342). Each path as pathText gives it. Throws when git cannot read `treeish`, and on a
-   * checked-out submodule whose path is not UTF-8.
+   * checked-out submodule whose path is not UTF-8. `treeish` is read from `objects` as `unrecordedSubmodules` reads it.
    */
   notCheckedOut: (
     cwd: string,
     treeish: string,
     before: Readonly<Record<string, string>>,
     leftOut?: boolean,
+    objects?: string,
   ) => Record<string, string>;
   /**
    * The files the index of the work tree at `cwd` marks skip-worktree that the work tree does not hold: what `commitAll`
@@ -1590,12 +1609,15 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     const read = spawnGit(dir, ["rev-parse", "--verify", "--quiet", `${of}^{tree}`], { env });
     return read.status === 0 ? read.stdout.trim() : null;
   };
+  /** The environment of a git that reads its objects from `objects`, an object directory, or, without it, as it finds them. */
+  const readingFrom = (objects: string | undefined): NodeJS.ProcessEnv =>
+    objects === undefined ? env : { ...env, GIT_OBJECT_DIRECTORY: objects };
   /** The submodules `treeish` records, at any depth, each as its path and the commit it points to (`gitlinks`). */
-  const gitlinks = (cwd: string, treeish: string): { path: string; commit: string }[] => {
+  const gitlinks = (cwd: string, treeish: string, objects?: string): { path: string; commit: string }[] => {
     const links: { path: string; commit: string }[] = [];
     // `-d` lists the trees and the submodules, never a file: the listing stays small however many files the tree holds.
     // Each entry is "<mode> <type> <object>\t<path>"; a submodule is mode 160000, type commit.
-    eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env }, (entry) => {
+    eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env: readingFrom(objects) }, (entry) => {
       const tab = entry.indexOf(9);
       if (tab === -1) return;
       const head = entry.subarray(0, tab).toString("latin1");
@@ -1729,9 +1751,10 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     treeish: string,
     prefix: string,
     filters: Conversions["filters"],
+    objects?: string,
   ): [string, string][] => {
     const found: [string, string][] = [];
-    for (const { path, commit } of gitlinks(cwd, treeish)) {
+    for (const { path, commit } of gitlinks(cwd, treeish, objects)) {
       const at = join(cwd, path);
       // Each id starts with the recorded commit: the same files held against another commit are another change.
       if (!isCheckedOut(at)) {
@@ -1809,10 +1832,11 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     before: Readonly<Record<string, string>>,
     then: string | null,
     leftOut: boolean,
+    objects?: string,
   ): [string, string][] => {
     const found: [string, string][] = [];
     const was = new Map(then === null ? [] : gitlinks(cwd, then).map((link) => [link.path, link.commit]));
-    for (const { path, commit } of gitlinks(cwd, treeish)) {
+    for (const { path, commit } of gitlinks(cwd, treeish, objects)) {
       const name = `${prefix}${path}`;
       const at = join(cwd, path);
       // One whose repository sets a sparse checkout counts as not checked out: the gate would not run on every file of
@@ -2327,9 +2351,9 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
    * The checked-out submodules `treeish` records whose files are not on disk as the commit recorded for them holds them,
    * at any depth, each as its path with `prefix` before it and an id of what they hold (`alteredSubmodules`).
    */
-  const altered = (cwd: string, treeish: string, prefix: string): [string, string][] => {
+  const altered = (cwd: string, treeish: string, prefix: string, objects?: string): [string, string][] => {
     const found: [string, string][] = [];
-    for (const { path, commit } of gitlinks(cwd, treeish)) {
+    for (const { path, commit } of gitlinks(cwd, treeish, objects)) {
       const at = join(cwd, path);
       if (!isCheckedOut(at)) continue;
       const dir = startablePath(at);
@@ -2491,9 +2515,10 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     cwd: string,
     treeish: string,
     then: string | null,
+    objects?: string,
   ): { path: string; commit: string; repository: string }[] => {
-    const was = new Map(then === null ? [] : gitlinks(cwd, then).map((link) => [link.path, link.commit]));
-    return gitlinks(cwd, treeish).flatMap(({ path, commit }) => {
+    const was = new Map(then === null ? [] : gitlinks(cwd, then, objects).map((link) => [link.path, link.commit]));
+    return gitlinks(cwd, treeish, objects).flatMap(({ path, commit }) => {
       const at = join(cwd, path);
       const before = was.get(path);
       if (before === commit || !isCheckedOut(at)) return [];
@@ -2535,6 +2560,10 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     worktrees,
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
+    treeId: (cwd, treeish, objects) => {
+      const args = ["rev-parse", "--verify", `${treeish}^{tree}`];
+      return outputOf(args, spawnGit(cwd, args, { env: readingFrom(objects) })).trim();
+    },
     isClean: (cwd) => {
       let clean = true;
       // Read with hooksOff all the same: GIT_OPTIONAL_LOCKS keeps status from writing the index, and a git that writes
@@ -2546,22 +2575,28 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     },
     tree: (cwd, { filters } = NO_CONVERSIONS, submodule = false) => tree(cwd, [], { recorded: filters, submodule }),
     treeWithout: (cwd, paths, { filters } = NO_CONVERSIONS) => tree(cwd, paths, { recorded: filters }),
-    showFile: (cwd, commit, path) => {
+    showFile: (cwd, commit, path, objects) => {
       const call = { env: { ...env, ...NO_PROMPT }, timeout: BASE_READ_TIMEOUT_MS };
+      const trees = { ...call, env: { ...readingFrom(objects), ...NO_PROMPT } };
       // Whether the file is there is read from the trees: a commit or tree git cannot read throws here, and a content a
       // partial clone cannot fetch throws below, so the null means only that the path is absent or no file.
       const listing = [...AS_STORED, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path];
-      for (const entry of split(outputOf(listing, spawnGit(cwd, listing, { ...call, bytes: true })))) {
+      for (const entry of split(outputOf(listing, spawnGit(cwd, listing, { ...trees, bytes: true })))) {
         const tab = entry.indexOf(0x09);
         const [, type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
         if (type !== "blob" || pathText(entry.subarray(tab + 1)) !== path) continue;
         const blob = ["cat-file", "blob", id];
-        return outputOf(blob, spawnGit(cwd, blob, call));
+        const content = outputOf(blob, spawnGit(cwd, blob, { ...call, bytes: true }));
+        // git reads an object by the id it is stored under and does not hash it, and a turn can store one under another's
+        // id (CORE-1384): the bytes that are returned are the ones hashed.
+        const hash = createHash(idHash(id.length)).update(`blob ${content.length}\0`).update(content);
+        if (hash.digest("hex") !== id) throw new Error(`git's object ${id} does not hold what its id names`);
+        return content.toString("utf8");
       }
       return null;
     },
     filesOf,
-    changedPaths: (cwd, from, to, pathspecs) => {
+    changedPaths: (cwd, from, to, pathspecs, objects) => {
       if (pathspecs.length === 0) return [];
       // The empty tree's id depends on the repository's object format, so git computes it.
       const start = from ?? git(cwd, "hash-object", "-t", "tree", devNull);
@@ -2585,7 +2620,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
         "--",
         ...asked,
       ];
-      return split(outputOf(args, spawnGit(cwd, args, { env, bytes: true }))).map(pathText);
+      return split(outputOf(args, spawnGit(cwd, args, { env: readingFrom(objects), bytes: true }))).map(pathText);
     },
     ignoredPaths: (cwd, pathspecs) => {
       if (pathspecs.length === 0) return [];
@@ -2608,11 +2643,11 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     },
     gitlinks,
     directories,
-    unrecordedSubmodules: (cwd, treeish, { filters } = NO_CONVERSIONS) =>
-      Object.fromEntries(unrecorded(cwd, treeish, "", filters)),
-    alteredSubmodules: (cwd, treeish) => Object.fromEntries(altered(cwd, treeish, "")),
-    notCheckedOut: (cwd, treeish, before, leftOut = false) =>
-      Object.fromEntries(absent(cwd, treeish, "", before, null, leftOut)),
+    unrecordedSubmodules: (cwd, treeish, { filters } = NO_CONVERSIONS, objects) =>
+      Object.fromEntries(unrecorded(cwd, treeish, "", filters, objects)),
+    alteredSubmodules: (cwd, treeish, objects) => Object.fromEntries(altered(cwd, treeish, "", objects)),
+    notCheckedOut: (cwd, treeish, before, leftOut = false, objects) =>
+      Object.fromEntries(absent(cwd, treeish, "", before, null, leftOut, objects)),
     leftOut: (cwd) => leftOutIn(cwd).map(pathText),
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
@@ -2701,10 +2736,12 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
         }),
         ...NO_FETCH,
       };
-      const moved = movedSubmodules(path, "HEAD", before);
+      const from = objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects };
+      // Which submodules the run moved, and at which commit each is kept, is read from the copy too (CORE-1384).
+      const moved = movedSubmodules(path, "HEAD", before, objects);
       const names = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"];
       const committed = setAside
-        ? split(outputOf(names, spawnGit(path, names, { env: { ...env, ...common }, bytes: true })))
+        ? split(outputOf(names, spawnGit(path, names, { env: { ...env, ...common, ...from }, bytes: true })))
         : null;
       // Not `git clean`: it leaves a directory named `.git` inside a tracked one and what the directory of a submodule
       // holds, and lists neither.
@@ -2717,8 +2754,15 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       // off the disk for a test to write and remove unseen (CORE-1342).
       rmSync(join(gitDir, "index"), { force: true });
       const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
-      const from = objects === undefined ? quiet : { ...quiet, GIT_OBJECT_DIRECTORY: objects };
-      write(path, from, ...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, `--git-dir=${gitDir}`, `--work-tree=${path}`, ...reset);
+      write(
+        path,
+        { ...quiet, ...from },
+        ...WHOLE_CHECKOUT,
+        ...CLONE_LINE_ENDS,
+        `--git-dir=${gitDir}`,
+        `--work-tree=${path}`,
+        ...reset,
+      );
       for (const { path: at, commit, repository } of moved) {
         // Into an index of its own: the `.git` of a submodule can name any repository, a person's included.
         const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
@@ -2749,7 +2793,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
         ...inWorktree,
         ...common,
         ...NO_FETCH,
-        ...(objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects }),
+        ...from,
       };
       const gitArgs = [`--git-dir=${gitDir}`];
       // Each as its id: the git directory notAsCommitted makes holds no ref.

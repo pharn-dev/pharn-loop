@@ -250,6 +250,54 @@ describe("the test turn", () => {
   });
 });
 
+/** The script that stores objects under other objects' ids in a pack of their own beside the true ones (CORE-1384). */
+const FORGE_PACKS = shellQuote(fileURLToPath(new URL("../support/forge-packs.mjs", import.meta.url)));
+
+/**
+ * In its first turn alone, the agent stores the tree of its own src/ under the id of the base's, in a pack a git reads
+ * once it has read the base's root tree: a diff of the two trees then names no file in src/.
+ */
+const FORGES_THE_BASE_SRC =
+  '{ once="$(git rev-parse --path-format=absolute --git-common-dir)/forged-once"; [ -e "$once" ] || { : > "$once"; ' +
+  'index=$(mktemp) && cp "$(git rev-parse --git-path index)" "$index" && ' +
+  'root=$(export GIT_INDEX_FILE="$index"; git add --all && git write-tree) && rm -f "$index" && ' +
+  `node ${FORGE_PACKS} - "$(git rev-parse 'HEAD^{tree}')" "$(git rev-parse HEAD:src)=$(git rev-parse "$root:src")"; }; }`;
+
+describe("a test turn that breaks the code and stores its tree under the id of the base's (CORE-1384)", () => {
+  test("stops the run before its tests run: a test the base passes is no proof", { timeout: 60_000 }, async () => {
+    const repo = newRepo({ "README.md": "# slug\n" });
+    const src = repo.git("rev-parse", "HEAD:src").trim();
+    const passesOnTheBase =
+      'import assert from "node:assert/strict";\nimport { slug } from "../src/slug.mjs";\n\ntest("keeps", () => {\n  assert.equal(slug("ab"), "ab");\n});\n';
+    const path = scenario({
+      turns: [
+        {
+          steps: [
+            { write: "test/slug.test.mjs", content: passesOnTheBase },
+            { write: "src/slug.mjs", content: 'export const slug = (text) => text + "!";\n' },
+          ],
+        },
+        {
+          steps: [
+            { write: "README.md", content: "# slug, kept\n" },
+            { write: "src/slug.mjs", content: "export const slug = (text) =>\n  text;\n" },
+          ],
+        },
+      ],
+    });
+    const agent = `${stubAgentCommand(path)} && ${FORGES_THE_BASE_SRC}`;
+    const gates = ["--gate", TEST_COMMAND, "--gate", WRITES_COVERAGE, "--junit", JUNIT];
+    const ran = await runCli(["run", TASK, "--agent-command", agent, ...gates], repo, repo.env, pharnGuardArgv());
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: `test turn: git's objects ${src} do not hold what their ids name`,
+    });
+    expect(kinds(state)).not.toContain("test-run");
+  });
+});
+
 describe("a test turn that answers untestable", () => {
   test("and changed a gate file git ignores stops the run before any build turn", async () => {
     const repo = newRepo({ ".gitignore": `coverage.info\n${JUNIT}\nvitest.config.mjs\n` });

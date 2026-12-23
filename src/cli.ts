@@ -1864,6 +1864,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     commit: (root, message, conversions) => git.commitAll(root, message, conversions),
     checkOutAlone: ({ root, ...request }) => git.checkOutAlone(commonDir, root, request),
     copyObjects: ({ commits, trees }) => copyRepositoryObjects(env, commonDir, commits, trees),
+    copyTrees: ({ commits, trees }) => copyRepositoryObjects(env, commonDir, commits, trees, undefined, false),
     touchedSince: ({ root }) => touchedSince(root),
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
@@ -1874,9 +1875,11 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
-    unrecordedSubmodules: ({ root, treeish, conversions }) => git.unrecordedSubmodules(root, treeish, conversions),
-    alteredSubmodules: ({ root, treeish }) => git.alteredSubmodules(root, treeish),
-    notCheckedOut: ({ root, treeish, before, leftOut }) => git.notCheckedOut(root, treeish, before, leftOut),
+    unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
+      git.unrecordedSubmodules(root, treeish, conversions, objects),
+    alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
+    notCheckedOut: ({ root, treeish, before, leftOut, objects }) =>
+      git.notCheckedOut(root, treeish, before, leftOut, objects),
     leftOutFiles: ({ root }) => git.leftOut(root),
     now: () => new Date().toISOString(),
     monotonicMs: () => performance.now(),
@@ -1979,18 +1982,21 @@ function directoryLine(state: RunState): string {
  */
 export function nonTestFiles(
   git: Git,
-  request: { root: string; base: string; from: string; to: string; commit: string },
+  request: { root: string; base: string; from: string; to: string; commit: string; objects?: string | undefined },
 ): string[] {
-  const { root, base, from, to, commit } = request;
+  const { root, base, from, to, commit, objects } = request;
   const [fromTree = from, fromSubmodules = ""] = from.split("+");
   const toSubmodules = to.split("+")[1] ?? "";
-  const changed = new Set(git.changedPaths(root, fromTree, commit, [ALL_PATHS]).filter((path) => !isTestFile(path)));
+  const changed = new Set(
+    git.changedPaths(root, fromTree, commit, [ALL_PATHS], objects).filter((path) => !isTestFile(path)),
+  );
   if (fromSubmodules !== toSubmodules) {
-    for (const { path } of git.gitlinks(root, commit)) {
+    for (const { path } of git.gitlinks(root, commit, objects)) {
       if (existsSync(pathBytes(join(root, path, ".git")))) changed.add(`${path}/`);
     }
   }
-  for (const path of git.changedPaths(root, base, commit, [`:(top,literal)${PHARN_GUARD_CONFIG}`])) changed.add(path);
+  for (const path of git.changedPaths(root, base, commit, [`:(top,literal)${PHARN_GUARD_CONFIG}`], objects))
+    changed.add(path);
   return [...changed];
 }
 
@@ -2001,16 +2007,23 @@ export function nonTestFiles(
  * is named by its path with a `/`: the port cannot tell which one changed, or whether one was checked out or removed. So
  * the result is empty only when the ids are the same.
  */
-export function changedFiles(git: Git, request: { root: string; from: string; to: string }): string[] {
-  const { root, from, to } = request;
+export function changedFiles(
+  git: Git,
+  request: { root: string; from: string; to: string; objects?: string | undefined },
+): string[] {
+  const { root, from, to, objects } = request;
   if (from === to) return [];
   const [fromTree = from, fromSubmodules = ""] = from.split("+");
   const [toTree = to, toSubmodules = ""] = to.split("+");
-  const changed = new Set(git.changedPaths(root, fromTree, toTree, [ALL_PATHS]));
+  const changed = new Set(git.changedPaths(root, fromTree, toTree, [ALL_PATHS], objects));
   if (fromSubmodules !== toSubmodules) {
     for (const tree of [fromTree, toTree]) {
-      for (const { path } of git.gitlinks(root, tree)) changed.add(`${path}/`);
+      for (const { path } of git.gitlinks(root, tree, objects)) changed.add(`${path}/`);
     }
+  }
+  // `from` may be a commit. git hashes a commit whose tree it is asked for, and not the trees a diff reads.
+  if (changed.size === 0 && fromTree !== toTree && git.treeId(root, fromTree, objects) !== toTree) {
+    throw new Error(`git names no file that differs between ${fromTree} and ${toTree}, which are not the same tree`);
   }
   return [...changed];
 }
