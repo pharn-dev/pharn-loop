@@ -864,10 +864,18 @@ describe("the git a run started with (CORE-1356)", () => {
     const planted = loggingGit(repo, "planted");
     const later = first(repo, planted.dir, own.dir);
 
-    for (const argv of [["status", id], ["status"], ["clean", "--dry-run"], ["clean", id, "--dry-run"]]) {
+    const unfinished = `it has not stopped: pharn-loop resume ${id} goes on with it`;
+    const config = `config: none at ${base}: `;
+    for (const [argv, code, out, err] of [
+      [["status", id], EXIT_OK, config, ""],
+      [["status"], EXIT_OK, config, ""],
+      [["clean", "--dry-run"], EXIT_OK, unfinished, ""],
+      [["clean", id, "--dry-run"], EXIT_STOPPED, "", `pharn-loop: cannot clean run ${id}: ${unfinished}\n`],
+    ] as const) {
       const before = own.calls().length;
       const said = await runCli(argv, repo, later);
-      if (argv[0] === "status") expect(said.stdout).toContain(`config: none at ${base}: `);
+      expect(said).toMatchObject({ code, stderr: err });
+      expect(said.stdout).toContain(out);
       expect(own.calls().length).toBeGreaterThan(before);
     }
     expect(planted.calls()).toEqual([]);
