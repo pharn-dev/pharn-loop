@@ -736,11 +736,11 @@ describe("a step whose trees git cannot copy from their content to compare them 
       { commits: [base, built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
     ]);
-    const [setup, entry, test, testRun, build, round, later, gate] = copies;
+    const [setup, entry, testTurn, testRun, build, round, later, gate] = copies;
     expect(read).toEqual({
-      gateChanges: [setup, entry, test, testRun, build, later, gate],
+      gateChanges: [setup, entry, testTurn, testRun, build, later, gate],
       changedFiles: [entry, testRun, round, later, gate],
-      nonTestFiles: [test],
+      nonTestFiles: [testTurn],
     });
     // The record from before the first turn is read without a copy: no turn of the run could store anything yet.
     const before = { treeish: baseTree, objects: undefined };
@@ -748,7 +748,7 @@ describe("a step whose trees git cannot copy from their content to compare them 
     const again = { treeish: built?.commit, objects: later };
     expect(submodules).toEqual([
       ...[before, before, before],
-      { treeish: tested?.commit, objects: test },
+      { treeish: tested?.commit, objects: testTurn },
       ...[after, after],
       ...[again, again],
     ]);
