@@ -1449,14 +1449,25 @@ export function notAsCommittedMessage(paths: readonly string[]): string {
   );
 }
 
+/** Two paths the file system takes for one: that of a file, or of a directory it is in, and what is there instead. */
+export type TakenForOne = readonly [path: string, other: string];
+
+/** `path` as JSON, each character that is not printable ASCII as its escape. */
+function escaped(path: string): string {
+  const asEscape = (unit: string): string => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  return JSON.stringify(path).replace(/[^\x20-\x7e]/g, asEscape);
+}
+
 /**
  * The message of a checkout that left files of the commit off the disk because the file system takes two of its paths for
- * one: `pairs` gives each path that is not on disk as the commit holds it, and the path whose file is there (CORE-1372).
+ * one: `pairs` gives, for each file that is not on disk as the commit holds it, the two (CORE-1372). Two that differ only
+ * in Unicode form look the same, so their characters are shown as escapes.
  */
-export function takenForOneMessage(pairs: ReadonlyMap<string, string>): string {
+export function takenForOneMessage(pairs: ReadonlyMap<string, TakenForOne>): string {
   const { list, them } = namedPaths([...pairs.keys()]);
-  const [[path, other] = ["", ""]] = pairs;
-  const pair = `${JSON.stringify(path)} and ${JSON.stringify(other)}`;
+  const [[path, other] = ["", ""]] = pairs.values();
+  const show = path.normalize() === other.normalize() ? escaped : JSON.stringify;
+  const pair = `${show(path)} and ${show(other)}`;
   const taken = pairs.size === 1 ? `${pair} for one path` : `two paths of the commit for one, such as ${pair}`;
   return (
     `git wrote ${list} otherwise than the commit holds ${them}: the file system takes ${taken}, and holds only one of ` +
@@ -1527,8 +1538,11 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
 interface Otherwise {
   /** All of them, in order. */
   converted: string[];
-  /** Those that are the same file on disk as another path of the commit, one that is the commit's, each with that path. */
-  folded: Map<string, string>;
+  /**
+   * Those that are not on disk because the file system takes another path of the commit, whose file is there, for theirs
+   * or for that of a directory they are in, each with the two. One that is not there at all is not in `converted`.
+   */
+  folded: Map<string, TakenForOne>;
 }
 
 /** What readBack found: the files that are not the commit's, and what it recorded of those a filter converts. */
@@ -2292,12 +2306,16 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       }
       const differ: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
       const edited: { path: Buffer; mode: string; id: string; onDisk: string }[] = [];
+      const gone: Buffer[] = [];
       eachFile((mode, id, path) => {
         const at = within(cwd, path);
         const stat = lstatIfPresent(at);
         // Not there: removed after the checkout, which writes every file whatever sparse checkout is set (CORE-1342), or
         // the file system takes another path of the commit for its own. The tree git would then record names it.
-        if (stat === undefined) return;
+        if (stat === undefined) {
+          gone.push(path);
+          return;
+        }
         const lfs = inLfs.get(names(path));
         let onDisk: string | null;
         if (lfs !== undefined && stat.isFile() && stat.size === lfs.pointer.size) {
@@ -2430,23 +2448,40 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       if (record) {
         for (const [path, filter] of filterOf) filters.set(pathText(Buffer.from(path, "latin1")), filter);
       }
-      // Those whose file on disk is another path's, which is the commit's: looked for only when a file is not.
-      const folded = new Map<string, string>();
-      if (converted.length > 0) {
-        const fileAt = (path: Buffer): string => {
-          const stat = lstatIfPresent(within(cwd, path));
-          return stat === undefined ? "" : `${stat.dev}:${stat.ino}`;
+      // Those the file system left out for another path of the commit: looked for only when a file is not there or is not
+      // the commit's.
+      const folded = new Map<string, TakenForOne>();
+      const suspects = [...converted.map(({ path }) => path), ...gone];
+      if (suspects.length > 0) {
+        /** Calls `each` with each directory `path` is in, from the top, then `path`, up to the first that is none. */
+        const eachPlace = (path: Buffer, each: (place: Buffer, id: string, isDirectory: boolean) => void): void => {
+          for (let end = path.indexOf(SLASH); ; end = path.indexOf(SLASH, end + 1)) {
+            const place = end === -1 ? path : path.subarray(0, end);
+            const stat = lstatIfPresent(within(cwd, place));
+            if (stat === undefined) return;
+            each(place, `${stat.dev}:${stat.ino}`, stat.isDirectory());
+            if (end === -1 || !stat.isDirectory()) return;
+          }
         };
-        const others = new Set([...converted, ...unjudged].map(({ path }) => names(path)));
-        const wanted = new Set(converted.map(({ path }) => fileAt(path)));
-        const holds = new Map<string, string>();
+        // What is there in place of each, by its id: at its path, or a file or a link at that of a directory it is in.
+        const inPlace = new Map<string, { place: Buffer; id: string }>();
+        for (const path of suspects) {
+          eachPlace(path, (place, id, isDirectory) => {
+            if (place.length === path.length || !isDirectory) inPlace.set(names(path), { place, id });
+          });
+        }
+        const theirs = new Map([...inPlace.values()].map(({ id }) => [id, ""]));
+        const notTheirs = new Set([...suspects, ...[...unjudged].map(({ path }) => path)].map(names));
         eachFile((_mode, _id, path) => {
-          const file = others.has(names(path)) ? "" : fileAt(path);
-          if (file !== "" && wanted.has(file)) holds.set(file, pathText(path));
+          if (notTheirs.has(names(path))) return;
+          eachPlace(path, (place, id) => {
+            if (theirs.get(id) === "") theirs.set(id, pathText(place));
+          });
         });
-        for (const { path } of converted) {
-          const other = holds.get(fileAt(path));
-          if (other !== undefined) folded.set(pathText(path), other);
+        for (const path of suspects) {
+          const { place, id } = inPlace.get(names(path)) ?? { place: path, id: "" };
+          const other = theirs.get(id) ?? "";
+          if (other !== "") folded.set(pathText(path), [pathText(place), other]);
         }
       }
       return { converted: paths(converted), folded, filters, edited: paths(unjudged), files };
@@ -2600,8 +2635,9 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     };
     // A filter that git runs and the record leaves out is named first: its attribute is in the commit already.
     const run = new Set(configRecords(listing).map(({ key }) => filterKey(key)?.name));
-    refuseFor(converted, new Set([...run].filter((name) => name !== undefined && !smudges(filters, name))));
-    if (converted.length > 0) {
+    const others = converted.filter((file) => !folded.has(file));
+    refuseFor(others, new Set([...run].filter((name) => name !== undefined && !smudges(filters, name))));
+    if (converted.length + folded.size > 0) {
       const how = ': commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
       throw new Error(writtenOtherwiseMessages({ converted, folded }, how).join("; "));
     }
@@ -2924,9 +2960,10 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       for (const { path: at, commit, repository } of moved) {
         const files = submoduleReadBack(startablePath(join(path, at)), repository, commit);
         converted.push(...files.converted.map((file) => `${at}/${file}`));
-        for (const [file, other] of files.folded) folded.set(`${at}/${file}`, `${at}/${other}`);
+        for (const [file, [own, other]] of files.folded)
+          folded.set(`${at}/${file}`, [`${at}/${own}`, `${at}/${other}`]);
       }
-      if (converted.length + edited.length > 0) {
+      if (converted.length + folded.size + edited.length > 0) {
         const said = [
           ...writtenOtherwiseMessages({ converted, folded }),
           ...(edited.length > 0 ? [editedMessage(edited)] : []),

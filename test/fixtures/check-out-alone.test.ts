@@ -1329,8 +1329,29 @@ describe("two paths of the commit that the file system takes for one (CORE-1372)
         ["caf\u00e9.js", "last\n"],
       ],
       says:
-        'git wrote "cafe\u0301.js" otherwise than the commit holds it: the file system takes "cafe\u0301.js" and ' +
-        '"caf\u00e9.js" for one path, ',
+        // The two look the same as they are.
+        'git wrote "cafe\u0301.js" otherwise than the commit holds it: the file system takes "cafe\\u0301.js" and ' +
+        '"caf\\u00e9.js" for one path, ',
+    },
+    {
+      how: "a file and a directory, the directory checked out first",
+      names: ["Build", "build"],
+      entries: [
+        ["src/Build/x.js", "first\n"],
+        ["src/build", "last\n"],
+      ],
+      says:
+        'git wrote "src/Build/x.js" otherwise than the commit holds it: the file system takes "src/Build" and ' +
+        '"src/build" for one path, ',
+    },
+    {
+      how: "a file and a directory, the file checked out first",
+      names: ["BUILD", "build"],
+      entries: [
+        ["BUILD", "first\n"],
+        ["build/x.js", "last\n"],
+      ],
+      says: 'git wrote "BUILD" otherwise than the commit holds it: the file system takes "BUILD" and "build" for one path, ',
     },
     {
       how: "three files that differ only in letter case",
@@ -1387,6 +1408,27 @@ describe("two paths of the commit that the file system takes for one (CORE-1372)
       expect(alone({ before })).toBeNull();
       expect(readFileSync(join(root, "lib/README"), "utf8")).toBe("first\n");
     }
+  });
+
+  test("throws on a file and a directory in a submodule the run moved, one of which is not there", () => {
+    const lib = createFixtureRepo({ "lib.js": "1\n" });
+    onTestFinished(lib.cleanup);
+    const { repo, root, alone, git } = withWorktree(FILES);
+    repo.git("-C", root, ...ALLOW, "submodule", "add", "--quiet", lib.dir, "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib at one");
+    const before = git.head(root);
+    commitFromIndex(repo, join(root, "lib"), [
+      ["Build/x.js", "first\n"],
+      ["build", "last\n"],
+    ]);
+    repo.git("-C", root, "add", "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib with a pair");
+    if (takesForOne(repo, "Build", "build")) {
+      expect(() => alone({ before })).toThrow(
+        'git wrote "lib/Build/x.js" otherwise than the commit holds it: the file system takes "lib/Build" and ' +
+          '"lib/build" for one path, ',
+      );
+    } else expect(alone({ before })).toBeNull();
   });
 
   /**

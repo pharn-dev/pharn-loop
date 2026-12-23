@@ -55,15 +55,28 @@ describe("notAsCommittedMessage", () => {
 
 describe("takenForOneMessage (CORE-1372)", () => {
   test("names both paths, says to rename one, and names no attribute", () => {
-    expect(takenForOneMessage(new Map([["src/Impl.js", "src/impl.js"]]))).toBe(
+    expect(takenForOneMessage(new Map([["src/Impl.js", ["src/Impl.js", "src/impl.js"]]]))).toBe(
       'git wrote "src/Impl.js" otherwise than the commit holds it: the file system takes "src/Impl.js" and ' +
         '"src/impl.js" for one path, and holds only one of the two. Rename one, or run on a file system that tells them ' +
         "apart, as Linux's do",
     );
   });
 
+  test("names the directory a file is in when that is what the file system takes for another path", () => {
+    expect(takenForOneMessage(new Map([["src/Foo/x.js", ["src/Foo", "src/foo"]]]))).toContain(
+      'git wrote "src/Foo/x.js" otherwise than the commit holds it: the file system takes "src/Foo" and "src/foo" for one ',
+    );
+  });
+
+  test("shows two names that look the same by their characters' escapes, and others as they are", () => {
+    const taken = (path: string, other: string): string => takenForOneMessage(new Map([[path, [path, other]]]));
+    expect(taken("cafe\u0301.js", "caf\u00e9.js")).toContain('takes "cafe\\u0301.js" and "caf\\u00e9.js" for one path');
+    expect(taken("\u212a.js", "K.js")).toContain('takes "\\u212a.js" and "K.js" for one path');
+    expect(taken("\u00c9.js", "\u00e9.js")).toContain('takes "\u00c9.js" and "\u00e9.js" for one path');
+  });
+
   test("names each file that is not on disk, at most ten, and one pair", () => {
-    const said = takenForOneMessage(new Map(Array.from({ length: 12 }, (_, at) => [`F${at}`, `f${at}`])));
+    const said = takenForOneMessage(new Map(Array.from({ length: 12 }, (_, at) => [`F${at}`, [`F${at}`, `f${at}`]])));
     expect(said).toMatch(
       /^git wrote "F0", "F1", .*"F9" and 2 more otherwise than the commit holds them: the file system takes two paths of the commit for one, such as "F0" and "f0", and holds only one of the two\. /,
     );

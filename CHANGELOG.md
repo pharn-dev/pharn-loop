@@ -128,8 +128,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
-- Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js` on macOS, with other
-  contents: the stop of a round and the refusal of a base now name both paths, and say to rename one
+- Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
+  a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A known gap
   stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux
   ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),

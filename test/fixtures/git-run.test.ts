@@ -519,6 +519,17 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     }
   });
 
+  test("names both, not the filter, when a filter that no round runs leaves each as it is (CORE-1372)", () => {
+    const base = newBase();
+    base.set("global", { "filter.fmt.clean": "cat", "filter.fmt.smudge": "cat" });
+    base.commit({ ".gitattributes": "*.js filter=fmt\n" });
+    commitFromIndex(base, { "Impl.js": "first\n", "impl.js": "last\n" });
+    const { said } = add(base);
+    if (process.platform === "darwin")
+      expect(said).toContain('the file system takes "Impl.js" and "impl.js" for one path');
+    else expect(said).toBeNull();
+  });
+
   test("takes two paths that differ only in letter case with the same contents, wherever it runs (CORE-1372)", () => {
     const base = newBase();
     commitFromIndex(base, { "Impl.js": "same\n", "impl.js": "same\n" });
