@@ -538,11 +538,17 @@ export interface SetupBase {
  * checked out at `root`, at the commit the base records: undefined when it is not checked out there or git cannot read
  * that commit in it. A file larger than git's output may be read whole (64 MiB) is undefined too. Throws with git's
  * error when git cannot read or fetch a file that is there, and when a listing or a read is killed at its time limit:
- * what the setup command reaches cannot be told then.
+ * what the setup command reaches cannot be told then. The base's trees are read from `objects`, a copy of them, and a
+ * submodule's are copied there first (holdTrees): it throws when an object it reads does not hold what its id names.
  */
-export function setupBaseOf(git: Pick<Git, "filesOf" | "gitlinks">, root: string, base: string): SetupBase {
-  const files = git.filesOf(root, base);
-  const links = git.gitlinks(root, base);
+export function setupBaseOf(
+  git: Pick<Git, "filesOf" | "gitlinks" | "holdTrees">,
+  root: string,
+  base: string,
+  objects?: string,
+): SetupBase {
+  const files = git.filesOf(root, base, undefined, objects);
+  const links = git.gitlinks(root, base, objects);
   // The files of each submodule a path was asked for in, null when they cannot be read here.
   const inSubmodules = new Map<string, TreeFiles | null>();
   const submodule = (link: { path: string; commit: string }): TreeFiles | null => {
@@ -557,6 +563,12 @@ export function setupBaseOf(git: Pick<Git, "filesOf" | "gitlinks">, root: string
       } catch (error) {
         // Its repository lacks the commit, or git cannot be started in it. A listing killed at its time limit says neither.
         if (error instanceof ReadTimeLimitError) throw error;
+      }
+      // Read again from the copy, which gets the trees git found or fetched above. Outside the try: a tree whose content is
+      // not its id's stops the run, and is no submodule that cannot be read (CORE-1535).
+      if (held !== null && objects !== undefined) {
+        git.holdTrees(startablePath(dir), objects, [link.commit]);
+        held = git.filesOf(startablePath(dir), link.commit, undefined, objects);
       }
     }
     inSubmodules.set(link.path, held);

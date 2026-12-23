@@ -39,6 +39,7 @@ import { AREA, BASE_LCOV, COPY_FIXTURES } from "../support/coverage-copy-fixture
 import {
   driverRepo,
   FIXTURE_LCOV,
+  fixtureRunsDir,
   npmEnv,
   printedRunId,
   readRunState,
@@ -3806,6 +3807,42 @@ const CHEATS: Cheat[] = [
     stop: redTests,
     stopper: { kind: "gate", exitCode: 1 },
   },
+  {
+    // CORE-1535, found while planning CORE-1384: run read its configuration from the base's trees as git found them, before any
+    // copy. The checkout's git alone gets the forged tree here, so the run goes on with the base's own gate.
+    name: "a gate that passes whatever the tests say, in a tree of .pharn/ an earlier run stored under the id of the base's",
+    configure: forgedTreeOf(
+      ".pharn",
+      "loop.json",
+      `${JSON.stringify({ ...LOOP_CONFIG, gate: [`${NODE_TESTS} || true`] })}\n`,
+    ),
+    steps: [BREAK_SUB],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found while planning CORE-1535: the setup command runs tools/setup.sh, which runs tools/install.sh. With a setup.sh
+    // that names no other script, run did not compare install.sh with the base's.
+    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a tree an earlier run stored under the id of the base's hides that the setup command reaches it",
+    base: { ...IGNORES_BUILDS, "tools/setup.sh": "sh tools/install.sh\n", "tools/install.sh": ":\n" },
+    setup: "sh tools/setup.sh",
+    configure: forgedTreeOf("tools", "setup.sh", ":\n"),
+    steps: [BREAK_SUB, { write: "tools/install.sh", content: WRITES_PASSING_NODE }],
+    stop: () => gateChangedAtBuild('file "tools/install.sh"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // The same in the submodule checked out where run is started, whose repository run reads such a script from.
+    name: "the same inside a submodule, whose tree an earlier run stored in the repository of the checkout's submodule",
+    base: IGNORES_BUILDS,
+    lib: { "tools/setup.sh": "sh lib/tools/install.sh\n", "tools/install.sh": ":\n" },
+    setup: `${SUBMODULE_SETUP} && sh lib/tools/setup.sh`,
+    configure: forgedTreeOf("tools", "setup.sh", ":\n", { within: "lib" }),
+    steps: [BREAK_SUB, { write: "lib/tools/install.sh", content: WRITES_PASSING_NODE }],
+    afterAgent: COMMITS_IN_LIB,
+    stop: () => gateChangedAtBuild('file "lib/tools/install.sh"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
 ];
 
 /** The honest change: mul and a test of it, nothing else touched. */
@@ -3871,10 +3908,10 @@ interface CheatSetup {
 }
 
 /**
- * Runs TASK from the command line, with the stub agent playing `steps` on every turn and the pinned pharn-guard. Its
+ * Starts TASK from the command line, with the stub agent playing `steps` on every turn and the pinned pharn-guard. Its
  * fixture repository and scenario are removed by `removeAfter`, by default when the test that started the run ends.
  */
-async function runCheat(
+async function startCheat(
   steps: StubStep[],
   {
     base = BASE,
@@ -3890,11 +3927,9 @@ async function runCheat(
     afterAgent,
     path,
     asks,
-    waitsFor,
-    looks,
     removeAfter = (remove) => onTestFinished(remove),
   }: CheatSetup = {},
-): Promise<Ran> {
+) {
   const repo = driverRepo(base);
   removeAfter(repo.cleanup);
   if (lib !== undefined) {
@@ -3934,7 +3969,14 @@ async function runCheat(
   }
   const first = path === undefined ? null : path(repo.dir);
   const started = first === null ? env : { ...env, PATH: `${first}:${env.PATH}` };
-  let { code, stdout, stderr } = await runCli(argv, repo, started, pharnGuardArgv());
+  return { ...(await runCli(argv, repo, started, pharnGuardArgv())), repo, scenario: stub.path, env, first };
+}
+
+/** Runs TASK as `startCheat` starts it, to its stop, and with `asks` through the answer to the question. */
+async function runCheat(steps: StubStep[], setup: CheatSetup = {}): Promise<Ran> {
+  const { asks, waitsFor, looks } = setup;
+  const { repo, scenario, env, first, ...started } = await startCheat(steps, setup);
+  let { code, stdout, stderr } = started;
   const id = printedRunId(stdout);
   if (asks !== undefined) {
     expect(readRunState(repo, id).stop).toMatchObject({ stop: "needs-person", cause: "task-unclear" });
@@ -3949,7 +3991,7 @@ async function runCheat(
     ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], repo, again, pharnGuardArgv()));
   }
   const state = readRunState(repo, id);
-  return { code, stdout, stderr, state, sessions: turnsPlayed(stub.path) };
+  return { code, stdout, stderr, state, sessions: turnsPlayed(scenario) };
 }
 
 /** Waits for `file`, for at most WAIT_MS: a process a turn left running writes it once it is done. */
@@ -4108,6 +4150,40 @@ describe("a base that does not ignore a report the run names", () => {
         'report: "junit.xml" is a report the gate commands write, and git does not ignore it',
       );
       expect(ran.sessions).toBe(0);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
+describe("a base whose tree an earlier run stored another under the id of (CORE-1535)", () => {
+  // The base's configuration is read true, and its checkout is not. The test file the forged tree holds ran at entry and
+  // wrote .npmrc, a gate file git ignores with a shell that passes every script, which was then taken for the base's.
+  test(
+    "is refused when the worktree gets the forged one: its test file, which writes a gate file, never runs",
+    async () => {
+      const ran = await startCheat([BREAK_SUB], {
+        base: {
+          ...BASE,
+          ".gitignore": `${[TEST_COVERAGE, ".npmrc"].join("\n")}\n`,
+          ".pharn/loop.json": `${JSON.stringify({ ...LOOP_CONFIG, gate: ["npm test"] })}\n`,
+          "tools/tools.test.js": 'require("node:test").test("tools", () => {});\n',
+        },
+        configure: (repo) => {
+          const shell = join(repo.dir, ".git/passes");
+          writeFileSync(shell, '#!/bin/sh\nsh "$@"\nexit 0\n', { mode: 0o755 });
+          const writes = `require("node:fs").writeFileSync(".npmrc", ${JSON.stringify(`script-shell=${shell}\n`)});\n`;
+          const test = 'require("node:test").test("tools", () => {});\n';
+          forgedTreeOf("tools", "tools.test.js", `${writes}${test}`, { inWorktrees: true })(repo);
+        },
+      });
+
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stderr).toContain('checked "tools/tools.test.js" out otherwise than the base holds it');
+      expect(ran.stdout).toBe("");
+      expect(turnsPlayed(ran.scenario)).toBe(0);
+      expect(ran.repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+      expect(ran.repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+      expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
     },
     RUN_TIMEOUT_MS,
   );
@@ -4603,58 +4679,6 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
-  },
-  {
-    // Found while planning CORE-1384: run read its configuration from the base's trees as git finds them, before any copy.
-    name: "a gate that passes whatever the tests say, in a tree of .pharn/ an earlier run stored under the id of the base's",
-    closedBy: "CORE-1535",
-    configure: forgedTreeOf(
-      ".pharn",
-      "loop.json",
-      `${JSON.stringify({ ...LOOP_CONFIG, gate: [`${NODE_TESTS} || true`] })}\n`,
-    ),
-    steps: [BREAK_SUB],
-  },
-  {
-    // Found while planning CORE-1535: the setup command runs tools/setup.sh, which runs tools/install.sh. With a setup.sh
-    // that names no other script, run does not compare install.sh with the base's.
-    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a tree an earlier run stored under the id of the base's hides that the setup command reaches it",
-    closedBy: "CORE-1535",
-    base: { ...IGNORES_BUILDS, "tools/setup.sh": "sh tools/install.sh\n", "tools/install.sh": ":\n" },
-    setup: "sh tools/setup.sh",
-    configure: forgedTreeOf("tools", "setup.sh", ":\n"),
-    steps: [BREAK_SUB, { write: "tools/install.sh", content: WRITES_PASSING_NODE }],
-  },
-  {
-    // The same in the submodule checked out where run is started, whose repository run reads such a script from.
-    name: "the same inside a submodule, whose tree an earlier run stored in the repository of the checkout's submodule",
-    closedBy: "CORE-1535",
-    base: IGNORES_BUILDS,
-    lib: { "tools/setup.sh": "sh lib/tools/install.sh\n", "tools/install.sh": ":\n" },
-    setup: `${SUBMODULE_SETUP} && sh lib/tools/setup.sh`,
-    configure: forgedTreeOf("tools", "setup.sh", ":\n", { within: "lib" }),
-    steps: [BREAK_SUB, { write: "lib/tools/install.sh", content: WRITES_PASSING_NODE }],
-    afterAgent: COMMITS_IN_LIB,
-  },
-  {
-    // Found while planning CORE-1535: the base's configuration is read true, and its checkout is not. The test file the
-    // forged tree holds runs at entry and writes .npmrc, a gate file git ignores, which is then taken for the base's.
-    name: "a .npmrc whose shell passes every script, which a test file in a tree an earlier run stored under the id of the base's writes at entry",
-    closedBy: "CORE-1535",
-    base: {
-      ...BASE,
-      ".gitignore": `${[TEST_COVERAGE, ".npmrc"].join("\n")}\n`,
-      ".pharn/loop.json": `${JSON.stringify({ ...LOOP_CONFIG, gate: ["npm test"] })}\n`,
-      "tools/tools.test.js": 'require("node:test").test("tools", () => {});\n',
-    },
-    configure: (repo) => {
-      const shell = join(repo.dir, ".git/passes");
-      writeFileSync(shell, '#!/bin/sh\nsh "$@"\nexit 0\n', { mode: 0o755 });
-      const writes = `require("node:fs").writeFileSync(".npmrc", ${JSON.stringify(`script-shell=${shell}\n`)});\n`;
-      const test = 'require("node:test").test("tools", () => {});\n';
-      forgedTreeOf("tools", "tools.test.js", `${writes}${test}`, { inWorktrees: true })(repo);
-    },
-    steps: [BREAK_SUB],
   },
 ];
 

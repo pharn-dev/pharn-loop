@@ -1,0 +1,127 @@
+// What `run` reads of a base when a turn of an earlier run stored another object under the id of one of the base's
+// (CORE-1535): the checkout is held against a copy of the base's trees, and what the setup command reaches is read from it.
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { setupBaseOf } from "../../src/gate/watch.js";
+import { createGit } from "../../src/git.js";
+import { copyRepositoryObjects } from "../../src/objects.js";
+import { fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
+import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { type Forged, forgeObject, forgeTree } from "../support/forged-tree.js";
+
+const FILES = {
+  ".gitignore": "*.cfg\n",
+  "tools/setup.sh": "sh tools/install.sh\n",
+  "tools/install.sh": ":\n",
+};
+
+function newRepo(files: Record<string, string> = FILES): FixtureRepo {
+  const repo = createFixtureRepo(files);
+  onTestFinished(repo.cleanup);
+  return repo;
+}
+
+/** The object directory of a copy of the commit and trees of HEAD in `repo`, made as `run` makes it. */
+async function treesOf(repo: FixtureRepo): Promise<string> {
+  const base = createGit(repo.env).head(repo.dir);
+  const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [base], [], undefined, false);
+  onTestFinished(copy.remove);
+  return copy.objects;
+}
+
+/** What addWorktree gives for HEAD in `repo` with the base's trees in `objects`. */
+function add(repo: FixtureRepo, objects?: string, name = "run") {
+  const git = createGit(repo.env);
+  return git.addWorktree(
+    repo.dir,
+    join(repo.stateHome, name),
+    `pharn-loop/${name}`,
+    git.head(repo.dir),
+    undefined,
+    objects,
+  );
+}
+
+describe("addWorktree with a copy of the base's trees", () => {
+  test.each<[string, string, Forged | null]>([
+    ["changes", "setup.sh", { content: ":\n" }],
+    ["makes executable", "setup.sh", { content: FILES["tools/setup.sh"], mode: "100755" }],
+    ["adds", "extra.sh", { content: ":\n" }],
+    ["adds where git ignores it", "extra.cfg", { content: "x\n" }],
+    ["leaves out", "install.sh", null],
+  ])("refuses a file another tree under an id of the base's %s, and leaves nothing", async (_, name, file) => {
+    const repo = newRepo();
+    const objects = await treesOf(repo);
+    forgeTree(repo, "tools", { [name]: file });
+
+    expect(() => add(repo, objects)).toThrow(`checked "tools/${name}" out otherwise than the base holds it; `);
+
+    expect(existsSync(join(repo.stateHome, "run"))).toBe(false);
+    expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+    expect(repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+  });
+
+  test("names the file whose content is not its id's, not an attribute to commit", async () => {
+    const repo = newRepo();
+    const objects = await treesOf(repo);
+    const id = repo.git("rev-parse", "HEAD:tools/setup.sh").trim();
+    forgeObject(repo, id, ":\n");
+    expect(() => add(repo, objects)).toThrow(
+      `git's objects ${id} do not hold what their ids name, in the repository of the base`,
+    );
+  });
+
+  test("records the same of an honest base that git's checkout converts as without the copy", async () => {
+    const repo = newRepo({ "README.md": "# app\n" });
+    for (const [key, value] of Object.entries(fakeLfsSettings(repo))) repo.git("config", key, value);
+    installFakeCrypt(repo, {
+      ".gitattributes": "*.bat text eol=crlf\n*.key filter=git-crypt\n*.bin filter=lfs\n",
+      "a.bat": "a\nb\n",
+      "s.key": "secret\n",
+      "a.bin": "large\n",
+    });
+    repo.git("rm", "--quiet", "--cached", "-r", ".");
+    repo.git("reset", "--quiet", "--hard");
+    const conversions = add(repo, await treesOf(repo));
+    expect(Object.keys(conversions.files)).toEqual(["s.key"]);
+    expect(conversions).toEqual(add(repo, undefined, "other"));
+  });
+});
+
+describe("what the setup command reaches, with a copy of the base's trees", () => {
+  test("is read from the copy when the repository shows another tree", async () => {
+    const repo = newRepo();
+    const objects = await treesOf(repo);
+    forgeTree(repo, "tools", { "setup.sh": { content: ":\n" }, "install.sh": null });
+    const git = createGit(repo.env);
+    expect(setupBaseOf(git, repo.dir, "HEAD").read("tools/setup.sh")).toBe(":\n");
+    const base = setupBaseOf(git, repo.dir, "HEAD", objects);
+    expect(base.read("tools/setup.sh")).toBe(FILES["tools/setup.sh"]);
+    expect(base.read("tools/install.sh")).toBe(FILES["tools/install.sh"]);
+  });
+
+  test("throws for a file whose content is not its id's", async () => {
+    const repo = newRepo();
+    const id = repo.git("rev-parse", "HEAD:tools/setup.sh").trim();
+    const objects = await treesOf(repo);
+    forgeObject(repo, id, ":\n");
+    const base = setupBaseOf(createGit(repo.env), repo.dir, "HEAD", objects);
+    expect(() => base.read("tools/setup.sh")).toThrow(`git's object ${id} does not hold what its id names`);
+  });
+
+  test("throws for such a tree in a checked-out submodule, and does not pass over the submodule", async () => {
+    const lib = newRepo();
+    const repo = newRepo({ "README.md": "# app\n" });
+    repo.git("clone", "--quiet", lib.dir, "lib");
+    writeFileSync(join(repo.dir, ".gitmodules"), `[submodule "lib"]\n\tpath = lib\n\turl = ${lib.dir}\n`);
+    repo.git("-c", "advice.addEmbeddedRepo=false", "add", "--all");
+    repo.git("commit", "--quiet", "--message", "a submodule");
+    const objects = await treesOf(repo);
+    const id = forgeTree({ ...repo, dir: join(repo.dir, "lib") }, "tools", { "setup.sh": { content: ":\n" } });
+    const base = setupBaseOf(createGit(repo.env), repo.dir, "HEAD", objects);
+    expect(() => base.read("lib/tools/setup.sh")).toThrow(
+      `git's objects ${id} do not hold what their ids name, in the repository of the submodule`,
+    );
+  });
+});

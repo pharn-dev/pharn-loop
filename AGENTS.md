@@ -47,7 +47,7 @@ and reads `status`.
   with no filter, whatever configuration defines it, but the Git LFS and git-crypt ones the
   run recorded, and reads every file back, so a round whose checkout git converted in any other way
   stops, `objects.ts` copies the objects of the commits a round checks
-  out and the check reads, and the commits and trees alone that the driver compares after a step, into an object directory of their own, as git writes them from their
+  out and the check reads, and the commits and trees alone that `run` reads of its base and the driver compares after a step, into an object directory of their own, as git writes them from their
   content, and names an object whose content is not its id's or that the repository does not hold,
   reading the repository through a git directory of its own and fetching nothing (`git.ts` puts what it reads
   of a submodule's own objects in the same copy, in the same way),

@@ -6,10 +6,18 @@ import { namesPlaceholder } from "./agents/template.js";
 import { branchName } from "./branch.js";
 import { createCommandPorts, endGroup, isAlive, processStart } from "./command-ports.js";
 import { CONFIG_KEYS, CONFIG_PATH, type FileOnlyValues, type RunFlag, type RunValues, readConfig } from "./config.js";
-import { answerBlocker, answerRun, resumeBlocker, resumeRun, squashGreen, startRun } from "./driver/driver.js";
+import {
+  answerBlocker,
+  answerRun,
+  lackedBy,
+  resumeBlocker,
+  resumeRun,
+  squashGreen,
+  startRun,
+} from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
-import { iterationsRef, type Ports, runRefs } from "./driver/ports.js";
+import { iterationsRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
@@ -67,6 +75,7 @@ import {
   GitFailedError,
   gitVersionProblem,
   judgingGit,
+  NEW_CLONE,
   type OnlyCopy,
   pathBytes,
   placeOf,
@@ -527,8 +536,63 @@ async function run(
   // The base, the configuration and the gate commands are settled before anything is made for the run: a run that
   // cannot start leaves nothing behind.
   const base = git.head(root);
+  const commonDir = git.commonDir(root);
+  const trees = await baseTrees(git, context.env, root, commonDir, base);
+  if ("refusal" in trees) return refuse(io, trees.refusal);
+  try {
+    return await runFrom({ git, root, commonDir, base, trees }, source.source, cli, acceptHost, io, context);
+  } finally {
+    trees.remove();
+  }
+}
+
+/**
+ * A copy of the commit and trees of `base` that git wrote from their content, without its files, or why the run cannot
+ * start from it: what `run` reads of the base, it reads there (CORE-1535). git finds an object by the id it is stored
+ * under and does not hash it, and a turn of an earlier run can store another tree under one of the base's.
+ */
+async function baseTrees(
+  git: Git,
+  env: NodeJS.ProcessEnv,
+  root: string,
+  commonDir: string,
+  base: string,
+): Promise<ObjectCopy | { refusal: string }> {
+  const refused = (why: string) => ({ refusal: `cannot start from the base ${base}: ${why}` });
+  try {
+    // The copy fetches nothing. This lists every tree, so git fetches first those a clone made with --filter=tree:0 lacks.
+    git.filesOf(root, base);
+    const trees = await copyRepositoryObjects(env, commonDir, [base], [], undefined, false);
+    const lacks = lackedBy(trees, "that the base names");
+    if (lacks === null) return trees;
+    trees.remove();
+    return refused(`${lacks}; ${NEW_CLONE}`);
+  } catch (error) {
+    return refused(escapeControlCharacters(messageOf(error)));
+  }
+}
+
+/** What `run` settled before it reads the base: the checkout at `root`, its git directory, the base and its copy. */
+interface RunBase {
+  git: Git;
+  root: string;
+  commonDir: string;
+  base: string;
+  trees: ObjectCopy;
+}
+
+/** The rest of `run`: reads the base from its copy, makes the run and drives it. `run` removes the copy at the latest. */
+async function runFrom(
+  { git, root, commonDir, base, trees }: RunBase,
+  source: TaskSource,
+  cli: RunValues,
+  acceptHost: boolean,
+  io: Io,
+  context: Context,
+): Promise<number> {
+  const { objects } = trees;
   // The configuration is read from the base commit, as the gate commands from package.json: a run cannot change it.
-  const text = git.showFile(root, base, CONFIG_PATH);
+  const text = git.showFile(root, base, CONFIG_PATH, objects);
   let file: RunValues = {};
   let fileOnly: FileOnlyValues = {};
   if (text !== null) {
@@ -573,7 +637,7 @@ async function run(
   let gates = values.gate ?? [];
   let discovered: string[] = [];
   // Read in both cases: the scripts a --gate command calls by name are compared with the base's too.
-  const manifest = git.showFile(root, base, "package.json");
+  const manifest = git.showFile(root, base, "package.json", objects);
   if (gates.length === 0) {
     const found = manifest === null ? { error: "there is none" } : discoverGates(manifest);
     if ("error" in found) {
@@ -588,7 +652,6 @@ async function run(
   // A worktree in a work tree of the repository would be a change in the developer's files (CORE-1241): refused before
   // the task is read and before the lock. The path is the run's own, not one like it: the run id is not made from the
   // task, and only the branch name is.
-  const commonDir = git.commonDir(root);
   const id = newRunId();
   const path = worktreePath(context.env, commonDir, id);
   const places = { checkout: root, gitDir: commonDir, worktrees: git.worktrees(root) };
@@ -597,7 +660,7 @@ async function run(
   const gateFiles = values["gate-file"] ?? [];
   // The setup command runs again before each round, on the turn's commit (CORE-1266): the scripts it runs and the files
   // of the base it reaches are compared as a gate command's are (CORE-1360).
-  const reach = setup === null ? null : setupReach(setup, manifest, setupBaseOf(git, root, base));
+  const reach = setup === null ? null : setupReach(setup, manifest, setupBaseOf(git, root, base, objects));
   const named = reach?.files ?? [];
   const watch = gateWatch(manifest, discovered, [...gates, ...(reach?.commands ?? [])], [...gateFiles, ...named]);
   // A base that writes twice a script or key the run compares with the base is read the last way by npm, pnpm and the
@@ -615,7 +678,7 @@ async function run(
   // The task is read once nothing but it can refuse the run: standard input may wait for its end. It is data from here
   // on: stored in the run's state and written into prompts. No process gets it as an argument: git gets only the
   // branch name, whose slug is made from it.
-  const read = await readTask(source.source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
+  const read = await readTask(source, { cwd: context.cwd, stdin: context.stdin ?? process.stdin });
   if ("error" in read) return usageError(io, read.error);
   const task = read.text;
   const criteria = criteriaOf(task);
@@ -641,7 +704,7 @@ async function run(
   if (mismatch !== null) return refuse(io, mismatch);
   // The sandbox the gate commands run in (CORE-1352), unless the configuration at the base turned it off. One that
   // cannot start here refuses the run before anything is made for it, as a host nobody accepted does.
-  const sandbox = fileOnly.gateSandbox === false ? null : gateSandboxOf(context.env, git, root, base, path);
+  const sandbox = fileOnly.gateSandbox === false ? null : gateSandboxOf(context.env, git, root, base, path, objects);
   if (sandbox !== null && "refusal" in sandbox) return refuse(io, sandbox.refusal);
   // The run's state is sealed in the account's home, outside the repository (CORE-1367): no place for the seal, no run.
   const store = storeAt(places, context, true);
@@ -659,7 +722,7 @@ async function run(
     // When addWorktree throws, nothing of the run is left but what its error says is kept: the branch, and a worktree
     // git still records on it.
     try {
-      conversions = git.addWorktree(root, path, branch, base);
+      conversions = git.addWorktree(root, path, branch, base, undefined, objects);
     } catch (error) {
       stateless = true;
       return refuse(
@@ -667,6 +730,8 @@ async function run(
         `cannot create the run's worktree ${path} on the branch ${branch}: ${escapeControlCharacters(messageOf(error))}`,
       );
     }
+    // The base is read no more: the driver makes copies of its own.
+    trees.remove();
     // For what is left to do here once the driver has run agent turns: `git` is not used below.
     const later = createGit(context.env);
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GUARD_PACKAGE} ${PHARN_GUARD_VERSION}\n`);
@@ -1457,10 +1522,11 @@ function gateSandboxOf(
   root: string,
   base: string,
   path: string,
+  objects: string,
 ): GateSandbox | { refusal: string } {
   const found = findSandbox(env);
   if ("problem" in found) return { refusal: sandboxRefusal(found.problem) };
-  const dirs = git.directories(root, base);
+  const dirs = git.directories(root, base, objects);
   const problem = sandboxProblem(found, root) ?? directoryCountProblem(found.kind, dirs.length, directoriesAbove(path));
   if (problem !== null) return { refusal: sandboxRefusal(problem) };
   // The worktree is not made yet: its real path is where the directories above it lead.

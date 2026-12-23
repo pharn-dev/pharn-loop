@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but nineteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -459,7 +459,10 @@
   stops the run `needs-person (gate-changed-files)`: configuration, a hook, other patterns of the sparse
   checkout the setup command set, a replace ref, and an `update = none` for a submodule inside it, also in a
   submodule that only the turn checked out, or one inside that. An edited `.pharn/loop.json` is not read, so the
-  base's gate runs and is red. A gate command that copies the base commit's coverage report is red
+  base's gate runs and is red. So it is when an earlier run stored a `.pharn/` tree with a gate that always passes
+  under the id of the base's; and a setup script the turn edits, which such a tree hides that the setup command
+  reaches, in the project or in a submodule, stops the run `needs-person (gate-command-changed)`. A base whose
+  worktree gets such a tree, with a test file that writes a gate file, is refused before any command runs (below). A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index
   only (on Linux only: macOS refuses such a name, and a run whose commit holds one stops
@@ -615,11 +618,6 @@
     the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
     letter for one. Whether a check should stop part of this is open:
     [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
-  - **What a tree that an earlier run stored under the id of one of the base's holds.** `run` reads the base as
-    git finds it in the repository, before any copy ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)).
-    The set holds four forms: a `.pharn/` tree whose gate passes whatever the tests say; a tree that hides that the
-    setup command reaches a script, which the turn then edits; the same in a submodule; and a tree that puts a test
-    file in the new worktree, which writes a gate file at entry.
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
@@ -1711,6 +1709,16 @@
     commit out, it makes one more copy of trees, and compares the tree git would then record with the
     commit's from it. A copy of trees costs about 0.1 s, 0.15 s for a tree of 80,000 files
     ([measured](../measurements/object-copy.md)).
+  - `run` itself reads the base the same way, before anything is made
+    ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)), since an object a turn stored outlives its
+    run: `.pharn/loop.json`, `package.json`, what the setup command reaches, in a checked-out submodule too,
+    and the directories the sandbox pins, all from a copy of the base's commit and trees, with each file it
+    reads hashed. The new worktree is then held against that copy. When git reads another tree there, or an
+    object the copy needs does not hold what its id names, `run` refuses the base with exit code 1, names
+    the object or the files, and leaves nothing of the run behind. It repairs nothing: run in a new clone
+    from the remote, since one made from the directory itself can take the object along. When only the git of
+    the checkout reads another tree, the run goes on with the base's own and says nothing. It costs 0.1
+    to 0.2 s ([measured](../measurements/object-copy.md)).
   - A submodule's own objects are read the same way
     ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)), since a turn can write to its
     repository too. What the driver reads of them goes into the same copy first: every file of the
@@ -1789,9 +1797,8 @@
       it leaves there for the gate;
     - whether a turn's commit descends from the one before it is read as git finds the commits: one
       stored under another's id can say it does. The check's own test against the base reads its copy;
-    - what an earlier run's turn left in your repository's objects, which the next `run` reads without
-      a copy for its configuration and, just before its first turn, for what the submodules hold: another tree of `.pharn/` stored under the base's id can
-      hand that run a weakened gate ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535));
+    - what an earlier run's turn left in your repository's objects, which the next `run` still reads without
+      a copy for what the submodules hold just before its first turn;
     - what your own git reads after a green run. The gate and the check read true copies, but your
       repository can hold a second object under the id of a file the run delivers, and git there may show
       you that one, in `git show` or a new worktree. A clone gets the one the gate judged. The same
