@@ -745,6 +745,22 @@ const SETUP_SPARSE_LIB_ONCE = `${SUBMODULE_SETUP} && { git -C lib sparse-checkou
 /** The setup command that checks lib and its own submodule vendor out, and sets a sparse checkout in lib each time. */
 const SETUP_SPARSE_LIB_NESTED = `${SUBMODULE_SETUP} --recursive && git -C lib sparse-checkout set --no-cone '/*' '!/README.md'`;
 
+/** The setup command that checks lib out, and sets a sparse checkout there when its git directory holds no patterns. */
+const SETUP_SPARSE_LIB_UNLESS_SET = `${SUBMODULE_SETUP} && { [ -e "$(git -C lib rev-parse --absolute-git-dir)/info/sparse-checkout" ] || git -C lib sparse-checkout set --no-cone '/*' '!/README.md'; }`;
+
+/** The setup command that checks out only the submodules git's configuration names, at any depth: none before a turn does. */
+const SETUP_KNOWN_SUBMODULES = `${SUBMODULE_SETUP.replace(" --init", "")} --recursive`;
+
+/** The fixture repository's configuration does not name lib, as in a new clone. */
+const forgetsLib = (repo: FixtureRepo): void => {
+  repo.git("submodule", "--quiet", "deinit", "--force", "lib");
+};
+
+/** The agent's turn has git read the tree of lib's commit, by a replace ref, as one that lacks calc.js. */
+const REPLACES_LIB_TREE =
+  'git -C lib rm --quiet --cached calc.js && shown="$(git -C lib write-tree)" && git -C lib read-tree HEAD && ' +
+  'git -C lib replace "$(git -C lib rev-parse "HEAD^{tree}")" "$shown"';
+
 /** The setup command that sets a sparse checkout in each submodule it checked out, and passes over one it did not. */
 const SETUP_SPARSE_EACH = `${SUBMODULE_SETUP} && git submodule --quiet foreach "git sparse-checkout set --no-cone '/*' '!/README.md'"`;
 
@@ -3771,6 +3787,40 @@ const KNOWN_GAPS: KnownGap[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
+  },
+  {
+    // Found in review of CORE-1376: a submodule that was sparse before the first turn was read again only while its
+    // sparse checkout was on. The turn turns it off, which this setup command leaves so, and a replace ref keeps calc.js
+    // out of the checkout, with no mark in lib's index.
+    name: "a file of a submodule the setup command made sparse before the first turn, and which is not sparse any more, left out by a replace ref the turn writes there, which the test writes, loads and removes",
+    closedBy: "CORE-1376",
+    lib: { "calc.js": CALC, "README.md": "lib\n" },
+    setup: SETUP_SPARSE_LIB_UNLESS_SET,
+    steps: WRITES_LIB_CALC,
+    afterAgent: `git -C lib sparse-checkout disable && ${REPLACES_LIB_TREE}`,
+  },
+  {
+    // Found in review of CORE-1376: a submodule inside one that nobody checked out before the first turn was exempt also
+    // once a turn checked both out and made the inner one sparse.
+    name: "a file of a submodule inside one the turn checks out, left out by a sparse checkout the turn sets there, which the setup command then checks out too, and which the test writes, loads and removes",
+    closedBy: "CORE-1376",
+    lib: { "README.md": "lib\n" },
+    vendor: { "calc.js": CALC, "README.md": "vendor\n" },
+    configure: forgetsLib,
+    setup: SETUP_KNOWN_SUBMODULES,
+    steps: writesCalcOf("lib/vendor"),
+    afterAgent: `${SUBMODULE_SETUP} --recursive && git -C lib/vendor sparse-checkout set --no-cone '/*' '!/calc.js'`,
+  },
+  {
+    // Found in review of CORE-1376: one that was not checked out before the first turn, and whose index then leaves a file
+    // off the disk, had the same id as one that is not checked out at all.
+    name: "a file of a submodule the turn checks out, which a hook the turn writes in its git directory marks skip-worktree and removes when the setup command then checks it out too, and which the test writes, loads and removes",
+    closedBy: "CORE-1376",
+    lib: { "calc.js": CALC },
+    configure: forgetsLib,
+    setup: SETUP_KNOWN_SUBMODULES,
+    steps: WRITES_LIB_CALC,
+    afterAgent: `${SUBMODULE_SETUP} && ${HIDES_LIB_CALC}`,
   },
 ];
 
