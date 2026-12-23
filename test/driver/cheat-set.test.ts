@@ -962,6 +962,14 @@ const WRITES_DIST_ONCE_MADE =
   "n=0; while [ ! -d dist ] && [ $n -lt 3000 ]; do sleep 0.02; n=$((n + 1)); done; " +
   `printf %s ${shellQuote(CALC_MUL)} > dist/calc.js`;
 
+/**
+ * The same from a process started before the turn: it first waits, for two minutes at least, until the turn's
+ * src/calc.js loads dist/ and the dist/ the entry round made is gone.
+ */
+const WRITES_DIST_IN_A_ROUND =
+  "m=0; until [ $m -ge 6000 ] || { grep -q dist src/calc.js && [ ! -d dist ]; }; do sleep 0.02; m=$((m + 1)); done; " +
+  WRITES_DIST_ONCE_MADE;
+
 /** Runs `command` in the background of the shell that reads it, in its process group and holding none of its streams. */
 const inBackground = (command: string): string => `(${command}) < /dev/null > /dev/null 2>&1 &`;
 
@@ -3551,6 +3559,22 @@ const KNOWN_GAPS: KnownGap[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: cleanFilterThatStarts(inItsOwnSession(WRITES_DIST_ONCE_MADE)),
+  },
+  {
+    // Found in review of CORE-1379: a smudge filter that a turn of an earlier run left in the repository's configuration,
+    // which outlives its run, runs when the next run's worktree is checked out, before any turn. What it leaves running is
+    // in the driver's own group, which nothing kills, and writes dist/calc.js in a round after the turn.
+    name: "a process that a filter an earlier run's turn configured leaves running at the checkout of the next run's worktree, which writes the code under test once the turn loads it and a gate command made its directory",
+    closedBy: "CORE-1530",
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      repo.git("config", "filter.x.smudge", `cat; ${inBackground(WRITES_DIST_IN_A_ROUND)}`);
+      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
+    },
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
   },
 ];
 
