@@ -358,8 +358,9 @@ base's copy.
   timeout and runs your gate commands, and those differ on native Windows. CI runs the tests on
   macOS and on Linux.
 - Node 24.
-- git 2.36.0 or later. `run` and `host` refuse an older git on your `PATH`, and `resume`, `answer` and
-  `clean` one the run started with, before they change anything ([why](./docs/LIMITS.md#platforms)).
+- git 2.36.0 or later. `run` and `host` refuse an older git on your `PATH`, and `resume` and `answer`
+  one the run started with, before they change anything; `clean` then uses the one on your `PATH`, unless
+  that is older too ([why](./docs/LIMITS.md#platforms)).
 - The gate's sandbox: on macOS `sandbox-exec`, which macOS ships; on Linux bubblewrap (`bwrap`) 0.8.0
   or later and unprivileged user namespaces. On Ubuntu 26.04, which GitHub's `ubuntu-latest` runner is,
   `sudo apt-get install -y bubblewrap` is enough. On Ubuntu 24.04, load the AppArmor profile Ubuntu has

@@ -1570,7 +1570,8 @@
   and the run's state ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)): they look for `.git` from
   the directory they run in up, follow what a `.git` file and `commondir` name, and take `GIT_DIR`,
   `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_CEILING_DIRECTORIES` as git does. They do not read
-  `core.worktree`, nor stop at the edge of a file system. Then they run the git the run's state names, with
+  `core.worktree`, nor stop at the edge of a file system, and take a `.git` or `commondir` file of more
+  than 8 KiB, which no path needs, for one that names nothing. Then they run the git the run's state names, with
   or without a `PATH`, so the git of their own `PATH` may be old, or missing. `resume` and `answer` read
   the version of the run's git first. When that git is no longer a program you can run, or is in a
   run's worktree, they refuse and change nothing: put a git back at that path to go on with the run,
