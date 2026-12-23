@@ -137,18 +137,22 @@ test.each([
 ] as [string, [string, string]][])(
   "a base that holds a tree with %s, which git writes under another id today, goes on as any other",
   async (_, modes) => {
-    // The turn's own commit holds gen/ under the id the base does. The round's checkout writes the index anew, and git then
-    // gives the same files another id. A plain git commit keeps gen/'s id too with some versions of git, and not with
-    // others, so the turn makes the tree of its commit from the base's.
+    // git stages a file again when its stat is not the index's, or its time is as new as the index's own, and then writes
+    // the trees above it anew. How fast the machine is decides that for a checkout, so both times are set here: the turn
+    // leaves the file older than the index, and its commit keeps gen/'s own id, and the round's checkout does not.
     const repo = driverRepo(FILES);
     onTestFinished(repo.cleanup);
     oldTree(repo, modes);
-    const ports = fixturePorts(repo);
-    const agent = [
-      "echo changed > code.txt && git add code.txt && blob=$(git rev-parse :code.txt)",
-      'tree=$(git ls-tree HEAD | sed "/code.txt/s/blob [0-9a-f]*/blob $blob/" | git mktree)',
-      'git update-ref HEAD "$(git commit-tree "$tree" -p HEAD -m turn)"',
-    ].join(" && ");
+    const real = fixturePorts(repo);
+    const ports = fixturePorts(repo, {
+      checkOutAlone: (request) => {
+        const aside = real.checkOutAlone(request);
+        utimesSync(join(request.root, "gen/sub/x.txt"), 1, 1);
+        return aside;
+      },
+    });
+    const old = "touch -t 200001010000 gen/sub/x.txt && git update-index -q --refresh";
+    const agent = `${old} && echo changed > code.txt`;
     const state = await startRun(fixtureRun(repo, { agent, testFirst: "never" }), ports);
     expect(state.stop, ports.collected()).toMatchObject({ stop: "green" });
     // The two ids differ, or the run would show nothing.
