@@ -12,6 +12,7 @@ import {
   namedFilters,
   outerFilters,
   outerNames,
+  setupSettings,
   smudges,
   transportSettings,
 } from "../../src/conversions.js";
@@ -245,6 +246,81 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
       ["local", "lfs.customtransfer.x.path", "x"],
     );
     expect(lfsExtensions(listing)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("setupSettings (CORE-1375)", () => {
+  const settings = (...records: Parameters<typeof listed>): [string, string][] =>
+    setupSettings(listed(...records), () => "/run/modules");
+
+  test.each<[string, Parameters<typeof listed>, [string, string][]]>([
+    [
+      "a command only the repository names is a plain checkout",
+      [["local", "submodule.lib.update", "!evil"]],
+      [["submodule.lib.update", "checkout"]],
+    ],
+    [
+      "one of the worktree's own configuration too, in a submodule's name with dots",
+      [["worktree", "submodule.a.b.update", "!evil"]],
+      [["submodule.a.b.update", "checkout"]],
+    ],
+    [
+      "the global configuration's value stays in its place, a command included",
+      [
+        ["global", "submodule.lib.update", "!mine"],
+        ["global", "submodule.other.update", "rebase"],
+        ["local", "submodule.lib.update", "!evil"],
+        ["local", "submodule.other.update", "!evil"],
+      ],
+      [
+        ["submodule.lib.update", "!mine"],
+        ["submodule.other.update", "rebase"],
+      ],
+    ],
+    [
+      "an update that is no command stays, whoever sets it",
+      [
+        ["global", "submodule.lib.update", "!mine"],
+        ["local", "submodule.lib.update", "none"],
+        ["local", "submodule.other.update", "merge"],
+      ],
+      [],
+    ],
+    ["a command only the global configuration names stays", [["global", "submodule.lib.update", "!mine"]], []],
+    ["an fsmonitor only the repository names is none", [["local", "core.fsmonitor", "evil"]], [["core.fsmonitor", ""]]],
+    ["the global configuration's fsmonitor stays", [["global", "core.fsmonitor", "true"]], []],
+    [
+      "a git directory keeps the name git encoded, under the run's own modules/, and one there already is left out",
+      [
+        ["local", "submodule.foo/bar.gitdir", "/an/earlier/run/modules/foo%2fbar"],
+        ["local", "submodule.lib.gitdir", "/run/modules/lib"],
+        ["local", "submodule.x.gitdir", "/an/earlier/run/modules/.."],
+      ],
+      [
+        ["submodule.foo/bar.gitdir", "/run/modules/foo%2fbar"],
+        ["submodule.x.gitdir", "/run/modules/x"],
+      ],
+    ],
+    [
+      "a git directory is git's own, whoever names it",
+      [
+        ["local", "submodule.libs/a.b.gitdir", "/elsewhere"],
+        ["global", "submodule.x.gitdir", "/elsewhere"],
+      ],
+      [
+        ["submodule.libs/a.b.gitdir", "/run/modules/libs/a.b"],
+        ["submodule.x.gitdir", "/run/modules/x"],
+      ],
+    ],
+  ])("%s", (_, records, expected) => {
+    expect(settings(...records)).toEqual(expected);
+  });
+
+  test("asks for no git directory when none is named", () => {
+    const none = (): string => {
+      throw new Error("asked");
+    };
+    expect(setupSettings(listed(["local", "submodule.lib.update", "!evil"]), none)).toHaveLength(1);
   });
 });
 

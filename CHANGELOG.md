@@ -364,8 +364,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   red. So does one after which a submodule that only a turn checked out, also inside another, leaves out a file.
   A test turn that makes a submodule leave out other files stops the run `needs-person (non-test-change)`: its
   tests could be red for the missing files alone. A setup command that makes a submodule sparse the same way
-  each time stays green. Where it sets the sparse checkout only when none is set, a turn that changes the
-  patterns is red until a turn undoes that, with `git -C <submodule> sparse-checkout disable`.
+  each time stays green.
 - A filter, an attribute or a git setting an agent turn writes to the repository's git directory can no
   longer make the gate run other code than the run's commit holds ([CORE-1345](https://linear.app/pharn-dev/issue/CORE-1345)). git converts a file when
   the driver commits a turn, when a round checks the commit out and when the driver reads a tree id, as
@@ -384,8 +383,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   holds the content its pointer names. The read-back fetches nothing in a partial clone, and reads each
   file once. Not covered: a process a turn, or its filter when the
   driver commits the turn, started in a process group or session of its own
-  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and a file
-  added to a submodule or removed from it ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)).
+  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
 - A filter, an attribute or a git setting an agent turn writes to a submodule's own git directory can no
   longer convert, unseen, a file the submodule's recorded commit holds
   ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)). git converted the submodule's files when a round
@@ -394,8 +392,21 @@ All notable changes to pharn-loop are recorded here. The format follows
   `terminal (git-error)` when one differs, and those of every checked-out submodule after a later round's
   setup command, where one that differs makes the round red. What a submodule held just before the first
   agent turn does not count, so line ends your own configuration sets stay green. A round's checkout of a
-  submodule the run moved has the line ends of a clone. Not covered: a file such a filter adds, removes, or
-  writes outside the submodule ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)).
+  submodule the run moved has the line ends of a clone.
+- An agent turn can no longer have the setup command's `git submodule update` run a program of its own
+  ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)): a hook, a filter or a setting it writes in a
+  submodule's git directory, or a `submodule.<name>.update` command in the repository's configuration, could
+  write code that git ignores, and the gate ran it. A replace ref or a forged commit-graph file there could
+  give the submodule other files. Before each later setup command the driver now makes each submodule's git
+  directory in the run's worktree again as git clones it, and keeps its commits. What it does not know there,
+  such as a damaged git directory, git-annex's objects or the record of a `git worktree`, it moves to a
+  `pharn-loop-left-*` directory beside `modules/` in the worktree's git directory, or in the submodule's own
+  `.git` directory. `pharn-loop clean` does not look inside: copy out what you need before it
+  ([how](https://github.com/pharn-dev/pharn-loop/blob/main/docs/LIMITS.md)). Your own
+  `submodule.<name>.update = !<command>` in the repository's configuration does not run in a run either: set
+  it in your global configuration. A submodule whose `.git` names a repository that no round makes again no
+  longer counts as checked out once the run moves it, and a worktree whose `commondir` a turn changed stops the run
+  `terminal (git-error)` before the setup command.
 - An object an agent turn stores under another object's id, beside the true one in another pack, no
   longer hides a change from the driver's own comparisons
   ([CORE-1384](https://linear.app/pharn-dev/issue/CORE-1384)). git reads an object by its id and does

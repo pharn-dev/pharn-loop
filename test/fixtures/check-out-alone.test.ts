@@ -18,7 +18,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
@@ -754,6 +754,305 @@ describe("a submodule", () => {
     expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
     expect(listing(lib.dir)).toEqual(persons);
     expect(lib.git("status", "--porcelain")).toBe("MM lib.js\n");
+  });
+
+  /** The git directory of the worktree itself, and that of the submodule checked out at `path` in it. */
+  const gitDirOf = ({ repo, root }: Worktree, path = "."): string =>
+    repo.git("-C", join(root, path), "rev-parse", "--absolute-git-dir").trim();
+
+  /** Writes a post-checkout hook, attributes and a filter in the git directory `gitDir`, as a turn can. */
+  function plantPrograms(repo: FixtureRepo, gitDir: string): void {
+    write(gitDir, "hooks/post-checkout", "#!/bin/sh\ntouch ran\n");
+    chmodSync(join(gitDir, "hooks/post-checkout"), 0o755);
+    write(gitDir, "info/attributes", "other.js filter=x\n");
+    repo.git("config", "--file", join(gitDir, "config"), "filter.x.smudge", "touch ran; cat");
+  }
+
+  /** Expects none of what plantPrograms wrote in `gitDir`, which is a repository still. */
+  function expectNoPrograms(repo: FixtureRepo, gitDir: string): void {
+    expect(existsSync(join(gitDir, "hooks/post-checkout"))).toBe(false);
+    expect(existsSync(join(gitDir, "info/attributes"))).toBe(false);
+    expect(readFileSync(join(gitDir, "config"), "utf8")).not.toContain("filter");
+    expect(repo.git(`--git-dir=${gitDir}`, "cat-file", "-t", "HEAD")).toBe("commit\n");
+  }
+
+  test("at the commit recorded before has its git directory made again as git clones it (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    const gitDir = gitDirOf(worktree, "lib");
+    plantPrograms(repo, gitDir);
+    alone({ before });
+    expectNoPrograms(repo, gitDir);
+    // Nothing is cloned again: git finds the commit there.
+    repo.git("-C", root, "submodule", "update", "--quiet");
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("1\n");
+    expect(existsSync(join(root, "lib/ran"))).toBe(false);
+  });
+
+  test("the run moved has its git directory made again too, and git finds it clean, also after a git killed there and with a split index (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before, git } = worktree;
+    moveLib(worktree);
+    const gitDir = gitDirOf(worktree, "lib");
+    plantPrograms(repo, gitDir);
+    repo.git("-C", join(root, "lib"), "config", "core.splitIndex", "true");
+    writeFileSync(join(gitDir, "index.lock"), "");
+    // Done again, as when the driver is killed and the run goes on: also with only part of it made.
+    for (let time = 0; time < 2; time += 1) {
+      alone({ before });
+      expectNoPrograms(repo, gitDir);
+      expect(repo.git("-C", join(root, "lib"), "status", "--porcelain")).toBe("");
+      expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+      expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
+      for (const name of ["index", "hooks", "info"]) rmSync(join(gitDir, name), { recursive: true });
+      writeFileSync(join(gitDir, "config.pharn-loop"), "[");
+      plantPrograms(repo, gitDir);
+      // What a resume asks of the work tree first.
+      expect(git.holdsOnly(root, git.head(root))).toBe(true);
+    }
+  });
+
+  test("the run added with its git directory in the work tree has that one made again, with its own submodule's (CORE-1375)", () => {
+    const worktree = withWorktree(FILES);
+    const { repo, root, alone, git } = worktree;
+    const vendor = createFixtureRepo({ "v.js": "v\n" });
+    onTestFinished(vendor.cleanup);
+    const before = git.head(root);
+    const nested = join(root, "nested");
+    repo.git("init", "--quiet", nested);
+    repo.git("-C", nested, ...ALLOW, "submodule", "add", "--quiet", vendor.dir, "vendor");
+    repo.git("-C", nested, ...AS, "commit", "--quiet", "--message", "vendor");
+    repo.git("-C", root, "add", "nested");
+    repo.git("-C", root, "commit", "--quiet", "--message", "nested");
+    const gitDirs = [join(nested, ".git"), join(nested, ".git/modules/vendor")];
+    for (const gitDir of gitDirs) plantPrograms(repo, gitDir);
+    alone({ before });
+    for (const gitDir of gitDirs) expectNoPrograms(repo, gitDir);
+    for (const at of [nested, join(nested, "vendor")]) expect(repo.git("-C", at, "status", "--porcelain"), at).toBe("");
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
+  });
+
+  test("whose git directory holds a directory nobody may write has that removed too (CORE-1375)", () => {
+    const worktree = withLib();
+    const gitDir = gitDirOf(worktree, "lib");
+    const kept = join(gitDir, "annex/objects/KEY");
+    write(kept, "file");
+    chmodSync(kept, 0o555);
+    // So that the fixture can be removed when the test fails.
+    onTestFinished(() => {
+      if (existsSync(kept)) chmodSync(kept, 0o755);
+    });
+    worktree.alone({ before: worktree.before });
+    expect(existsSync(join(gitDir, "annex"))).toBe(false);
+  });
+
+  test("whose HEAD is a symbolic link, as git writes it with core.preferSymlinkRefs, keeps a commit made only there (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    const gitDir = gitDirOf(worktree, "lib");
+    const lib = join(root, "lib");
+    repo.git("-C", lib, "checkout", "--quiet", "-B", "work");
+    repo.git("-C", lib, ...AS, "commit", "--quiet", "--allow-empty", "--message", "only here");
+    const only = repo.git("-C", lib, "rev-parse", "HEAD").trim();
+    rmSync(join(gitDir, "HEAD"));
+    symlinkSync("refs/heads/work", join(gitDir, "HEAD"));
+    expect(repo.git("-C", lib, "rev-parse", "HEAD").trim()).toBe(only);
+    alone({ before });
+    expect(repo.git(`--git-dir=${gitDir}`, "cat-file", "-t", only).trim()).toBe("commit");
+    expect(repo.git(`--git-dir=${gitDir}`, "rev-parse", "refs/heads/work").trim()).toBe(only);
+  });
+
+  // git names a hook in its configuration from 2.54: an older one runs none.
+  test("has its git directory made again with no hook of a person's own configuration run (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, alone, before } = worktree;
+    const ran = join(dirname(repo.dir), "ran");
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "hook.x.event", "reference-transaction");
+    repo.git("config", "--file", global, "hook.x.command", `touch ${JSON.stringify(ran)}`);
+    repo.env.GIT_CONFIG_GLOBAL = global;
+    createGit(repo.env).checkOutAlone(worktree.common, worktree.root, { keep: [], before, setAside: false });
+    expect(existsSync(ran)).toBe(false);
+    alone({ before });
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test.runIf(process.platform === "darwin")(
+    "is refused before anything is removed when another file system is mounted at modules/ itself (CORE-1375)",
+    () => {
+      const worktree = withLib();
+      const modules = join(gitDirOf(worktree), "modules");
+      const image = join(dirname(worktree.repo.dir), "volume.dmg");
+      execFileSync("hdiutil", ["create", "-quiet", "-size", "4m", "-fs", "HFS+", "-volname", "persons", image]);
+      rmSync(modules, { recursive: true });
+      mkdirSync(modules);
+      execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", modules, image]);
+      try {
+        write(modules, "persons.txt");
+        write(worktree.root, "b.local");
+        // lib's git directory is gone, so lib is not checked out any more.
+        rmSync(join(worktree.root, "lib"), { recursive: true });
+        let refused = "";
+        try {
+          worktree.alone({ before: worktree.before });
+        } catch (error) {
+          refused = (error as Error).message;
+        }
+        // The files first: they are what a round removed.
+        expect(existsSync(join(modules, "persons.txt"))).toBe(true);
+        expect(existsSync(join(worktree.root, "b.local"))).toBe(true);
+        expect(refused).toContain("another file system is mounted in");
+      } finally {
+        execFileSync("hdiutil", ["detach", "-quiet", modules]);
+      }
+    },
+  );
+
+  describe("no git directory but the run's own is written, and nothing out of it is removed (CORE-1375)", () => {
+    /** A repository of a person's beside the fixture's, with programs of theirs in it. */
+    function personsRepository({ repo, lib }: { repo: FixtureRepo; lib: FixtureRepo }): string {
+      const at = join(dirname(repo.dir), "persons");
+      repo.git(...ALLOW, "clone", "--quiet", "--bare", lib.dir, at);
+      plantPrograms(repo, at);
+      return at;
+    }
+
+    test.each<[string, (gitDir: string, persons: string) => void]>([
+      [
+        "a symbolic link in the place of modules/",
+        (gitDir, persons) => {
+          rmSync(join(gitDir, "modules"), { recursive: true });
+          symlinkSync(dirname(persons), join(gitDir, "modules"));
+        },
+      ],
+      [
+        "a symbolic link in the place of a submodule's git directory",
+        (gitDir, persons) => {
+          rmSync(join(gitDir, "modules/lib"), { recursive: true });
+          symlinkSync(persons, join(gitDir, "modules/lib"));
+        },
+      ],
+      [
+        "a symbolic link with a .. in it, below modules/",
+        (gitDir, persons) => {
+          mkdirSync(join(gitDir, "modules/deep"));
+          symlinkSync(relative(join(gitDir, "modules/deep"), persons), join(gitDir, "modules/deep/other"));
+        },
+      ],
+      [
+        "symbolic links in the place of what a submodule's git directory holds",
+        (gitDir, persons) => {
+          for (const name of ["hooks", "info", "refs", "modules", "config", "HEAD"]) {
+            rmSync(join(gitDir, "modules/lib", name), { recursive: true, force: true });
+            symlinkSync(join(persons, name), join(gitDir, "modules/lib", name));
+          }
+        },
+      ],
+      [
+        "a .git file in modules/ that names it",
+        (gitDir, persons) => {
+          write(gitDir, "modules/other/.git", `gitdir: ${persons}\n`);
+        },
+      ],
+      [
+        "a commondir of a submodule's git directory that names it",
+        (gitDir, persons) => {
+          writeFileSync(join(gitDir, "modules/lib/commondir"), `${persons}\n`);
+        },
+      ],
+      [
+        "a core.worktree of a submodule's git directory that names it",
+        (gitDir, persons) => {
+          const file = join(gitDir, "modules/lib/config");
+          execFileSync("git", ["config", "--file", file, "core.worktree", persons]);
+        },
+      ],
+    ])("%s", (_how, plant) => {
+      const worktree = withLib();
+      const { alone, before } = worktree;
+      const persons = personsRepository(worktree);
+      // What the link in modules/' place would lead to has more in it than the repository: the fixture's own.
+      const own = join(dirname(persons), "repo-beside");
+      write(own, "hooks/post-checkout");
+      const held = [listing(persons), listing(own)];
+      plant(gitDirOf(worktree), persons);
+      alone({ before });
+      expect([listing(persons), listing(own)]).toEqual(held);
+    });
+
+    test("the .git of a moved submodule, a file or a link that names it", () => {
+      for (const link of [false, true]) {
+        const worktree = withLib();
+        const { root, alone, before, git, repo } = worktree;
+        moveLib(worktree);
+        const at = join(dirname(repo.dir), "elsewhere");
+        cpSync(gitDirOf(worktree, "lib"), at, { recursive: true });
+        repo.git("config", "--file", join(at, "config"), "core.worktree", join(root, "lib"));
+        plantPrograms(repo, at);
+        rmSync(join(root, "lib/.git"));
+        if (link) symlinkSync(at, join(root, "lib/.git"));
+        else writeFileSync(join(root, "lib/.git"), `gitdir: ${at}\n`);
+        const held = listing(at);
+        alone({ before });
+        expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
+        expect(listing(at)).toEqual(held);
+        expect(git.notCheckedOut(root, "HEAD", {})).toEqual({
+          lib: `${repo.git("-C", root, "rev-parse", "HEAD:lib").trim()} elsewhere`,
+        });
+      }
+    });
+
+    test.each<[string, RegExp, (worktree: Worktree) => void]>([
+      [
+        "a commondir of the worktree's git directory that names another",
+        /its commondir was changed/,
+        (worktree) => {
+          const away = join(dirname(worktree.repo.dir), "own");
+          cpSync(worktree.common, away, { recursive: true });
+          writeFileSync(join(gitDirOf(worktree), "commondir"), `${away}\n`);
+        },
+      ],
+      [
+        "a symbolic link in the place of .git/worktrees, from which commondir leads elsewhere",
+        /its commondir was changed/,
+        (worktree) => {
+          const away = join(dirname(worktree.repo.dir), "own");
+          cpSync(worktree.common, away, { recursive: true });
+          rmSync(join(away, "worktrees"), { recursive: true });
+          renameSync(join(worktree.common, "worktrees"), join(away, "worktrees"));
+          symlinkSync(join(away, "worktrees"), join(worktree.common, "worktrees"));
+        },
+      ],
+      [
+        "a symbolic link in the place of .git/worktrees, with a commondir that names the repository's by its path",
+        /worktrees is a symbolic link/,
+        (worktree) => {
+          const away = join(dirname(worktree.repo.dir), "moved");
+          writeFileSync(join(gitDirOf(worktree), "commondir"), `${realpathSync(worktree.common)}\n`);
+          renameSync(join(worktree.common, "worktrees"), away);
+          symlinkSync(away, join(worktree.common, "worktrees"));
+        },
+      ],
+      [
+        "a symbolic link in the place of the worktree's git directory",
+        /is a symbolic link/,
+        (worktree) => {
+          const gitDir = gitDirOf(worktree);
+          const away = join(dirname(worktree.repo.dir), "moved");
+          renameSync(gitDir, away);
+          writeFileSync(join(away, "commondir"), `${realpathSync(worktree.common)}\n`);
+          symlinkSync(away, gitDir);
+        },
+      ],
+    ])("%s is refused before anything is removed", (_how, why, plant) => {
+      const worktree = withLib();
+      write(worktree.root, "b.local");
+      plantPrograms(worktree.repo, gitDirOf(worktree, "lib"));
+      plant(worktree);
+      const held = listing(dirname(worktree.repo.dir));
+      expect(() => worktree.alone({ before: worktree.before })).toThrow(why);
+      expect(listing(dirname(worktree.repo.dir))).toEqual(held);
+    });
   });
 
   test("the tree id follows the files in the directory of one that is not checked out", () => {

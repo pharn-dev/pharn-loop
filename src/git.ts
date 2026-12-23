@@ -43,6 +43,7 @@ import {
   outerNames,
   ownValue,
   PROGRAM_SETTINGS,
+  setupSettings,
   smudges,
   transportSettings,
 } from "./conversions.js";
@@ -53,6 +54,7 @@ import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { isNewer } from "./init/semver.js";
 import { pathFrom } from "./repository.js";
+import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
 import { shown } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
 import { guardOf } from "./worktree-path.js";
@@ -523,8 +525,10 @@ export interface Git {
    * `.git` whose repository has that directory as its work tree and sets no sparse checkout (`core.sparseCheckout`, as
    * git reads it there). For one that sets a sparse checkout, a space and a hash of the paths of the files of the
    * recorded commit that are not on disk follow the commit, so that one which leaves out other files, or is not checked
-   * out at all, gets another id (CORE-1376). The submodules of a checked-out one, sparse or not, are read against the
-   * commit recorded for it, or against its HEAD when its repository lacks that commit. `before` is an earlier answer for
+   * out at all, gets another id (CORE-1376). One counts too, with a space and `elsewhere` last, when its git directory is
+   * neither under `modules/` in that of `cwd` nor its own `.git` directory or below one of a submodule that holds it: no
+   * round makes that one again as git clones it (CORE-1375). The submodules of a checked-out one, sparse or not, are read
+   * against the commit recorded for it, or against its HEAD when its repository lacks that commit. `before` is an earlier answer for
    * the same work tree, if there is one: it could name none inside a submodule that was not checked out then, which it
    * has with the commit alone. Inside one that is now, one is left out while the commit `before` has for the outer one
    * records it at the same commit, and named when that commit is not there to read.
@@ -589,11 +593,17 @@ export interface Git {
    * The files `keep` names, relative to `path`, are not touched. And a checked-out submodule whose recorded commit is
    * another than `before`, a commit or a tree, records for it, at any depth, is left checked out at that commit, every
    * file of it whatever sparse checkout its repository sets, with nothing else in it: the gate has to run on it
-   * (CORE-1277). Its repository is only read.
+   * (CORE-1277).
+   *
+   * Last, each submodule's git directory that is the run's, those under `modules/` in the worktree's own and the `.git`
+   * directory of a submodule left checked out, is made again as git clones it, with its objects and refs
+   * (renewRepositories, CORE-1375): the setup command's `git submodule update` then starts no program that an agent turn
+   * named there. A repository elsewhere that the `.git` of such a submodule names is only read.
    *
    * Refused before anything is removed, as `removeWorktree` refuses: a path that is not named by a run id, that git does
    * not record as a worktree of this repository, or whose directory is not that worktree any more, a symbolic link or
-   * another repository in its place included; and one that another file system is mounted in. No symbolic link in it is
+   * another repository in its place included, or whose own git directory shares another one; and one that another file
+   * system is mounted in, or in the git directory of a submodule. No symbolic link in it is
    * followed. With `setAside`, only the files of the commit are removed, which the caller knows to be as the commit holds
    * them, and any other is moved to a new directory beside the worktree, whose path is returned; null when none was.
    * With `objects`, an object directory, the commit is checked out from the objects there instead of the repository's,
@@ -871,6 +881,35 @@ function programListing(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly s
   // 1: no key matched.
   if (listed.status === 1 && listed.error === undefined) return "";
   return outputOf(args, listed);
+}
+
+/**
+ * What the setup command's git reads each commit with: a clone it makes of a repository on this machine gets the
+ * commit-graph file of that one, which can give a commit another tree, and no round has made that clone again (CORE-1375).
+ */
+const CLONED_AS_RECORDED = [["core.commitGraph", "false"]] as const;
+
+/** The settings that name a program `git submodule update` starts in the superproject, or a git directory it runs in. */
+const SETUP_PROGRAMS = "^(submodule\\..*\\.(update|gitdir)|core\\.fsmonitor)$";
+
+/**
+ * `env` for the setup command in the run's worktree `cwd`, with each program turned off that the repository's own
+ * configuration has `git submodule update` start: a `!<command>` in `submodule.<name>.update`, and `core.fsmonitor`; and
+ * with each submodule's git directory where a round makes it again, whatever `submodule.<name>.gitdir` says (git 2.54).
+ */
+export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const judged = withoutFetch(judgeEnv(env));
+  // It makes `git config`, and no other command, read only the file it names, as createGit says.
+  delete judged.GIT_CONFIG;
+  const args = ["config", "--null", "--show-scope", "--get-regexp", SETUP_PROGRAMS];
+  // Status 0 at least: every git call here sets `core.fsmonitor` itself (DRIVER_CONFIG). That one, the last of the listing,
+  // is nobody's configuration, so it does not count.
+  const listed = outputOf(args, spawnGit(cwd, args, { env: judged })).replace(/command\0core\.fsmonitor\n\0$/, "");
+  const modules = (): string => {
+    const own = ["rev-parse", "--absolute-git-dir"];
+    return join(outputOf(own, spawnGit(cwd, own, { env: judged })).replace(/\n$/, ""), "modules");
+  };
+  return withSettings(env, [...CLONED_AS_RECORDED, ...setupSettings(listed, modules)]);
 }
 
 /**
@@ -1188,6 +1227,16 @@ export function lstatIfPresent(path: string | Buffer): Stats | undefined {
   }
 }
 
+/** True when the system finds the same directory at `path` and at `other`, neither path changed first. */
+function isSamePlace(path: string, other: string): boolean {
+  try {
+    return realpathSync.native(path) === realpathSync.native(other);
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+}
+
 /**
  * The real path of `path`, its symbolic links resolved, or undefined when nothing is there: no entry, or a file where a
  * directory of the path should be (ENOTDIR). Any other error, such as a directory above it that cannot be searched,
@@ -1354,9 +1403,17 @@ function filesId(path: string): string | null {
 /** The hash `leftOutId` gives when every file is there. */
 const NOTHING_LEFT_OUT = createHash("sha1").digest("hex");
 
+/** What the id of a submodule ends with whose git directory is not the run's (`notCheckedOut`). */
+const ELSEWHERE = "elsewhere";
+
+/** What `before`, an answer of `notCheckedOut`, has for the submodule `name` after its commit; empty for none. */
+function marksOf(before: Readonly<Record<string, string>>, name: string): string[] {
+  return Object.hasOwn(before, name) ? (before[name]?.split(" ").slice(1) ?? []) : [];
+}
+
 /** True when `before`, an answer of `notCheckedOut`, has the submodule `name` as checked out, with files left out. */
 function wasSparse(before: Readonly<Record<string, string>>, name: string): boolean {
-  return Object.hasOwn(before, name) && before[name]?.includes(" ") === true;
+  return marksOf(before, name).some((mark) => mark !== ELSEWHERE);
 }
 
 /**
@@ -1364,7 +1421,7 @@ function wasSparse(before: Readonly<Record<string, string>>, name: string): bool
  * undefined for any other: `before` then names those of its own submodules that were not checked out.
  */
 function commitNotCheckedOut(before: Readonly<Record<string, string>>, name: string): string | undefined {
-  return Object.hasOwn(before, name) && !wasSparse(before, name) ? before[name] : undefined;
+  return Object.hasOwn(before, name) && marksOf(before, name).length === 0 ? before[name] : undefined;
 }
 
 /** The bytes hashFileAt reads at a time. */
@@ -2090,7 +2147,8 @@ export function createGit(
   /**
    * The submodules `treeish` records that are not checked out under `cwd`, at any depth, each as its path with `prefix`
    * before it and its id (`notCheckedOut`). `then` is the tree that the commit of `cwd`'s repository recorded for `before`
-   * holds, when `cwd` is a submodule that was not checked out for it, else null.
+   * holds, when `cwd` is a submodule that was not checked out for it, else null. `holders` gives the directories that hold
+   * the run's own submodule repositories, but for the `.git` directories of the submodules in `cwd`.
    */
   const absent = (
     cwd: string,
@@ -2099,9 +2157,11 @@ export function createGit(
     before: Readonly<Record<string, string>>,
     then: string | null,
     leftOut: boolean,
+    holders: () => Holders,
     objects?: string,
   ): [string, string][] => {
     const found: [string, string][] = [];
+    let above: Holders | undefined;
     const was = new Map(then === null ? [] : gitlinks(cwd, then, objects).map((link) => [link.path, link.commit]));
     for (const { path, commit } of gitlinks(cwd, treeish, objects)) {
       const name = `${prefix}${path}`;
@@ -2120,17 +2180,23 @@ export function createGit(
       // and one `before` has with a hash, whatever its repository sets now, while a file is not there. Its id says what
       // is not there, so that one that leaves out other files, or was or is not checked out at all, is another
       // (CORE-1376). Its own submodules are read too.
+      const marks: string[] = [];
       const counts = setsSparseCheckout(at) || (leftOut && leftOutIn(dir).length > 0);
       if (counts || (leftOut && wasSparse(before, name))) {
         const missing = recorded === null ? "none" : leftOutId(dir, recorded, objects);
-        // Inside one that was not checked out for `before`, which could not name it, this one was not checked out either:
-        // with `leftOut`, one that leaves files out now is another.
-        if ((counts || missing !== NOTHING_LEFT_OUT) && (leftOut || was.get(path) !== commit)) {
-          found.push([name, `${commit} ${missing}`]);
-        }
+        if (counts || missing !== NOTHING_LEFT_OUT) marks.push(missing);
       }
+      // So does one whose git directory is not the run's: a round makes only the run's own again as git clones them, so
+      // another could name a program that the setup command's git starts (CORE-1375).
+      above ??= holders();
+      const dotGit = directoryIn(cwd, `${path}/.git`);
+      const held = dotGit === null ? above : { ...above, repositories: [...above.repositories, dotGit] };
+      if (!isRenewed(held, git(dir, "rev-parse", "--absolute-git-dir"))) marks.push(ELSEWHERE);
+      // Inside one that was not checked out for `before`, which could not name it, this one was not checked out either:
+      // with `leftOut`, one that leaves files out now is another.
+      if (marks.length > 0 && (leftOut || was.get(path) !== commit)) found.push([name, [commit, ...marks].join(" ")]);
       if (recorded === null) continue;
-      found.push(...absent(dir, recorded, `${name}/`, before, thenTree, leftOut, objects));
+      found.push(...absent(dir, recorded, `${name}/`, before, thenTree, leftOut, () => held, objects));
     }
     return found;
   };
@@ -2205,8 +2271,8 @@ export function createGit(
   /**
    * The git directory of the run's worktree `path`, once the directory there is that worktree: a directory itself, not a
    * symbolic link to one, whose `.git` names the directory git records for this path in the repository at `root`, and
-   * the repository's own git directory, which that one shares. Throws otherwise, as `git worktree remove` refuses a
-   * directory whose `.git` does not point back.
+   * the repository's own git directory, which that one shares and its `commondir` names. Throws otherwise, as
+   * `git worktree remove` refuses a directory whose `.git` does not point back.
    */
   const runGitDir = (root: string, path: string): { gitDir: string; commonDir: string } => {
     if (!isRunId(basename(path))) throw new Error(`not a run's worktree: ${path}`);
@@ -2229,6 +2295,20 @@ export function createGit(
       (dir) => real !== undefined && realpathIfPresent(dir) === real && pointsHere(dir),
     );
     if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
+    // A round writes and removes files there: a link could lead to another directory (CORE-1375).
+    if (lstatIfPresent(own)?.isDirectory() !== true) {
+      throw new Error(`${path} is not the worktree git records there: ${own} is a symbolic link`);
+    }
+    // The setup command's git reads the configuration `commondir` leads to, and a turn can write it (CORE-1375).
+    // As git finds it, each link of the path followed before a `..` in it: `resolve` takes the `..` first.
+    const shares = readIfThere(join(own, "commondir"))?.replace(/\n$/, "");
+    if (shares === undefined || !isSamePlace(isAbsolute(shares) ? shares : `${own}/${shares}`, commonDir)) {
+      throw new Error(`${path} shares another git directory than this repository's: its commondir was changed`);
+    }
+    // The same through the directory above it, whose `commondir` can still name the repository's by an absolute path.
+    if (lstatIfPresent(dirname(own))?.isDirectory() !== true) {
+      throw new Error(`${path} is not the worktree git records there: ${dirname(own)} is a symbolic link`);
+    }
     return { gitDir: own, commonDir };
   };
   /**
@@ -3007,7 +3087,21 @@ export function createGit(
       Object.fromEntries(unrecorded(cwd, treeish, "", filters, objects)),
     alteredSubmodules: (cwd, treeish, objects) => Object.fromEntries(altered(cwd, treeish, "", objects)),
     notCheckedOut: (cwd, treeish, before, leftOut = false, objects) =>
-      Object.fromEntries(absent(cwd, treeish, "", before, null, leftOut, objects)),
+      Object.fromEntries(
+        absent(
+          cwd,
+          treeish,
+          "",
+          before,
+          null,
+          leftOut,
+          () => {
+            const modules = directoryIn(git(cwd, "rev-parse", "--absolute-git-dir"), "modules");
+            return { modules: modules === null ? [] : [modules], repositories: [] };
+          },
+          objects,
+        ),
+      ),
     leftOut: (cwd) => leftOutIn(cwd).map(pathText),
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
@@ -3083,6 +3177,13 @@ export function createGit(
       const { gitDir, commonDir } = runGitDir(root, path);
       const mounted = mountPointIn(path);
       if (mounted !== null) throw new Error(`another file system is mounted in the worktree, at ${mounted}`);
+      // The git directories of the run's submodules, which it makes again below (CORE-1375).
+      const modules = directoryIn(gitDir, "modules");
+      // Read from the directory above: one mounted at `modules` itself counts too.
+      const mountedThere = modules === null ? null : mountPointIn(gitDir);
+      if (mountedThere !== null) {
+        throw new Error(`another file system is mounted in a submodule's git directory, at ${mountedThere}`);
+      }
       // With no GIT_DIR or GIT_WORK_TREE of the environment, and both named on the command line: neither a variable nor a
       // `core.worktree` the run wrote can make the reset act on another work tree.
       const inWorktree = worktreeEnv(env);
@@ -3113,6 +3214,10 @@ export function createGit(
       // A directory a turn made read-only would stop the removal halfway: each is opened first, inside the verified
       // worktree only, and one the run's user cannot open stops it before anything is removed.
       const opened = openDirectories(path, spared);
+      // And those of the submodules' git directories: git-annex, for one, keeps its objects in read-only ones.
+      const repositories = moved.map(({ path: at }) => directoryIn(path, `${at}/.git`)).filter((dir) => dir !== null);
+      const holders: Holders = { modules: modules === null ? [] : [modules], repositories };
+      for (const dir of [...holders.modules, ...holders.repositories]) openDirectories(dir, []);
       const aside = emptyWorkTree(path, spared, committed, opened);
       // A new index, and a checkout of every file whatever sparse checkout a turn set: no file the commit holds is left
       // off the disk for a test to write and remove unseen (CORE-1342).
@@ -3127,65 +3232,78 @@ export function createGit(
         `--work-tree=${path}`,
         ...reset,
       );
-      for (const { path: at, commit, repository } of moved) {
-        // Into an index of its own: the `.git` of a submodule can name any repository, a person's included.
-        const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
-        try {
+      // Each moved submodule's into an index of its own: its `.git` can name any repository, a person's included.
+      const indexes = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
+      const indexOf = (at: number): string => join(indexes, String(at));
+      try {
+        for (const [index, { path: at, commit, repository }] of moved.entries()) {
           const dir = startablePath(join(path, at));
           const off = filtersOff(dir, hooksOff(dir, inWorktree), conversions.filters, {
             gitArgs: [`--git-dir=${repository}`],
             checkout: true,
             submodule: true,
           });
-          const reads = { ...off, ...from, GIT_INDEX_FILE: join(scratch, "index"), GIT_ATTR_NOSYSTEM: "1" };
+          const reads = { ...off, ...from, GIT_INDEX_FILE: indexOf(index), GIT_ATTR_NOSYSTEM: "1" };
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342). Its line ends are a clone's, as
-          // the worktree's are.
-          const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
+          // the worktree's are. The index in one file: it goes to the repository below.
+          const place = [`--git-dir=${repository}`, `--work-tree=${dir}`, "-c", "core.splitIndex=false"];
           // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none.
           const clone = [...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, "-c", `core.attributesFile=${devNull}`];
           // And no file of a submodule inside it: `submodule.recurse` in its configuration would have git check those out,
           // from repositories of their own that no copy holds and with the filters these set. git clears for them every
           // variable that says otherwise here.
           write(dir, reads, ...clone, ...place, "read-tree", "--reset", "-u", "--no-recurse-submodules", commit);
-        } finally {
-          rmSync(scratch, { recursive: true, force: true });
         }
-      }
-      // The checkout converts what the commit holds as git's configuration and attributes say, those an agent turn
-      // writes in the git directory the worktree shares included: the gate would run other files than the commit holds
-      // (CORE-1345).
-      // From the copy too, when there is one: what the checkout wrote is read back against the objects it was written from.
-      const reads = {
-        ...inWorktree,
-        ...common,
-        ...NO_FETCH,
-        ...from,
-      };
-      const gitArgs = [`--git-dir=${gitDir}`];
-      // Each as its id: the git directory notAsCommitted makes holds no ref.
-      const idOf = (name: string): string => {
-        const args = ["rev-parse", "--verify", name];
-        return outputOf(args, spawnGit(path, [...gitArgs, ...args], { env: reads })).trim();
-      };
-      const read = objects ?? join(commonDir, "objects");
-      const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
-      const { converted, folded, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
-      // An attribute in a submodule's own git directory converts its files at the checkout above too (CORE-1368).
-      for (const { path: at, commit, repository } of moved) {
-        const files = submoduleReadBack(startablePath(join(path, at)), repository, commit, objects);
-        converted.push(...files.converted.map((file) => `${at}/${file}`));
-        for (const [file, [own, other]] of files.folded)
-          folded.set(`${at}/${file}`, [`${at}/${own}`, `${at}/${other}`]);
-      }
-      if (converted.length + folded.size + edited.length > 0) {
-        const said = [
-          ...writtenOtherwiseMessages({ converted, folded }),
-          ...(edited.length > 0 ? [editedMessage(edited)] : []),
-        ];
-        const moved =
-          aside === null ? "" : `; what the work tree held beside the commit may be yours, and is in ${aside}`;
-        throw new Error(`${said.join("; ")}${moved}`);
+        // The checkout converts what the commit holds as git's configuration and attributes say, those an agent turn
+        // writes in the git directory the worktree shares included: the gate would run other files than the commit holds
+        // (CORE-1345).
+        // From the copy too, when there is one: what the checkout wrote is read back against the objects it was written from.
+        const reads = {
+          ...inWorktree,
+          ...common,
+          ...NO_FETCH,
+          ...from,
+        };
+        const gitArgs = [`--git-dir=${gitDir}`];
+        // Each as its id: the git directory notAsCommitted makes holds no ref.
+        const idOf = (name: string): string => {
+          const args = ["rev-parse", "--verify", name];
+          return outputOf(args, spawnGit(path, [...gitArgs, ...args], { env: reads })).trim();
+        };
+        const read = objects ?? join(commonDir, "objects");
+        const ids = { commit: idOf("HEAD^{commit}"), before: idOf(`${before}^{tree}`) };
+        const { converted, folded, edited } = readBack(path, { gitDir, ...ids, reads, objects: read, conversions });
+        // An attribute in a submodule's own git directory converts its files at the checkout above too (CORE-1368).
+        for (const { path: at, commit, repository } of moved) {
+          const files = submoduleReadBack(startablePath(join(path, at)), repository, commit, objects);
+          converted.push(...files.converted.map((file) => `${at}/${file}`));
+          for (const [file, [own, other]] of files.folded)
+            folded.set(`${at}/${file}`, [`${at}/${own}`, `${at}/${other}`]);
+        }
+        if (converted.length + folded.size + edited.length > 0) {
+          const said = [
+            ...writtenOtherwiseMessages({ converted, folded }),
+            ...(edited.length > 0 ? [editedMessage(edited)] : []),
+          ];
+          const moved =
+            aside === null ? "" : `; what the work tree held beside the commit may be yours, and is in ${aside}`;
+          throw new Error(`${said.join("; ")}${moved}`);
+        }
+        // The setup command runs next: each submodule's git directory is as git clones it, and names no program a turn chose
+        // (CORE-1375). Only those of the run are written: under its own git directory, and the `.git` of a moved submodule
+        // that is a directory. A link in the place of `modules` goes, and what it names stays.
+        if (modules === null) rmSync(join(gitDir, "modules"), { force: true });
+        const own = [...moved.entries()].filter(([, { repository }]) => isRenewed(holders, repository));
+        // `git init` writes a ref, which runs a hook your configuration names.
+        const making = withoutFetch(hooksOff(path, inWorktree));
+        renewRepositories(holders, gitDir, (cwd, args) =>
+          outputOf(args, spawnGit(cwd, args, { env: making, bytes: true })).toString("latin1"),
+        );
+        // A moved submodule stays checked out, so git needs the index of what was written there.
+        for (const [index, { repository }] of own) copyFileSync(indexOf(index), join(repository, "index"));
+      } finally {
+        rmSync(indexes, { recursive: true, force: true });
       }
       return aside;
     },

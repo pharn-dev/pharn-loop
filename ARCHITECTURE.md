@@ -73,7 +73,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    attribute, a setting or a filter no committed `.gitattributes` holds, one git-crypt
    encrypts that the run changed and does not hold encrypted with the key it started with, or one
    something else changed, stops the run `terminal (git-error)` before the setup command. The files of a
-   submodule left checked out are read back the same way. So green
+   submodule left checked out are read back the same way. Last, the driver makes each submodule's git
+   directory in the worktree again as git clones it, with its commits, so that the setup command's
+   `git submodule update` starts no hook, filter or setting an agent turn wrote there. So green
    is about the commit the run delivers. A setup command that fails there, leaves files the commit does not hold, or leaves one it holds off the disk, marked
    skip-worktree, makes the round red: it passed on the base. So does one that leaves a checked-out submodule with a
    file otherwise than the commit recorded for it holds it, and than just before the first agent turn, and one after

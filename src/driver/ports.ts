@@ -98,7 +98,10 @@ export interface GateRequest extends ProcessRequest {
   path: readonly string[];
   /** The most bytes of the command's output the result holds. 0 for none. */
   tailBytes: number;
-  /** True for the setup command: the port runs both kinds alike; a port may tell them apart, as a test's does. */
+  /**
+   * True for the setup command: the port turns off, in its environment alone, the programs that only the repository's own
+   * configuration has `git submodule update` start, and has git read no commit-graph file (CORE-1375).
+   */
   setup?: boolean;
   /**
    * For a gate command of a run whose sandbox is on: that sandbox, as the state keeps it, and the stats the `fileStats`
@@ -274,7 +277,9 @@ export interface Ports {
    * setting outside the commit's own `.gitattributes` says, a file that the base's and the commit's `.gitattributes` both
    * keep in Git LFS that holds the content its pointer names
    * aside: the gate would run other files than a green run delivers (CORE-1345). The same holds for the files of a
-   * submodule left checked out, against the commit recorded for it (CORE-1368). No filter runs at the checkout but those
+   * submodule left checked out, against the commit recorded for it (CORE-1368). Last, it makes the git directory of each
+   * submodule in the worktree again as git clones it, so that the setup command's git starts no program that an agent turn
+   * named there (CORE-1375). No filter runs at the checkout but those
    * `conversions` recorded before the run's first step, whose files it takes as it says there (CORE-1369); it throws when
    * the run changed one it cannot judge.
    */
@@ -424,7 +429,8 @@ export interface Ports {
    * `root`, whether their directory holds files or none, or whose repository sets a sparse checkout, each by its path
    * relative to the root with the commit recorded for it: no gate command runs on that commit, or not on every file of
    * it. For one that sets a sparse checkout, a space and a hash of the paths of the files that are not there follow, and
-   * its own submodules are named too. `before` is the record from just before the run's first agent turn, empty
+   * its own submodules are named too. One whose git directory is not the run's is named too, with ` elsewhere` last: a
+   * round makes only the run's own again before the setup command (CORE-1375). `before` is the record from just before the run's first agent turn, empty
    * when that record is what is read: one inside a submodule that was not checked out then, so that the record could not
    * name it, is left out while the same commit is recorded for it as was then. With `leftOut`, one whose index marks a
    * file skip-worktree that its work tree does not hold is named too, with that hash, and so are one `before` has with a

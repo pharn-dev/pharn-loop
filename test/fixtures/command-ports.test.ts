@@ -53,6 +53,15 @@ describe("the gate", () => {
     expect(req.collected().pids).toHaveLength(1);
   });
 
+  test("a setup command in a repository whose configuration git cannot read does not start, and says why (CORE-1375)", async () => {
+    const repo = createFixtureRepo({ "a.txt": "a\n" });
+    onTestFinished(repo.cleanup);
+    writeFileSync(join(repo.dir, ".git/config"), "[");
+    const outcome = await ports.gate.run({ ...request("touch ran", repo.dir), setup: true });
+    expect(outcome).toMatchObject({ spawnError: expect.stringContaining("cannot be read for the setup command") });
+    expect(existsSync(join(repo.dir, "ran"))).toBe(false);
+  });
+
   test("runs in its working directory, with no standard input", async () => {
     const dir = scratch();
     writeFileSync(join(dir, "here.txt"), "x");

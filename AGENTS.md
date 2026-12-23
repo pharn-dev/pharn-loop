@@ -51,6 +51,8 @@ and reads `status`.
   content, and names an object whose content is not its id's or that the repository does not hold,
   reading the repository through a git directory of its own and fetching nothing (`git.ts` puts what it reads
   of a submodule's own objects in the same copy, in the same way),
+  `submodule-repositories.ts` makes the git directories of a run's submodules again before a later setup
+  command, as git clones them, and says which directories are the run's own,
   `conversions.ts` says which filters a base's `.gitattributes` name and which of them a run may record and
   run in its rounds, those Git LFS and git-crypt set up themselves, and which programs git-lfs may not start there,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a

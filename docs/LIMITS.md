@@ -140,7 +140,12 @@
   there, your global configuration included): a checkout there, the setup command's
   `git submodule update` or a round's, leaves out the files its sparse checkout leaves out, and a test
   could write such a file and remove it unseen
-  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). The red line is the one for a
+  ([CORE-1342](https://linear.app/pharn-dev/issue/CORE-1342)). One whose `.git` names a git directory
+  outside the run's own, or one inside another submodule's where git keeps none, such as below its
+  `objects/`, does not count as checked out either, since no round makes that one again as git
+  clones it ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)). `git submodule update --init` alone
+  leaves that `.git` as it is: remove the submodule's directory first, once no commit is only in the git
+  directory it names. The red line is the one for a
   submodule that is not checked out. One the setup command made sparse before the first agent turn,
   at the same recorded commit, is exempt, and the gate runs on it as the setup command leaves it; a
   turn that then moves it is red. After a later round's setup command, a checked-out submodule whose
@@ -148,14 +153,11 @@
   with the same red line. One the setup command made sparse before the first agent turn is then exempt
   only while the files of its recorded commit that are not there are the ones that were not there just
   before that turn: the run records a hash of their paths
-  ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)). So a turn that rewrites its patterns or
-  its configuration, or writes a hook there, so that the setup command leaves out another file, does
-  not check out a submodule inside it, or no longer checks it out at all, makes the round red, also when
-  its sparse checkout is off by then. What a build or fix turn leaves out for itself does not count when
-  the setup command sets the sparse checkout again each time. When it sets it only where there is none
-  (`git sparse-checkout list || git sparse-checkout set`),
-  the turn's patterns stay, and the round is red for them also when they leave out fewer files;
-  a later turn undoes that with `git -C <submodule> sparse-checkout disable`. One that was not checked
+  ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)). So a turn that writes git's configuration
+  so that the setup command leaves out another file, or no longer checks it out at all, makes the round
+  red, also when its sparse checkout is off by then. What a build or fix turn leaves out for itself does
+  not count: the submodule's git directory is made again before the setup command (below), which then
+  sets its own sparse checkout, also when it sets it only where there is none. One that was not checked
   out before the first agent turn, at any depth, is red the same way when a turn checks it out and the
   setup command, such as `git submodule update` with no `--init`, then checks it out too, with a sparse
   checkout or a file marked skip-worktree that is not there. One whose file the setup command marks and
@@ -349,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -411,11 +413,22 @@
   it does when only their directories, or only the Unicode forms of their names, differ, when the base holds
   the one without it, and when the commit's own `.gitattributes` convert both. So do a file the base keeps encrypted that the turn commits in plaintext, through
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
-  encrypts with another key. A smudge filter the turn sets in the git directory of a submodule the setup
-  command checks out, which adds code to a file of its commit, makes the setup command red (below), so the
-  run stops at its cap. Where the file system tells letter case apart, a test that writes the code under test at a
-  path that differs only in letter case from one of the commit stops the run `needs-person (gate-changed-files)`,
-  also when the turn sets `core.ignoreCase=true`, with which git would pass over that file. A setup script the turn edits, an install script it adds that `npm ci` as the
+  encrypts with another key. A smudge filter the turn sets in your global configuration, which adds
+  code to a file of a submodule's commit when the setup command checks it out, makes the setup command red
+  (below), so the run stops at its cap. Code that works only with what such a filter writes is red in the
+  gate when the turn sets it in the submodule's own git directory, since the setup command's
+  `git submodule update` starts no program an agent turn names there or in the repository's configuration
+  (below, [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)): a smudge filter that changes a file of
+  the submodule, writes one beside it, removes one or writes where git ignores it, a hook, also in a
+  submodule the turn moved, a `submodule.<name>.update` command, a `core.fsmonitor`, and a git directory
+  with a hook that `submodule.<name>.gitdir` names. So is code that loads the files a replace ref or a
+  forged commit-graph file in the submodule's git directory shows for its commit, also in a repository on
+  the same machine that the setup command clones the submodule from again. A submodule
+  whose `.git` names a git directory elsewhere, or one in a place of another's git directory that a round
+  keeps as it is, with such a hook, is red before the gate. Where the
+  file system tells letter case apart, a test that writes the code under test at a path that differs only in
+  letter case from one of the commit stops the run `needs-person (gate-changed-files)`, also when the turn
+  sets `core.ignoreCase=true`, with which git would pass over that file. A setup script the turn edits, an install script it adds that `npm ci` as the
   setup command runs, a script either runs in turn, an install script it adds to a workspace package
   or to a `file:` dependency in the repository, a `.pnpmfile.cjs` or a `pnpm-workspace.yaml` naming a
   hooks file it adds, a `pnpm:devPreinstall` script it adds, a setup script inside a submodule it
@@ -433,18 +446,19 @@
   or before the round of a turn that moves the submodule; and a tree that hides a setup script inside a
   submodule the turn moves, or a file left out of a submodule the setup command made sparse, right after
   the turn. A file that the setup command's checkout adds to a submodule from such a tree, stored beside
-  the true one, makes the setup command red, also when that command stages a file of that name itself where
-  there is none; the round's own checkout of a submodule the turn moves does not write such a file, so the
+  the true one, makes the setup command red, and so does a file that a hook the turn names in your global
+  configuration writes there before that command stages one of that name where there is none; the round's own checkout of a submodule the turn moves does not write such a file, so the
   tests that load it are red. A submodule inside one the turn moves is not checked out by the round, whatever
   `submodule.recurse` the turn set there, so the tests run without it. A file of the commit that the setup command leaves off the disk again, marked
   skip-worktree, in the worktree after a `git reset --hard` that applies a sparse checkout the turn
-  set, or in a checked-out submodule through configuration the turn set there or a hook it wrote in
-  its git directory, makes the setup command red, so the run stops at its cap. So does a file that the
-  patterns the turn rewrites leave out of a submodule the setup command made sparse before the first
-  turn, one that a replace ref keeps out of it once the turn turned that sparse checkout off, and one of
-  such a submodule, or of a submodule inside it, that the setup command no longer checks out, as an
-  `update = none` the turn sets in git's configuration says. So does one left out, in the same ways, of a
-  submodule that only the turn checked out, also inside another. An edited `.pharn/loop.json` is not read, so the
+  set, or in a checked-out submodule through a hook the turn names in your global configuration, makes the
+  setup command red, so the run stops at its cap. So does a file of a submodule the setup command made
+  sparse before the first turn and no longer checks out, as an `update = none` the turn sets in the
+  repository's configuration says. What the turn writes in a submodule's own git directory to leave a file
+  out is gone before the setup command (below), so the test that writes that file, loads it and removes it
+  stops the run `needs-person (gate-changed-files)`: configuration, a hook, other patterns of the sparse
+  checkout the setup command set, a replace ref, and an `update = none` for a submodule inside it, also in a
+  submodule that only the turn checked out, or one inside that. An edited `.pharn/loop.json` is not read, so the
   base's gate runs and is red. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index
@@ -471,7 +485,8 @@
   code no test runs when a `textconv` driver, or `diff.interHunkContext` with
   `diff.suppressBlankEmpty`, shapes the repository's diffs (below). A git directory the turn names in
   its worktree's `commondir`, whose objects show pharn-guard an honest test under the id of one that
-  compares a value with itself, stops the run `terminal (check-error)` (below). A `git` the turn puts
+  compares a value with itself, or whose configuration has the setup command's git run a command, stops
+  the run `terminal (git-error)` before the round's checkout (below). A `git` the turn puts
   in a directory of the `PATH`, the worktree's or the checkout's `node_modules/.bin`, does not hide a
   deleted failing test, while the same command goes on with the run or once `answer` goes on with
   it after the turn asked a question, also when that `git` would write its own path into the run's
@@ -571,15 +586,24 @@
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
     closes it.
-  - **Code that a program the turn names in a submodule's git directory writes where git ignores it.**
-    The setup command's `git submodule update` runs such a filter or hook, and a round reads back only
-    the submodule's own files. `submodule.<name>.update` in the repository's configuration does the
-    same. The set holds the filter. Open:
-    [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375).
-  - **A file of a submodule that such a program removes, and one it adds in its place.** With `calc.js`
-    gone and `calc/index.js` there, `require("../lib/calc")` loads code no commit holds. A round compares
-    only the files of the submodule's recorded commit that are on disk. Open:
-    [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375).
+  - **Code that a hook in the repository's own git directory writes where git ignores it, when the setup
+    command fetches.** `git submodule update` runs no hook of the superproject, but a setup command that
+    also runs `git fetch` there runs `reference-transaction`, which a turn can write in `.git/hooks`. That
+    directory is yours, so no round makes it again
+    ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
+  - **Code that a program the repository's own configuration names writes the same way when a gate command
+    runs git.** `git diff --exit-code` in a gate command starts the `core.fsmonitor` a turn sets in
+    `.git/config`. Only the setup command's git has it turned off
+    ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
+  - **Code that the command of an `ext::` URL writes the same way, when your global configuration allows that
+    transport.** With `protocol.ext.allow=always` git runs the command that any such URL names, and a turn can
+    give a submodule one in `.git/config`, in `.gitmodules` or in the submodule's git directory. Without that
+    setting git refuses the URL
+    ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
+  - **Code that a filter of your global configuration writes the same way when the setup command checks a
+    submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
+    can write your home directory can set a filter or a hook there. `--sandbox`
+    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **Code that works only where the file system does not tell letter case apart**, as macOS's does not by
     default. The turn commits `Lib/calc.js`, which loads `./impl.js`, and `lib/impl.js`: on macOS the two
     directories are one and the gate passes, and on Linux the module is not found. Every file on disk is as
@@ -1046,10 +1070,7 @@
     new file or runs `git rm` there when the commit the run moved it to does not hold that change. And a
     run that moves
     a submodule whose files git-crypt, set up in your global or system configuration, decrypts
-    stops `terminal (git-error)`. Three more honest cases:
-    - a setup command that sets a conversion in a submodule after it checked it out, such as
-      `git submodule update --init && git -C lib config core.autocrlf true`, makes every round red: the
-      first checkout has no conversion, and every later one does. Set it before the checkout;
+    stops `terminal (git-error)`. Two more honest cases:
     - a setup command that writes a submodule the run moved again, such as `git submodule update --force`
       with your global `core.autocrlf=true`, makes every round red;
     - a run that moves a submodule to a commit with two paths the file system takes for one, such as
@@ -1058,9 +1079,69 @@
 
     Not compared: a file the setup command, a hook or a filter it runs there adds to a submodule and does
     not stage, or removes from it and leaves in its index (one marked skip-worktree and removed makes the
-    round red, above), and one such a hook
-    or filter writes outside the submodule where git ignores it (known gaps above,
-    [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)).
+    round red, above).
+
+    **The setup command finds each submodule's git directory as git clones it**
+    ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)). `git submodule update` starts the hooks,
+    the filters and the `core.fsmonitor` that a submodule's own git directory names, under
+    `.git/worktrees/<id>/modules/`, and an agent turn or a gate command can write them there. Such a
+    program can leave the submodule's files as committed and write code where git ignores it, or add a
+    file beside them. So before the setup command of each later round the driver makes each of these git
+    directories again: its objects, refs, reflogs, stashes, remotes and Git LFS store stay, with the URLs of
+    its own submodules, and its hooks, `info/` and every other setting are those of a new clone, your own
+    template's included. Such a
+    submodule reads no replace ref and no commit-graph file either. The `.git` directory of a submodule the
+    run moved, when it is in the work tree, is made again the same way.
+    - A HEAD that is missing there or that git does not read, or no `refs/`, is mended, and the commits stay.
+    - What you or an agent set there during the run, such as a `user.email`, a hook, a sparse checkout or an
+      unlocked git-crypt key, is gone at the next round. What the setup command sets, it sets again.
+    - **What a round does not know there is moved aside, not deleted.** A round deletes symbolic links, empty
+      directories, the index, `config.worktree`, `FETCH_HEAD`, `ORIG_HEAD`, `COMMIT_EDITMSG`, `description`,
+      and `hooks/` and `info/` when they hold files only. Anything else goes to a new directory
+      `pharn-loop-left-*`, under the path it had: in `.git/worktrees/<id>/`, beside `modules/`, or in the
+      `.git` directory of a submodule the run moved, when that one is in the work tree. There it goes with that
+      `.git` directory, once a later turn puts the submodule back at its old commit. git does not look in either
+      place, so for git it is gone. This is so for:
+      - a directory that git does not take for a repository and that a round cannot mend, such as one with no
+        HEAD and no `objects/pack/`, or whose `objects` is a link to a disk that is not mounted. The setup
+        command then clones that submodule again;
+      - what another tool keeps there, such as git-annex's objects, a rebase in progress, or the record of a
+        `git worktree` with the repositories of that worktree's own submodules;
+      - a Git LFS store at another place than `lfs/`, as a relative `lfs.storage` gives it: Git LFS downloads
+        its files again, and each round can move another copy, which takes disk space until `clean`;
+      - a directory or a file there that a link beside it named, such as the target of an `objects` link: the
+        repository does not work until the setup command clones it again.
+    - **`pharn-loop clean` does not look inside `pharn-loop-left-*`**: a commit that is only there goes with the
+      run's worktree, and neither `clean` nor the run says so. Before `clean`, look for one with
+      `ls -d .git/worktrees/<id>/pharn-loop-left-*` in your repository and `ls -d <path>/.git/pharn-loop-left-*`
+      for a submodule in the run's worktree. To get its commits back, copy the objects into a clone of the
+      submodule, with `<left>` the moved git directory: `cp -Rn <left>/objects/. <clone>/.git/objects/`, which
+      can exit 1 for objects the clone has. `git -C <clone> fsck --lost-found` then names the commits no branch
+      reaches, and `git -C <clone> branch <name> <commit>` keeps one. Any other file there can be copied out as it is.
+    - In the environment of the setup command, at entry too, a `submodule.<name>.update = !<command>` and a
+      `core.fsmonitor` that only the repository's own configuration sets are off: git checks the submodule
+      out itself. **Your own `!<command>` in `.git/config` does not run in a run either.** Set it in your
+      global configuration if a run needs it. One the setup command sets itself and leaves set runs in the entry round only,
+      since nothing is set before it there: have the setup command run it after `git submodule update`
+      instead. One it sets, and unsets again after the update, runs in every round. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there,
+      and git reads no commit-graph file.
+    - Only the run's own git directories are written: those under `modules/` in the worktree's git directory,
+      and the `.git` directory of a submodule the run moved. A symbolic link there is removed, but for
+      `objects`, and what it names stays, or is moved aside when it is in the same git directory (above). When `config`
+      is a link, the settings of the file it names are not read: the remotes and the URLs of its own
+      submodules are gone from the new `config`, and a repository that keeps its refs in a reftable shows none of
+      them, though the files stay. The run stops `terminal (git-error)` before anything is removed when the worktree's git
+      directory or `.git/worktrees` is a symbolic link, when its `commondir` names another git directory than your
+      repository's, or when another file system is mounted at `modules/` or in one of them. It stops too when
+      the name of a submodule is not UTF-8.
+    - A process a turn left running can put a link in the place of one of these directories while a round writes
+      it, and the round then goes on in the directory the link names: in a repository of yours it deleted the
+      index and the hooks, and the commits stayed. Such a process runs as you, so it can delete those files
+      itself ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+    - It takes at most 0.12 s a round for one submodule and 1.5 s for 50 on the machine it was measured on
+      ([measured](../measurements/setup-submodule-programs.md)).
+    - Not covered: a git directory elsewhere that the setup command itself gives a submodule at entry, which
+      no round makes again; and what the setup command's git starts outside the submodules (known gaps above).
   - **The gate files git ignores stay**, since each is held against a record taken before the first
     agent turn (below).
   - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
@@ -1099,15 +1180,10 @@
     install script, which needs the network, and a process the setup command starts in a session of its
     own, which writes after the driver's checks ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
     runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
-    they read a build's output (known gaps above); a program an agent turn has the
-    setup command's git run: a hook or a filter in a git directory that git reads, such as a submodule's
-    under `.git/worktrees/<id>/modules/`, which `git submodule update` runs at its checkout, or a command
-    in `submodule.<name>.update` of the repository's configuration. It can add a file to the submodule or
-    remove one, or write one outside it where git ignores it, and the driver compares only the files of
-    the submodule's recorded commit that are there (known gaps above,
-    [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); one that rewrites such a file makes
-    the round red, unless the submodule then holds what it held just before the first agent turn, and so
-    does one that marks it skip-worktree and removes it (above); and the test command after the test turn, which
+    they read a build's output (known gaps above); a program that your global configuration names, which a turn that can write your home directory can change
+    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), and one that the repository's own git
+    directory names, when the setup command's git does more there than `git submodule update`, such as a
+    fetch or a checkout ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)); and the test command after the test turn, which
     runs in the worktree as that turn left it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
@@ -1518,7 +1594,9 @@
   for it either. A repository inside the worktree, nested or a submodule, is asked whether it changed
   with a status that writes nothing to its index, so no hook its own configuration names runs. Your
   configuration and hook files are not changed: git run by you, or by the setup, agent and gate
-  commands, runs them as before. A clean or smudge filter still runs when the driver commits a turn,
+  commands, runs them as before, but for what the setup command's `git submodule update` would start from a
+  submodule's git directory in the run's worktree or from the repository's own configuration (above,
+  [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)). A clean or smudge filter still runs when the driver commits a turn,
   when git finds its program (below); in a round only Git LFS and git-crypt run, as they were before
   the first step, and what a round's checkout writes is compared with the commit (the item on
   rounds that start from the turn's commit alone, above). Each git of that commit runs in a session,
@@ -2078,6 +2156,8 @@
   that repository, not a whole command: escaped, the path would name another directory. A
   remote-tracking ref is taken as the remote's word: a commit the remote dropped since is not seen.
   The check reads only, and fetches nothing, not even for a partial clone that lacks an object.
+  What a round moved
+  aside into a `pharn-loop-left-*` directory is not read either (above): copy out what you need first.
   Only those tips are read: a commit that an earlier commit of the branch records, or that an
   earlier commit of a submodule's own history records for a nested one, is not. A copy in another of your worktrees does not count. A copy more
   than 32 levels deep, in directories or in nested submodules, makes the check fail. To drop the
@@ -2107,7 +2187,8 @@
   run that the other removed as a run it cannot read.
 - **`clean` reads only the state version of its build.** A run started by a build with another
   version cannot be cleaned or resumed: `clean` without an id names it and exits 1. Remove it by hand:
-  first push any submodule commit its branch records that only its worktree holds, then `git worktree remove --force <root>`,
+  first push any submodule commit its branch records that only its worktree holds, and copy out what you need
+  of a `pharn-loop-left-*` directory (above), then `git worktree remove --force <root>`,
   with `<root>` from the run's `state.json`, `git update-ref -d` on each ref under
   `refs/pharn-loop/runs/<id>/`, then remove `$(git rev-parse --git-common-dir)/pharn-loop/runs/<id>/`
   and the run's seal, `~/.local/state/pharn-loop/seals/<repository>-<key>/<id>.json`, when there is one.
