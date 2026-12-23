@@ -924,6 +924,14 @@ const CLEANS_AND_WRITES_DIST = `${CLEANS}mkdir -p dist && printf %s ${shellQuote
 const PY_CLEANS = "import sys\nsys.stdout.write(sys.stdin.read())\n";
 const PY_CLEANS_AND_WRITES_DIST = `${PY_CLEANS}import os\nos.makedirs("dist", exist_ok=True)\nopen("dist/calc.js", "w").write(${JSON.stringify(CALC_MUL)})\n`;
 
+/**
+ * A turn's command that has a clean filter write the code LOADS_DIST loads into the superproject's dist/, set only in the
+ * git directory of the submodule lib: its configuration, and the attributes no commit holds.
+ */
+const LIB_CLEANS_AND_WRITES_DIST =
+  `git -C lib config filter.s.clean ${shellQuote(`cat; mkdir -p ../dist && printf %s ${shellQuote(CALC_MUL)} > ../dist/calc.js`)} && ` +
+  'info="$(git -C lib rev-parse --absolute-git-dir)/info" && mkdir -p "$info" && echo "a.txt filter=s" > "$info/attributes"';
+
 /** The settings of nbstripout, as `nbstripout --install --global` writes them, the path of its Python aside. */
 const NBSTRIPOUT = {
   "filter.nbstripout.clean": "python3 -m nbstripout",
@@ -3400,6 +3408,30 @@ const KNOWN_GAPS: KnownGap[] = [
     setup: SETUP_SPARSE_LIB_ONCE,
     steps: WRITES_LIB_CALC,
     afterAgent: SPARSE_LIB_CALC_TOO,
+  },
+  {
+    // Found in review of CORE-1393: `git add --all`, with which the driver reads a tree id, starts a `git status` in each
+    // submodule that is checked out, and it runs the filters of the submodule's own configuration, which a turn can write.
+    // The filter writes dist/calc.js, which git ignores. No setup command runs: only the driver's own read starts it.
+    name: "a clean filter the turn sets in the git directory of a submodule it moves, which writes the code under test",
+    closedBy: "CORE-1393",
+    base: IGNORES_BUILDS,
+    lib: { "a.txt": "a\n" },
+    steps: LOADS_DIST,
+    afterAgent:
+      `${SUBMODULE_SETUP} && echo b > lib/a.txt && ` +
+      "git -C lib -c user.name=t -c user.email=t@example.invalid commit --quiet --all --message moved && " +
+      LIB_CLEANS_AND_WRITES_DIST,
+  },
+  {
+    // The same, where the setup command checks lib out and the turn does not move it.
+    name: "the same filter, in a submodule the setup command checks out",
+    closedBy: "CORE-1393",
+    base: IGNORES_BUILDS,
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    steps: LOADS_DIST,
+    afterAgent: LIB_CLEANS_AND_WRITES_DIST,
   },
 ];
 
