@@ -131,9 +131,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   commit, one the turn set or whose script it changed included, after the turn's own processes are killed. A
   process one left running could wait for a gate command to make `dist/`, write the code under test there,
   where no commit holds it, and the run ended green. Each git of that commit now runs in a process group of
-  its own, which is killed once it ends. Filters run at the commit as before. Not covered: a process started
-  in a session of its own, by a filter or by the turn
-  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+  its own, which is killed once it ends. Filters run at the commit as before, but with no terminal: one that
+  asks for a passphrase on it fails there, and the commit holds the raw file unless
+  `filter.<name>.required` is `true`. Ctrl-C no longer reaches that git, which goes on with the command it
+  runs, for good when its filter does not end (both:
+  [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). Not covered: a process started in a
+  process group or session of its own, by a filter or by the turn
+  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and one a filter that an earlier run's turn
+  configured leaves running when the next run starts
+  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
 - The driver's own git no longer fetches in a gate round, which ran a program a turn could choose
   ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)). git fetches an object the repository
   lacks through the promisor remote and the transport the repository's configuration names, and a turn can
@@ -347,7 +353,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   with no configuration, or both the base's and the commit's `.gitattributes` keep it in Git LFS and it
   holds the content its pointer names. The read-back fetches nothing in a partial clone, and reads each
   file once. Not covered: a process a turn, or its filter when the
-  driver commits the turn, started in a session of its own
+  driver commits the turn, started in a process group or session of its own
   ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and what a
   submodule holds ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
 

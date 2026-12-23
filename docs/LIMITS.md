@@ -333,7 +333,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eleven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -507,13 +507,20 @@
     as the run's git, and the state's seal, as any program that runs as your user in no sandbox can,
     and then hides a deleted failing test. Finding the repository and the run's
     state without running git ([CORE-1366](https://linear.app/pharn-dev/issue/CORE-1366)) closes it.
-  - **Code that a process in a session of its own writes where git ignores it, while the gate runs.** An
-    agent turn that exits by itself, or a filter when the driver commits the turn, can start a process in
-    a session of its own. No kill of a process group reaches it. It can wait for a gate command to make
-    `dist/` and write there the code the tests load, which no commit holds. A file git does not ignore
-    stops the run instead, since the round's tree is compared with the commit and after each gate command.
-    Closing it needs a way to find or contain such a process
+  - **Code that a process in a process group or session of its own writes where git ignores it, while the
+    gate runs.** An agent turn that exits by itself, or a filter when the driver commits the turn, can
+    start such a process. No kill of the turn's or the commit's group reaches it. It can wait for a gate
+    command to make `dist/` and write there the code the tests load, which no commit holds. A file git
+    does not ignore that it leaves changed while the gate commands run stops the run instead, since the
+    round's tree is compared with the commit and after each gate command; what it puts back in time, or
+    writes while the check runs, is not seen (the items on what a gate command writes and on the strict
+    policy file). Closing it needs a way to find or contain such a process
     ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+  - **Code that a process an earlier run's filter left running writes the same way.** A turn can set a
+    smudge filter in the repository's configuration, which outlives its run. git runs it when the next
+    `run` checks its worktree out, before any turn, and nothing kills what it leaves running then
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). After a run of an agent you do not
+    trust, read `.git/config` before you start another.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -938,7 +945,7 @@
     system configuration names it (`core.sshCommand`, `core.askPass`, a credential helper, a custom
     transfer agent) and a turn can change it, as it can one found by its name through the checkout's
     `node_modules/.bin`; a process a turn, or its
-    filter when the driver commits the turn, started in a session of its own
+    filter when the driver commits the turn, started in a process group or session of its own
     ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); the
     files of a submodule, the one the run moved and the one the setup command checks out, whose git
     directory a turn can write too, and in which no filter of its own configuration runs
@@ -974,7 +981,7 @@
     system than its mark, it does the same. `clean` removes the mark. That can hold a whole `node_modules`. No command removes it: `clean`
     names it, and you delete it. A file that git does not ignore makes `resume` refuse, as before.
   - Not covered: a file outside the worktree, in the directories above it, the home directory or the
-    git directory, and what a process in a session of its own (known gaps above) writes after the removal
+    git directory, and what a process in a process group or session of its own (known gaps above) writes after the removal
     ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); code the
     setup command runs that the comparison with the base does not reach (below,
     [measured](../measurements/setup-turn-code.md)): a file a script names by a path it computes, a
@@ -1396,13 +1403,17 @@
   commands, runs them as before. A clean or smudge filter still runs when the driver commits a turn,
   when git finds its program (below); in a round only Git LFS and git-crypt run, as they were before
   the first step, and what a round's checkout writes is compared with the commit (the item on
-  rounds that start from the turn's commit alone, above). Each git of that commit runs in a process
-  group of its own, and what a filter leaves running in it is killed once that git ends
-  ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). A signal that stops the driver
-  meanwhile, such as Ctrl-C, does not reach that git: it ends what it was doing by itself, and `resume`
-  stops the run `terminal (interrupted-agent-turn)`. The commit has no time limit: a filter that does not
-  end, or leaves a process that holds git's output open, holds the run until you stop it. The driver's
-  commits are not signed. git
+  rounds that start from the turn's commit alone, above). Each git of that commit runs in a session,
+  and so a process group, of its own, and what a filter leaves running in that group is killed once that
+  git ends ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So a filter has no terminal
+  there: one that asks for a passphrase on it fails, git goes on, and the commit holds the raw file,
+  unless `filter.<name>.required` is `true`, which stops the run `terminal (git-error)`. Nor does a
+  signal that stops the driver meanwhile, such as Ctrl-C, reach that git: it goes on with that one
+  command, and `resume` stops the run `terminal (interrupted-agent-turn)`. The commit has no time limit:
+  a filter that does not end, or leaves a process that holds git's output open, holds the run until you
+  stop it. A filter that does not end then runs on with its git, after `clean` too: end both yourself.
+  [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546) is open for both, the raw file and the git that
+  runs on. The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
   commits or switches branch in the worktree is not detected; one after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
@@ -1773,7 +1784,7 @@
   killed, and the fix turn after a red one is not told that the turn before it was. The second, in a
   row or not, stops the run `terminal (agent-timeout)`. When a turn exits, whatever it left running in its group is killed,
   and so is what a filter leaves running when the driver then commits the turn. Three kinds of process in a
-  session of their own are not killed, and can change the work tree while the gate runs: one left by a
+  process group or session of their own are not killed, and can change the work tree while the gate runs: one left by a
   turn that exits by itself, one whose parent had ended before the time limit, as a daemon's has, and one
   a filter starts at that commit. The agent
   runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it, and

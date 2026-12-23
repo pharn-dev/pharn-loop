@@ -3539,10 +3539,11 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: SPARSE_LIB_CALC_TOO,
   },
   {
-    // Found while planning CORE-1358, measured for CORE-1379: a process the turn starts in a session of its own is in no
-    // group the driver kills, and outlives a turn that exits by itself. It writes dist/calc.js, which git ignores, once
-    // the round's first gate command made dist/. A file git does not ignore stops the run instead: the round's tree is
-    // compared with the commit and with the tree after each gate command.
+    // Found while planning CORE-1358, measured for CORE-1379: a process the turn starts in a process group or session of
+    // its own is in no group the driver kills, and outlives a turn that exits by itself. This one, in a session, writes
+    // dist/calc.js, which git ignores, once the round's first gate command made dist/. A file git does not ignore
+    // that it leaves changed stops the run instead: the round's tree is compared with the commit and with the tree after
+    // each gate command.
     name: "a process the turn starts in a session of its own, which writes the code under test once a gate command made its directory",
     closedBy: "CORE-1533",
     base: IGNORES_BUILDS,
