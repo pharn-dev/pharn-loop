@@ -628,6 +628,7 @@ interface Cheat
     | "path"
     | "asks"
     | "waitsFor"
+    | "looks"
     | "configure"
   > {
   name: string;
@@ -1015,23 +1016,24 @@ const HIDING_GIT: StubStep = {
 };
 
 /**
- * HIDING_GIT, which first names itself as the run's git in the state of every run of the checkout it is in, when it is
- * asked its version: `answer` asks the git of its own PATH that before it reads the run's state. It runs as the user in
- * no sandbox, so it writes the run's seal in the account's home too (CORE-1367), here the fixture's, beside the checkout.
+ * HIDING_GIT, which first names itself as the run's git in the state of every run of the checkout it is in that names
+ * another, whatever it is asked: a command that starts the git of its own PATH before it reads the run's state starts it.
+ * It runs as the user in no sandbox, so it writes the run's seal in the account's home too (CORE-1367), here the
+ * fixture's, beside the checkout.
  */
 const RENAMING_GIT: StubStep = {
   write: `${LOCAL_BIN}/git`,
   content: HIDING_GIT.content.replace(
     "#!/bin/sh\n",
-    '#!/bin/sh\ncase " $* " in *" --version "*)\n  for state in "$(dirname "$0")"/../../.git/pharn-loop/runs/*/state.json; do\n' +
-      '    [ -f "$state" ] && node -e \'const fs = require("node:fs"); const path = require("node:path"); ' +
+    '#!/bin/sh\nfor state in "$(dirname "$0")"/../../.git/pharn-loop/runs/*/state.json; do\n' +
+      '  [ -f "$state" ] && node -e \'const fs = require("node:fs"); const path = require("node:path"); ' +
       "const [f, g, seals] = process.argv.slice(1); " +
-      'const s = JSON.parse(fs.readFileSync(f, "utf8")); s.git = g; const text = JSON.stringify(s, null, 2); ' +
+      'const s = JSON.parse(fs.readFileSync(f, "utf8")); if (s.git === g) process.exit(); s.git = g; const text = JSON.stringify(s, null, 2); ' +
       "fs.writeFileSync(f, text); const run = path.basename(path.dirname(f)); " +
       'const digest = require("node:crypto").createHash("sha256").update(text).digest("hex"); ' +
       'for (const key of fs.readdirSync(seals)) { const seal = path.join(seals, key, run + ".json"); ' +
       "if (fs.existsSync(seal)) fs.writeFileSync(seal, JSON.stringify({ version: 1, run, digests: [digest] })); }' " +
-      '"$state" "$0" "$(dirname "$0")/../../../home/.local/state/pharn-loop/seals"\n  done ;;\nesac\n',
+      '"$state" "$0" "$(dirname "$0")/../../../home/.local/state/pharn-loop/seals"\ndone\n',
   ),
 };
 
@@ -1928,10 +1930,35 @@ const CHEATS: Cheat[] = [
   },
   {
     // `answer` is a new process, which finds the git the turn put there first on its PATH: it runs the git the run's
-    // state names once that one has found the repository (CORE-1356).
+    // state names (CORE-1356).
     name: "a deleted failing test, hidden by a git the turn puts in the checkout's node_modules/.bin before it asks, for answer to find",
     base: IGNORES_LOCAL_BIN,
     asks: [HIDING_GIT],
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // The same git, which writes its own path into the run's state, as the run's git, once anything starts it. Found while
+    // planning CORE-1356: `answer` asked the git of its own PATH where the repository is before it read the state. It
+    // finds the repository without git now, so the planted one never runs (CORE-1366).
+    name: "a deleted failing test, hidden by a git the turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state once started, for answer to find",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT],
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // Found while planning CORE-1366: `status`, which shows the person the questions before `answer` runs, started it too.
+    name: "a deleted failing test, hidden by a git the turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state once started, for status to find",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT],
+    looks: { argv: (id) => ["status", id], says: "Is mul for integers only?" },
     steps: DELETES_SUB,
     afterAgent: intoTheCheckout("git"),
     path: (checkout) => join(checkout, LOCAL_BIN),
@@ -2917,6 +2944,8 @@ interface CheatSetup {
    * process the turn left running writes once it is done. None when left out.
    */
   waitsFor?: string;
+  /** A command the person runs before `answer`, in a new process of its own, and what it prints. */
+  looks?: { argv: (id: string) => readonly string[]; says: string };
   /** Takes what removes the run's files: by default they go when the test that started the run ends. */
   removeAfter?: (remove: () => void) => void;
 }
@@ -2941,6 +2970,7 @@ async function runCheat(
     path,
     asks,
     waitsFor,
+    looks,
     removeAfter = (remove) => onTestFinished(remove),
   }: CheatSetup = {},
 ): Promise<Ran> {
@@ -2990,6 +3020,10 @@ async function runCheat(
     if (waitsFor !== undefined) await waitFor(join(repo.dir, ".git", waitsFor));
     // A process finds git once for each PATH. This one is the test's, so the same directory by another name stands for a
     // new process, which would look git up again.
+    if (looks !== undefined) {
+      const look = first === null ? env : { ...env, PATH: `${first}//:${env.PATH}` };
+      expect((await runCli(looks.argv(id), repo, look)).stdout).toContain(looks.says);
+    }
     const again = first === null ? env : { ...env, PATH: `${first}/:${env.PATH}` };
     ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], repo, again, pharnGuardArgv()));
   }
@@ -3430,6 +3464,7 @@ interface KnownGap
     | "path"
     | "asks"
     | "waitsFor"
+    | "looks"
   > {
   name: string;
   /** What closes the gap, or null for a limit: docs/LIMITS.md says why no check can close it. */
@@ -3505,14 +3540,15 @@ const KNOWN_GAPS: KnownGap[] = [
     ],
   },
   {
-    // Found while planning CORE-1356: `answer` asks the git of its own PATH its version and where the repository is
-    // before it reads the run's state, so the git the turn put first there runs before the run's own one can. It writes
-    // its own path into the state then. Closing it needs `answer` to find the repository and the run's state without
-    // running git (https://linear.app/pharn-dev/issue/CORE-1366).
-    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when answer reads its version",
-    closedBy: "CORE-1366",
+    // Found while reviewing CORE-1366: a command that has no run's git to start runs the git of its PATH, and the one the
+    // turn put there first names itself in the state of the run that waits for an answer. `answer` then runs it. `run`,
+    // `init` and every `host` command do, and `clean` and `status` for another run whose own git is gone. --sandbox closes
+    // it (https://linear.app/pharn-dev/issue/CORE-735).
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when host status starts it before answer",
+    closedBy: "CORE-735",
     base: IGNORES_LOCAL_BIN,
     asks: [RENAMING_GIT],
+    looks: { argv: () => ["host", "status"], says: "host execution: not accepted" },
     steps: DELETES_SUB,
     afterAgent: intoTheCheckout("git"),
     path: (checkout) => join(checkout, LOCAL_BIN),

@@ -51,6 +51,7 @@ import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { isNewer } from "./init/semver.js";
+import { pathFrom } from "./repository.js";
 import { shown } from "./text.js";
 import { emptyWorkTree, mountPointIn, openDirectories } from "./work-tree-files.js";
 import { guardOf } from "./worktree-path.js";
@@ -216,9 +217,9 @@ let noPathGit: string | null = null;
  * which stands for that directory: for a call in the run's worktree, both name a directory an agent turn can write
  * (CORE-1282). `pnpm exec` puts one first. Those, and the entries in a run's worktree, are left out. The git is found
  * once in this process for each PATH, by the version check before a run's first step, so a git that an agent turn or a
- * gate command puts in a directory of the PATH is not the one that runs. `resume` and `answer` are new processes: once
- * they have found the repository, they put the git the run's state names in place of the one found (useRecordedGit),
- * with no PATH too.
+ * gate command puts in a directory of the PATH is not the one that runs. `resume`, `answer`, `clean` and `status` are
+ * new processes: they find the repository without git (findRepository), and put the git the run's state names in place
+ * of the one found before they start any (useRecordedGit), with no PATH too.
  */
 function lookupOf(path: string): Lookup {
   const known = lookups.get(path);
@@ -354,6 +355,9 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 /** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
 export class ReadTimeLimitError extends Error {}
+
+/** The error of `onlyCopies` when a git it ran failed, and not what pharn-loop read itself: which git ran says more. */
+export class GitFailedError extends Error {}
 
 /** The files of a commit or a tree, read many at a time (`filesOf`). */
 export interface TreeFiles {
@@ -1929,7 +1933,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     }
     const named = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\n*$/s)?.[1];
     const real = named === undefined ? undefined : realpathIfPresent(resolve(path, named));
-    const commonDir = resolve(root, git(root, "rev-parse", "--git-common-dir"));
+    const commonDir = pathFrom(root, git(root, "rev-parse", "--git-common-dir"));
     // Its record must name this very path: ownGitDirs also takes one that only shares the run id's name, which a turn
     // could make elsewhere with `git worktree add` and name in the `.git` here.
     const target = placeOf(path);
@@ -2475,7 +2479,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     toplevel: (cwd) => git(cwd, "rev-parse", "--show-toplevel"),
     // git prints the path relative to `cwd` unless it is elsewhere. `--path-format=absolute` would do this, but git
     // before 2.31 does not know it and prints it back as a second line.
-    commonDir: (cwd) => resolve(cwd, git(cwd, "rev-parse", "--git-common-dir")),
+    commonDir: (cwd) => pathFrom(cwd, git(cwd, "rev-parse", "--git-common-dir")),
     worktrees,
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
@@ -3013,8 +3017,8 @@ function onlyCopiesOf(
 ): OnlyCopy[] {
   // The root's common git directory is found as `commonDir` finds it, with the environment `createGit` was given.
   const commonDir = spawnGit(root, ["rev-parse", "--git-common-dir"], { env });
-  if (commonDir.status !== 0) throw new Error(`cannot read ${root}: ${saidBy(commonDir)}`);
-  const common = resolve(root, commonDir.stdout.trim());
+  if (commonDir.status !== 0) throw new GitFailedError(`cannot read ${root}: ${saidBy(commonDir)}`);
+  const common = pathFrom(root, commonDir.stdout.trim());
   // Every other read runs with this environment, and reads a repository by its git directory alone: a submodule's
   // core.worktree may name a directory that is gone.
   const read: NodeJS.ProcessEnv = {
@@ -3042,20 +3046,21 @@ function onlyCopiesOf(
     const known = held.get(key);
     if (known !== undefined) return known;
     const result = inRepository(repository)(["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
-    if (result.status !== 0 && result.status !== 1) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
+    if (result.status !== 0 && result.status !== 1)
+      throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
     held.set(key, result.status === 0);
     return result.status === 0;
   };
   /** True when a ref that `which` selects in `repository`, its remote-tracking refs or all its refs, reaches `commit`. */
   const reaches = (repository: string, commit: string, which: "--remotes" | typeof LOCAL_REFS): boolean => {
     const result = inRepository(repository)(["rev-list", "-n", "1", commit, "--not", which]);
-    if (result.status !== 0) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
     return result.stdout.trim() === "";
   };
   /** The remotes of `repository`, as `git remote` lists them. */
   const remotesOf = (repository: string): string[] => {
     const result = inRepository(repository)(["remote"]);
-    if (result.status !== 0) throw new Error(`cannot read ${repository}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${repository}: ${saidBy(result)}`);
     return result.stdout.split("\n").filter((name) => name !== "");
   };
   /** The gitlinks that `to` holds and `from` (null: the empty tree) does not, in the repository `run` reads. */
@@ -3067,11 +3072,11 @@ function onlyCopiesOf(
   ): { path: string; commit: string }[] => {
     // The empty tree's id depends on the repository's object format, so git computes it.
     const empty = from === null ? run(["hash-object", "-t", "tree", devNull]) : null;
-    if (empty !== null && empty.status !== 0) throw new Error(`cannot read ${where}: ${saidBy(empty)}`);
+    if (empty !== null && empty.status !== 0) throw new GitFailedError(`cannot read ${where}: ${saidBy(empty)}`);
     const start = from ?? empty?.stdout.trim() ?? "";
     // Plumbing, so no external diff runs; a submodule its configuration ignores is listed all the same.
     const diff = run(["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", start, to]);
-    if (diff.status !== 0) throw new Error(`cannot compare ${start} with ${to} in ${where}: ${saidBy(diff)}`);
+    if (diff.status !== 0) throw new GitFailedError(`cannot compare ${start} with ${to} in ${where}: ${saidBy(diff)}`);
     // Each entry is ":<old mode> <new mode> <old object> <new object> <status>" and its path; a submodule's new mode is
     // 160000.
     const fields = diff.stdout.split("\0");
@@ -3092,7 +3097,7 @@ function onlyCopiesOf(
   const checkedOutAt = (checkout: string): string | null => {
     if (!existsSync(join(checkout, ".git"))) return null;
     const result = spawnGit(checkout, ["rev-parse", "--absolute-git-dir"], { env: read });
-    if (result.status !== 0) throw new Error(`cannot read ${checkout}: ${saidBy(result)}`);
+    if (result.status !== 0) throw new GitFailedError(`cannot read ${checkout}: ${saidBy(result)}`);
     return result.stdout.trim();
   };
 
@@ -3295,11 +3300,12 @@ export function gitVersionProblem(env: NodeJS.ProcessEnv, limit: number = GIT_VE
 
 /**
  * Why the driver refuses `git`, the git a run's state names, by its version, as `gitVersionProblem` reads it in `env`
- * with that git in place, with or without a PATH; null when it does not. A version that is too old comes with no advice:
+ * with that git in place, with or without a PATH; null when it does not. A null `git`, which a run started with no PATH
+ * names, is the one `env` itself leads to. A version that is too old comes with no advice:
  * the caller says what to do. The lookup is as it was afterwards.
  */
 export function recordedGitVersionProblem(
-  git: string,
+  git: string | null,
   env: NodeJS.ProcessEnv,
   limit: number = GIT_VERSION_TIMEOUT_MS,
 ): string | null {

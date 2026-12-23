@@ -47,6 +47,7 @@ import {
   whereLines,
   writeRunState,
 } from "../support/driver-harness.js";
+import { fakeAgents } from "../support/fake-agents.js";
 import { fakeGit } from "../support/fake-git.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { logHooks } from "../support/hook-log.js";
@@ -697,18 +698,62 @@ describe("the oldest git (CORE-1281)", () => {
     expect(readRunState(repo, printedRunId(ran.stdout)).id).toBe(printedRunId(ran.stdout));
   });
 
-  test("resume, answer and clean refuse a git older than 2.36.0 and change nothing; status still reads the run", async () => {
+  // They ran it to find the repository, and refused it when it was old, until CORE-1366: it judges nothing, and reading
+  // its version would run it. The git the run started with is refused when it is old (CORE-1356, below).
+  test("an old git on the PATH does not stop resume, answer, clean or status: they run the git the run started with", async () => {
     const repo = newRepo();
     const state = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
     const { id } = state;
-    const refs = (): string => repo.git("for-each-ref", runRefs(id));
+    const old = fakeGit(repo, "2.35.9");
+
+    const resumed = await runCli(["resume", id], repo, old);
+    expect(resumed).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(resumed.stdout).toContain(`run ${id} had already stopped\n`);
+    expect((await runCli(["answer", id, "yes"], repo, old)).stderr).toBe(
+      `pharn-loop: cannot answer run ${id}: it stopped green (gate-passed): only a run stopped needs-person ` +
+        "(task-unclear) takes answers\n",
+    );
+    expect(await runCli(["status", id], repo, old)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(await runCli(["clean", "--dry-run"], repo, old)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(existsSync(state.root)).toBe(true);
+    expect(await runCli(["clean", id], repo, old)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(existsSync(state.root)).toBe(false);
+  });
+
+  // The git the run started with, once it is that old, and the one on the PATH too: no other is left to run. The run
+  // stopped on a question, so `answer` gets as far as its git.
+  test("resume, answer and clean refuse a git older than 2.36.0 and change nothing; status still reads the run", async () => {
+    const repo = newRepo();
+    const stub = writeScenario({ steps: [{ print: `${JSON.stringify({ questions: ["Which bug?"] })}\n` }] });
+    const fake = fakeAgents(repo.env, stub.path, { rawMessage: true });
+    onTestFinished(() => {
+      fake.cleanup();
+      stub.cleanup();
+    });
+    const ran = await runCli(["run", TASK, "--agent", "claude-code", "--gate", WRITES_COVERAGE], repo, fake.env);
+    const state = readRunState(repo, printedRunId(ran.stdout));
+    expect(state.stop?.cause).toBe("task-unclear");
+    const { id } = state;
+    const old = fakeGit(repo, "2.35.9");
+    const git = join((old.PATH ?? "").split(":")[0] as string, "git");
+    plant(repo, id, { git });
+    const refs = (): string => repo.git("for-each-ref", `refs/heads/${state.branch}`, runRefs(id));
     const stateBytes = readFileSync(statePath(repo, id));
     const refsBefore = refs();
     expect(refsBefore).not.toBe("");
-    const old = fakeGit(repo, "2.35.9");
 
-    for (const argv of [["resume", id], ["answer", id, "yes"], ["clean", id], ["clean", "--dry-run"], ["clean"]]) {
-      expect(await runCli(argv, repo, old)).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: TOO_OLD });
+    const tooOld = TOO_OLD.slice("pharn-loop: ".length, TOO_OLD.lastIndexOf(": "));
+    const why = `the git it started with, ${JSON.stringify(git)}: ${tooOld}`;
+    const goOn = `${why}: put git 2.36.0 or later at that path, or pharn-loop clean ${id} removes it\n`;
+    const cannotClean = `pharn-loop: cannot clean run ${id}: ${why}, and ${TOO_OLD.slice("pharn-loop: ".length)}`;
+    for (const [argv, stdout, stderr] of [
+      [["resume", id], "", `pharn-loop: cannot resume run ${id}: ${goOn}`],
+      [["answer", id, "yes"], "", `pharn-loop: cannot answer run ${id}: ${goOn}`],
+      [["clean", id], "", cannotClean],
+      [["clean", "--dry-run"], "would remove 0 runs; would keep 1\n", cannotClean],
+      [["clean"], "removed 0 runs; kept 1\n", cannotClean],
+    ] as const) {
+      expect(await runCli(argv, repo, old)).toEqual({ code: EXIT_STOPPED, stdout, stderr });
     }
     expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
     expect(existsSync(state.root)).toBe(true);
@@ -718,6 +763,38 @@ describe("the oldest git (CORE-1281)", () => {
     const lock = lockPath(join(repo.dir, ".git"), id);
     expect(existsSync(lock) ? readdirSync(lock) : []).toEqual([]);
     expect((await runCli(["status", id], repo, old)).code).toBe(EXIT_OK);
+  });
+
+  test("clean refuses a git older than 2.36.0 when only that one is left to remove the run with, and changes nothing", async () => {
+    const repo = newRepo();
+    const state = await stoppedRun(repo, { turns: [{ steps: [BUG] }, { steps: [FIXED] }] }, [NO_BUG]);
+    const { id } = state;
+    const gone = join(repo.stateHome, "gone", "git");
+    plant(repo, id, { git: gone });
+    const refs = (): string => repo.git("for-each-ref", runRefs(id));
+    const stateBytes = readFileSync(statePath(repo, id));
+    const refsBefore = refs();
+    expect(refsBefore).not.toBe("");
+    const old = fakeGit(repo, "2.35.9");
+
+    const why =
+      `pharn-loop: cannot clean run ${id}: the git it started with, ${JSON.stringify(gone)}, is no longer a program ` +
+      `this user can run, and ${TOO_OLD.replace("pharn-loop: ", "")}`;
+    expect(await runCli(["clean", id], repo, old)).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: why });
+    for (const [argv, kept] of [
+      [["clean"], "removed 0 runs; kept 1\n"],
+      [["clean", "--dry-run"], "would remove 0 runs; would keep 1\n"],
+    ] as const) {
+      expect(await runCli(argv, repo, old)).toEqual({ code: EXIT_STOPPED, stdout: kept, stderr: why });
+    }
+    expect(readFileSync(statePath(repo, id))).toEqual(stateBytes);
+    expect(existsSync(state.root)).toBe(true);
+    expect(repo.git("worktree", "list", "--porcelain")).toContain(state.root);
+    expect(refs()).toBe(refsBefore);
+    // The lock's directory stays after a run; a holder's file in it is what holds the run.
+    const lock = lockPath(join(repo.dir, ".git"), id);
+    expect(existsSync(lock) ? readdirSync(lock) : []).toEqual([]);
+    expect(await runCli(["clean", id], repo)).toMatchObject({ code: EXIT_OK, stderr: "" });
   });
 });
 
@@ -763,7 +840,7 @@ describe("the git a run started with (CORE-1356)", () => {
     expect(readRunState(repo, printedRunId(ran.stdout)).git).toBe(join(dir, "git"));
   });
 
-  test("resume runs the git the run started with; a git put first on the PATH since only finds the repository", async () => {
+  test("resume runs the git the run started with; a git put first on the PATH since is not started (CORE-1366)", async () => {
     const repo = newRepo();
     const own = loggingGit(repo, "own");
     const state = await resumableRun(repo, first(repo, own.dir));
@@ -773,11 +850,74 @@ describe("the git a run started with (CORE-1356)", () => {
 
     const resumed = await runCli(["resume", state.id], repo, first(repo, planted.dir, own.dir));
     expect(resumed.stderr).toBe("");
-    expect(planted.calls()).toEqual(["--version", "rev-parse --show-toplevel", "rev-parse --git-common-dir"]);
+    expect(planted.calls()).toEqual([]);
     const since = own.calls().slice(before);
     expect(since[0]).toBe("--version");
     expect(since.some((call) => call.startsWith("commit "))).toBe(true);
     expect(readRunState(repo, state.id).steps.length).toBeGreaterThan(state.steps.length);
+  });
+
+  test("status and clean --dry-run run the git the run started with; a git put first on the PATH since is not started (CORE-1366)", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const { id, base } = await resumableRun(repo, first(repo, own.dir));
+    const planted = loggingGit(repo, "planted");
+    const later = first(repo, planted.dir, own.dir);
+
+    const unfinished = `it has not stopped: pharn-loop resume ${id} goes on with it`;
+    const config = `config: none at ${base}: `;
+    for (const [argv, code, out, err] of [
+      [["status", id], EXIT_OK, config, ""],
+      [["status"], EXIT_OK, config, ""],
+      [["clean", "--dry-run"], EXIT_OK, unfinished, ""],
+      [["clean", id, "--dry-run"], EXIT_STOPPED, "", `pharn-loop: cannot clean run ${id}: ${unfinished}\n`],
+    ] as const) {
+      const before = own.calls().length;
+      const said = await runCli(argv, repo, later);
+      expect(said).toMatchObject({ code, stderr: err });
+      expect(said.stdout).toContain(out);
+      expect(own.calls().length).toBeGreaterThan(before);
+    }
+    expect(planted.calls()).toEqual([]);
+  });
+
+  test("status shows a run whose git is gone with the git of the PATH, and with none says what it cannot read", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const { id, base } = await resumableRun(repo, first(repo, own.dir));
+    rmSync(own.git);
+
+    const shown = await runCli(["status", id], repo);
+    expect(shown).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(shown.stdout).toContain(`config: none at ${base}: `);
+    const without = await runCli(["status", id], repo, { ...repo.env, PATH: "/no/such/directory" });
+    expect(without).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(without.stdout).toContain(`run ${id}\n`);
+    expect(without.stdout).toContain(`config: cannot be read at ${base}: `);
+  });
+
+  test("clean names the run's git when that one cannot read the repository, and changes nothing; clean removes the run once it is gone", async () => {
+    const repo = newRepo();
+    const own = loggingGit(repo, "own");
+    const { id, root } = await stoppedRun(repo, { steps: [] }, ["true"]);
+    plant(repo, id, { git: own.git });
+    // As a git older than an extension a newer one turned on since (`git worktree add --relative-paths`, 2.48).
+    const refuses = [
+      "#!/bin/sh",
+      'for arg in "$@"; do [ "$arg" = --version ] && { echo git version 2.44.0; exit 0; }; done',
+      "echo 'fatal: unknown repository extension found' >&2",
+      "exit 128",
+      "",
+    ].join("\n");
+    writeFileSync(own.git, refuses, { mode: 0o755 });
+
+    const kept = await runCli(["clean", id], repo);
+    expect(kept).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(kept.stderr).toContain(`fatal: unknown repository extension found, asked ${JSON.stringify(own.git)}\n`);
+    expect(existsSync(root)).toBe(true);
+    rmSync(own.git);
+    expect(await runCli(["clean", id], repo)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(existsSync(root)).toBe(false);
   });
 
   test("resume refuses a run whose git is gone, changing nothing, and says what to do; clean then removes it", async () => {
@@ -875,7 +1015,7 @@ describe("the git a run started with (CORE-1356)", () => {
     const squash = repo.git("rev-parse", state.branch).trim();
     expect(cleaned.stderr).toBe("");
     expect(cleaned.stdout.split("\n")[0]).toBe(`squashed the iterations of run ${state.id}: ${squash}`);
-    expect(planted.calls().some((call) => call.startsWith("commit-tree "))).toBe(false);
+    expect(planted.calls()).toEqual([]);
     expect(
       own
         .calls()
