@@ -325,14 +325,15 @@ All notable changes to pharn-loop are recorded here. The format follows
   running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), a fetch a partial clone makes at the round's checkout ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)), and a file
   added to a submodule or removed from it ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)).
 - A filter, an attribute or a git setting an agent turn writes to a submodule's own git directory can no
-  longer make the gate run other code than the submodule's recorded commit holds
+  longer convert, unseen, a file the submodule's recorded commit holds
   ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)). git converted the submodule's files when a round
   or the setup command checked it out, showed no change there, and the run ended green. The driver now
   reads the files of a submodule the run moved back after the round's checkout, and stops the run
   `terminal (git-error)` when one differs, and those of every checked-out submodule after a later round's
   setup command, where one that differs makes the round red. What a submodule held just before the first
   agent turn does not count, so line ends your own configuration sets stay green. A round's checkout of a
-  submodule the run moved has the line ends of a clone.
+  submodule the run moved has the line ends of a clone. Not covered: a file such a filter adds, removes, or
+  writes outside the submodule ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)).
 
 ## [0.3.0] - 2026-12-20
 

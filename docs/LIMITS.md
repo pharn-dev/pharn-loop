@@ -333,7 +333,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but ten, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -381,9 +381,12 @@
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
   the commit holds code with a bug and the round's checkout code that works, stop the run
   `terminal (git-error)` before the gate: the checkout wrote a file otherwise than the commit holds
-  it (below). So do a file the base keeps encrypted that the turn commits in plaintext, through
+  it (below). So does `ident` set in the git directory of a submodule the turn moves, for a file of that
+  submodule. So do a file the base keeps encrypted that the turn commits in plaintext, through
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
-  encrypts with another key. A setup script the turn edits, an install script it adds that `npm ci` as the
+  encrypts with another key. A smudge filter the turn sets in the git directory of a submodule the setup
+  command checks out, which adds code to a file of its commit, makes the setup command red (below), so the
+  run stops at its cap. A setup script the turn edits, an install script it adds that `npm ci` as the
   setup command runs, a script either runs in turn, an install script it adds to a workspace package
   or to a `file:` dependency in the repository, a `.pnpmfile.cjs` or a `pnpm-workspace.yaml` naming a
   hooks file it adds, a `pnpm:devPreinstall` script it adds, a setup script inside a submodule it
@@ -509,6 +512,15 @@
     whatever its sparse checkout leaves out, and the setup command's checkout follows the turn's
     patterns. Recording what it left out before the first turn
     ([CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376)) closes it.
+  - **Code that a program the turn names in a submodule's git directory writes where git ignores it.**
+    The setup command's `git submodule update` runs such a filter or hook, and a round reads back only
+    the submodule's own files. `submodule.<name>.update` in the repository's configuration does the
+    same. The set holds the filter. Open:
+    [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375).
+  - **A file of a submodule that such a program removes, and one it adds in its place.** With `calc.js`
+    gone and `calc/index.js` there, `require("../lib/calc")` loads code no commit holds. A round compares
+    only the files of the submodule's recorded commit that are on disk. Open:
+    [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375).
 - **A known gap that the cheat fixture set does not hold yet.** A run can end green on it. It is in the
   next item: hidden characters in a Markdown file.
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
@@ -922,26 +934,39 @@
     any depth, at two moments:
     1. **after the round's checkout, one the run moved or added**: a file that differs stops the run
        `terminal (git-error)`, naming it by its path from the root. No filter of the submodule's own
-       configuration runs at that checkout, and its line ends are those of a clone;
+       configuration runs at that checkout, its line ends are those of a clone, and the attributes file
+       that your own configuration names does not apply;
     2. **after a later round's setup command, every checked-out one**: one that holds a file otherwise
        makes the round red. The red line, and the next turn's prompt, say that the submodule holds files the
        run's commits do not record. Not counted: a submodule whose files that differ, and their bytes and
-       permission bits, are what they were just before the first agent turn, at the same recorded commit,
+       executable bit, are what they were just before the first agent turn, at the same recorded commit,
        such as CRLF line ends that your global `core.autocrlf=true` gives it at every checkout, or a file
        the setup command patches the same way each time.
 
     As for the project's own files, one git writes so from the submodule's commit and its own
     `.gitattributes` alone counts as the commit's, and so does one that these keep in Git LFS and that
     holds the content its pointer names. This reads every file of each checked-out submodule once before
-    the first agent turn and once per round, and those of a moved one once more; the time is not measured.
+    the first agent turn and once per round, and those of a moved one once more. A file
+    that differs is read a second time, for the record. The time is not measured.
 
     What this costs an honest run: a setup command that writes a tracked file of a submodule another way
     each time, such as with a timestamp, makes every round red. So does one that patches or decrypts a file
     of a submodule the run also moves, since the record is of the commit from before. And a run that moves
     a submodule whose files a filter of your global or system configuration other than Git LFS converts
-    stops `terminal (git-error)`. Not compared: a file the setup command, a hook or a filter it runs there
-    adds to a submodule, or removes from it ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375); one marked
-    skip-worktree and removed makes the round red, above), and the content of the submodule's own git
+    stops `terminal (git-error)`. Three more honest cases:
+    - a setup command that sets a conversion in a submodule after it checked it out, such as
+      `git submodule update --init && git -C lib config core.autocrlf true`, makes every round red: the
+      first checkout has no conversion, and every later one does. Set it before the checkout;
+    - a setup command that writes a submodule the run moved again, such as `git submodule update --force`
+      with your global `core.autocrlf=true`, makes every round red;
+    - a run that moves a submodule to a commit with two paths the file system takes for one, such as
+      `README` and `readme` on macOS, stops `terminal (git-error)`. The message names a filter or an
+      attribute, which is not the cause.
+
+    Not compared: a file the setup command, a hook or a filter it runs there adds to a submodule, or
+    removes from it (one marked skip-worktree and removed makes the round red, above), and one such a hook
+    or filter writes outside the submodule where git ignores it (known gaps above,
+    [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); and the content of the submodule's own git
     objects ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)).
   - **The gate files git ignores stay**, since each is held against a record taken before the first
     agent turn (below).
@@ -981,11 +1006,13 @@
     install script, which needs the network, and a process the setup command starts in a session of its
     own, which writes after the driver's checks ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
     runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
-    they read a build's output (known gaps above); a hook an agent turn writes in a git directory the
-    setup command's git runs hooks from, such as a submodule's under `.git/worktrees/<id>/modules/`,
-    which `git submodule update` runs after its checkout: it can add a file to the submodule or remove
-    one, and the driver compares only the files of its recorded commit that are there
-    ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); one that rewrites such a file makes
+    they read a build's output (known gaps above); a program an agent turn has the
+    setup command's git run: a hook or a filter in a git directory that git reads, such as a submodule's
+    under `.git/worktrees/<id>/modules/`, which `git submodule update` runs at its checkout, or a command
+    in `submodule.<name>.update` of the repository's configuration. It can add a file to the submodule or
+    remove one, or write one outside it where git ignores it, and the driver compares only the files of
+    the submodule's recorded commit that are there (known gaps above,
+    [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); one that rewrites such a file makes
     the round red, unless the submodule then holds what it held just before the first agent turn, and so
     does one that marks it skip-worktree and removes it (above); and the test command after the test turn, which
     runs in the worktree as that turn left it.
