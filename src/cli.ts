@@ -505,7 +505,10 @@ async function run(
   const givenPairing = cli["agent-command"] === undefined ? null : templateModelProblem(cli, (flag) => `--${flag}`);
   if (givenPairing !== null) return usageError(io, givenPairing);
 
-  const git = createGit(context.env);
+  // It may fetch: in a partial clone the base is read, and the worktree made, before any agent turn of this run. What an
+  // earlier run's turn left in the repository's configuration is read all the same (docs/LIMITS.md). From then on
+  // `later`, the driver's own git (`ports`) and every other command's fetch nothing.
+  const git = createGit(context.env, { fetches: true });
   // git's version is read before git is asked anything else: no run starts on a git older than the driver needs.
   const oldGit = gitVersionProblem(context.env);
   if (oldGit !== null) return refuse(io, oldGit);
@@ -662,6 +665,8 @@ async function run(
         `cannot create the run's worktree ${path} on the branch ${branch}: ${escapeControlCharacters(messageOf(error))}`,
       );
     }
+    // For what is left to do here once the driver has run agent turns: `git` is not used below.
+    const later = createGit(context.env);
     io.stdout(`run ${id}\nbranch: ${branch}\nworktree: ${path}\ngate: ${PHARN_GUARD_PACKAGE} ${PHARN_GUARD_VERSION}\n`);
     io.stdout(modelLine(model));
     io.stdout(placeLines({ ...placement, ...accepted }));
@@ -731,10 +736,10 @@ async function run(
         ports(store, io, context, commonDir),
       );
     } catch (error) {
-      stateless = undoStart(git, store, io, { root, path, branch, base, id });
+      stateless = undoStart(later, store, io, { root, path, branch, base, id });
       throw error;
     }
-    return report(io, state, git, root);
+    return report(io, state, later, root);
   } finally {
     lock.release();
     if (stateless) removeLockDir(lockPath(commonDir, id));
