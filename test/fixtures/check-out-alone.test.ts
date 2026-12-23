@@ -685,6 +685,22 @@ describe("a submodule", () => {
     expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
   });
 
+  test("the run moved is written as a clone writes it, whatever attributes file the user's configuration names (CORE-1368)", () => {
+    const worktree = withLib();
+    const { repo, root, before } = worktree;
+    moveLib(worktree);
+    const attributes = join(dirname(repo.dir), "attributes");
+    writeFileSync(attributes, "lib.js text eol=crlf\n");
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "core.attributesFile", attributes);
+    createGit({ ...repo.env, GIT_CONFIG_GLOBAL: global }).checkOutAlone(repo.dir, root, {
+      keep: [],
+      before,
+      setAside: false,
+    });
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
+  });
+
   test("inside one the run moved is named by its path from the root when its own git directory converts a file (CORE-1368)", () => {
     const worktree = withLib();
     const { repo, root, alone, before } = worktree;

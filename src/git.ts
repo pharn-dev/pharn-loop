@@ -2633,12 +2633,14 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
             {},
             { gitArgs: [`--git-dir=${repository}`], checkout: true },
           );
-          const reads = { ...off, GIT_INDEX_FILE: join(scratch, "index") };
+          const reads = { ...off, GIT_INDEX_FILE: join(scratch, "index"), GIT_ATTR_NOSYSTEM: "1" };
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342). Its line ends are a clone's, as
           // the worktree's are.
           const place = [`--git-dir=${repository}`, `--work-tree=${dir}`];
-          write(dir, reads, ...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, ...place, "read-tree", "--reset", "-u", commit);
+          // Nor does the attributes file of a person's own configuration convert one: a clone elsewhere has none.
+          const clone = [...WHOLE_CHECKOUT, ...CLONE_LINE_ENDS, "-c", `core.attributesFile=${devNull}`];
+          write(dir, reads, ...clone, ...place, "read-tree", "--reset", "-u", commit);
         } finally {
           rmSync(scratch, { recursive: true, force: true });
         }
