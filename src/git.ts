@@ -1416,7 +1416,7 @@ interface ReadBack {
  * can name a promisor remote, and an object nothing holds.
  *
  * With `fetches`, git fetches what a partial clone lacks, as it does for a person. Only `run` asks for it, to read the
- * base and make the worktree, before the first agent turn: from then on every file of the base is there.
+ * base and make the worktree, before the first agent turn of that run: from then on every file of the base is there.
  */
 export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { fetches?: boolean } = {}): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS

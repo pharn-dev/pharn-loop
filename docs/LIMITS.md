@@ -1491,7 +1491,10 @@
     ask a credential helper the turn configured for a proxy's password. No real git older than 2.54 was
     run for this: git's documentation and its source at 2.36.0, the oldest git the driver runs, were
     read, and the tests use a git that drops `GIT_NO_LAZY_FETCH` in its place. Not covered: the git that
-    the setup and gate commands start, which fetches as the repository's configuration says.
+    the setup and gate commands start, which fetches as the repository's configuration says; and what
+    a turn of an earlier run left in that configuration, which outlives its run. The next `run` reads
+    the base and makes its worktree with a git that may fetch, so a program named there runs then, and
+    can write a file into the new worktree before the entry round.
   - At each check, the base's and HEAD's trees and the commits between them are copied, and
     pharn-guard and the check's own git read the copy. The base, and each commit at the boundary of
     that range, is read as a shallow commit: no commit before the base is read, so a commit stored
