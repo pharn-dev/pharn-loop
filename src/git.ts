@@ -722,12 +722,21 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
 }
 
 /**
- * Kills what is left in the process group that `leader`, a process that has ended, led. `spawnSync` gives 0 for a program
- * that did not start, and a kill of group 0 would reach the driver's own, the person's shell pipeline included: nothing
- * is killed then.
+ * Kills what is left in the process group that `leader`, a process that has ended and is reaped, led. `spawnSync` gives 0
+ * for a program that did not start, and a kill of group 0 would reach the driver's own, the person's shell pipeline
+ * included: nothing is killed then. Nor while a process runs with the id `leader`: `spawnSync` returns once git's output
+ * is closed too, which can be long after git ended, and a later process can have its id by then. The system gives out no
+ * id that a group still has, so nothing of git's is left in that case.
  */
 export function endGroupOf(leader: number): void {
   if (leader <= 1) return;
+  try {
+    process.kill(leader, 0);
+    return;
+  } catch (error) {
+    // EPERM: a process has the id, and belongs to someone else.
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
+  }
   try {
     process.kill(-leader, "SIGKILL");
   } catch {
