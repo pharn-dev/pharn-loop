@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { CHECK_TIMEOUT_MS } from "./driver/gate-timeout.js";
 import type { ObjectCopy } from "./driver/ports.js";
 import { readGit } from "./gate/git-read.js";
-import { gitProgram, judgeEnv, NO_FETCH, worktreeEnv } from "./git.js";
+import { gitProgram, judgeEnv, NO_FETCH, ownGitEnv, worktreeEnv } from "./git.js";
+
+export { ownGitEnv } from "./git.js";
 
 // The objects a run is judged on, copied by git from their content (CORE-1344). git reads an object by the id it is
 // stored under, a loose object's path or a pack's index, and does not hash its content again: an object written under
@@ -207,19 +209,6 @@ function ended(child: ReturnType<typeof spawn>): Promise<Ended> {
 function failure(command: string, said: string, how: Ended): Error {
   const why = said.trim() || `exited with ${how.code ?? how.signal}`;
   return new Error(`git ${command}: ${why.split(/\s*\n\s*/).join(" ")}`);
-}
-
-/**
- * The environment of a git that reads only the repository `GIT_DIR` names: no variable of git's own from `judged` but
- * those that judgeEnv set, and no configuration but that repository's.
- */
-export function ownGitEnv(judged: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return judgeEnv({
-    ...Object.fromEntries(Object.entries(judged).filter(([name]) => !name.startsWith("GIT_"))),
-    GIT_CONFIG_GLOBAL: devNull,
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_ATTR_NOSYSTEM: "1",
-  });
 }
 
 /** The hash of object ids `ids`, each a full id in hexadecimal: SHA-1 for 40 digits, SHA-256 for 64. Throws otherwise. */
