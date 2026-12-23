@@ -728,7 +728,8 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
   // out, so it is spread in. git then leads a new process group. Where a Node did not read it, git would stay in the
   // driver's group and endGroupOf would find no group to kill.
   const group = { detached: call.ownGroup === true };
-  const result = spawnSync(gitProgram(call.env), [...DRIVER_CONFIG, ...args], {
+  const names = cwd !== undefined && tellsLetterCaseApart(cwd) ? NAMES_APART : [];
+  const result = spawnSync(gitProgram(call.env), [...DRIVER_CONFIG, ...names, ...args], {
     ...group,
     cwd,
     env: { ...call.env, GIT_OPTIONAL_LOCKS: "0" },
@@ -742,6 +743,25 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
   });
   if (call.ownGroup === true) endGroupOf(result.pid);
   return result.error === undefined ? result : { ...result, status: null };
+}
+
+/**
+ * What git runs with in a work tree whose file system tells letter case apart, whatever `core.ignoreCase` the
+ * repository sets. git sets it for the file system of the repository, and a run's worktree can be on another; a turn can
+ * set it too. With it, `git add --all` passes over `Impl.js` beside a tracked `impl.js`: the commit would lack a file
+ * the turn wrote, or both names of one it renamed, and a file a gate command wrote would not show (CORE-1372).
+ */
+const NAMES_APART = ["-c", "core.ignoreCase=false"];
+
+/**
+ * True when `dir` is the top of a work tree whose file system takes `.git` and `.GIT` for two names. An entry of the
+ * second name may be there beside the first, one a turn made: both are then listed.
+ */
+function tellsLetterCaseApart(dir: string): boolean {
+  if (lstatIfPresent(join(dir, ".git")) === undefined) return false;
+  if (lstatIfPresent(join(dir, ".GIT")) === undefined) return true;
+  const names = readdirSync(dir);
+  return names.includes(".git") && names.includes(".GIT");
 }
 
 /**

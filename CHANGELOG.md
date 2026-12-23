@@ -134,6 +134,11 @@ All notable changes to pharn-loop are recorded here. The format follows
   stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux
   ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/letter-case.md)).
+- With `core.ignoreCase=true` where the file system tells letter case apart, as on Linux when an agent turn sets it, or in a
+  worktree that `XDG_STATE_HOME` puts on a case-sensitive volume of macOS, git took `Impl.js` and `impl.js` for one file: a
+  file the turn added or renamed could be missing from a green squash, and code that a test wrote beside the commit's
+  was not seen. The driver's git now tells them apart there
+  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
 - A process that a filter leaves running when the driver commits a turn no longer reaches the gate
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). git runs the filters of its configuration at that
   commit, one the turn set or whose script it changed included, after the turn's own processes are killed. A

@@ -413,7 +413,9 @@
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. A smudge filter the turn sets in the git directory of a submodule the setup
   command checks out, which adds code to a file of its commit, makes the setup command red (below), so the
-  run stops at its cap. A setup script the turn edits, an install script it adds that `npm ci` as the
+  run stops at its cap. Where the file system tells letter case apart, a test that writes the code under test at a
+  path that differs only in letter case from one of the commit stops the run `needs-person (gate-changed-files)`,
+  also when the turn sets `core.ignoreCase=true`, with which git would pass over that file. A setup script the turn edits, an install script it adds that `npm ci` as the
   setup command runs, a script either runs in turn, an install script it adds to a workspace package
   or to a `file:` dependency in the repository, a `.pnpmfile.cjs` or a `pnpm-workspace.yaml` naming a
   hooks file it adds, a `pnpm:devPreinstall` script it adds, a setup script inside a submodule it
@@ -572,9 +574,9 @@
     green the same way. So does an honest turn that renames a file on disk in letter case alone and loads the
     new name: with `core.ignoreCase=true`, which git sets on macOS, git keeps the old name, and the squash
     holds that one ([measured](../measurements/letter-case.md)). Run the gate on Linux when the code must run there, or
-    put the run's worktree on a case-sensitive volume, by `XDG_STATE_HOME`: each of these is red there. git
-    still takes two such names for one there, so an honest turn that adds the second, or renames a file in
-    letter case alone, is red too. Whether a check should stop part of this is open:
+    put the run's worktree on a case-sensitive volume, by `XDG_STATE_HOME`: the first two are red there, and
+    the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
+    letter for one. Whether a check should stop part of this is open:
     [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
