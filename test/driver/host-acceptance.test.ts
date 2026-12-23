@@ -406,25 +406,48 @@ describe("pharn-loop host", () => {
   // They refused such a git while they listed the worktrees with `git worktree list -z` (CORE-1391). They read the
   // repository's files now, and start no git (CORE-1536).
   test("accept, revoke and status start no git: one older than 2.36.0 on the PATH, or none, does not stop them", async () => {
+    const outside = (dir: string) => ({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: not inside a git work tree: no git repository at ${dir} or above it\n`,
+    });
     const repo = newRepo();
-    // A newline in its name: the older list form cuts a path short there.
+    // A newline in its name: the older form of the list cuts the path short there.
     const linked = join(repo.stateHome, "a\nlinked worktree");
     repo.git("worktree", "add", "--quiet", "--detach", linked);
-    const record = recordPath(repo);
-    for (const PATH of [fakeGit(repo, "2.35.9").PATH, "/no/such/directory"]) {
+    const record = await accept(repo);
+    const text = readFileSync(record, "utf8");
+    const old = { PATH: fakeGit(repo, "2.35.9").PATH };
+    for (const path of [old, { PATH: "/no/such/directory" }]) {
       for (const dir of [repo.dir, linked]) {
-        const at = { ...repo, dir };
-        const accepted = await onHost(["host", "accept"], at, { PATH });
-        expect(accepted).toMatchObject({ code: EXIT_OK, stderr: "" });
-        expect(accepted.stdout).toContain(`\nrecord: ${record}\n`);
-        const shown = await onHost(["host", "status"], at, { PATH });
+        const shown = await onHost(["host", "status"], { ...repo, dir }, path);
         expect(shown).toMatchObject({ code: EXIT_OK, stderr: "" });
-        expect(shown.stdout).toContain("host execution: accepted on ");
-        const revoked = await onHost(["host", "revoke"], at, { PATH });
-        expect(revoked).toMatchObject({ code: EXIT_OK, stderr: "" });
-        expect(existsSync(record)).toBe(false);
+        expect(shown.stdout).toContain(
+          `host execution: accepted on ${JSON.parse(text).acceptedAt}\nrecord: ${record}\n`,
+        );
+        const again = await onHost(["host", "accept"], { ...repo, dir }, path);
+        expect(again).toMatchObject({
+          code: EXIT_OK,
+          stdout: expect.stringMatching(/^already accepted on /),
+          stderr: "",
+        });
       }
     }
+    expect(readFileSync(record, "utf8")).toBe(text);
+    const revoked = await onHost(["host", "revoke"], repo, old);
+    expect(revoked).toMatchObject({
+      code: EXIT_OK,
+      stdout: expect.stringContaining(`removed: ${record}\n`),
+      stderr: "",
+    });
+    expect(existsSync(record)).toBe(false);
+    // What is wrong is said as with any git: no work tree, and the usage errors.
+    expect(await onHost(["host", "status"], { ...repo, dir: repo.stateHome }, old)).toEqual(outside(repo.stateHome));
+    expect((await onHost(["host", "allow"], repo, old)).code).toBe(EXIT_USAGE);
+
+    const fresh = newRepo();
+    expect((await onHost(["host", "accept"], fresh, { PATH: fakeGit(fresh, "2.35.9").PATH })).code).toBe(EXIT_OK);
+    expect(existsSync(recordPath(fresh))).toBe(true);
   });
 
   test("accept and revoke exit 1 and say why when the place cannot be changed", async () => {
