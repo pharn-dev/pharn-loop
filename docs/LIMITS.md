@@ -381,7 +381,8 @@
   ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)): through a script of the repository the
   turn rewrites, also as a Git LFS extension, a Python module it adds that `python3 -m nbstripout` loads, or
   a `git-lfs` it puts first on the `PATH`. So is code that a process a filter left running wrote where
-  git ignores it, once a gate command had made its directory: the driver kills that process when git ends
+  git ignores it, once a gate command had made its directory: the driver kills that process when git ends,
+  unless the driver is stopped meanwhile, and then the run is not judged
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So is code that a clean filter the turn sets in the git
   directory of a checked-out submodule writes there, which the driver's own read of the round's tree ran.
   `ident`,
