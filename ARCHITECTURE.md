@@ -58,6 +58,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
+   The filters of git's configuration run at that commit, and what one leaves running is killed once git
+   ends.
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
    every other file from the worktree, those git ignores included, checks out every file of the
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks

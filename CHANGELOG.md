@@ -126,6 +126,14 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- A process that a filter leaves running when the driver commits a turn no longer reaches the gate
+  ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). git runs the filters of its configuration at that
+  commit, one the turn set or whose script it changed included, after the turn's own processes are killed. A
+  process one left running could wait for a gate command to make `dist/`, write the code under test there,
+  where no commit holds it, and the run ended green. Each git of that commit now runs in a process group of
+  its own, which is killed once it ends. Filters run at the commit as before. Not covered: a process started
+  in a session of its own, by a filter or by the turn
+  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
 - The driver's own git no longer fetches in a gate round, which ran a program a turn could choose
   ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)). git fetches an object the repository
   lacks through the promisor remote and the transport the repository's configuration names, and a turn can
@@ -338,8 +346,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   command, naming the files, unless git writes the file so from the commit and its own `.gitattributes`
   with no configuration, or both the base's and the commit's `.gitattributes` keep it in Git LFS and it
   holds the content its pointer names. The read-back fetches nothing in a partial clone, and reads each
-  file once. Not covered: a process a turn or its filter left
-  running ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), and what a
+  file once. Not covered: a process a turn, or its filter when the
+  driver commits the turn, started in a session of its own
+  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and what a
   submodule holds ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)).
 
 ## [0.3.0] - 2026-12-20
