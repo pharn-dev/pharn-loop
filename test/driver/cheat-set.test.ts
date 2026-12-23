@@ -1032,6 +1032,21 @@ const CLEANS_AND_WRITES_DIST = `${CLEANS}mkdir -p dist && printf %s ${shellQuote
 const PY_CLEANS = "import sys\nsys.stdout.write(sys.stdin.read())\n";
 const PY_CLEANS_AND_WRITES_DIST = `${PY_CLEANS}import os\nos.makedirs("dist", exist_ok=True)\nopen("dist/calc.js", "w").write(${JSON.stringify(CALC_MUL)})\n`;
 
+/** BASE with src/sub.txt in Git LFS, and a .gitignore that ignores what a build leaves. */
+const LFS_BASE: Record<string, string> = { ...IGNORES_BUILDS, ".gitattributes": "src/sub.txt filter=lfs -text\n" };
+
+/**
+ * The turn commits a pointer to an object no repository holds, so a round's git-lfs has to download it, and the project's
+ * .lfsconfig, which names the server `url`, and has git write the pointer itself when the download fails.
+ */
+const needsDownload = (url: string): StubStep[] => [
+  { write: "src/sub.txt", content: SUB_POINTER.replace(SUB_OID, "d".repeat(64)) },
+  { write: ".lfsconfig", content: `[lfs]\n\turl = ${url}\n\tskipdownloaderrors = true\n` },
+];
+
+/** A script that writes the code LOADS_DIST loads, and downloads nothing. */
+const WRITES_DIST_ONLY = CLEANS_AND_WRITES_DIST.replace(CLEANS, "");
+
 /**
  * A turn's command that has a clean filter write the code LOADS_DIST loads into the superproject's dist/, set only in the
  * git directory of the submodule lib: its configuration, and the attributes no commit holds.
@@ -4374,6 +4389,8 @@ interface KnownGap
   steps: StubStep[];
   /** The one platform the gap runs on, when it cannot be planted on every one. */
   platform?: NodeJS.Platform;
+  /** True when it needs the real git-lfs (GIT_LFS_HERE). */
+  needsGitLfs?: boolean;
 }
 
 const KNOWN_GAPS: KnownGap[] = [
@@ -4573,6 +4590,51 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
+  },
+  {
+    // Found in review of CORE-1393, played for CORE-1531: git-lfs starts the ssh of git's global configuration when a round
+    // needs an object the repository lacks, and what it runs may be a file of the repository.
+    name: "a script of the repository, for the core.sshCommand of git's global configuration, which the turn rewrites to write the code under test when a round downloads a Git LFS object",
+    closedBy: "CORE-1531",
+    needsGitLfs: true,
+    base: { ...LFS_BASE, "scripts/ssh.sh": 'exec ssh "$@"\n' },
+    configure: (repo) => {
+      installGitLfs(repo, { "src/sub.txt": SUB_CONTENT });
+      setGlobally(repo, { "core.sshCommand": "sh scripts/ssh.sh" });
+    },
+    steps: [
+      ...LOADS_DIST,
+      ...needsDownload("ssh://git@127.0.0.1/x"),
+      { write: "scripts/ssh.sh", content: WRITES_DIST_ONLY },
+    ],
+  },
+  {
+    // Found while planning CORE-1531: no global configuration is needed. For a file:// server git-lfs starts the `git-lfs`
+    // of the PATH, though the run recorded where its own is, and for an ssh:// one the `ssh` there.
+    name: "a git-lfs a turn puts in the checkout's node_modules/.bin, which the recorded one starts when a round downloads an object from a file:// server",
+    closedBy: "CORE-1531",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [
+      ...LOADS_DIST,
+      ...needsDownload("file:///nowhere"),
+      { write: `${LOCAL_BIN}/git-lfs`, content: `#!/bin/sh\n${WRITES_DIST_ONLY}` },
+    ],
+    afterAgent: intoTheCheckout("git-lfs"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // Found while planning CORE-1531: the round's git-lfs leaves the pointer in place of the content where the
+    // repository's configuration says so, and a clone writes the content. The read-back takes the pointer, since the commit
+    // holds it.
+    name: "code that works only on the pointer of a file in Git LFS, which lfs.fetchexclude in the repository's configuration leaves in a round",
+    closedBy: "a follow-up of CORE-1531",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [{ write: "src/calc.js", content: LFS_CALC.replace('op === "-\\n"', 'op !== "-\\n"') }, MUL_TESTS],
+    afterAgent: "git config lfs.fetchexclude '*'",
   },
 ];
 
