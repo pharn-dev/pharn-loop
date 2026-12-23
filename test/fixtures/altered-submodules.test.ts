@@ -2,7 +2,7 @@
 // their recorded commit does, by the bytes on disk. A filter, an attribute or a setting in the submodule's own git
 // directory converts a file at its checkout, and git then shows no change there.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createGit } from "../../src/git.js";
@@ -156,6 +156,65 @@ describe("a checked-out submodule that holds a file otherwise than its recorded 
     const edited = altered();
     expect(Object.keys(edited)).toEqual(["lib"]);
     expect(edited).not.toEqual(executable);
+  });
+
+  test("has the same id whatever umask the shell of `run` or `answer` has: git records the executable bit alone", () => {
+    const { root, altered } = withLib();
+    const file = join(root, "lib", "lib.js");
+    writeFileSync(file, "module.exports = 2;\n");
+    chmodSync(file, 0o644);
+    const first = altered();
+    expect(Object.keys(first)).toEqual(["lib"]);
+    chmodSync(file, 0o600);
+    expect(altered()).toEqual(first);
+    chmodSync(file, 0o700);
+    expect(altered()).not.toEqual(first);
+  });
+
+  test("is named when the file is larger than node reads at once", () => {
+    const { root, altered } = withLib();
+    // Sparse: it takes no space on the disk.
+    truncateSync(join(root, "lib", "lib.js"), 2 ** 31 + 1);
+    expect(Object.keys(altered())).toEqual(["lib"]);
+  }, 120_000);
+
+  test("is named when it holds two paths that a file system may take for one, both converted", () => {
+    const { repo, root, lib, altered, inLib, checkOut } = withLib();
+    for (const [path, content] of [
+      ["README", "upper\n"],
+      ["readme", "lower\n"],
+    ] as const) {
+      const input = { cwd: lib.dir, env: repo.env, input: content, encoding: "utf8" } as const;
+      const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], input).trim();
+      lib.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+    }
+    lib.git("commit", "--quiet", "--message", "two paths");
+    inLib("fetch", "--quiet");
+    inLib("checkout", "--quiet", "--force", lib.git("rev-parse", "HEAD").trim());
+    gitIn(repo, root, "commit", "--quiet", "--all", "--message", "lib with two paths");
+    inLib("config", "core.autocrlf", "true");
+    checkOut();
+    const first = altered();
+    expect(Object.keys(first)).toEqual(["lib"]);
+    checkOut();
+    expect(altered()).toEqual(first);
+  });
+
+  test("is named for a file written where a sparse partial clone left one out, whose content it lacks", () => {
+    const { repo, root, lib, altered } = withLib();
+    mkdirSync(join(lib.dir, "out"));
+    writeFileSync(join(lib.dir, "out", "b.js"), "b\n");
+    lib.git("add", "--all");
+    lib.git("commit", "--quiet", "--message", "out");
+    lib.git("config", "uploadpack.allowFilter", "true");
+    rmSync(join(root, "lib"), { recursive: true });
+    const clone = ["clone", "--quiet", "--filter=blob:none", "--sparse", `file://${lib.dir}`, "lib"];
+    gitIn(repo, root, ...FILE_PROTOCOL, ...clone);
+    gitIn(repo, root, "commit", "--quiet", "--all", "--message", "lib with out");
+    expect(altered()).toEqual({});
+    mkdirSync(join(root, "lib", "out"));
+    writeFileSync(join(root, "lib", "out", "b.js"), "made by setup\n");
+    expect(Object.keys(altered())).toEqual(["lib"]);
   });
 
   test("inside another is named by its path from the root, and the one that holds it is not", () => {

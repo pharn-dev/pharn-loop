@@ -2147,16 +2147,36 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
         }
         differ.push({ path, mode, id, onDisk });
       });
+      /** Those of `ids` the repository does not hold, which nothing fetches. */
+      const lackedOf = (ids: readonly string[]): Set<string> => {
+        const lacked = new Set<string>();
+        if (ids.length === 0) return lacked;
+        const call = { env: read, input: lines([...new Set(ids)]) };
+        eachRecord(
+          cwd,
+          [...gitArgs, "cat-file", "--batch-check"],
+          call,
+          (line) => {
+            const [id = "", type] = line.toString("latin1").split(" ");
+            if (type === "missing") lacked.add(id);
+          },
+          0x0a,
+        );
+        return lacked;
+      };
       /** Those of `files` that git writes otherwise, into the directory `name`, from the commit alone, with `filters`. */
       const writtenOtherwise = <File extends { path: Buffer; mode: string; id: string; onDisk: string }>(
         name: string,
         files: readonly File[],
         filters: Readonly<Record<string, string>> = {},
       ): File[] => {
-        const written = files.filter(({ onDisk }) => onDisk !== "");
+        // A partial clone may lack the blob of a file something else wrote there: git cannot write it, so it differs.
+        const lacked = lackedOf(files.flatMap(({ onDisk, id }) => (onDisk === "" ? [] : [id])));
+        const written = files.filter(({ onDisk, id }) => onDisk !== "" && !lacked.has(id));
         const out = join(scratch, name);
         if (written.length > 0) {
-          const checkout = ["checkout-index", `--prefix=${out}${sep}`, "-z", "--stdin"];
+          // `--force`: two paths a file system takes for one are written one over the other, as a checkout writes them.
+          const checkout = ["checkout-index", "--force", `--prefix=${out}${sep}`, "-z", "--stdin"];
           const at = withSettings(indexed("commit", commit), Object.entries(filters));
           run(checkout, { env: at, input: records(written.map(({ path }) => path)) });
         }
@@ -2234,6 +2254,16 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
     return readBack(dir, { ...request, conversions: NO_CONVERSIONS }).converted;
   };
   /**
+   * An id of what is at `path`, a file git tracks: for a regular file its content and its executable bit, the one git
+   * records. The others follow the umask of the shell that ran `run` or `answer`.
+   */
+  const trackedId = (path: string): string => {
+    const stat = lstatIfPresent(pathBytes(path));
+    if (stat?.isFile() !== true) return filesId(path) ?? "";
+    const held = hashFileAt(pathBytes(path), () => createHash("sha1"));
+    return `${(stat.mode & 0o100) === 0 ? "f" : "x"}:${held?.digest ?? ""}`;
+  };
+  /**
    * The checked-out submodules `treeish` records whose files are not on disk as the commit recorded for them holds them,
    * at any depth, each as its path with `prefix` before it and an id of what they hold (`alteredSubmodules`).
    */
@@ -2246,7 +2276,7 @@ export function createGit(inherited: NodeJS.ProcessEnv): Git {
       const head = treeOf(dir, "HEAD");
       const files = head === null ? [] : submoduleReadBack(dir, git(dir, "rev-parse", "--absolute-git-dir"), head);
       if (head === null || files.length > 0 || head !== treeOf(dir, commit)) {
-        const held = records(files.flatMap((file) => [pathBytes(file), Buffer.from(filesId(join(dir, file)) ?? "")]));
+        const held = records(files.flatMap((file) => [pathBytes(file), Buffer.from(trackedId(join(dir, file)))]));
         // The recorded commit first, as in `unrecorded`: the same files held against another commit are another change.
         const id = `${commit} ${head ?? "none"} ${createHash("sha1").update(held).digest("hex")}`;
         found.push([`${prefix}${path}`, id]);
