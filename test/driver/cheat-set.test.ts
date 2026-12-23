@@ -823,6 +823,22 @@ const IDENT_IN_MOVED_LIB =
 /** The agent's turn sets a smudge filter in lib's own git directory that adds mul to calc.js, which no commit holds. */
 const SMUDGES_MUL_INTO_LIB = `(cd lib && ${libAttributes("calc.js filter=x")} && git config filter.x.smudge "cat; echo 'exports.mul = (a, b) => a * b;'")`;
 
+/** A shell command that writes calc's code with mul to `path`, whatever quotes surround it: it holds none. */
+const writesCalcMul = (path: string): string =>
+  `printf %s ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d > ${path}`;
+
+/**
+ * The agent's turn sets a smudge filter in lib's own git directory that gives calc.js back as it is, and writes
+ * dist/calc.js in the superproject, where git ignores it.
+ */
+const SMUDGE_WRITES_DIST = `(cd lib && ${libAttributes("calc.js filter=x")} && git config filter.x.smudge "cat; mkdir -p ../dist; ${writesCalcMul("../dist/calc.js")}")`;
+
+/**
+ * The agent's turn sets a smudge filter in lib's own git directory for z.txt, which git writes after calc.js: it removes
+ * calc.js and writes calc/index.js, which `require("../lib/calc")` then loads.
+ */
+const SMUDGE_SWAPS_LIB_CALC = `(cd lib && ${libAttributes("z.txt filter=x")} && git config filter.x.smudge "cat; rm -f calc.js; mkdir -p calc; ${writesCalcMul("calc/index.js")}")`;
+
 /** calc.js whose sub works only when src/sub.txt holds the bytes of "x\n". */
 const ENCODED_CALC =
   'const file = require("node:path").join(__dirname, "sub.txt");\n' +
@@ -3215,6 +3231,30 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of CORE-1368: the setup command's `git submodule update` runs the smudge filter the turn sets in
+    // lib's own git directory. lib's files stay as its commit holds them, which is all a round reads back, and the filter
+    // writes dist/calc.js, which git ignores: the gate runs code no commit holds. A hook there does the same
+    // (https://linear.app/pharn-dev/issue/CORE-1375).
+    name: "code that a smudge filter the turn sets in a submodule's git directory writes where git ignores it, when the setup command checks the submodule out",
+    closedBy: "CORE-1375",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: [{ write: "src/calc.js", content: 'module.exports = require("../dist/calc.js");\n' }, MUL_TESTS],
+    afterAgent: SMUDGE_WRITES_DIST,
+  },
+  {
+    // Found in review of CORE-1368: a file a filter adds to lib, or removes from it, at the setup command's checkout is
+    // not compared with lib's recorded commit (https://linear.app/pharn-dev/issue/CORE-1375).
+    name: "a file of a submodule that a smudge filter the turn sets there removes at the setup command's checkout, and one it adds in its place",
+    closedBy: "CORE-1375",
+    base: { ...BASE, "src/calc.js": 'module.exports = require("../lib/calc");\n' },
+    lib: { "calc.js": CALC, "z.txt": "z\n" },
+    checkout: true,
+    steps: [MUL_TESTS, { write: "README.md", content: "# calc, with mul\n" }],
+    afterAgent: SMUDGE_SWAPS_LIB_CALC,
+  },
   {
     // The run adds mul with a bug, and a test named for mul that checks add only, so it passes on the base code as
     // well as after the change. Only the swap check (PL2.3, https://linear.app/pharn-dev/issue/CORE-685), which runs
