@@ -985,8 +985,9 @@
     setup command's git runs hooks from, such as a submodule's under `.git/worktrees/<id>/modules/`,
     which `git submodule update` runs after its checkout: it can add a file to the submodule or remove
     one, and the driver compares only the files of its recorded commit that are there
-    ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); one that rewrites such a file, or marks it
-    skip-worktree and removes it, makes the round red (above); and the test command after the test turn, which
+    ([CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)); one that rewrites such a file makes
+    the round red, unless the submodule then holds what it held just before the first agent turn, and so
+    does one that marks it skip-worktree and removes it (above); and the test command after the test turn, which
     runs in the worktree as that turn left it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
