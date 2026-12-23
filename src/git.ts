@@ -490,14 +490,18 @@ export interface Git {
    * `cwd`, whether their directory holds files or none, or is absent: each by its path relative to `cwd`, with the commit
    * recorded for it, which nothing that runs in the work tree runs on. One is checked out when its directory holds a
    * `.git` whose repository has that directory as its work tree and sets no sparse checkout (`core.sparseCheckout`, as
-   * git reads it there). The submodules of a checked-out one are read against the commit recorded for it, or against its
-   * HEAD when its repository lacks that commit. `before` is an earlier answer for the same work tree, if there is one: it
-   * could name none inside a submodule that was not checked out then. Inside one that is now, one is left out while the
-   * commit `before` has for the outer one records it at the same commit, and named when that commit is not there to read.
-   * With `leftOut`, one whose index marks a file skip-worktree that its work tree does not hold counts as not checked out
-   * too (`leftOut`): read after a setup command, which may check a submodule out again as configuration or a hook in its
-   * repository says (CORE-1342). Each path as pathText gives it. Throws when git cannot read `treeish`, and on a
-   * checked-out submodule whose path is not UTF-8.
+   * git reads it there). For one that sets a sparse checkout, a space and a hash of the paths of the files of the
+   * recorded commit that are not on disk follow the commit, so that one which leaves out other files, or is not checked
+   * out at all, gets another id (CORE-1376). The submodules of a checked-out one, sparse or not, are read against the
+   * commit recorded for it, or against its HEAD when its repository lacks that commit. `before` is an earlier answer for
+   * the same work tree, if there is one: it could name none inside a submodule that was not checked out then, which it
+   * has with the commit alone. Inside one that is now, one is left out while the commit `before` has for the outer one
+   * records it at the same commit, and named when that commit is not there to read.
+   * With `leftOut`, one whose index marks a file skip-worktree that its work tree does not hold (`leftOut`) gets such an
+   * id too, and so does one `before` has with a hash while any file is not there, whatever its repository sets now. One
+   * with a hash is then named inside any submodule. Read so after the test turn and after a setup command, which may
+   * check a submodule out again as configuration or a hook in its repository says (CORE-1342). Each path as pathText gives
+   * it. Throws when git cannot read `treeish`, and on a checked-out submodule whose path is not UTF-8.
    */
   notCheckedOut: (
     cwd: string,
@@ -1279,6 +1283,22 @@ function filesId(path: string): string | null {
   return `files:${createHash("sha1").update(records(entries).subarray(0, -1)).digest("hex")}`;
 }
 
+/** The hash `leftOutId` gives when every file is there. */
+const NOTHING_LEFT_OUT = createHash("sha1").digest("hex");
+
+/** True when `before`, an answer of `notCheckedOut`, has the submodule `name` as checked out, with files left out. */
+function wasSparse(before: Readonly<Record<string, string>>, name: string): boolean {
+  return Object.hasOwn(before, name) && before[name]?.includes(" ") === true;
+}
+
+/**
+ * The commit `before`, an answer of `notCheckedOut`, has for the submodule `name` when that was not checked out at all;
+ * undefined for any other: `before` then names those of its own submodules that were not checked out.
+ */
+function commitNotCheckedOut(before: Readonly<Record<string, string>>, name: string): string | undefined {
+  return Object.hasOwn(before, name) && !wasSparse(before, name) ? before[name] : undefined;
+}
+
 /** The bytes hashFileAt reads at a time. */
 const HASH_BLOCK = 64 * 1024;
 
@@ -1832,9 +1852,25 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     return found;
   };
   /**
+   * A hash of the paths of the files of `tree` that the work tree at `dir` does not hold, however they came to be left
+   * out: by its sparse checkout, by a mark in its index, or removed. Only their names are read, never a content, which a
+   * partial clone may lack.
+   */
+  const leftOutId = (dir: string, tree: string): string => {
+    const hash = createHash("sha1");
+    eachRecord(dir, ["ls-tree", "-r", "-z", "--full-tree", tree], { env }, (entry) => {
+      // `<mode> <type> <object>\t<path>`. A submodule is read by itself, below.
+      const tab = entry.indexOf(0x09);
+      if (entry.subarray(0, tab).toString("latin1").startsWith("160000 ")) return;
+      const path = entry.subarray(tab + 1);
+      if (lstatIfPresent(within(dir, path)) === undefined) hash.update(records([path]));
+    });
+    return hash.digest("hex");
+  };
+  /**
    * The submodules `treeish` records that are not checked out under `cwd`, at any depth, each as its path with `prefix`
-   * before it and the commit recorded for it (`notCheckedOut`). `then` is the tree that the commit of `cwd`'s repository
-   * recorded for `before` holds, when `cwd` is a submodule that was not checked out for it, else null.
+   * before it and its id (`notCheckedOut`). `then` is the tree that the commit of `cwd`'s repository recorded for `before`
+   * holds, when `cwd` is a submodule that was not checked out for it, else null.
    */
   const absent = (
     cwd: string,
@@ -1849,16 +1885,28 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
     for (const { path, commit } of gitlinks(cwd, treeish)) {
       const name = `${prefix}${path}`;
       const at = join(cwd, path);
-      // One whose repository sets a sparse checkout counts as not checked out: the gate would not run on every file of
-      // the commit recorded for it. With `leftOut`, so does one whose index leaves a file off the disk, however it did.
-      if (!isCheckedOut(at) || setsSparseCheckout(at) || (leftOut && leftOutIn(startablePath(at)).length > 0)) {
+      if (!isCheckedOut(at)) {
         if (was.get(path) !== commit) found.push([name, commit]);
         continue;
       }
       const dir = startablePath(at);
       const recorded = treeOf(dir, commit) ?? treeOf(dir, "HEAD");
+      // One whose repository sets a sparse checkout counts as not checked out: the gate would not run on every file of
+      // the commit recorded for it. With `leftOut`, so does one whose index leaves a file off the disk, however it did,
+      // and one `before` has with a hash, whatever its repository sets now, while a file is not there. Its id says what
+      // is not there, so that one that leaves out other files, or was or is not checked out at all, is another
+      // (CORE-1376). Its own submodules are read too.
+      const counts = setsSparseCheckout(at) || (leftOut && leftOutIn(dir).length > 0);
+      if (counts || (leftOut && wasSparse(before, name))) {
+        const missing = recorded === null ? "none" : leftOutId(dir, recorded);
+        // Inside one that was not checked out for `before`, which could not name it, this one was not checked out either:
+        // with `leftOut`, one that leaves files out now is another.
+        if ((counts || missing !== NOTHING_LEFT_OUT) && (leftOut || was.get(path) !== commit)) {
+          found.push([name, `${commit} ${missing}`]);
+        }
+      }
       if (recorded === null) continue;
-      const commitThen = was.get(path) ?? (Object.hasOwn(before, name) ? before[name] : undefined);
+      const commitThen = was.get(path) ?? commitNotCheckedOut(before, name);
       const thenTree = commitThen === undefined ? null : treeOf(dir, commitThen);
       found.push(...absent(dir, recorded, `${name}/`, before, thenTree, leftOut));
     }

@@ -209,7 +209,8 @@ import { type Cause, stopReason } from "./stops.js";
 // E18 also takes a submodule the turn's commit records that is not checked out: the gate would pass without it, on a
 // commit no gate command ran on, and the squash delivers it (CORE-1277). A turn leaves one when it moves the recorded
 // commit of one nobody checked out, adds one, or empties one the setup command checked out. The `notCheckedOut` port
-// names them, with the commit recorded for each, and the driver only counts those that were checked out just before the
+// names them, with the commit recorded for each, and after a later setup command with what a sparse one leaves out
+// (CORE-1376), and the driver only counts those that were checked out just before the
 // run's first agent turn, or not there, or recorded at another commit: what the setup command did not check out is not
 // the agent's change. The turns in between do not count as a start: a fix turn that leaves what a red turn left would
 // then be green. It is a fact of its own, with a line of its own, since the two ask for different things: files no
@@ -737,8 +738,9 @@ function namedSubmodules(paths: readonly string[]): string {
  * The submodules of `now`, as the `unrecordedSubmodules` port gave them after a turn, that held other files than in
  * `before`, its record from just before the run's first agent turn, sorted: what the setup command left in a submodule
  * is not the turn's. The same for the `alteredSubmodules` port and its record, and for the `notCheckedOut` port and its
- * record: those that were checked out then, not there, or recorded at another commit. A run with no record counts every one. Only own entries are read, so a path such as
- * `__proto__` is a path.
+ * record: those that were checked out then, not there, recorded at another commit or, after a later setup command, that
+ * left out other files. A run with no record counts every one. Only own entries are read, so a path such as `__proto__`
+ * is a path.
  */
 export function newlyUnrecorded(
   before: Readonly<Record<string, string>> | null,

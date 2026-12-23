@@ -92,9 +92,10 @@ import { tailText } from "./tail.js";
 // submodules the turn's commit records that are not checked out, or whose repository sets a sparse checkout: no gate
 // command would run on the commit recorded for them, or not on every file of it, so a turn that moved, added or emptied
 // one, or set a sparse checkout in one, is red in the same way, judged against the port's answer from the same
-// moment. Such a submodule after the test turn is a change that is not a test (T2). After a later round's setup command
-// the `alteredSubmodules` port names the checked-out submodules that hold a file otherwise than their recorded commit
-// does, by the bytes on disk, which git does not show where a filter or an attribute a turn set in the submodule's own
+// moment. Such a submodule after the test turn is a change that is not a test (T2). After a later round's setup command,
+// one that was sparse at that moment also counts when it leaves out other files than it did then (CORE-1376). After that
+// command the `alteredSubmodules` port names the checked-out submodules that hold a file otherwise than their recorded
+// commit does, by the bytes on disk, which git does not show where a filter or an attribute a turn set in the submodule's own
 // git directory converts it: the gate would run other files than the squash delivers, so the round is red. One that
 // held the same just before the first agent turn is not counted (CORE-1368).
 // After a committed test, build or fix turn, the `descends` port says whether the turn's commit descends from the commit
@@ -1012,7 +1013,8 @@ function readWrittenFiles(
  * "unreadable" when the port could not say: why is written to the output. The setup command may leave files in the work
  * tree that git does not ignore, such as a build output: the turn's commit holds them, and they are not the turn's
  * change. An entry command that leaves one blocks the run before the turn (E17). A submodule the turn added or emptied,
- * so that it is not checked out, is named too, as the port names one whose files changed: with a `/`.
+ * so that it is not checked out, or in which it left other files out (CORE-1376), is named too, as the port names one
+ * whose files changed: with a `/`.
  */
 function readNonTests(
   ports: Ports,
@@ -1023,7 +1025,7 @@ function readNonTests(
   const from = state.steps.at(-1)?.tree ?? state.baseTree;
   try {
     const files = ports.nonTestFiles({ root: state.root, base: state.base, from, to: tree, commit });
-    const emptied = readNotCheckedOut(ports, state, commit).map((path) => `${path}/`);
+    const emptied = readNotCheckedOut(ports, state, commit, true).map((path) => `${path}/`);
     return [...new Set([...files, ...emptied])];
   } catch (error) {
     ports.output(`pharn-loop: cannot list the files ${stepName(step)} changed: ${message(error)}\n`);
@@ -1127,11 +1129,21 @@ function readSubmodulesBeforeTurns(
 /**
  * The submodules `commit`, a turn's commit, records that are not checked out, and were checked out, not there or recorded
  * at another commit just before the run's first agent turn. With `leftOut`, one whose index leaves a file off the disk
- * counts as not checked out. Throws when the port does.
+ * counts as not checked out, and so does one that was sparse then and now leaves out other files, or is not checked out
+ * at all, and one that was not checked out then and now leaves files out (CORE-1376). Without it only the recorded commit
+ * counts there: what a build or fix turn left out for itself is gone once the next round has the setup command check the
+ * submodule out again. After the test turn it is not: the tests run in the work tree as that turn left it. Throws when the
+ * port does.
  */
 function readNotCheckedOut(ports: Ports, state: RunState, commit: string, leftOut = false): string[] {
   const before = state.notCheckedOutBeforeTurns ?? {};
-  return newlyUnrecorded(before, ports.notCheckedOut({ root: state.root, treeish: commit, before, leftOut }));
+  const now = ports.notCheckedOut({ root: state.root, treeish: commit, before, leftOut });
+  return leftOut ? newlyUnrecorded(before, now) : newlyUnrecorded(recordedCommits(before), recordedCommits(now));
+}
+
+/** `ids`, an answer of the `notCheckedOut` port, with the recorded commit of each submodule alone. */
+function recordedCommits(ids: Readonly<Record<string, string>>): Record<string, string> {
+  return Object.fromEntries(Object.entries(ids).map(([path, id]) => [path, id.split(" ", 1)[0] ?? id]));
 }
 
 /**
