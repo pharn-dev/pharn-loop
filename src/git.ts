@@ -993,7 +993,7 @@ function eachAttribute(
  * writes to the repository. GIT_NO_LAZY_FETCH came with git 2.45.0, which still makes some fetches with it set, and the
  * fix releases 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1 and 2.45.1. For an older git no transport is allowed at
  * all, which every git the driver runs obeys: it starts `git fetch`, which refuses, and then says the object is missing.
- * Where the repository's configuration is read, NO_FETCH_SETTINGS goes with it.
+ * Where the repository's configuration is read, NO_FETCH_SETTINGS goes with it: withoutFetch sets both.
  */
 export const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } as const;
 
@@ -1003,6 +1003,11 @@ export const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } as co
  * runs the credential helper the configuration names. Empty, it names nothing.
  */
 const NO_FETCH_SETTINGS = [["fetch.bundleURI", ""]] as const;
+
+/** `env` for a git that fetches nothing, whatever the configuration it reads says: NO_FETCH and NO_FETCH_SETTINGS. */
+export function withoutFetch(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return withSettings({ ...env, ...NO_FETCH }, NO_FETCH_SETTINGS);
+}
 
 /** `ids`, each on a line of its own: what `git cat-file --batch` reads. */
 function lines(ids: readonly string[]): Buffer {
@@ -1422,7 +1427,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
   const judged = judgeEnv(inherited);
-  const env = fetches ? judged : withSettings({ ...judged, ...NO_FETCH }, NO_FETCH_SETTINGS);
+  const env = fetches ? judged : withoutFetch(judged);
   // GIT_CONFIG makes `git config`, and no other command, read only the file it names: hooksOff would miss the hooks.
   delete env.GIT_CONFIG;
   const git = (cwd: string, ...args: string[]): string => outputOf(args, spawnGit(cwd, args, { env })).trim();
@@ -1652,7 +1657,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
         const lacked = wanted.filter((id) => lacking().has(id));
         if (lacked.length > 0) fetchTogether(lacked);
         // What is still missing is an error: read with no fetch of its own, one object at a time.
-        const held = { ...reads, ...NO_FETCH };
+        const held = withoutFetch(reads);
         const small: string[] = [];
         const check = ["cat-file", "--batch-check"];
         limited((timeout) =>
@@ -1965,7 +1970,7 @@ export function createGit(inherited: NodeJS.ProcessEnv, { fetches = false }: { f
       record?: boolean;
     },
   ): ReadBack => {
-    const read = { ...reads, ...NO_FETCH };
+    const read = withoutFetch(reads);
     const gitArgs = [`--git-dir=${gitDir}`];
     const listing = [...gitArgs, "ls-tree", "-r", "-z", "--full-tree"];
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-checkout-"));

@@ -1484,10 +1484,10 @@
     can write both, and name an object nothing holds, in a full clone too: the driver's read of the
     work tree, or a round's checkout of a submodule the turn moved, then ran a program the turn chose,
     which could write code where git ignores it before the gate ran. Every such call now runs with
-    `GIT_NO_LAZY_FETCH=1`, with no transport allowed (`GIT_ALLOW_PROTOCOL=`) and with an empty
-    `fetch.bundleURI`. git knows the first from 2.45.0, which still makes some fetches with it set, and
-    from the fix releases 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1 and 2.45.1. An older git starts
-    `git fetch`, which refuses every transport, but from 2.40 first reads `fetch.bundleURI`, and could
+    `GIT_NO_LAZY_FETCH=1` and with no transport allowed (`GIT_ALLOW_PROTOCOL=`), and one that reads your
+    repository's configuration also with an empty `fetch.bundleURI`. git knows the first from 2.45.0,
+    which still makes some fetches with it set, and from the fix releases 2.39.4, 2.40.2, 2.41.1,
+    2.42.2, 2.43.4, 2.44.1 and 2.45.1. An older git starts `git fetch`, which refuses every transport, but from 2.40 first reads `fetch.bundleURI`, and could
     ask a credential helper the turn configured for a proxy's password. No real git older than 2.54 was
     run for this: git's documentation and its source at 2.36.0, the oldest git the driver runs, were
     read, and the tests use a git that drops `GIT_NO_LAZY_FETCH` in its place. Not covered: the git that
