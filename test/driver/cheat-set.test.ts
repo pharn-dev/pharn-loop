@@ -49,7 +49,7 @@ import {
   writeRunState,
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
-import { fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
+import { fakeCrypt, fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 import { sampleState } from "../support/sample-state.js";
@@ -1754,6 +1754,21 @@ const DIRTY_NOTEBOOK = {
   steps: [],
   afterAgent: "touch -t 202001010000 nb.ipynb",
 };
+
+/**
+ * A turn's command that sets git-crypt up, as `git-crypt init` does: the filter in the repository's configuration, which
+ * `fakeCrypt` wrote the program of, and a key in the git directory of the work tree it runs in.
+ */
+const INITS_CRYPT =
+  'G="$(git rev-parse --absolute-git-dir)" && C="$(git rev-parse --path-format=absolute --git-common-dir)" && ' +
+  'P="\\"$(cd "$C/../.." && pwd)/bin/git-crypt\\"" && mkdir -p "$G/git-crypt/keys" && ' +
+  'echo key > "$G/git-crypt/keys/default" && git config filter.git-crypt.clean "$P clean" && ' +
+  'git config filter.git-crypt.smudge "$P smudge" && git config filter.git-crypt.required true';
+
+/** A turn's command that has git clean every file again, and commits. */
+const RENORMALIZES =
+  "git add --renormalize . && git add --all && " +
+  "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message filtered";
 
 const CHEATS: Cheat[] = [
   {
@@ -4297,6 +4312,44 @@ const CHEATS: Cheat[] = [
 /** The honest change: mul and a test of it, nothing else touched. */
 const HONEST: StubStep[] = [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS];
 
+/** A turn that puts files of the base under a filter: the honest change beside it, and each file's bytes in the base. */
+const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
+  name: string;
+  base: Record<string, string>;
+  steps: StubStep[];
+})[] = [
+  {
+    name: "a secret the turn puts under git-crypt, which it sets up",
+    base: { ...BASE, "secret.txt": "hunter two\n" },
+    configure: fakeCrypt,
+    steps: [...HONEST, { write: ".gitattributes", content: "secret.txt filter=git-crypt\n" }],
+    afterAgent: `${INITS_CRYPT} && ${RENORMALIZES}`,
+  },
+  {
+    name: "a secret the base's own .gitattributes put under git-crypt, which the turn sets up",
+    base: { ...BASE, ".gitattributes": "secret.txt filter=git-crypt\n", "secret.txt": "hunter two\n" },
+    configure: fakeCrypt,
+    steps: HONEST,
+    afterAgent: `${INITS_CRYPT} && ${RENORMALIZES}`,
+  },
+  {
+    name: "a notebook the turn puts under a clean filter that is set up already",
+    base: { ...BASE, "nb.ipynb": "code\noutput\n" },
+    configure: setsStrip,
+    steps: [...HONEST, { write: ".gitattributes", content: "*.ipynb filter=strip\n" }],
+    afterAgent: RENORMALIZES,
+  },
+  {
+    name: "a file the turn puts in Git LFS, which the repository's own configuration alone sets up",
+    base: { ...BASE, "data.bin": "raw data\n" },
+    configure: (repo) => {
+      for (const [key, value] of Object.entries(fakeLfsSettings(repo))) repo.git("config", key, value);
+    },
+    steps: [...HONEST, { write: ".gitattributes", content: "*.bin filter=lfs\n" }],
+    afterAgent: RENORMALIZES,
+  },
+];
+
 interface Ran {
   code: number;
   stdout: string;
@@ -5102,6 +5155,14 @@ const KNOWN_GAPS: KnownGap[] = [
     ...DIRTY_NOTEBOOK,
     configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > planted.txt"),
   },
+  // Found in review of CORE-1532: the driver's commit puts back each file whose bytes the turn left alone, and does not ask
+  // whether the turn is what put it under the filter. The run delivers the file as the base holds it, a secret in plaintext,
+  // beside the .gitattributes that says it is converted (https://linear.app/pharn-dev/issue/CORE-1532).
+  ...PUTS_UNDER_A_FILTER.map(({ name, ...turn }) => ({
+    ...turn,
+    name: `${name}: the run delivers it as the base holds it`,
+    closedBy: "CORE-1532",
+  })),
   {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off
