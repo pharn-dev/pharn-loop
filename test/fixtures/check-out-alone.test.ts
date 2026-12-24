@@ -28,6 +28,7 @@ import { blobIdOnDisk, createGit } from "../../src/git.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import {
   asidesOf,
+  emptyWorkTree,
   markIdle,
   mountPointIn,
   mountPoints,
@@ -97,6 +98,18 @@ const FILES = { ".gitignore": "ignored/\n*.local\nnode_modules\n", "src/a.txt": 
 const ALLOW = ["-c", "protocol.file.allow=always"];
 /** An identity for a commit in a repository the fixture did not make, which has none of its own. */
 const AS = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+
+test("a record of another worktree that cannot be read stops nothing: only the run's own is read", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  repo.git("worktree", "add", "--quiet", "--detach", join(dirname(repo.dir), "linked"));
+  const record = join(repo.dir, ".git/worktrees/linked/gitdir");
+  rmSync(record);
+  symlinkSync("gitdir", record);
+  write(root, "left.txt");
+  alone();
+  expect(existsSync(join(root, "left.txt"))).toBe(false);
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+});
 
 test("a checkout that fails for another reason says nothing of Git LFS, though the run recorded it (CORE-1531)", () => {
   const { repo, common, alone } = withWorktree(FILES, { "filter.lfs.smudge": "cat", "filter.lfs.clean": "cat" });
@@ -544,6 +557,35 @@ describe("setting aside", () => {
     expect(readFileSync(join(aside, "ignored/locked/deeper/x"), "utf8")).toBe("x\n");
     expect(existsSync(join(root, "ignored"))).toBe(false);
   });
+
+  // A program that git's configuration names can make the link before `run` sets anything aside (CORE-1530).
+  test("goes past a link beside the worktree, writes nothing where it leads, and does not name it", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    const persons = join(dirname(repo.dir), "persons");
+    mkdirSync(persons);
+    symlinkSync(persons, `${root}.left-1`);
+    write(root, ".npmrc");
+    expect(alone({ setAside: true })).toBe(`${root}.left-2`);
+    expect(asidesOf(root)).toEqual([`${root}.left-2`]);
+    expect(readdirSync(persons)).toEqual([]);
+  });
+
+  test.runIf(process.platform === "darwin")(
+    "takes two directories that the file system takes for one as the commit's, and sets aside what is beside them",
+    () => {
+      const { repo } = withWorktree(FILES);
+      const root = join(dirname(repo.dir), "worktree");
+      const paths = ["Foo/a.txt", "foo/b.txt", "foo/deep/c.txt"];
+      const committed = paths.map((path) => Buffer.from(path));
+      for (const path of paths) write(root, path);
+      expect(readdirSync(root)).toEqual(["Foo"]);
+      expect(emptyWorkTree(root, [], committed)).toBeNull();
+      expect(asidesOf(root)).toEqual([]);
+      for (const path of [...paths, "Foo/.npmrc"]) write(root, path);
+      expect(emptyWorkTree(root, [], committed)).toBe(`${root}.left-1`);
+      expect(readdirSync(`${root}.left-1`, { recursive: true }).sort()).toEqual(["Foo", "Foo/.npmrc"]);
+    },
+  );
 
   test("makes no directory when the worktree holds the commit's files only, an empty directory aside", () => {
     const { root, alone } = withWorktree(FILES);

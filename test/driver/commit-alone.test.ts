@@ -650,7 +650,7 @@ describe("a resume removes no file of a person's that git ignores", () => {
     expect(existsSync(root)).toBe(false);
     expect(existsSync(`${root}.stamp`)).toBe(false);
     expect(readFileSync(`${root}.left-1/.env.local`, "utf8")).toBe("a person's\n");
-    expect(cleaned.stdout).toContain(`kept ${root}.left-1, what a resume of run ${id} set aside: remove it yourself\n`);
+    expect(cleaned.stdout).toContain(`kept ${root}.left-1, what run ${id} set aside: remove it yourself\n`);
   });
 });
 

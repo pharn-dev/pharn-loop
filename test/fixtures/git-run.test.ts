@@ -342,6 +342,90 @@ describe("addWorktree", () => {
   });
 });
 
+describe("what else leads to the run's branch (CORE-1530)", () => {
+  const ref = `refs/heads/${BRANCH}`;
+
+  /** A repository with the run's branch at HEAD, and a branch of a person's with a worktree. */
+  function withBranch() {
+    const repo = createFixtureRepo();
+    onTestFinished(repo.cleanup);
+    repo.git("branch", BRANCH);
+    const theirs = join(repo.stateHome, "theirs");
+    repo.git("worktree", "add", "--quiet", "-b", "theirs", theirs);
+    return { repo, git: createGit(repo.env), base: repo.git("rev-parse", "HEAD").trim(), theirs };
+  }
+
+  test.each<[string, (repo: FixtureRepo, theirs: string) => void, string]>([
+    ["a branch", (repo) => repo.git("symbolic-ref", "refs/heads/main", ref), "refs/heads/main"],
+    [
+      "a branch, through another name",
+      (repo) => {
+        repo.git("symbolic-ref", "refs/heads/zz", ref);
+        repo.git("symbolic-ref", "refs/heads/main", "refs/heads/zz");
+      },
+      "refs/heads/main, refs/heads/zz",
+    ],
+    ["a tag", (repo) => repo.git("symbolic-ref", "refs/tags/v1", ref), "refs/tags/v1"],
+    [
+      "a remote-tracking branch",
+      (repo) => repo.git("symbolic-ref", "refs/remotes/origin/main", ref),
+      "refs/remotes/origin/main",
+    ],
+    [
+      "a branch whose file is a link to the run's",
+      (repo) => {
+        rmSync(join(repo.dir, ".git/refs/heads/main"));
+        symlinkSync(join(repo.dir, ".git", ref), join(repo.dir, ".git/refs/heads/main"));
+      },
+      "the link refs/heads/main",
+    ],
+    [
+      "HEAD of another worktree",
+      (repo, theirs) => repo.git("-C", theirs, "symbolic-ref", "HEAD", ref),
+      "HEAD of the worktree ",
+    ],
+  ])("%s is named, and the branch is not deleted from under it", (_, moves, named) => {
+    const { repo, git, base, theirs } = withBranch();
+    expect(git.leadTo(repo.dir, BRANCH)).toEqual([]);
+    moves(repo, theirs);
+    const others = git.leadTo(repo.dir, BRANCH).join(", ");
+    // HEAD of the checkout names main.
+    expect(others.replace(/, HEAD of the worktree \S+$/, "")).toMatch(new RegExp(`^${named}`));
+    expect(() => git.deleteBranch(repo.dir, BRANCH, base)).toThrow(
+      `these lead to it, and could name no commit without it: ${others}`,
+    );
+    expect(repo.git("rev-parse", "main", "HEAD", BRANCH).trim().split("\n")).toEqual([base, base, base]);
+    expect(repo.git("-C", theirs, "rev-parse", "HEAD").trim()).toBe(base);
+  });
+
+  test("HEAD of the run's own worktree is not named, and with nothing else the branch goes, and it alone", () => {
+    const { repo, git, base, theirs } = withBranch();
+    repo.git("-C", theirs, "symbolic-ref", "HEAD", ref);
+    expect(git.leadTo(repo.dir, BRANCH, theirs)).toEqual([]);
+    repo.git("-C", theirs, "symbolic-ref", "HEAD", "refs/heads/theirs");
+    git.deleteBranch(repo.dir, BRANCH, base);
+    expect(repo.git("for-each-ref", "--format=%(refname) %(objectname)%(symref)").trim().split("\n")).toEqual([
+      `refs/heads/main ${base}`,
+      `refs/heads/theirs ${base}`,
+    ]);
+  });
+
+  test("addWorktree keeps the branch when its checkout fails and a program made a person's branch a name for it", () => {
+    const repo = createFixtureRepo({ ".gitattributes": "code.txt filter=broken\n", "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "filter.broken.clean", "cat");
+    repo.git("config", "filter.broken.smudge", `git symbolic-ref refs/heads/theirs ${ref}; false`);
+    repo.git("config", "filter.broken.required", "true");
+    repo.git("branch", "theirs");
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    expect(() => git.addWorktree(repo.dir, join(repo.stateHome, RUN), BRANCH, base)).toThrow(
+      `the branch ${BRANCH} is kept: these lead to it, and could name no commit without it: refs/heads/theirs`,
+    );
+    expect(repo.git("rev-parse", "theirs", "HEAD").trim().split("\n")).toEqual([base, base]);
+  });
+});
+
 describe("addWorktree on a base that git's checkout converts (CORE-1370)", () => {
   interface Base {
     repo: FixtureRepo;

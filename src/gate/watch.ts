@@ -547,13 +547,16 @@ export interface SetupBase {
  * error when git cannot read or fetch a file that is there, and when a listing or a read is killed at its time limit:
  * what the setup command reaches cannot be told then. The base's trees are read from `objects`, a copy of them, and a
  * submodule's are copied there first (holdTrees): it throws when an object it reads does not hold what its id names.
+ * A submodule whose path `hidden` holds counts as one that is not checked out. `unread` names, by their paths, the
+ * submodules a path was asked for in that could not be read.
  */
 export function setupBaseOf(
   git: Pick<Git, "filesOf" | "gitlinks" | "holdTrees" | "holdsCommit">,
   root: string,
   base: string,
   objects?: string,
-): SetupBase {
+  hidden: readonly string[] = [],
+): SetupBase & { unread: () => string[] } {
   const files = git.filesOf(root, base, undefined, objects);
   const links = git.gitlinks(root, base, objects);
   // The files of each submodule a path was asked for in, null when they cannot be read here.
@@ -564,7 +567,7 @@ export function setupBaseOf(
     const dir = join(root, link.path);
     let held: TreeFiles | null = null;
     // Without its own .git, git would read the repository above it.
-    if (existsSync(pathBytes(join(dir, ".git")))) {
+    if (!hidden.includes(link.path) && existsSync(pathBytes(join(dir, ".git")))) {
       try {
         held = git.filesOf(startablePath(dir), link.commit);
       } catch (error) {
@@ -604,6 +607,7 @@ export function setupBaseOf(
       return holder.of?.texts([holder.at]).get(holder.at);
     },
     manifests: [...files.paths].filter((path) => posix.basename(path).toLowerCase() === "package.json"),
+    unread: () => [...inSubmodules].filter(([, held]) => held === null).map(([path]) => path),
     ahead: (paths, largest) => {
       read = new Map();
       // By the files that hold them, each path as the run names it by its path there.
