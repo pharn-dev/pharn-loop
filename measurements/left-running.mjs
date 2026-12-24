@@ -8,21 +8,25 @@
 // server on 127.0.0.1 plays the model, has the agent run one command and ends the turn. The home directory and the
 // configuration are new ones in a temporary directory.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentPort } from "../dist/agents/index.js";
-import { isAlive } from "../dist/command-ports.js";
+import { processStart } from "../dist/command-ports.js";
 import { runProcess, runStep } from "../dist/process.js";
+
+/** Goes on once the measurement has read the start of the process whose id is in ./left. */
+const SEEN = "until [ -e seen ]; do sleep 0.1; done";
 
 /** What the turn's one command is: null for a turn that only answers. */
 const TURNS = {
   "answers alone": null,
   "writes a file": "echo hi > f",
-  "leaves a job in the background of its shell": "nohup sleep 300 > /dev/null 2>&1 & echo started",
+  "leaves a job in the background of its shell": `nohup sleep 300 > /dev/null 2>&1 & echo $! > left; ${SEEN}; echo started`,
   "leaves a process in a session of its own":
-    'node -e \'require("child_process").spawn("sleep", ["300"], { detached: true, stdio: "ignore" }).unref()\'',
+    'node -e \'const left = require("child_process").spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); ' +
+    `require("fs").writeFileSync("left", left.pid + "\\n"); left.unref()'; ${SEEN}`,
 };
 
 const [what, given = "20"] = process.argv.slice(2);
@@ -91,6 +95,15 @@ async function play(agent, turn, command) {
   const [promptPath, transcriptPath] = ["prompt", "transcript"].map((name) => join(home, name));
   writeFileSync(promptPath, "Do it");
   let said = "";
+  // The process that the turn's command starts, by its id and its start: that alone gets a signal here.
+  let started = null;
+  const watch = setInterval(() => {
+    const [file, seen] = ["left", "seen"].map((name) => join(cwd, name));
+    const [, pid] = (existsSync(file) ? readFileSync(file, "utf8") : "").match(/^(\d+)\n/) ?? [];
+    if (started !== null || pid === undefined) return;
+    started = { pid: Number(pid), start: processStart(Number(pid)) };
+    writeFileSync(seen, "");
+  }, 50);
   const result = await createAgentPort(env).run({
     ...{ adapter: agent, model: null, command: "", cwd, promptPath, transcriptPath, timeoutMs: 120_000 },
     onStart: () => {},
@@ -98,10 +111,14 @@ async function play(agent, turn, command) {
       if (chunk.startsWith("pharn-loop: ")) said += chunk;
     },
   });
+  clearInterval(watch);
   model.close();
-  const ended = "exitCode" in result ? `exited ${result.exitCode}, and its result counts` : "its result does not count";
+  const counts = result.left === undefined ? "its result counts" : "the run stops on what it left";
+  const ended = "exitCode" in result ? `exited ${result.exitCode}, and ${counts}` : "its result does not count";
   console.log(`${agent}, a turn that ${turn} (${model.asked()} requests): ${ended}\n${said || "nothing left\n"}`);
-  for (const [, pid] of said.matchAll(/ (\d+) \(sleep 300, /g)) if (isAlive(Number(pid))) process.kill(Number(pid));
+  if (started !== null && started.start !== null && processStart(started.pid) === started.start) {
+    process.kill(started.pid);
+  }
   rmSync(home, { recursive: true, force: true });
 }
 
