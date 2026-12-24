@@ -719,7 +719,8 @@
     write paths relative to the repository's root, and take the setting out.
   - **Such a copy with a function or branch record, or a line's checksum, made up.** `BRDA:9,0,0,-` measures nothing
     pharn-guard counts, but a coverage tool could have written it, so the check takes the report for a new one. So
-    it does when the base's report holds line checksums and the copy has another one for a line
+    it does when the base's report holds line checksums and the copy has another one for a line, and when the copy
+    says that a line ran 2 times in place of 1 or lacks a function record
     ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)).
   - **Such a copy that names other files than the base's report.** One passes that writes the changed file's path
     with a backslash (`src\area.js`), which pharn-guard reads as `src/area.js`, one with the changed file's

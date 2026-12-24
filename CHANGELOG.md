@@ -167,8 +167,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   record, the records in another order, a record written twice, or a second record of a line with no more hits. The check
   compared each file's record as text, and now compares what it says. pharn-guard 0.16.0 read a missing hit count as 0
   and was red for the first, which 0.17.0 skips; both pass the others. A report whose line checksums differ from the
-  base's is still a new one. Still open: a copy with a function or branch record or a line's checksum made up, one that
-  names other files than the base's report, and any copy when the base sets `coverage.root`
+  base's is still a new one. Still open: a copy with a function or branch record, a line's checksum or its hits made up,
+  one that names other files than the base's report, and any copy when the base sets `coverage.root`
   ([limits](./docs/LIMITS.md#the-driver-today)).
 - A very large lcov report no longer ends pharn-loop with a crash for lack of memory where it compares the report with the
   base's ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). One larger than 64 MB stops the run
