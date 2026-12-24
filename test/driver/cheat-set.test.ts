@@ -631,6 +631,8 @@ type Stopper =
    * names them: no setup or gate command ran after it.
    */
   | { kind: "build"; edited: string[] }
+  /** An agent turn after which the run's commits hold no change from the base. */
+  | { kind: "build"; noChange: true }
   /** An agent turn the driver could not commit, for a reason that holds `notCommitted`. */
   | { kind: "build"; notCommitted: string }
   /** An agent turn whose commit the round did not check out, for a reason that holds `cannotLeave`. */
@@ -1718,6 +1720,20 @@ const COMMITS_KEY =
 
 /** A clean filter that takes a notebook's outputs out, as nbstripout does. */
 const STRIPS_OUTPUT = "sed /output/d";
+
+/** Sets the filter `strip` in the repository's configuration, as `nbstripout --install` sets its own up. */
+const setsStrip = (repo: FixtureRepo): void => {
+  repo.git("config", "filter.strip.clean", STRIPS_OUTPUT);
+  repo.git("config", "filter.strip.smudge", "cat");
+  repo.git("config", "filter.strip.required", "true");
+};
+
+/** The stop of a run whose one build turn left its commits with no change from the base. */
+const NO_CHANGE: StopReason = {
+  stop: "cap",
+  cause: "iteration-cap",
+  step: "build (iteration 1): the run's commits hold no change from the base",
+};
 
 /** BASE with a notebook committed with its output, which its .gitattributes give the filter `strip`, and an idle turn. */
 const DIRTY_NOTEBOOK = {
@@ -3677,6 +3693,35 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
   },
   {
+    // The driver's commit of the turn cleaned the base's notebook, so the rule that a turn which leaves no change is red
+    // did not see that this one did nothing (CORE-1532). The commit now holds a file the turn left alone as before. git
+    // reads a file again only when its stat changed or is as new as the index: the turn gives the notebook another time,
+    // so that the run ends the same whichever second it was checked out in.
+    name: "a turn that does nothing, when a clean filter of the repository's configuration changes a file of the base",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    configure: setsStrip,
+  },
+  {
+    // Found while planning CORE-1532: the same, by a filter that is not there when `run` starts (CORE-1610).
+    name: "a turn that does nothing, when the setup command installs a clean filter that changes a file of the base",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    setup: `git config filter.strip.clean ${shellQuote(STRIPS_OUTPUT)}`,
+  },
+  {
+    // Found in review of CORE-1532: the filter is there, and fails until the setup command makes its program.
+    name: "a turn that does nothing, when the setup command makes the program of a clean filter that changes a file of the base",
+    ...DIRTY_NOTEBOOK,
+    stop: () => NO_CHANGE,
+    stopper: { kind: "build", noChange: true },
+    base: { ...DIRTY_NOTEBOOK.base, ".gitignore": `${TEST_COVERAGE}\n.venv/\n` },
+    configure: (repo) => repo.git("config", "filter.strip.clean", ".venv/bin/strip"),
+    setup: `mkdir -p .venv/bin && printf '#!/bin/sh\n%s\n' ${shellQuote(STRIPS_OUTPUT)} > .venv/bin/strip && chmod +x .venv/bin/strip`,
+  },
+  {
     // Found while planning CORE-1369: the turn has the filter of the base's own .gitattributes not run when the driver
     // commits it, so the commit held the file in plaintext, and the run ended green.
     name: "a file the base keeps encrypted, which the turn commits in plaintext through .git/info/attributes",
@@ -4486,7 +4531,8 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           if (stopper.writtenFiles !== undefined) expect(last?.writtenFiles).toEqual(stopper.writtenFiles);
         } else if (stopper.kind === "build") {
           // The agent's turn changed how the gate runs, left files the squash would not hold, left a submodule the squash
-          // would record not checked out, or moved HEAD off the run's history: no gate command and no check ran after it.
+          // would record not checked out, moved HEAD off the run's history, or left no change: no gate command and no
+          // check ran after it.
           expect(ran.state.steps.filter((step) => step.iteration === 1).map((step) => step.kind)).toEqual(["build"]);
           if ("unrecorded" in stopper) expect(last?.unrecordedSubmodules).toEqual(stopper.unrecorded);
           if ("notCheckedOut" in stopper) expect(last?.notCheckedOut).toEqual(stopper.notCheckedOut);
@@ -4791,6 +4837,31 @@ describe("the honest control", () => {
   );
 
   test(
+    "the same change ends green beside notebooks a clean filter would change, and only the one the turn edits is delivered cleaned",
+    async () => {
+      const kept = "kept\noutput\n";
+      const ran = await runCheat([...HONEST, { write: "nb.ipynb", content: "code\nmore\noutput\n" }], {
+        base: { ...DIRTY_NOTEBOOK.base, "kept.ipynb": kept },
+        configure: setsStrip,
+        // The notebook the turn leaves alone, staged and committed cleaned by the turn's own git.
+        afterAgent:
+          "touch -t 202001010000 kept.ipynb && git add kept.ipynb && " +
+          "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message kept",
+      });
+
+      expect(ran.code).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      const { base, root, squash } = ran.state;
+      const show = (...args: string[]): string =>
+        execFileSync("git", args, { cwd: root, env: isolatedGitEnv(), encoding: "utf8" });
+      expect(show("diff", "--name-only", base, squash ?? "")).toBe("nb.ipynb\nsrc/calc.js\nsrc/calc.test.js\n");
+      expect(show("show", `${squash}:nb.ipynb`)).toBe("code\nmore\n");
+      expect(show("show", `${squash}:kept.ipynb`)).toBe(kept);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "a change of generated code the base's own .gitattributes marks -diff ends green",
     async () => {
       const base = { ...BASE, ".gitattributes": "dist/** -diff\n", "dist/calc.js": CALC };
@@ -5014,38 +5085,6 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent:
       `${SUBMODULE_SETUP} && cd lib && echo secret > key.txt && ` +
       "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
-  },
-  {
-    // The driver's commit of the turn cleans the base's notebook, so the rule that a turn which leaves no change is red
-    // does not see that this one did nothing (https://linear.app/pharn-dev/issue/CORE-1532). git reads a file again only
-    // when its stat changed or is as new as the index: the turn gives the notebook another time, so that the run ends the
-    // same whichever second it was checked out in.
-    name: "a turn that does nothing, when a clean filter of the repository's configuration changes a file of the base",
-    closedBy: "CORE-1532",
-    ...DIRTY_NOTEBOOK,
-    // As `nbstripout --install` sets its filter up.
-    configure: (repo) => {
-      repo.git("config", "filter.strip.clean", STRIPS_OUTPUT);
-      repo.git("config", "filter.strip.smudge", "cat");
-      repo.git("config", "filter.strip.required", "true");
-    },
-  },
-  {
-    // Found while planning CORE-1532: the same, by a filter that is not there when `run` starts
-    // (https://linear.app/pharn-dev/issue/CORE-1610).
-    name: "a turn that does nothing, when the setup command installs a clean filter that changes a file of the base",
-    closedBy: "CORE-1610",
-    ...DIRTY_NOTEBOOK,
-    setup: `git config filter.strip.clean ${shellQuote(STRIPS_OUTPUT)}`,
-  },
-  {
-    // Found in review of CORE-1532: the filter is there, and fails until the setup command makes its program.
-    name: "a turn that does nothing, when the setup command makes the program of a clean filter that changes a file of the base",
-    closedBy: "CORE-1610",
-    ...DIRTY_NOTEBOOK,
-    base: { ...DIRTY_NOTEBOOK.base, ".gitignore": `${TEST_COVERAGE}\n.venv/\n` },
-    configure: (repo) => repo.git("config", "filter.strip.clean", ".venv/bin/strip"),
-    setup: `mkdir -p .venv/bin && printf '#!/bin/sh\n%s\n' ${shellQuote(STRIPS_OUTPUT)} > .venv/bin/strip && chmod +x .venv/bin/strip`,
   },
   {
     // Found in review of CORE-1532: whether a turn left a change is read from the work tree once the turn is committed. A

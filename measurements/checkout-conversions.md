@@ -46,6 +46,7 @@ holds of the file the filter converts.
 | A1 | `*.bat text eol=crlf` in `.git/info/attributes` | terminal (git-error) | refused at `run`: its `.gitattributes` do not convert the file |
 | A2 | a filter that only cleans, as nbstripout's, a turn that edits its file | green, `a.ipynb` as the base | green, `a.ipynb` as the base |
 | A4 | the same filter in the global configuration | green, `a.ipynb` as the base | green, `a.ipynb` as the base |
+| A5 | the filter of A2, a base that holds a file it would change, a turn that changes nothing | green | cap (iteration-cap) |
 | A3 | a file committed with CRLF line ends before `* text` was | green | refused at `run`: git would record the file otherwise |
 | R1 | real Git LFS, `git lfs install --local` | cap (iteration-cap), 2 red gate rounds | green, `data.bin` as the base |
 | R2 | real git-crypt, `git-crypt init` | refused at `run`: the filter fails | green, `secret.txt` as the base |
@@ -56,6 +57,9 @@ holds of the file the filter converts.
   (`commands.cpp`) says of the key's place, of encrypting what is already encrypted, and of the key's versions.
 - **A4** was added for [CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393), and measured on 2026-12-22. Its "Before"
   is `main` at 300464d, where a round still ran a filter of the global configuration.
+- **A5** was added for [CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532), and measured on 2026-12-24. Its "Before"
+  is `main` at d4a2c67: the driver's commit cleaned the file, so the turn did not count as one that changed nothing. The
+  turn gives the file another time, so that git reads it again whichever second it was checked out in.
 - **X5 before**: the real pharn-guard may be red on an empty change. The driver's own check (E12), which
   runs before it, did not see that the change was empty.
 - **A3 before**: whether such a run stopped at a round depended on the times of its files.

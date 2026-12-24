@@ -925,15 +925,17 @@ describe("commitAll", () => {
 
   describe("a clean filter (CORE-1546)", () => {
     const UPPER = "tr a-z A-Z";
-    /** A long-running filter that answers that it cannot, for each file. */
-    const FAILS = [process.execPath, fileURLToPath(new URL("../support/process-filter.mjs", import.meta.url)), "fails"]
+    /** A long-running filter that turns `a - b` of a file's line 2 into `a + b`. */
+    const PROCESS = [process.execPath, fileURLToPath(new URL("../support/process-filter.mjs", import.meta.url))]
       .map(shellQuote)
       .join(" ");
+    /** The same, which answers that it cannot, for each file. */
+    const FAILS = `${PROCESS} fails`;
     /** A run's worktree whose base gives `*.key` the filter `x`, which cleans with `clean`, beside a file it covers. */
-    const withFilter = (clean: string) => {
+    const withFilter = (clean: string, content = "BASE\n") => {
       const repo = createFixtureRepo({ ".gitattributes": "*.key filter=x\n", ".gitignore": "*.key\n", "a.txt": "a\n" });
       onTestFinished(repo.cleanup);
-      writeFileSync(join(repo.dir, "base.key"), "BASE\n");
+      writeFileSync(join(repo.dir, "base.key"), content);
       repo.git("add", "--force", "base.key");
       repo.git("commit", "--quiet", "--message", "a file the filter covers");
       const git = createGit(repo.env);
@@ -1130,6 +1132,89 @@ describe("commitAll", () => {
 
       expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
       expect(isAlive(Number(readFileSync(pid, "utf8")))).toBe(true);
+    });
+
+    test.each<[string, Record<string, string>, (inPath: (...args: string[]) => string) => void]>([
+      ["one of a filter that is not required", {}, () => {}],
+      ["one of a required filter", { "filter.x.required": "true" }, () => {}],
+      ["one of a long-running filter", { "filter.x.process": PROCESS }, () => {}],
+      [
+        "one the turn staged and committed itself, cleaned",
+        {},
+        (inPath) => {
+          inPath("add", "--force", "base.key");
+          inPath("commit", "--quiet", "--message", "the turn's own");
+        },
+      ],
+      ["one the turn only renormalized", {}, (inPath) => inPath("add", "--renormalize", "base.key")],
+    ])(
+      "leaves a file the turn did not touch as the commit before holds it, and cleans what the turn wrote: %s (CORE-1532)",
+      async (_, settings, turn) => {
+        // As the long-running filter does: one that changes line 2 each time it finds it so, in `raw` and not in `clean`.
+        const [raw, clean] = ["BASE\na - b\n", "BASE\na + b\n"];
+        const { repo, git, base, path, inPath } = withFilter("sed '2s/a - b/a + b/'", raw);
+        for (const [key, value] of Object.entries(settings)) repo.git("config", key, value);
+        // Another time, so that git reads the file again whichever second it was checked out in.
+        utimesSync(join(path, "base.key"), 1_577_880_000, 1_577_880_000);
+        turn(inPath);
+        writeFileSync(join(path, "a.txt"), "b\n");
+        writeFileSync(join(path, "new.key"), raw);
+        inPath("add", "--force", "new.key");
+
+        await git.commitAll(path, "turn", undefined, base);
+
+        expect(inPath("diff", "--name-only", base, "HEAD")).toBe("a.txt\nnew.key\n");
+        expect(inPath("show", "HEAD:base.key")).toBe(raw);
+        expect(inPath("show", "HEAD:new.key")).toBe(clean);
+        // The round reads the same tree there, with the filter off.
+        expect(git.tree(path)).toBe(inPath("rev-parse", "HEAD^{tree}").trim());
+
+        // A later turn that changes a line of the file gets it cleaned whole, and leaves the one of the turn before alone.
+        const first = git.head(path);
+        writeFileSync(join(path, "base.key"), `${raw}more\n`);
+        writeFileSync(join(path, "new.key"), clean);
+        await git.commitAll(path, "turn", undefined, first);
+        expect(inPath("diff", "--name-only", first, "HEAD")).toBe("base.key\n");
+        expect(inPath("show", "HEAD:base.key")).toBe(`${clean}more\n`);
+      },
+    );
+
+    test("cleans no file a second time that the turn before wrote and this one leaves alone (CORE-1532)", async () => {
+      const { git, base, path, inPath } = withFilter("cat; echo cleaned");
+      writeFileSync(join(path, "base.key"), "one\n");
+      await git.commitAll(path, "turn", undefined, base);
+      expect(inPath("show", "HEAD:base.key")).toBe("one\ncleaned\n");
+      const first = git.head(path);
+      // The round between two turns checks the commit out.
+      writeFileSync(join(path, "base.key"), "one\ncleaned\n");
+      writeFileSync(join(path, "a.txt"), "b\n");
+
+      await git.commitAll(path, "turn", undefined, first);
+
+      expect(inPath("diff", "--name-only", first, "HEAD")).toBe("a.txt\n");
+    });
+
+    test("keeps the mode the turn gave a file it left alone otherwise, whose line ends differ on disk, and cleans one that was a link (CORE-1532)", async () => {
+      const repo = createFixtureRepo({ ".gitattributes": "*.key text eol=crlf filter=x\n", "base.key": "BASE\n" });
+      onTestFinished(repo.cleanup);
+      symlinkSync("A", join(repo.dir, "link.key"));
+      repo.git("add", "link.key");
+      repo.git("commit", "--quiet", "--message", "link");
+      const git = createGit(repo.env);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, git.head(repo.dir));
+      expect(readFileSync(join(path, "base.key"), "utf8")).toBe("BASE\r\n");
+      repo.git("config", "filter.x.clean", "tr A-Z a-z");
+      chmodSync(join(path, "base.key"), 0o755);
+      rmSync(join(path, "link.key"));
+      writeFileSync(join(path, "link.key"), "A");
+
+      await git.commitAll(path, "turn");
+
+      const at = (file: string): string => repo.git("-C", path, "ls-tree", "HEAD", file);
+      expect(at("base.key")).toBe(repo.git("ls-tree", "HEAD", "base.key").replace("100644", "100755"));
+      expect(at("link.key")).toMatch(/^100644 /);
+      expect(repo.git("-C", path, "show", "HEAD:link.key")).toBe("a");
     });
 
     test("that fails on a file the turn did not change stops nothing", async () => {

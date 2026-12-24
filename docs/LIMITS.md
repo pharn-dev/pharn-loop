@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-five, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -421,7 +421,11 @@
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. A file whose clean filter fails, which git would commit as it is on disk,
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself,
-  or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A smudge filter the turn sets in your global configuration, which adds
+  or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
+  turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
+  ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)), also one that only the setup command installs, or
+  whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A `.npmrc` that git ignores,
+  which a clean filter of an earlier run's turn writes at the driver's commit, stops the run as a change of the gate. A smudge filter the turn sets in your global configuration, which adds
   code to a file of a submodule's commit when the setup command checks it out, makes the setup command red
   (below), so the run stops at its cap. Code that works only with what such a filter writes is red in the
   gate when the turn sets it in the submodule's own git directory, since the setup command's
@@ -675,12 +679,6 @@
   - **The same file, committed by the turn inside a submodule.** The turn makes that commit itself, and the
     driver, which runs no filter there, records it
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
-  - **A turn that does nothing, when a clean filter changes a file of the base**, as after
-    `nbstripout --install` on a base that holds a notebook with its outputs
-    ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). The driver's commit of the turn then holds
-    the notebook without its outputs, so the turn does not count as one that changed nothing. The same holds
-    when the setup command installs the filter, or makes its program
-    ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)).
   - **A turn that does nothing, when a clean filter writes a file beside the one it cleans.** Such a filter runs
     when the driver commits the turn. The file it writes is then in the work tree and not in the commit, so
     the turn counts as one that changed something, and the run ends green on an empty squash
@@ -1009,8 +1007,10 @@
        any repository. A `process` the turn adds where the record
        has none turns a required filter off, so its checkout fails and the run stops
        `terminal (git-error)`. The driver's commit of a turn still runs every filter, so a filter that only
-       cleans, such as nbstripout's, keeps its work: the commit holds the notebook without its outputs,
-       and the round checks that out.
+       cleans, such as nbstripout's, keeps its work: the commit holds a notebook the turn wrote without its
+       outputs, and the round checks that out. A file the turn left as it was stays as the commit before it holds
+       it, though the filter would change it, also when the turn staged or committed it that way itself
+       ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). A file the turn moves is cleaned at its new path.
 
        Git LFS starts programs of its own settings too, and a turn can write those
        ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), or change what they run. So at a round's
@@ -1097,12 +1097,17 @@
     the setup command and any agent turn, and leaves no worktree and no branch:
     1. when a filter other than Git LFS and git-crypt, or one of these two set up another way, such as
        git-crypt with `--key-file`, converts a file. Such a project, one that uses transcrypt for
-       example, cannot run. A filter that only cleans, such as nbstripout's, converts nothing at a
-       checkout and is not refused. Set up in your global or system configuration, it is when the base
-       holds a file it would change, such as a notebook with its outputs (3 below), whichever attributes file
-       names it, your own included: the driver's commit would change it too, though no turn did. Set up in the repository's own configuration, as
-       `nbstripout --install` does, such a base is taken, and the run's commit can hold that file changed. Nor can a base with files in Git LFS while any
-       configuration sets a Git LFS extension;
+       example, cannot run. Nor can a base with files in Git LFS while any configuration sets a Git LFS extension.
+       A filter that only cleans, such as nbstripout's, converts nothing at a checkout. Set up in the
+       repository's own configuration, as `nbstripout --install` does, it is not refused, also when the base
+       holds a file it would change, such as a notebook with its outputs: `run` does not start it, and the run
+       delivers that file as the base holds it unless a turn changes it
+       ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). So a turn that only runs
+       `git add --renormalize` leaves no change. Set up in your global or system configuration, as with
+       `--global`, it is refused on such a base (3 below), whichever attributes file names it, your own
+       included, though no run would deliver that file changed any more. A `required` filter of either that
+       does not work in the run's worktree can stop the run when the driver commits a turn, though the turn
+       left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
        attribute in `.gitattributes`. So is a repository on a file system without symbolic links or

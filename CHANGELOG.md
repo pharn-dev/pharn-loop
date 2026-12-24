@@ -153,6 +153,14 @@ All notable changes to pharn-loop are recorded here. The format follows
   files with `tr`, on macOS. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
   staged file it leaves off the disk, and a file it commits inside a submodule
   ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- A run no longer delivers a file that a clean filter of the repository's own configuration changed and no turn did, such as
+  a notebook with its outputs after `nbstripout --install` ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). The
+  driver's commit of a turn cleaned such a file, and a turn that did nothing could end green on that, also when only the
+  setup command installs the filter or makes its program ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A
+  fix turn could clean a file of the turn before a second time. The commit now holds each file the turn left alone as the
+  commit before it does, also when the turn staged or committed it cleaned. What a turn writes is cleaned as before, the
+  whole file. A turn whose only work is `git add --renormalize` therefore leaves no change, and is red. A base that a
+  filter of your global configuration would change is still refused at `run`.
 - The stop of a turn that the driver cannot commit now says why, in `status` too, such as
   `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).

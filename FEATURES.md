@@ -40,6 +40,7 @@
 | What a filter leaves running when the driver commits a turn is killed, but in a process group or session of its own (not yet: [CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)) | built ([test](./test/fixtures/git-run.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | The driver's commit of a turn has a limit of 30 minutes, and SIGINT, SIGTERM or SIGHUP to the driver ends its git and the filter it runs | built ([test](./test/fixtures/git-run.test.ts), [signal](./test/driver/resume.test.ts)) |
 | A clean filter that fails on a file the run changed, when the driver commits the turn, stops the run, `required` or not (not yet: a filter the turn unsets or takes off, [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)) | built ([test](./test/fixtures/git-run.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
+| A file that only a clean filter would change, and no turn did, is delivered as the base holds it | built ([test](./test/fixtures/git-run.test.ts), [cheats](./test/driver/cheat-set.test.ts)) |
 | Claude Code 2.1.314 or later: an older or unreadable one stops a run at entry, and `resume` and `answer` refuse it | built ([test](./test/driver/adapters.test.ts), [measurement](./measurements/claude-code-write-limit.md)) |
 | Claude Code runs no hook of the repository, the user or a plugin in an agent turn | built ([test](./test/driver/adapters.test.ts), [measurement](./measurements/claude-code-hooks.md)) |
 | Gemini CLI, Copilot CLI, Grok and Cursor adapters            | planned |

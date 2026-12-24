@@ -263,7 +263,8 @@ export interface Ports {
   store: Store;
   /**
    * Commits every change in the work tree at `root`, even when there is none, with the filters `conversions` recorded
-   * before the run's first step. `before` is the commit the turn started from: a filter that fails on a file the turn
+   * before the run's first step. `before` is the commit the turn started from: a file the turn left as it was stays as
+   * `before` holds it, though another filter would change it, and a filter that fails on a file the turn
    * changed since is a failure too. Rejects when it cannot, or when it has not ended at its limit: the error's `cause`,
    * when it is a text, is the one line that says why, which the stop shows.
    */
