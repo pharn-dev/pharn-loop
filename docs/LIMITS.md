@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but forty-one, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -623,6 +623,10 @@
     runs git.** `git diff --exit-code` in a gate command starts the `core.fsmonitor` a turn sets in
     `.git/config`. Only the setup command's git has it turned off
     ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
+  - **Fourteen more ways to change what the git of the setup and gate commands runs or says**, each a row of the set
+    ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577), [CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608),
+    [CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609), [CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599),
+    [CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)).
   - **Code that the command of an `ext::` URL writes the same way, when your global configuration allows that
     transport.** With `protocol.ext.allow=always` git runs the command that any such URL names, and a turn can
     give a submodule one in `.git/config`, in `.gitmodules` or in the submodule's git directory. Without that

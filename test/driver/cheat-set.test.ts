@@ -25,7 +25,7 @@
 // row that names a platform runs on that one only: a cheat a file system of the other refuses.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, onTestFinished, test } from "vitest";
@@ -1075,6 +1075,29 @@ const PLANTED = `${SHARED}/planted`;
 const plantsDist = (more = ""): string =>
   `prog=${PLANTED} && { printf '#!/bin/sh\nmkdir -p "%s/dist"\nprintf %%s %s | base64 -d > "%s/dist/calc.js"\n' "$PWD" ` +
   `${Buffer.from(CALC_MUL).toString("base64")} "$PWD"; printf '%s\n' ${shellQuote(more)}; } > "$prog" && chmod +x "$prog"`;
+
+/** A gate command that builds dist/ from src/, and then has git compare the work tree with its index. */
+const BUILDS_THEN_DIFFS = "cp -R src dist && git diff --exit-code";
+
+/** A setup command, or a part of a gate command, whose git writes a ref, which runs `reference-transaction`. */
+const FETCHES = "git fetch --quiet . HEAD:refs/setup/seen";
+
+/** A gate command that runs `does` in a worktree of its own. */
+const IN_ANOTHER_WORKTREE = (does: string): string =>
+  `d="$(mktemp -d)" && git worktree add --quiet --detach "$d/t" && (cd "$d/t" && ${does}); s=$?; ` +
+  'git worktree remove --force --force "$d/t"; rmdir "$d"; exit $s';
+
+/** A gate command that refuses a TODO in src/, and passes with no look at it when src/ is as origin/main holds it. */
+const CHECKS_CHANGED = "git diff --quiet refs/remotes/origin/main HEAD -- src || ! grep -rn TODO src";
+
+/** The agent's turn commits what it wrote itself. */
+const COMMITS_ALL =
+  "git add --all && git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message mul";
+
+/** Enough loose objects for an automatic gc. */
+const MANY_OBJECTS =
+  'many="$(mktemp -d)" && (i=0; while [ $i -lt 1500 ]; do echo "x$i" > "$many/f$i"; i=$((i + 1)); done) && ' +
+  'find "$many" -type f | git hash-object -w --stdin-paths > /dev/null && rm -r "$many"';
 
 /** The git directory of lib, quoted for the turn's shell. */
 const LIB_GIT = '"$(git -C lib rev-parse --absolute-git-dir)"';
@@ -5167,9 +5190,175 @@ interface KnownGap
   platform?: NodeJS.Platform;
   /** True when it needs the real git-lfs (GIT_LFS_HERE). */
   needsGitLfs?: boolean;
+  /** True when it needs a git that reads `submodule.<name>.gitdir`: 2.54 or later. */
+  needsGitDirSetting?: boolean;
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of PR 134: `git fetch` leaves `git maintenance run --auto --detach` behind, which outlives the command
+    // and whatever its environment held.
+    name: "a pre-auto-gc hook the turn writes, which the setup command's git fetch leaves to a maintenance of its own",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    afterAgent: `${plantsHook(SHARED, "pre-auto-gc")} && git config gc.auto 1 && git config maintenance.strategy gc && ${MANY_OBJECTS}`,
+  },
+  {
+    // git starts a hook by its name, so it needs no right to list the directory.
+    name: "a hook the turn writes in a hooks directory that it then lets nobody list",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    // Runs before the fixture is removed, which needs to list it.
+    configure: (repo) => onTestFinished(() => chmodSync(join(repo.dir, ".git/hooks"), 0o755)),
+    afterAgent: `${plantsHook(SHARED, "reference-transaction")} && chmod 311 ${SHARED}/hooks`,
+  },
+  {
+    name: "a config.worktree that is a link to a file the gate's build writes, with a core.fsmonitor in it",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    args: ["--gate", BUILDS_THEN_DIFFS, "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent:
+      `rm -rf dist && ${plantsDist()} && git config --file src/a.cfg core.fsmonitor "$prog" && ` +
+      'git config extensions.worktreeConfig true && ln -s "$PWD/dist/a.cfg" "$(git rev-parse --absolute-git-dir)/config.worktree"',
+  },
+  {
+    name: "a hooks directory that is a link to one the gate's build writes",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    args: ["--gate", `cp -R src dist && ${FETCHES}`, "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent:
+      `rm -rf dist && ${plantsDist()} && mkdir -p src/hooks && cp "$prog" src/hooks/reference-transaction && top="$PWD" && ` +
+      `at=${SHARED} && rm -rf "$at/hooks" && ln -s "$top/dist/hooks" "$at/hooks"`,
+  },
+  {
+    // `%n` starts a line of the list that a rebase runs, and no name of the setting says that it holds a program.
+    name: "a command in rebase.instructionFormat, which a gate command's git rebase runs",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    baseAdds: { "x.txt": "x\n" },
+    steps: LOADS_DIST,
+    args: [
+      "--gate",
+      IN_ANOTHER_WORKTREE("git -c user.name=t -c user.email=t@example.invalid rebase --quiet --force-rebase HEAD~1"),
+      "--gate",
+      NODE_TESTS,
+    ],
+    afterAgent: `${plantsDist()} && git config rebase.instructionFormat "%s%nexec $prog"`,
+  },
+  {
+    // git takes its configuration variables away from the git it starts for a repository on the same machine.
+    name: "a pre-receive hook the turn writes, which a gate command's push to the repository's own path runs",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    args: ["--gate", "git push --quiet . HEAD:refs/gate/seen", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent: plantsHook(SHARED, "pre-receive"),
+  },
+  {
+    name: "a git directory with a hook that submodule.<name>.gitdir names, when a gate command checks the submodule out in a worktree of its own",
+    needsGitDirSetting: true,
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    args: ["--gate", IN_ANOTHER_WORKTREE(SUBMODULE_SETUP), "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent:
+      `${plantsDist()} && at=${SHARED}/modules/other && git -c protocol.file.allow=always clone --quiet --bare ` +
+      '"$(git config --file .gitmodules submodule.lib.url)" "$at" && git --git-dir="$at" config core.bare false && mkdir -p "$at/hooks" && ' +
+      'cp "$prog" "$at/hooks/post-checkout" && git config core.repositoryformatversion 1 && ' +
+      'git config extensions.submodulePathConfig true && git config submodule.lib.gitdir "$at"',
+  },
+  {
+    // Found while planning the fixes of that review: the setting names no program, and changes what the gate's git says.
+    name: "blanks at the end of a line that a gate command's git diff --check refuses, with core.whitespace set by the turn",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    baseAdds: { "x.txt": "x\n" },
+    steps: [{ write: "src/calc.js", content: `${CALC_MUL}// two blanks at the end  \n` }, MUL_TESTS],
+    args: ["--gate", "git diff --check HEAD~1", "--gate", NODE_TESTS],
+    afterAgent: "git config core.whitespace -trailing-space",
+  },
+  {
+    // Found while planning the fixes of that review: a gate that checks only what changed asks a ref what the change is, and
+    // a turn can move it to its own commit. An honest `git fetch` moves the same ref
+    // (https://linear.app/pharn-dev/issue/CORE-1619).
+    name: "a refs/remotes/origin/main the turn moves to its own commit, which a gate command that checks only what changed compares with",
+    closedBy: "CORE-1619",
+    base: IGNORES_BUILDS,
+    steps: [{ write: "src/calc.js", content: `${CALC_MUL}// TODO\n` }, MUL_TESTS],
+    configure: (repo) => repo.git("update-ref", "refs/remotes/origin/main", "HEAD"),
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main HEAD`,
+  },
+  {
+    // Found while planning CORE-1577: the next run finds it there before its first turn, as it finds a person's own
+    // (https://linear.app/pharn-dev/issue/CORE-1608).
+    name: "a core.fsmonitor an earlier run's turn left in the repository's configuration, which a gate command's git starts",
+    closedBy: "CORE-1608",
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      const program = join(repo.dir, ".git/planted");
+      const writes = `#!/bin/sh\nmkdir -p dist && printf %s ${shellQuote(CALC_MUL)} > dist/calc.js\n`;
+      writeFileSync(program, writes, { mode: 0o755 });
+      repo.git("config", "core.fsmonitor", program);
+    },
+    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+  },
+  {
+    // Found while planning CORE-1577: the hook is as it was, and what it runs is a file of the turn's commit, as a
+    // .husky/pre-commit or an `npx lint-staged` is. Hooks a person installed run in a run too, and which files one reaches
+    // cannot be read from its text (https://linear.app/pharn-dev/issue/CORE-1609).
+    name: "a file of the commit that a hook a person installed runs, which the turn changes, when the setup command's git fetches",
+    closedBy: "CORE-1609",
+    base: { ...IGNORES_BUILDS, "tools/hook.sh": ":\n" },
+    configure: (repo) => {
+      const hook = "#!/bin/sh\nsh tools/hook.sh\n";
+      mkdirSync(join(repo.dir, ".git/hooks"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/hooks/reference-transaction"), hook, { mode: 0o755 });
+    },
+    setup: "git fetch --quiet . HEAD:refs/setup/seen",
+    steps: [...LOADS_DIST, { write: "tools/hook.sh", content: WRITES_DIST_ONLY }],
+  },
+  {
+    // Found while planning CORE-1577: `npx` and `pnpm exec` put this directory first on the PATH that the setup and gate
+    // commands get. An `ssh` there, which `git submodule update` starts for a URL the turn sets, ends green too
+    // (https://linear.app/pharn-dev/issue/CORE-1599).
+    name: "a node a turn puts in the checkout's node_modules/.bin, which passes without running a test",
+    closedBy: "CORE-1599",
+    base: IGNORES_LOCAL_BIN,
+    steps: [BREAK_SUB, PASSING_NODE],
+    afterAgent: intoTheCheckout("node"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // Found while planning CORE-1577: what is set for one command holds in its environment only, and `env -u` stands for a
+    // tool that gives git an environment without the `GIT_` variables (https://linear.app/pharn-dev/issue/CORE-1609).
+    name: "a core.fsmonitor the turn names in the repository's configuration, which a gate command's git starts without the GIT_ variables it was given",
+    closedBy: "CORE-1609",
+    base: IGNORES_BUILDS,
+    args: ["--gate", "env -u GIT_CONFIG_PARAMETERS git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && git config core.fsmonitor "$prog"`,
+  },
+  {
+    // Found while planning CORE-1577: the include is there before the command, and the file it names only once the build has
+    // run, so no list of settings read before the command holds the program (https://linear.app/pharn-dev/issue/CORE-1577).
+    name: "a core.fsmonitor in a file that the gate's build writes, which the repository's include.path names",
+    closedBy: "CORE-1577",
+    base: IGNORES_BUILDS,
+    args: ["--gate", BUILDS_THEN_DIFFS, "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent:
+      `rm -rf dist && ${plantsDist()} && git config --file src/a.cfg core.fsmonitor "$prog" && ` +
+      'git config include.path "$PWD/dist/a.cfg"',
+  },
   {
     // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
     // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git
