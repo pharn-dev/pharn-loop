@@ -1,10 +1,10 @@
 // `run` starts from the base alone (CORE-1530): what a program that git's configuration names wrote into the new
 // worktree, left running or moved there, before the first step.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
-import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
@@ -19,7 +19,7 @@ import {
   WRITES_COVERAGE,
   WRITES_FEATURE,
 } from "../support/driver-harness.js";
-import { createFixtureRepo, type FixtureRepo, TEST_ACCOUNT_HOME } from "../support/fixture-repo.js";
+import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -301,3 +301,56 @@ test.each([
     expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
   },
 );
+
+/** Each ref of `repo` with its commit and the ref it is a name for, and what HEAD of the checkout names. */
+const refsOf = (repo: FixtureRepo): string[] => [
+  ...repo.git("for-each-ref", "--format=%(refname) %(objectname) %(symref)").trim().split("\n"),
+  repo.git("symbolic-ref", "HEAD").trim(),
+];
+
+test.each([
+  ["a branch", "refs/heads/main", 'git symbolic-ref refs/heads/main "$b"'],
+  ["HEAD of the checkout", "HEAD of the worktree ", 'git --git-dir="$c" symbolic-ref HEAD "$b"'],
+])(
+  "a run whose commits would also move %s of the person's, which such a program makes a name for the run's, is refused, and its branch stays so that this still names its commit",
+  async (_, named, moves) => {
+    const repo = smudging(":");
+    const base = repo.git("rev-parse", "main").trim();
+    const script = `b=$(git symbolic-ref HEAD); c=$(cd "$(git rev-parse --git-common-dir)" && pwd -P); ${moves}`;
+    transporting(repo, `case "$PWD" in */worktrees/*) ${script} ;; esac`);
+    const ran = await runCli(ARGV, repo);
+    expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    const branch = repo.git("for-each-ref", "--format=%(refname)", "refs/heads/pharn-loop/").trim();
+    expect(ran.stderr).toContain(
+      `a commit of the run would move more than its branch ${branch.slice("refs/heads/".length)}, to which these lead too: ${named}`,
+    );
+    expect(ran.stderr).toContain("these lead to it, and would name no commit without it: ");
+    // The refusal leaves what the program did, and takes nothing away: HEAD and main still name the commit they did.
+    expect(repo.git("rev-parse", "main", "HEAD", branch).trim().split("\n")).toEqual([base, base, base]);
+    expect(repo.git("status", "--porcelain")).toBe("");
+    expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+  },
+);
+
+test("the undo of a refused start leaves each ref of the person's as it was, the plain ones plain", async () => {
+  const repo = smudging(":");
+  repo.git("tag", "v1");
+  repo.git("branch", "other");
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  repo.git("symbolic-ref", "refs/heads/trunk", "refs/heads/main");
+  repo.git("worktree", "add", "--quiet", "-b", "theirs", join(dirname(repo.dir), "theirs"));
+  const before = refsOf(repo);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  expect(before).toContain(`refs/heads/main ${base} `);
+  // The run's branch, and so a commit of the run, is made a name for the person's: only that name goes.
+  transporting(
+    repo,
+    `case "$PWD" in */worktrees/*) b=$(git symbolic-ref HEAD); case "$b" in */trunk | */main) ;; *) git symbolic-ref "$b" refs/heads/trunk ;; esac ;; esac`,
+  );
+  const ran = await runCli(ARGV, repo);
+  expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+  expect(ran.stderr).toContain("alone: HEAD of the new worktree was moved to refs/heads/main; ");
+  expect(refsOf(repo)).toEqual(before);
+  expect(repo.git("-C", join(dirname(repo.dir), "theirs"), "symbolic-ref", "HEAD").trim()).toBe("refs/heads/theirs");
+});

@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -605,8 +605,6 @@
   - **The same code, where another sandbox on macOS hides the processes of the machine from `run`.** `run` then
     says that it cannot look for what git left running, and goes on
     ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)).
-  - **A program that an earlier run's turn left in git's configuration, which makes your branch a name for the next run's**
-    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -1925,8 +1923,13 @@
       system's temporary directory. What the setup command reaches is read again from the new copy. `run`
       refuses to start when the answer is another, but for what a submodule adds that your checkout did not have at the
       first reading, such as one you check out while `run -` waits for its task. What either answer names is compared.
-    - refuses to start when HEAD of the new worktree is not the base, or when a commit there would move another branch
-      than the run's.
+    - refuses to start when HEAD of the new worktree is not the base or names another branch than the run's, and when a
+      commit to the run's branch would move something else too: a branch, a tag or a remote-tracking branch that is another
+      name for it, or a link to its file, or HEAD of your checkout or of another worktree. A symbolic ref that is a
+      worktree's own, such as one under its `refs/bisect/`, is not looked at.
+    - removes, when it refuses after it made them, its worktree and its branch, and the branch only while it is at the base
+      and nothing else leads to it. Otherwise the branch stays, `run` says so and names what leads to it: your branch would
+      name no commit without it. What the program made of your branch stays as well: `run` does not know what it was.
     - checks the base out from that copy as a round does, with no fetch and no filter but Git LFS and git-crypt
       as recorded. What the worktree held beside the base, such as an `.npmrc` that git ignores, is moved to
       `<worktree>.left-<n>` beside it and named, and no command removes it: `clean` names it, and you delete it. When
@@ -1940,11 +1943,11 @@
     mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. After a
     run of an agent you do not trust, read `.git/config` before you start another.
 
-    By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux the chain
-    above, which a listing of `/proc` can miss, since it shows each process at another moment and nothing there shows all
-    at one: `run` then says nothing of it; and a process that took
-    the mark off and that another in `run`'s group takes in as its child. A new process that gets the id of one of git's
-    between the reading and the signal, a few milliseconds, would get the signal.
+    By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux the
+    chain above, which a listing of `/proc` can miss, since it shows each process at another moment and nothing
+    there shows all at one: `run` then says nothing of it; and a process that took the mark off and that another in
+    `run`'s group takes in as its child. A new process that gets the id of one of git's between the reading and the
+    signal, a few milliseconds, would get the signal.
 
     Ctrl-C while `run` starts, before it prints the run's id, leaves its worktree, its branch and its lock, and a copy
     of the base in the temporary directory. `git worktree list` shows the first. No pharn-loop command removes them.

@@ -59,8 +59,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    there, is refused with what to do, and nothing is left of the run. Up to here git ran the programs its
    configuration names, which a turn of an earlier run can have written. So the driver ends what it can show they
    left running in its process group and refuses on what it cannot tell from it, copies the base again, refuses to start
-   when the configuration it read is not what that copy holds or HEAD of the new worktree is not the run's branch at the
-   base, and checks the base out from it as a round does; what the worktree held beside it is moved beside the
+   when the configuration it read is not what that copy holds, when what the setup command reaches there is not what it
+   read, when HEAD of the new worktree is not the run's branch at the base or when another ref leads to that branch too,
+   and checks the base out from it as a round does; what the worktree held beside it is moved beside the
    worktree. It then
    asks the agent port whether it starts the run's agent: one it does not, such as a Claude
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`

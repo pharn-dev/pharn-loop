@@ -769,7 +769,17 @@ export interface Git {
    * for a green run that is not squashed and will not be. `repo` is any directory of the repository.
    */
   keepIterations: (repo: string, ref: string, tip: string) => void;
-  /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
+  /**
+   * What of the repository at `root` also leads to the branch `branch`, in words, but for HEAD of the worktree at `path`:
+   * a ref that is another name for it, or a link to its file, and HEAD of another worktree. A commit to that branch moves
+   * each of them, and each names no commit once it is deleted. No symbolic ref of another worktree's own is read, such as
+   * one under its `refs/bisect/`.
+   */
+  leadTo: (root: string, branch: string, path?: string) => string[];
+  /**
+   * Deletes branch `branch` when it is still at `at` and nothing else leads to it (leadTo). A branch that moved, is gone or
+   * has another name makes it throw.
+   */
   deleteBranch: (root: string, branch: string, at: string) => void;
   /**
    * Removes the run's worktree at `path`, whose name must be a run id, and its record in the repository at `root`. Only
@@ -2551,8 +2561,25 @@ export function createGit(
     const result = spawnGit(cwd, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`], { env });
     return result.status === 0 ? result.stdout.trim() : null;
   };
-  /** Deletes branch `branch` when it is still at `at`; a branch that moved, or is gone, makes it throw. */
+  /** What of the repository at `root` also leads to `branch`, but for HEAD of the worktree at `path` (Git.leadTo). */
+  const leadTo = (root: string, branch: string, path?: string): string[] => {
+    const ref = `refs/heads/${branch}`;
+    // As far as each goes: git gives the last ref of a chain of names.
+    const refs = git(root, "for-each-ref", "--format=%(refname) %(symref)")
+      .split("\n")
+      .flatMap((line) => (line.endsWith(` ${ref}`) ? [line.slice(0, line.indexOf(" "))] : []));
+    const own = path === undefined ? undefined : placeOf(path);
+    const heads = worktreeRecords(root).flatMap(([first = "", ...rest]) => {
+      const at = first.slice("worktree ".length);
+      return rest.includes(`branch ${ref}`) && placeOf(at) !== own ? [`HEAD of the worktree ${at}`] : [];
+    });
+    return [...refs, ...linksTo(pathFrom(root, git(root, "rev-parse", "--git-common-dir")), ref), ...heads];
+  };
+  /** Deletes a branch from `at` alone, and only when nothing else leads to it (Git.deleteBranch). */
   const deleteBranch = (root: string, branch: string, at: string): void => {
+    const others = leadTo(root, branch);
+    if (others.length > 0)
+      throw new Error(`these lead to it, and would name no commit without it: ${others.join(", ")}`);
     // Deleted only from `at`, so a branch that someone moved meanwhile is kept.
     write(
       root,
@@ -3839,6 +3866,7 @@ export function createGit(
     keepIterations: (root, ref, tip) => {
       write(root, hooksOff(root, env), "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
     },
+    leadTo,
     deleteBranch,
     removeWorktree: (root, path) => {
       // Only a worktree of this repository named by a run id is removed: a path from a state file that names anything
@@ -4029,6 +4057,21 @@ function ownGitDirs(common: string, worktree: string): string[] {
     // directory above the worktree moved, or a symbolic link above it now names another directory, so the two paths
     // no longer compare.
     return placeOf(at) === target || basename(at) === name;
+  });
+}
+
+/**
+ * The symbolic links of the file system under `refs/` of the git directory `common` that lead to the file of `ref`, to a
+ * directory above it, or from it to another: git reads what such a link leads to as a ref of its own, and names no other.
+ */
+function linksTo(common: string, ref: string): string[] {
+  const file = realpathIfPresent(join(common, ref));
+  if (file === undefined) return [];
+  return readdirSync(join(common, "refs"), { recursive: true, withFileTypes: true }).flatMap((entry) => {
+    if (!entry.isSymbolicLink()) return [];
+    const link = join(entry.parentPath, entry.name);
+    const leads = realpathIfPresent(link);
+    return leads !== undefined && isWithin(leads, file) ? [`the link ${relative(common, link)}`] : [];
   });
 }
 

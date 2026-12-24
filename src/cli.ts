@@ -2376,7 +2376,8 @@ function configLines(state: RunState, git: Git, root: string): string {
 
 /**
  * Removes what `run` made before the driver failed, when it failed before the run's state was written: the worktree,
- * the branch and the run's directory. Only the run's own worktree record is removed. With no state, no `clean` could
+ * the branch and the run's directory. Only the run's own worktree record is removed, and only a branch still at the base
+ * that nothing else leads to: a program of git's configuration can have made a person's branch a name for it. With no state, no `clean` could
  * find them. A run whose state was written keeps everything, for `resume` and `clean`, and so does one whose state is
  * there but cannot be read, as a state something else rewrote, or one whose seal cannot be read (CORE-1367): what the
  * run made stays for a person to look at. Returns true when the run has no state.
@@ -2462,6 +2463,14 @@ async function startAlone(
   const ref = git.headRef(path);
   if (ref !== `refs/heads/${branch}`) {
     throw new Error(`HEAD of the new worktree was moved to ${ref ?? "no branch"}; ${named}`);
+  }
+  // The other way round: a branch of a person's that names the run's moves with each of its commits, as HEAD of another
+  // worktree does.
+  const others = git.leadTo(commonDir, branch, path);
+  if (others.length > 0) {
+    throw new Error(
+      `a commit of the run would move more than its branch ${branch}, to which these lead too: ${fewOf(others)}; ${named}`,
+    );
   }
   const copy = await copyRepositoryObjects(env, commonDir, [base]);
   try {
