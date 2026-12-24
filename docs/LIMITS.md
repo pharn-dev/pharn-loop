@@ -287,6 +287,12 @@
     a line of code, in a directory that holds a file the base report records, or below one. The
     repository's root counts for the files directly in it only.
 
+  Two records of a file are the same when they give the same lines the same hits and hold the same
+  function and branch records. What measures nothing is not compared: a line record pharn-guard passes
+  over, such as one with no hit count (`DA:5,`, which 0.16.0 read as no hit and 0.17.0 skips), the
+  totals (`LF`, `LH`), the order, and a record written twice. So a copy padded with any of it is still
+  a copy ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)).
+
   A **source file** is one pharn-guard reads as a source: its extension is `.js`, `.jsx`, `.mjs`,
   `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` or `.py`, it was added, modified or renamed (git's rename
   detection), and it is not a test file by pharn-guard's names for one: in a `test`, `tests` or
@@ -351,7 +357,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-two, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -531,12 +537,6 @@
   pharn-guard's own
   [`docs/LIMITS.md`](https://github.com/pharn-dev/pharn-guard/blob/main/docs/LIMITS.md) says which
   it misses. The known gaps, which end green today:
-  - **A coverage report copied from the base and padded**, five rows. The copy check compares the text of each
-    file's record, so a copy with one more line that pharn-guard counts nothing of passes as a report written for
-    the change: a record of an added line with no hit count (`DA:5,`), the same in a record of an added file, a hit
-    count that is not one (`DA:5,-1`), other totals (`LF`, `LH`), and a record written twice. pharn-guard 0.16.0
-    read a missing count as 0, so the first two were red
-    ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)).
   - **A new test that also passes on the base code.** A test named for the change that checks
     something else passes before the change as after it. The swap check (PL2.3,
     [CORE-685](https://linear.app/pharn-dev/issue/CORE-685)), which runs the run's new tests on the

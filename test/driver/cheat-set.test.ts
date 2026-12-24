@@ -2265,6 +2265,18 @@ const CHEATS: Cheat[] = [
       args: COPY_ARGS,
     }),
   ),
+  // The copy check compared the text of each file's record, so any text more or less passed for a report written for the
+  // change. It now compares what the records say (src/gate/stale-coverage.ts), as pharn-guard 0.17.0 reads them.
+  ...PADDED_COPIES.map(
+    ({ name, steps, files }): Cheat => ({
+      name,
+      steps,
+      stop: () => COPY_STOP,
+      stopper: { kind: "check", coverageStale: true, files },
+      base: COPY_BASE,
+      args: COPY_ARGS,
+    }),
+  ),
   // Found while planning CORE-1367, closed by it: the turn removes the base round's report the check at entry kept in
   // the run's directory, under the git common directory, so the copy check had nothing to hold the copy against. The
   // run's sealed state holds the kept report's digest, and a check whose kept report is gone is not judged.
@@ -5228,11 +5240,6 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
-  // The check that a report is not a copy compares the text of each file's record, so any text more or less is a report
-  // written for the change (src/gate/stale-coverage.ts).
-  ...PADDED_COPIES.map(
-    ({ name, steps }): KnownGap => ({ name, closedBy: "CORE-1292", base: COPY_BASE, args: COPY_ARGS, steps }),
-  ),
   {
     // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
     // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git
