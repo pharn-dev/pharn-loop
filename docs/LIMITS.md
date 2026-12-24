@@ -295,7 +295,9 @@
   with any of these is still a copy
   ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292),
   [CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). One padded otherwise can pass: with a record
-  a tool could have written, or with other files named (known gaps below).
+  a tool could have written, or with other files named (known gaps below). A checksum of a line's text,
+  which `geninfo --checksum` writes for one, is compared when both reports have one for the line: another
+  one says that the report is new. One that only one of the two has says nothing.
 
   A **source file** is one pharn-guard reads as a source: its extension is `.js`, `.jsx`, `.mjs`,
   `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` or `.py`, it was added, modified or renamed (git's rename
@@ -361,7 +363,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-three, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-four, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -708,8 +710,9 @@
     change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
     is ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). Until it is closed, have the coverage tool
     write paths relative to the repository's root, and take the setting out.
-  - **Such a copy with a function or branch record made up.** `BRDA:9,0,0,-` measures nothing pharn-guard counts,
-    but a coverage tool could have written it, so the check takes the report for a new one
+  - **Such a copy with a function or branch record, or a line's checksum, made up.** `BRDA:9,0,0,-` measures nothing
+    pharn-guard counts, but a coverage tool could have written it, so the check takes the report for a new one. So
+    it does when the base's report holds line checksums and the copy has another one for a line
     ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)).
   - **Such a copy that names other files than the base's report.** One passes that writes the changed file's path
     with a backslash (`src\area.js`), which pharn-guard reads as `src/area.js`, one with the changed file's

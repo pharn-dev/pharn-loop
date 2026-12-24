@@ -41,11 +41,12 @@ import { nulFields, readGit } from "./git-read.js";
  * line twice), and `text`, what the report says of the file, to compare: its function and branch records and its line
  * records, each sorted. What measures nothing is left out, so a copy that a run pads with it still compares equal: a
  * malformed record, the totals, a line that is no lcov record, a record written twice, a second record of a line with no
- * more hits than the first.
+ * more hits than the first. `checksums` are those the report gives for a line's text, which some tools write.
  */
 export interface FileRecords {
   lines: ReadonlySet<number>;
   hits: ReadonlyMap<number, number>;
+  checksums: ReadonlyMap<number, ReadonlySet<string>>;
   text: string;
 }
 
@@ -95,6 +96,7 @@ function numberField(field: string | undefined): number {
 export function parseLcov(text: string, roots: readonly string[]): Records | null {
   interface Read {
     hits: Map<number, number>;
+    checksums: Map<number, Set<string>>;
     other: Set<string>;
   }
   const files = new Map<string, Read>();
@@ -107,26 +109,28 @@ export function parseLcov(text: string, roots: readonly string[]): Records | nul
       current = null;
       const path = repoPath(line.slice(3), roots);
       if (path === null) continue;
-      current = files.get(path) ?? { hits: new Map(), other: new Set() };
+      current = files.get(path) ?? { hits: new Map(), checksums: new Map(), other: new Set() };
       files.set(path, current);
     } else if (line === "end_of_record") {
       current = null;
     } else if (current !== null && line.startsWith("DA:")) {
-      const [number, hits] = line.slice(3).split(",");
+      const [number, hits, checksum = ""] = line.slice(3).split(",");
       const n = numberField(number);
       const h = numberField(hits);
       if (!Number.isInteger(n) || n < 1 || !Number.isFinite(h) || h < 0) continue;
       current.hits.set(n, Math.max(current.hits.get(n) ?? 0, h));
+      if (checksum !== "") current.checksums.set(n, (current.checksums.get(n) ?? new Set()).add(checksum));
     } else if (current !== null && FUNCTION_OR_BRANCH.test(line)) {
       current.other.add(line);
     }
   }
   if (!named) return null;
   const records = new Map<string, FileRecords>();
-  for (const [path, { hits, other }] of files) {
+  for (const [path, { hits, checksums, other }] of files) {
     if (hits.size === 0) continue;
     const lines = [...hits].sort(([a], [b]) => a - b).map(([n, h]) => `DA:${n},${h}`);
-    records.set(path, { lines: new Set(hits.keys()), hits, text: [...[...other].sort(), ...lines].join("\n") });
+    const text = [...[...other].sort(), ...lines].join("\n");
+    records.set(path, { lines: new Set(hits.keys()), hits, checksums, text });
   }
   return records;
 }
@@ -427,9 +431,23 @@ function measuredDirectory(path: string, records: Records): boolean {
   return false;
 }
 
-function sameRecords(report: Records, base: Records): boolean {
+/**
+ * True when `report` says of a file what `base` says of it. Two checksums of one line are of two texts, so the report is
+ * new. A line with a checksum in one of the two only says nothing: a copy can have them put in, or taken out.
+ */
+function sameFile(report: FileRecords | undefined, base: FileRecords): boolean {
+  if (report?.text !== base.text) return false;
+  for (const [line, was] of base.checksums) {
+    const now = report.checksums.get(line);
+    if (now !== undefined && ![...now].some((checksum) => was.has(checksum))) return false;
+  }
+  return true;
+}
+
+/** True when `report` says of the files what `base` says of them, and of no others. */
+export function sameRecords(report: Records, base: Records): boolean {
   if (report.size !== base.size) return false;
-  for (const [path, file] of base) if (report.get(path)?.text !== file.text) return false;
+  for (const [path, file] of base) if (!sameFile(report.get(path), file)) return false;
   return true;
 }
 
@@ -462,7 +480,7 @@ function staleFile(change: {
   // A renamed file is gone from its old path at HEAD, so a report written for the change records it under its new path
   // only: one that still records the old path as the base report did is a copy too.
   const now = after.get(to) ?? (from === to ? undefined : after.get(from));
-  if (was === undefined || now?.text !== was.text) return null;
+  if (was === undefined || !sameFile(now, was)) return null;
   // What an agent turn can write must not shape this diff (CORE-1273). git takes a blob's id for its path: an attribute
   // whose pattern matches an id, or a setting such as diff.default.binary, would leave it with no hunk, so `--text`. And
   // diff.interHunkContext would join hunks over the lines the change kept.

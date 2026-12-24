@@ -93,6 +93,15 @@ function withLines(at: number, lines: readonly string[]): string {
 
 const DOUBLE = ["export function double(n) {", "  return n * 2;", "}", ""];
 
+/** A Python file whose last line is its last statement. */
+const PYTHON = { "src/a.py": "def f(a):\n    return g(a)\n" };
+
+/** A report of src/a.py with a checksum on each line, `second` on line 2, as `geninfo --checksum` writes one; or none. */
+function checksums(second: string | null): string {
+  const [first, last] = second === null ? ["", ""] : [",Zmlyc3Q", `,${second}`];
+  return `SF:src/a.py\nDA:1,1${first}\nDA:2,1${last}\nend_of_record\n`;
+}
+
 describe("a modified file", () => {
   test("the base report copied, after a function was put in before recorded lines: the file and the function's lines", () => {
     const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
@@ -158,6 +167,22 @@ describe("a modified file", () => {
     const lcov = `TN:\n${record("src/one.js", [1])}`;
     const { stale } = changed({ "src/one.js": "exports.a = 2;\n" }, { "src/one.js": "exports.a = 1;\n" });
     expect(stale(lcov, lcov)).toEqual([]);
+  });
+
+  test("a report with line checksums written afresh passes after a file's last statement went over more lines", () => {
+    // The statement keeps its first line and its hits, and the lines it now goes on to have no record: only the line's
+    // checksum says that the report is new.
+    const { stale } = changed({ "src/a.py": "def f(a):\n    return g(\n        a,\n    )\n" }, PYTHON);
+    expect(stale(checksums("YWZ0ZXI"), checksums("YmVmb3Jl"))).toEqual([]);
+  });
+
+  test("the base report copied, with line checksums that say the same, or none in one of the two: the lines added", () => {
+    const { stale } = changed({ "src/a.py": "def f(a):\n    return g(\n        a,\n    )\n" }, PYTHON);
+    const found = [{ path: "src/a.py", lines: [2, 3] }];
+    expect(stale(checksums("YmVmb3Jl"), checksums("YmVmb3Jl"))).toEqual(found);
+    // A run that makes checksums up, or takes the base's off, has a copy still.
+    expect(stale(checksums("YWZ0ZXI"), checksums(null))).toEqual(found);
+    expect(stale(checksums(null), checksums("YmVmb3Jl"))).toEqual(found);
   });
 
   test("added lines that hold no code do not count: blank, comment, type-only, import, closing brackets", () => {

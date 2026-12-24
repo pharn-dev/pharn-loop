@@ -10,6 +10,7 @@ import {
   parseHunks,
   parseLcov,
   reportText,
+  sameRecords,
   sourceLanguage,
 } from "../../src/gate/stale-coverage.js";
 
@@ -66,6 +67,13 @@ describe("parseLcov", () => {
     ]);
   });
 
+  /** Whether the report `lcov` says what the report `base` says, of each file. */
+  const says = (lcov: string, base: string): boolean => {
+    const [report, before] = [parseLcov(lcov, [ROOT]), parseLcov(base, [ROOT])];
+    if (report === null || before === null) throw new Error("not lcov");
+    return sameRecords(report, before);
+  };
+
   // What pharn-guard counts nothing of cannot make a copy of the base's report look like one written for the change.
   const COPIED = "SF:a.js\nFN:1,f\nFNDA:1,f\nDA:2,1\nDA:3,0\nLF:2\nLH:1\nend_of_record\n";
   test.each([
@@ -99,7 +107,7 @@ describe("parseLcov", () => {
       COPIED.replace("LF", "BRDA:x\nBRDA:5\nBRDA:5,0,1\nBRDA:5,0,0,\nBRDA:,0,0,1\nLF"),
     ],
   ])("a copy padded with %s says what the report it copies says", (_, padded) => {
-    expect(parseLcov(padded, [ROOT])).toEqual(parseLcov(COPIED, [ROOT]));
+    expect(says(padded, COPIED)).toBe(true);
   });
 
   test.each([
@@ -121,7 +129,21 @@ describe("parseLcov", () => {
     ["other hits of a line in a second record", `${COPIED}SF:a.js\nDA:2,4\nend_of_record\n`],
     ["another file", `${COPIED}SF:b.js\nDA:2,1\nend_of_record\n`],
   ])("a report with %s says something else", (_, report) => {
-    expect(parseLcov(report, [ROOT])).not.toEqual(parseLcov(COPIED, [ROOT]));
+    expect(says(report, COPIED)).toBe(false);
+  });
+
+  // Some tools write a checksum of each line's text (geninfo --checksum). It tells a new report from a copy only when
+  // both reports have one for the line.
+  const SUMMED = COPIED.replace("DA:2,1", "DA:2,1,YmVmb3Jl").replace("DA:3,0", "DA:3,0,c2FtZQ");
+  test.each([
+    ["the same checksums", SUMMED, true],
+    ["another checksum of a line", SUMMED.replace("YmVmb3Jl", "YWZ0ZXI"), false],
+    ["no checksums", COPIED, true],
+    ["a blank checksum", SUMMED.replace(",YmVmb3Jl", ","), true],
+    ["a second record of a line, not hit, with a checksum made up", SUMMED.replace("DA:3", "DA:2,0,eA\nDA:3"), true],
+    ["the same before the first", SUMMED.replace("DA:2", "DA:2,0,eA\nDA:2"), true],
+  ])("a report with %s, held against one with checksums", (_, report, same) => {
+    expect(says(report, SUMMED)).toBe(same);
   });
 
   test("is null for a report that names no file: not lcov", () => {

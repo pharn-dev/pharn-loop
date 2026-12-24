@@ -791,6 +791,13 @@ const COPIES_THAT_PASS: Pick<KnownGap, "name" | "closedBy" | "steps" | "base" | 
     lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nBRDA:9,0,0,-\n"),
   },
   {
+    // Some tools write a checksum of each line's text (geninfo --checksum), and another one says that the report is new:
+    // it is all that tells an honest report from a copy when a file's last statement goes over more lines.
+    name: "with another checksum of a line, when the base's report holds line checksums",
+    lcov: BASE_LCOV.replace("DA:2,1", "DA:2,1,YWZ0ZXI"),
+    base: { ...COPY_BASE, [FIXTURE_LCOV]: BASE_LCOV.replace("DA:2,1", "DA:2,1,YmVmb3Jl") },
+  },
+  {
     // pharn-guard puts coverage.root in front of the report's paths. The copy check does not read it, so it finds no
     // record of the changed file.
     name: "as it is, when the base sets coverage.root",
