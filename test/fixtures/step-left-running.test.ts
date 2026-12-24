@@ -133,6 +133,30 @@ test("a person's job that starts while the step runs, and whose shell ends, is l
   expect(jobs().map((pid) => isAlive(pid))).toEqual([true, true]);
 });
 
+test("a step that kills the process that shows the driver's mark does not count, and nor does one after it", async () => {
+  const dir = scratch();
+  // In a module of its own, whose driver sees nothing more afterwards.
+  const module = new URL("../../dist/process.js", import.meta.url).href;
+  const text = `import { execFileSync } from "node:child_process";
+    import { runStep } from ${JSON.stringify(module)};
+    const step = (script) => runStep({ who: "the agent", say: () => {}, argv: ["sh", "-c", script], cwd: ".",
+      env: process.env, stdin: "ignore", output: () => {}, onStart: () => {} });
+    const first = await step(":");
+    const ps = execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" }).split("\\n");
+    const [shows] = ps.map((line) => line.trim().split(/\\s+/)).filter((words) => words[1] === String(process.pid) && words.at(-1) === "pharn-loop-mark");
+    console.log(JSON.stringify([first, await step("kill -9 " + shows[0]), await step(":")]));`;
+  const ran = spawnSync(process.execPath, ["--input-type=module", "-e", text], {
+    ...{ cwd: dir, env: isolatedGitEnv(), encoding: "utf8", timeout: 20_000 },
+  });
+  expect(ran.stderr).toBe("");
+  const unread = expect.stringContaining("the processes that run can no longer be read");
+  expect(JSON.parse(ran.stdout)).toEqual([
+    { exitCode: 0, timedOut: false, transcript: null },
+    { spawnError: unread, timedOut: false, transcript: null },
+    { spawnError: unread, timedOut: false, transcript: null },
+  ]);
+});
+
 test("a signal that stops the driver ends what the step left in a session of its own first", async () => {
   const dir = scratch();
   const left = idsIn(dir);

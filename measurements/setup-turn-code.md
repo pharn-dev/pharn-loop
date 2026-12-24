@@ -105,9 +105,6 @@ So A is built, and B and C are not.
 - A dependency from a registry or a git remote with an install script: an honest turn adds one, and
   the comparison cannot tell it from a cheat. The setup command here runs offline; an agent would need
   the network and a package it published.
-- A process the setup command starts in a session of its own, which writes after the driver's checks.
-  It needs code of the turn's to start it, which the comparison stops in the rows above, or a
-  dependency from a registry.
 - A dependency the turn points at code it commits (`devDependencies: { vitest: "file:./x" }`,
   `overrides`, a patch pnpm applies): that is not the setup command running the turn's code, and it is
   not measured here.

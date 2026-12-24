@@ -1,0 +1,46 @@
+# What an agent turn leaves running, and what the look for it costs
+
+Once a step has ended, the driver looks at every process of the machine, ends what is shown to be the step's, and stops
+the run on what it cannot tell from a person's process ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). That
+rule would stop every run of an agent that leaves a process of its own behind. So the two agents were measured first.
+Measured on 2026-12-24 on a laptop with 8 GB, macOS 27.0 and Node 24.13.1. To repeat it, after `pnpm build`:
+
+```bash
+node measurements/left-running.mjs claude-code
+node measurements/left-running.mjs codex
+node measurements/left-running.mjs cost 31
+```
+
+## What the agents leave
+
+The real CLIs, Claude Code 2.1.346 and Codex 0.170.0, started by the agent port with the adapters' own arguments. A server
+on 127.0.0.1 plays the model, so no account and no network is used: it has the agent run one shell command and then ends
+the turn. The answer was the same for both.
+
+| The turn | Left once the turn ended | The turn's result |
+| --- | --- | --- |
+| answers, and runs nothing | nothing | counts |
+| writes a file | nothing | counts |
+| leaves a job in the background of its shell (`nohup sleep 300 &`) | nothing: the agent ends it | counts |
+| starts a process in a session of its own from node | that process | does not count: it is named, and the run stops |
+
+So an ordinary turn stops no run, and the last row is what the rule is for. On Linux that process has the step's limit on
+file locks and is ended (`test/fixtures/step-left-running.test.ts`), so the result counts there.
+
+Not measured: a real model, an MCP server, a hook or a plugin, a long session, the two agents on Linux, and any agent
+behind a command template.
+
+## What the look costs a step
+
+A step that runs `true`, 31 times without the look and 31 with it, in turn, three times over, with other work on the
+machine (a load of 19 to 45) and about 700 processes. The middle one, the fastest and the slowest:
+
+| | Without | With | More |
+| --- | ---: | ---: | ---: |
+| 1 | 10 ms (6–16) | 52 ms (42–69) | 42 ms |
+| 2 | 7 ms (6–13) | 42 ms (34–212) | 35 ms |
+| 3 | 9 ms (6–14) | 44 ms (35–72) | 35 ms |
+
+Most of it is one `ps` of all processes, 22 ms by itself. The first step of a driver took 103 to 120 ms, since it also
+starts the process that shows the driver's mark. A step that leaves something takes longer: about 0.1 s when it ends at
+once, and 15 s when it is not told and stays. Not measured on Linux, where the driver reads `/proc` and starts no `ps`.

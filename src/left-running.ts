@@ -100,6 +100,8 @@ interface Marking {
 let ready: Promise<Marking> | undefined;
 /** The names of all that ran when the driver last looked, or null when it did not see them. */
 let lastSeen: ReadonlySet<string> | null = null;
+/** True once the driver saw them. */
+let sees = false;
 
 const namesOf = (seen: readonly { name: string }[]): ReadonlySet<string> => new Set(seen.map(({ name }) => name));
 
@@ -108,6 +110,7 @@ function look({ list, shows }: Marking): Seen[] | null {
   const all = list();
   const whole = all !== null && [process.pid, shows].every((own) => all.some(({ pid }) => pid === own));
   lastSeen = whole ? namesOf(all) : null;
+  sees ||= whole;
   return whole ? all : null;
 }
 
@@ -115,13 +118,15 @@ function look({ list, shows }: Marking): Seen[] | null {
  * The mark of a step that runs from now until `closeMark`. What ran when the driver last looked is not the step's, so a
  * process that started since the step before is looked for too. Where the driver's own marked process does not show,
  * nothing can be looked for here. Where that one lacks the part that lasts, only what is proven is the step's, and what is
- * new in the driver's own process group is not told.
+ * new in the driver's own process group is not told. Throws when the processes could be read before and cannot be now: a
+ * process that runs as the user can end the one that shows the mark.
  */
 export async function newMark(): Promise<Mark> {
   ready ??= process.platform === "linux" ? byLimit() : byNice();
   const marking = await ready;
-  const file = unnamedFile();
   if (lastSeen === null) look(marking);
+  if (lastSeen === null && sees) throw new Error("the processes that run can no longer be read");
+  const file = unnamedFile();
   const { prefix, proven } = marking.step(file);
   /** Those that are not told by their mark, and that were found to be another's. */
   const excused = new Set<string>();

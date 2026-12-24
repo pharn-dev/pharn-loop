@@ -127,24 +127,41 @@ All notable changes to pharn-loop are recorded here. The format follows
   `git sparse-checkout disable` in a sparse checkout, and commit the result.
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
+- A service that the setup command, a gate command or an agent turn starts in a session of its own, as `pg_ctl start`,
+  `redis-server --daemonize yes` and a dev server do, no longer outlives that step ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): it is ended and named, or, where
+  the driver cannot tell it from a process of yours, as most of what node or Python started so on macOS, it is named and the
+  run stops. That holds at entry too. Start such a service before the run, or start it in the gate command that needs it and
+  stop it there. No option allows one. On macOS a step now runs at a nice value 6 or more above the driver's.
 
 ### Fixed
 
+- What a step leaves running is ended wherever it moved to, or stops the run ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). A process that an agent turn, a filter
+  at the driver's commit of a turn, the setup command, a gate command or a program of git's configuration at the start of
+  `run` started in a process group or session of its own outlived the step. It could wait for a gate command to make
+  `dist/`, write the code under test there, where no commit holds it, and the run ended green. Each step now starts with a
+  mark that all it starts gets, a raised nice value and an open file on macOS and a limit on file locks on Linux, and once it
+  has ended the driver looks at every process of the machine. What is shown to be the step's is ended and named. What may be
+  yours gets no signal: it is named, and when it still runs after 15 seconds the run stops `terminal (agent-failed)`,
+  `(gate-error)`, `(check-error)` or `(git-error)`, or `blocked-at-entry (setup-failed)`. `resume` refuses beside what the
+  step in flight of a killed driver may have left. A step takes about 40 ms longer on macOS
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/left-running.md)). Not covered
+  ([limits](./docs/LIMITS.md#the-driver-today)): a process that a service outside the run starts, root, and one that a first
+  `run` named and refused and that still runs at the second.
 - A program that an earlier run's turn left in the repository's configuration no longer shapes the next run's gate
   ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). git runs it at the start of `run`, as the transport of a
   fetch or as a filter: a gate file it wrote where git ignores it, such as an `.npmrc` that passes every script, was
   taken for the base's and kept in every round, a process it left running could write the code under test, and it could
   hide from `run` a script the setup command reaches. The run then ended green. Or it pointed the new worktree at
   another branch, or made that one a name for the run's, and the run's commits moved it. Once the worktree is made,
-  `run` now ends what it can show those gits left running in its process group, and names it. It never sends a signal to
+  `run` now ends what it can show those gits left running, and names it. It never sends a signal to
   another process: one that it cannot tell from theirs it names, and refuses to start, which a job of yours started with
   `nice` can cause too. It holds what it read of the base against a new copy, refuses when what the setup command
   reaches is not the same at a second reading, or when a commit would move another branch than the run's, checks the
   base out again as each round does, and says what it found. What the worktree held beside the base is moved to
   `<worktree>.left-<n>`, and `clean` names it. The start takes 0.6 s longer for 300 files and 3.2 s for 12,000
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/run-start.md)). Not covered
-  ([limits](./docs/LIMITS.md)): a process in a process group or session of its own, or one that a first start named and
-  refused and that still runs at the second ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); and, inside
+  ([limits](./docs/LIMITS.md)): a process that a first start named and
+  refused and that still runs at the second; and, inside
   another sandbox on macOS that hides the machine's processes, any of them: `run` then says that it cannot look, and
   goes on ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)).
 - A record of another worktree that cannot be read, such as one on a disk this user cannot reach, no longer stops a run
@@ -201,9 +218,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   process one left running could wait for a gate command to make `dist/`, write the code under test there,
   where no commit holds it, and the run ended green. Each git of that commit now runs in a process group of
   its own, which is killed once it ends. Filters run at the commit as before, but with no terminal: one that
-  asks for a passphrase on it fails there. Not covered: a process started in a
-  process group or session of its own, by a filter or by the turn
-  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+  asks for a passphrase on it fails there.
 - The driver's own git no longer fetches in a gate round, which ran a program a turn could choose
   ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)). git fetches an object the repository
   lacks through the promisor remote and the transport the repository's configuration names, and a turn can
@@ -458,9 +473,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   command, naming the files, unless git writes the file so from the commit and its own `.gitattributes`
   with no configuration, or both the base's and the commit's `.gitattributes` keep it in Git LFS and it
   holds the content its pointer names. The read-back fetches nothing in a partial clone, and reads each
-  file once. Not covered: a process a turn, or its filter when the
-  driver commits the turn, started in a process group or session of its own
-  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+  file once.
 - A filter, an attribute or a git setting an agent turn writes to a submodule's own git directory can no
   longer convert, unseen, a file the submodule's recorded commit holds
   ([CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368)). git converted the submodule's files when a round

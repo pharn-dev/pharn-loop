@@ -58,7 +58,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    `.gitattributes` name them or git's global or system configuration defines them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
    there, is refused with what to do, and nothing is left of the run. Up to here git ran the programs its
    configuration names, which a turn of an earlier run can have written. So the driver ends what it can show they
-   left running in its process group and refuses on what it cannot tell from it, copies the base again, refuses to start
+   left running and refuses on what it cannot tell from it, copies the base again, refuses to start
    when the configuration it read is not what that copy holds, when what the setup command reaches there is not what it
    read, when HEAD of the new worktree is not the run's branch at the base or when another ref leads to that branch too,
    and checks the base out from it as a round does; what the worktree held beside it is moved beside the
@@ -67,13 +67,13 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
    ask again before they go on, and refuse, changing nothing. The driver then
    runs the setup command in the worktree when there is one (to install what the gate needs; what it
-   leaves running is killed once it exits, as a gate command's is), and runs
+   leaves running is ended once it exits, as every step's is, below), and runs
    the gate once on the base. A command that is red on the base stops the run before any
    model is called. The entry run also measures how long each command takes.
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
-   The filters of git's configuration run at that commit, and what one leaves running is killed once git
-   ends, or at the commit's limit of 30 minutes. A file the turn left as it was stays in the commit as it
+   The filters of git's configuration run at that commit, and what one leaves running is ended before the
+   commit is made, or at the commit's limit of 30 minutes. A file the turn left as it was stays in the commit as it
    was, though a filter would change it, unless the turn put it under that filter or set the filter up. A filter that fails on a file the run changed stops the run,
    whether it is `required` or not.
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
@@ -288,8 +288,13 @@ interface, and a test checks the import boundary.
   hold those files too, and one whose change time moved and is not its modification time, with a
   change in the directory above it, was moved away and back. Files git ignores are not compared: a
   round starts without any, and a command may read what an earlier one of its round wrote. Code
-  substituted in memory, a filesystem with whole-second times, a process left running, and HEAD
+  substituted in memory, a filesystem with whole-second times, a process that a service outside the run starts, and HEAD
   moved and put back before the command exits are not seen
+  ([LIMITS](./docs/LIMITS.md#the-driver-today)).
+- No step leaves anything running beside the next one (`src/left-running.ts`). Each starts with a mark that all it starts
+  gets and that nothing takes off without root, and once it has ended the driver looks for the mark among all processes of
+  the machine. What is shown to be the step's is ended. What may be the step's or a person's gets no signal: it is named, and
+  the step counts as one that did not run, which stops the run by the stops there are
   ([LIMITS](./docs/LIMITS.md#the-driver-today)).
 - Each entry and gate command, and the test command after the test turn, runs in the gate's sandbox
   (`src/gate/sandbox.ts`): `sandbox-exec` on macOS, bubblewrap on Linux. It cannot rename, remove

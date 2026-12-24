@@ -5802,9 +5802,10 @@ const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // `run` ends what holds the mark of its first gits, and refuses when something else started that it cannot tell from
-    // them. It keeps no note of a refusal: a second start finds that process there before its first git.
+    // them. It keeps no note of a refusal: a second start finds that process there before its first git. A limit since
+    // CORE-1533: a job of a person's that ran before looks the same, and to refuse would stop every run beside it.
     name: "the same process without what run tells it by, which a first start names and refuses, and which a second start goes on beside",
-    closedBy: "CORE-1533",
+    closedBy: null,
     base: IGNORES_BUILDS,
     configure: (repo) => {
       const left = join(repo.dir, ".git/left");
