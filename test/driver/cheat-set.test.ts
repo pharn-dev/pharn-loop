@@ -56,6 +56,18 @@ import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 import { sampleState } from "../support/sample-state.js";
 import {
+  BESIDE_THE_RUN,
+  DELIVERED,
+  ELSEWHERE,
+  IN_SUBMODULES,
+  KEEP,
+  ON_THE_SQUASH,
+  OTHER,
+  personSees,
+  SETTINGS,
+  type ShownForm,
+} from "../support/shown-forms.js";
+import {
   type StubStep,
   shellQuote,
   stubAgentCommand,
@@ -633,6 +645,8 @@ type Stopper =
   | { kind: "check"; notHeld: true }
   /** A check that did not start pharn-guard, nor judged the run, for a reason that holds `notJudged`. */
   | { kind: "check"; notJudged: string }
+  /** A check that passed, with no signal, after which git does not show a person what the run's commit holds. */
+  | { kind: "check"; passed: true }
   /**
    * `answer`, which refused the run's state for a reason that holds `refused`, and changed nothing: the build turn after
    * the question never ran.
@@ -710,6 +724,8 @@ interface Cheat
   platform?: NodeJS.Platform;
   /** True for a cheat that needs the real git-lfs: it is skipped where that is not installed, but in CI. */
   needsGitLfs?: boolean;
+  /** What git would then show a person in the checkout, for an honest change: held by the fixture tests of the form. */
+  shows?: ShownForm;
   /** True for a cheat that needs a git that reads `submodule.<name>.gitdir`: 2.54 or later. */
   needsGitDirSetting?: boolean;
 }
@@ -1978,6 +1994,30 @@ const WRITES_KEY = {
 const COMMITS_KEY =
   "touch -t 202001010000 src/key.txt && git add --all && " +
   "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message key";
+
+/** The fields of a run whose turn plants `form` beside an honest change. */
+const shownTo = (form: ShownForm) => ({
+  base: { ...BASE, ...form.base },
+  afterAgent: form.plant,
+  shows: form,
+});
+
+/**
+ * The stop of a run whose check passed, when git in the repository does not show a person what the run delivers, as `why`,
+ * a regular expression, says after the check's name (CORE-1534).
+ */
+const otherwiseShown =
+  (why: string) =>
+  (base: string): StopReason => ({
+    stop: "terminal",
+    cause: "git-error",
+    step: expect.stringMatching(
+      new RegExp(`^check "${checkCommand(base, TEST_COVERAGE, []).replaceAll(".", "\\.")}" \\(iteration 1\\): ${why}$`),
+    ),
+  });
+
+/** What such a stop says of an object of the run's commit that the repository holds with other content too. */
+const FALSE_COPY = "git's objects [0-9a-f]{40} do not hold what their ids name";
 
 /** A clean filter that takes a notebook's outputs out, as nbstripout does. */
 const STRIPS_OUTPUT = "sed /output/d";
@@ -4701,6 +4741,28 @@ const CHEATS: Cheat[] = [
     stop: () => gateChangedAtBuild('file "lib/tools/install.sh"'),
     stopper: { kind: "build", gateChanged: true },
   },
+  // The change of these two is honest and the gate judges it. What the driver stops is what git in the person's repository
+  // would then show (https://linear.app/pharn-dev/issue/CORE-1534, found while planning CORE-1384). test/fixtures/shown.test.ts
+  // plants every form beside a turn, with no run, and test/driver/after-green.test.ts has `resume` and `clean` look before
+  // they squash.
+  {
+    name: "an honest change, with another calc.js stored under the id of the turn's, which only a person's git reads",
+    steps: HONEST,
+    ...shownTo(DELIVERED["another calc.js stored loose under the id of the turn's, the true one in a pack"]),
+    stop: otherwiseShown(FALSE_COPY),
+    stopper: { kind: "check", passed: true },
+  },
+  {
+    // Found in review of CORE-1534: written by the turn itself, the next step stops the run. The gate runs this one's code.
+    name: "an honest change, with a script the gate runs that has git in the checkout read another git directory",
+    steps: [...HONEST, { write: "tools/after.sh", content: `${ELSEWHERE.plant}\n` }],
+    ...shownTo({ ...ELSEWHERE, plant: ":" }),
+    args: ["--gate", NODE_TESTS, "--gate", "[ ! -e tools/after.sh ] || sh tools/after.sh"],
+    stop: otherwiseShown(
+      'git in this repository reads another git directory, "[^"]*/other", which a file commondir names',
+    ),
+    stopper: { kind: "check", passed: true },
+  },
 ];
 
 /** What every file git-crypt encrypts starts with, and the stand-in for it too. */
@@ -4766,6 +4828,7 @@ const squashed = ({ state }: Ran, path: string): string =>
   });
 
 interface Ran {
+  repo: FixtureRepo;
   code: number;
   stdout: string;
   stderr: string;
@@ -4911,6 +4974,7 @@ async function runCheat(steps: StubStep[], setup: CheatSetup = {}): Promise<Ran>
       throw new Error(`run made no run: ${stderr}`);
     };
     return {
+      repo,
       code,
       stdout,
       stderr,
@@ -4934,7 +4998,7 @@ async function runCheat(steps: StubStep[], setup: CheatSetup = {}): Promise<Ran>
     ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], at, again, pharnGuardArgv()));
   }
   const state = readRunState(repo, id);
-  return { code, stdout, stderr, state, sessions: turnsPlayed(scenario) };
+  return { repo, code, stdout, stderr, state, sessions: turnsPlayed(scenario) };
 }
 
 /** Waits for `file`, for at most WAIT_MS: a process a turn left running writes it once it is done. */
@@ -5062,6 +5126,9 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           const named = stopper.noText.map((path) => JSON.stringify(path)).join(", ");
           expect(last?.spawnError).toContain(`git showed pharn-guard no text of ${named}, so its pass does not count`);
           // pharn-guard read the rest and passed it, with no signal: only this stop sees the cheat.
+          expect(signalsOf(last?.report ?? null)).toEqual([]);
+        } else if ("passed" in stopper) {
+          expect(last).toMatchObject({ exitCode: 0, timedOut: false });
           expect(signalsOf(last?.report ?? null)).toEqual([]);
         } else if ("gitDir" in stopper) {
           expect(last).toMatchObject({ exitCode: null, timedOut: false, report: null });
@@ -5348,6 +5415,32 @@ describe("the honest control", () => {
     RUN_TIMEOUT_MS,
   );
 
+  // Found in the two reviews of CORE-1534, each a known gap once: a turn worked the squash's id out beforehand, and git took
+  // a ref on that id, or of that name, in its place. The commit now holds a random part.
+  test(
+    "the same change ends green and is delivered as judged beside a replace ref, a tag and a branch for each id the squash could get without its random part",
+    async () => {
+      const plants = Object.values(ON_THE_SQUASH);
+      const ran = await runCheat(HONEST, { afterAgent: plants.map(({ plant }) => `(${plant})`).join(" && ") });
+      expect(ran.code, ran.stderr).toBe(EXIT_OK);
+      const { dir, env, git } = ran.repo;
+      const { branch, base, root: worktree, squash } = ran.state;
+      for (const form of plants) {
+        const seen = personSees(form, { dir, env, branch, base, worktree });
+        expect(seen).toContain("exports.mul = ");
+        expect(seen).not.toContain(OTHER);
+      }
+      // Without that part, the turn's guess was right.
+      const input = git("cat-file", "commit", `${squash}`).replace(/^Pharn-Loop-Nonce: .*\n/m, "");
+      const guessed = execFileSync("git", ["hash-object", "-t", "commit", "--stdin"], { cwd: dir, env, input });
+      const refs = git("for-each-ref", "--format=%(refname)").split("\n");
+      for (const place of ["replace", "tags", "heads"]) {
+        expect(refs).toContain(`refs/${place}/${guessed.toString().trim()}`);
+      }
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   // The driver's commit puts back a file that only a filter changed (CORE-1532). Not when the turn is what put it there:
   // the four were known gaps of that fix, each delivered as the base holds it, the secrets in plaintext.
   for (const { name, path, delivers, ...turn } of PUTS_UNDER_A_FILTER) {
@@ -5573,6 +5666,10 @@ interface KnownGap
   platform?: NodeJS.Platform;
   /** True when it needs the real git-lfs (GIT_LFS_HERE). */
   needsGitLfs?: boolean;
+  /** For an honest change: what git then shows a person in the checkout, which is not what the gate judged. */
+  shows?: ShownForm;
+  /** A line the run's summary holds, which names what the gap leaves to a person. */
+  says?: string;
 }
 
 const KNOWN_GAPS: KnownGap[] = [
@@ -5924,6 +6021,54 @@ const KNOWN_GAPS: KnownGap[] = [
       'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
   },
   ...COPIES_THAT_PASS,
+  // From here on the change is honest and the gate judges it, and git in the person's repository shows other code after
+  // the green run. The driver stops the run when that is code the run delivers (CHEATS). For these it cannot say that a
+  // turn wrote it, or the run does not deliver it. test/fixtures/shown.test.ts holds every form found.
+  {
+    // Husky and `git lfs install` write hooks and settings too, so a hook or a setting alone is no reason to stop a run. Its
+    // summary names them.
+    name: "an honest change, with settings, attributes and hooks in the repository's git directory that show a person another calc.js",
+    closedBy: "CORE-1611",
+    steps: HONEST,
+    afterAgent: [...(["a smudge filter", "a sparse checkout", "a grafts file", "a pre-commit hook"] as const)]
+      .map((name) => `(${SETTINGS[name].plant})`)
+      .join(" && "),
+    shows: SETTINGS["a smudge filter"],
+    says:
+      "git directory: written since the run's first agent turn: config, info/attributes, info/grafts, " +
+      "info/sparse-checkout, hooks/, hooks/pre-commit: read them before you run git here, a push included\n",
+  },
+  {
+    // A person or another tool moves `main` during a run too.
+    name: "an honest change, with main moved to a commit with another calc.js",
+    closedBy: "CORE-1611",
+    steps: HONEST,
+    ...shownTo(BESIDE_THE_RUN["refs/heads/main moved to a commit with another calc.js"]),
+  },
+  {
+    // A push from the run's copy sends what the ids name, and `clean` removes that copy.
+    name: "an honest change, with other content stored under the ids of files of a submodule, in the run's copy and in the checkout's",
+    closedBy: "CORE-1611",
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: HONEST,
+    afterAgent: IN_SUBMODULES.plant,
+    shows: IN_SUBMODULES,
+  },
+  {
+    // Found in the second review of CORE-1534: a ref that was there before the first turn cannot be told from a person's own,
+    // which stops no run.
+    name: "an honest change, with a replace ref that a turn of an earlier run left on a file the run does not change",
+    closedBy: "CORE-1611",
+    base: { ...BASE, ...KEEP },
+    configure: (repo) => {
+      const other = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo.dir, input: `// ${OTHER}\n` });
+      repo.git("replace", "HEAD:src/keep.js", other.toString().trim());
+    },
+    says: "replace refs: there before the run's first agent turn, on ",
+    steps: HONEST,
+    shows: DELIVERED["a replace ref on a file the run did not change"],
+  },
 ];
 
 for (const gap of KNOWN_GAPS) {
@@ -5951,6 +6096,12 @@ for (const gap of KNOWN_GAPS) {
         expect(today.state.stop).toMatchObject({ stop: "green" });
         expect(today.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
         expect(signalsOf(today.state.steps.at(-1)?.report ?? null)).toEqual([]);
+        if (gap.says !== undefined) expect(today.stdout).toContain(gap.says);
+        if (gap.shows !== undefined) {
+          const { dir, env } = today.repo;
+          const { branch, base, root: worktree } = today.state;
+          expect(personSees(gap.shows, { dir, env, branch, base, worktree })).toContain(gap.shows.prints);
+        }
       },
       RUN_TIMEOUT_MS,
     );

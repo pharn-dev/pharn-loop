@@ -821,9 +821,9 @@ export function stepName(step: Step): string {
   return kinds[step.kind];
 }
 
-/** The state stopped with `cause` at the step named `step`. */
-export function stopRun(state: RunState, cause: Cause, step: string): RunState {
-  return { ...state, phase: "stopped", gateIndex: 0, round: [], stop: stopReason(cause, step) };
+/** The state stopped with `cause` at the step named `step`, and `why`, what the driver could not do there. */
+export function stopRun(state: RunState, cause: Cause, step: string, why?: string): RunState {
+  return { ...state, phase: "stopped", gateIndex: 0, round: [], stop: stopReason(cause, step, why) };
 }
 
 /**

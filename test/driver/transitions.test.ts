@@ -18,8 +18,8 @@ import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
-import { startRun } from "../../src/driver/driver.js";
-import type { ObjectCopy } from "../../src/driver/ports.js";
+import { resumeRun, startRun } from "../../src/driver/driver.js";
+import type { ObjectCopy, Shown, ShownRequest } from "../../src/driver/ports.js";
 import type { Conversions, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { createGit } from "../../src/git.js";
@@ -744,7 +744,12 @@ describe("a step whose trees git cannot copy from their content to compare them 
     const requests: { commits: readonly string[]; trees: readonly string[] }[] = [];
     const copies: string[] = [];
     // What each comparison was given, by the port's name: a comparison that names no copy shows here as undefined.
-    const read: Record<string, (string | undefined)[]> = { gateChanges: [], changedFiles: [], nonTestFiles: [] };
+    const read: Record<string, (string | undefined)[]> = {
+      gateChanges: [],
+      changedFiles: [],
+      nonTestFiles: [],
+      readAsShown: [],
+    };
     const submodules: { treeish: string; objects: string | undefined }[] = [];
     let counts = 0;
     const real = fixturePorts(repo);
@@ -774,6 +779,10 @@ describe("a step whose trees git cannot copy from their content to compare them 
       nonTestFiles: (request) => {
         read.nonTestFiles?.push(request.objects);
         return real.nonTestFiles(request);
+      },
+      readAsShown: (request) => {
+        read.readAsShown?.push(request.objects);
+        return real.readAsShown(request);
       },
       unrecordedSubmodules: (request) => {
         submodules.push({ treeish: request.treeish, objects: request.objects });
@@ -811,12 +820,15 @@ describe("a step whose trees git cannot copy from their content to compare them 
       { commits: [built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
+      // Once the last check passed: what git shows a person of the commit the run delivers is compared with it.
+      { commits: [base, done.squash, built?.commit], trees: [built?.tree] },
     ]);
-    const [setup, entry, testTurn, testRun, build, round, later, gate] = copies;
+    const [setup, entry, testTurn, testRun, build, round, later, gate, last] = copies;
     expect(read).toEqual({
       gateChanges: [setup, entry, testTurn, testRun, build, later, gate],
       changedFiles: [entry, testRun, round, later, gate],
       nonTestFiles: [testTurn],
+      readAsShown: [last],
     });
     // The record from before the first turn is read without a copy: no turn of the run could store anything yet.
     const before = { treeish: baseTree, objects: undefined };
@@ -1003,6 +1015,125 @@ describe("a round whose commit git cannot copy from the objects' content", () =>
     expect(ports.collected()).toContain(
       `pharn-loop: cannot copy the objects of the turn's commit before ${ROUND}: git index-pack: fatal: early EOF\n`,
     );
+  });
+});
+
+describe("a check that passes, when git in the repository does not show a person what the commit holds (CORE-1534)", () => {
+  test("stops the run before it makes the squash, when git there reads another git directory", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const none = (): never => {
+      throw new Error("no commit is made there");
+    };
+    const ports = fixturePorts(repo, { otherGitDir: () => "/elsewhere/.git", squashCommit: none, readAsShown: none });
+    const { stop } = await startRun(run, ports);
+    expect(stop?.step).toContain('git in this repository reads another git directory, "/elsewhere/.git"');
+    expect(stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+  });
+
+  /** The end of a run whose check passed, whose port says `shown`, and how often the copy it reads was removed. */
+  async function endWith(shown: () => Promise<Partial<Shown>>) {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const real = fixturePorts(repo);
+    const asked: ShownRequest[] = [];
+    let copies = 0;
+    const ports = fixturePorts(repo, {
+      copyTrees: async (request) => {
+        const copy = await real.copyTrees(request);
+        copies += 1;
+        return {
+          ...copy,
+          remove: () => {
+            copies -= 1;
+            copy.remove();
+          },
+        };
+      },
+      readAsShown: async (request) => {
+        asked.push(request);
+        expect(existsSync(request.objects)).toBe(true);
+        return { mismatched: [], replaced: [], parents: null, name: null, taken: [], files: [], ...(await shown()) };
+      },
+    });
+    const state = await startRun(run, ports);
+    const last = state.steps.at(-1);
+    expect(last).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
+    expect(asked).toEqual([
+      {
+        branch: run.branch,
+        base: run.base,
+        tip: last?.commit,
+        // The squash, made before it is looked at: on the base, with the tree the check judged. No ref leads to it yet.
+        commit: expect.not.stringContaining(last?.commit ?? ""),
+        objects: expect.stringContaining("pharn-loop-objects-"),
+        replaced: {},
+      },
+    ]);
+    const made = asked[0]?.commit ?? "";
+    expect(repo.git("rev-list", "--parents", "-n", "1", made).trim()).toBe(`${made} ${run.base}`);
+    expect(repo.git("rev-parse", `${made}^{tree}`).trim()).toBe(last?.tree);
+    expect(state.squash).toBe(state.stop?.stop === "green" ? made : null);
+    expect(copies).toBe(0);
+    expect(state.inFlight).toBeNull();
+    const step = `check ${JSON.stringify(state.checker.command)} (iteration 1)`;
+    return { repo, run, state, step, output: ports.collected() };
+  }
+
+  test("stops the run terminal (git-error), names what is shown otherwise and squashes nothing", async () => {
+    const { repo, run, state, step } = await endWith(async () => ({ files: ["src/calc.js"] }));
+    const why = `git in this repository does not show what the run's commit holds: "src/calc.js"`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: `${step}: ${why}` });
+    // The turn's commit stays on the run's branch.
+    expect(repo.git("rev-parse", run.branch).trim()).toBe(state.steps.at(-1)?.commit);
+  });
+
+  test("stops the run terminal (git-error) too when git cannot be asked, and says why in the stop, status and the output", async () => {
+    const { repo, state, step, output } = await endWith(async () => {
+      throw new Error("git diff: fatal: early EOF\nand more");
+    });
+    const why = "what git shows of the run's commit cannot be read: git diff: fatal: early EOF";
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step, why });
+    expect((await runCli(["status"], repo)).stdout).toContain(`\nstop: terminal (git-error): ${step}: ${why}\n`);
+    expect(output).toContain(
+      `pharn-loop: cannot read what git shows of the run's commit after ${step}: git diff: fatal: early EOF\n`,
+    );
+  });
+
+  test("a resume looks again at a run whose look could not be read, and squashes it then", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    let reads = 0;
+    const real = fixturePorts(repo);
+    const ports = fixturePorts(repo, {
+      readAsShown: async (request) => {
+        reads += 1;
+        if (reads < 3) throw new Error("ended at its limit of 600s");
+        return real.readAsShown(request);
+      },
+    });
+    const stopped = await startRun(run, ports);
+    expect(stopped.stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+    const still = await resumeRun(run.id, ports);
+    expect(still).toMatchObject({ kind: "stopped", ran: true, state: { squash: null, stop: stopped.stop } });
+    const again = await resumeRun(run.id, ports);
+    const green = { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" };
+    expect(again).toMatchObject({ kind: "stopped", ran: true, state: { stop: green } });
+    const squash = again.kind === "stopped" ? again.state.squash : null;
+    expect(repo.git("rev-parse", run.branch).trim()).toBe(squash);
+    // No step ran again, and a run that is squashed is not looked at.
+    expect(ports.store.read(run.id).steps).toEqual(stopped.steps);
+    expect(await resumeRun(run.id, ports)).toMatchObject({ ran: false, state: { squash } });
+    expect(reads).toBe(3);
+  });
+
+  test("leaves the run green when it does", async () => {
+    const { state } = await endWith(async () => ({}));
+    expect(state.stop).toMatchObject({ stop: "green" });
+    expect(state.squash).not.toBeNull();
   });
 });
 

@@ -26,6 +26,7 @@ import {
   TEST_INTEGRITY_MODE,
 } from "../../src/gate/pharn-guard.js";
 import { findSandbox } from "../../src/gate/sandbox.js";
+import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.js";
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
@@ -240,7 +241,11 @@ export function fixturePorts(
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
     descends: ({ ancestor, commit }) => git.isAncestor(join(repo.dir, ".git"), ancestor, commit),
+    squashCommit: (request) => git.squashCommit(join(repo.dir, ".git"), request),
     squash: (request) => git.squash(join(repo.dir, ".git"), request),
+    readAsShown: (request) => readAsShown(env, join(repo.dir, ".git"), request),
+    otherGitDir: () => otherGitDir(join(repo.dir, ".git")),
+    replacedObjects: ({ base }) => replacedObjects(env, join(repo.dir, ".git"), base),
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
