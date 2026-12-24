@@ -181,12 +181,12 @@ export function parseLsof(text: string): Listed[] {
 
 /** dash and busybox take -w for the limit on file locks, bash -x. A shell that takes neither starts the program without. */
 const LIMITED = 'ulimit -w "$1" 2>/dev/null || ulimit -x "$1" 2>/dev/null; shift; exec "$@"';
-/** The least the limit may be taken down by at random: with less, another program's own limit could be the same number. */
+/** The random number is no lower than this, so that no limit another program sets for itself is likely to be the same. */
 const RANDOM_FROM = 2 ** 40;
 
 function byLimit(): Marking {
   const own = limitOf("self") ?? 0;
-  // About 47 bits, or 40 below a limit that is there already. Below a small one there is no such number, and no mark.
+  // With a low limit there already, there is no room for such a number, and no mark: nothing is told then.
   const limit = own > 2 * RANDOM_FROM ? randomInt(RANDOM_FROM, Math.min(own, 2 ** 48)) : null;
   const group = procEntry(process.pid)?.group;
   const seen = (): Seen[] | null => {
