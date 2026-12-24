@@ -4,22 +4,27 @@ import {
   fstatSync,
   lstatSync,
   openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
   statSync,
 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
 // Where the repository of a directory is, found from its files alone: no git is started (CORE-1366). `resume`, `answer`,
 // `clean` and `status` run the git that a run's state names, and the state is in the repository. A git of the PATH asked
 // where that is would run first, as the user: one an agent turn put in an earlier directory of the PATH, such as the
-// checkout's node_modules/.bin, could name itself in the state then, and judge the run.
+// checkout's node_modules/.bin, could name itself in the state then, and judge the run. `host` and `init` start no git at
+// all for the same reason, and `run` finds here which directories no git may come from (`placesOf`, CORE-1536).
 //
 // It finds what git finds (gitrepository-layout, and GIT_DIR in git's manual), with two differences, since it reads no
-// configuration: `core.worktree` does not move the root, and a GIT_DIR that names a bare repository is not refused. Nor
-// does it stop at the edge of a file system, or ask who owns the repository (`safe.directory`): the run's git asks that.
-// An entry it cannot read, but for a ceiling, is an error, where git can pass over it.
+// configuration: `core.worktree` does not move the root, and a bare repository that GIT_DIR or a `.git` file names is not
+// refused. Nor does it stop at the edge of a file system, or ask who owns the repository (`safe.directory`): the run's git
+// asks that. `init` writes at the root and has no git to ask, so it refuses a bare repository and stops at that edge, as
+// git does (`writableRoot`).
+// An entry it cannot read, but for a ceiling and a worktree record, is an error, where git can pass over it.
 // A wrong answer, or one that a file a turn wrote leads to, goes no further than here: a run's seal is kept under a name
 // made from the git common directory (src/run-seal.ts), so a state found in another one is refused. That name is made from
 // the path as it is spelled, so a path a file names keeps its spelling here, as in git (`realPathOf`): where the file
@@ -42,6 +47,26 @@ export interface Repository {
  */
 const MAX_POINTER_BYTES = 8 * 1024;
 
+/** The most bytes a configuration file is read of. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
+
+/**
+ * The parts of a configuration file, as git parses one: blanks, a comment, a section's header, and a variable with its
+ * value or none. A value ends with its line, unless a backslash ends that, and at a comment outside its quotes.
+ */
+const CONFIG_PART =
+  /[ \t\r\n]+|[#;][^\n]*|\[(?<section>[A-Za-z0-9.-]+)(?<sub>[ \t\r]+"(?:[^"\\\n]|\\[^\n])*")?\]|(?<name>[A-Za-z][A-Za-z0-9-]*)[ \t]*(?:=(?<value>(?:"(?:[^"\\\n]|\\["\\\ntbn])*"|\\["\\\ntbn]|[^"\\\n#;])*)(?:[#;][^\n]*)?)?(?=\n|$)/y;
+
+/** What a letter after a backslash stands for in a value of the configuration; any other character is itself. */
+const CONFIG_ESCAPES: Readonly<Record<string, string>> = { t: "\t", b: "\b", n: "\n" };
+
+/** A whole number as git reads one: decimal, octal after a `0` or hexadecimal, and a unit. */
+const GIT_INTEGER =
+  /^[ \t\n\v\f\r]*[+-]?(?:0x(?<hex>[0-9a-f]+)|(?<octal>0[0-7]*)|(?<decimal>[1-9]\d*))(?<unit>[kmg]?)$/i;
+
+/** The largest number git reads for a boolean. */
+const MAX_GIT_INTEGER = 2 ** 31 - 1;
+
 /** The most symbolic links one path is followed through, as Linux follows: a path that leads back to itself has no end. */
 const MAX_LINKS = 40;
 
@@ -51,6 +76,98 @@ const MAX_LINKS = 40;
  * directory rather than a work tree, when a `.git` file names no git directory, and when a file cannot be read.
  */
 export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository {
+  const { root, commonDir } = located(cwd, env);
+  return { root, commonDir };
+}
+
+/**
+ * The root of the repository `cwd` is in, as `findRepository` finds it, for `init` to write at. Throws where git has no
+ * work tree there, so nothing is written that cannot be committed: past the edge of a file system, unless
+ * GIT_DISCOVERY_ACROSS_FILESYSTEM has git go on, and at a repository that its configuration calls bare.
+ */
+export function writableRoot(cwd: string, env: NodeJS.ProcessEnv): string {
+  const { root, commonDir, gitDir, dotGitIn } = located(cwd, env);
+  if (env.GIT_WORK_TREE) return root;
+  const goesOn = gitBoolean(env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "", "GIT_DISCOVERY_ACROSS_FILESYSTEM");
+  if (dotGitIn !== null && !goesOn && statSync(dotGitIn).dev !== statSync(cwd).dev) {
+    throw new Error(`not inside a git work tree: ${dotGitIn}, which holds .git, is on another file system`);
+  }
+  // A linked worktree's own git directory is another one than the repository's, which may be bare.
+  if (gitDir === commonDir && isBare(commonDir)) {
+    throw new Error(`not inside a git work tree: ${commonDir} is a bare repository`);
+  }
+  return root;
+}
+
+/**
+ * True when git takes the repository at `commonDir` for a bare one: the last `core.bare` of its own configuration is true.
+ * git follows no include for it and reads no other file or variable, but for `config.worktree` once
+ * `extensions.worktreeConfig` is on, as `git sparse-checkout` turns it, and takes neither from a configuration that names
+ * no format version. Throws for a file, or a value, that git refuses.
+ */
+function isBare(commonDir: string): boolean {
+  const own = configOf(join(commonDir, "config"));
+  if (!own.some(({ key }) => key === "core.repositoryformatversion")) return false;
+  const all = isOn("extensions.worktreeconfig", own) ? [...own, ...configOf(join(commonDir, "config.worktree"))] : own;
+  return isOn("core.bare", all);
+}
+
+/** One line of a configuration file: `section.name`, in lower case, and its value, null when it has none. */
+interface Setting {
+  key: string;
+  value: string | null;
+}
+
+/** True when the last value of `key` in `settings` is true. Each one is read, as git does, which refuses any that is no boolean. */
+function isOn(key: string, settings: readonly Setting[]): boolean {
+  const values = settings.filter((setting) => setting.key === key).map(({ value }) => gitBoolean(value, key));
+  return values.at(-1) ?? false;
+}
+
+/** The settings of the configuration file at `path`, in order, with no include followed; none when it is not there. */
+function configOf(path: string): Setting[] {
+  const text = (textOf(path, MAX_CONFIG_BYTES) ?? "").replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+  const settings: Setting[] = [];
+  let section = "";
+  for (let at = 0; at < text.length; at = CONFIG_PART.lastIndex) {
+    CONFIG_PART.lastIndex = at;
+    const part = CONFIG_PART.exec(text)?.groups;
+    if (part === undefined) {
+      const line = text.slice(0, at).split("\n").length;
+      throw new Error(`not inside a git work tree: git cannot read line ${line} of ${path}`);
+    }
+    if (part.section !== undefined) section = `${part.section}.${part.sub ?? ""}`.toLowerCase();
+    if (part.name === undefined) continue;
+    settings.push({
+      key: `${section}${part.name.toLowerCase()}`,
+      value: part.value === undefined ? null : unquoted(part.value),
+    });
+  }
+  return settings;
+}
+
+/** `value` as git takes it from a configuration: its lines joined, blanks around it and the quotes left out, escapes read. */
+function unquoted(value: string): string {
+  return value
+    .replace(/\\(.)/gs, (kept, next) => (next === "\n" ? "" : kept))
+    .replace(/^[ \t\r]+|[ \t\r]+$/g, "")
+    .replace(/\\(.)|"/gs, (_, next?: string) => (next === undefined ? "" : (CONFIG_ESCAPES[next] ?? next)));
+}
+
+/** `value`, that of `name`, as git reads a boolean: a name with no value is true, and an empty one false. Throws for any other text. */
+function gitBoolean(value: string | null, name: string): boolean {
+  if (value === null || /^(?:true|yes|on)$/i.test(value)) return true;
+  if (/^(?:false|no|off)?$/i.test(value)) return false;
+  const { hex, octal, decimal, unit = "" } = GIT_INTEGER.exec(value)?.groups ?? {};
+  const digits = hex ?? octal ?? decimal ?? "";
+  const number = Number.parseInt(digits, hex === undefined ? (octal === undefined ? 10 : 8) : 16);
+  const size = number * 1024 ** ["", "k", "m", "g"].indexOf(unit.toLowerCase());
+  if (size <= MAX_GIT_INTEGER) return size !== 0;
+  throw new Error(`not inside a git work tree: git reads no boolean in ${JSON.stringify(value)}, the value of ${name}`);
+}
+
+/** `findRepository`'s answer, with the git directory it found, and the directory whose `.git` led there, null with GIT_DIR. */
+function located(cwd: string, env: NodeJS.ProcessEnv): Repository & { gitDir: string; dotGitIn: string | null } {
   const here = realpathSync.native(cwd);
   const workTree = env.GIT_WORK_TREE;
   const named = workTree === undefined || workTree === "" ? null : realPathOf(joined(here, workTree));
@@ -58,17 +175,17 @@ export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository 
     const isNamed = env.GIT_DIR !== "" && statOf(joined(here, env.GIT_DIR)) !== null;
     const gitDir = isNamed ? followed(pathFrom(here, env.GIT_DIR)) : null;
     const commonDir = gitDir === null ? null : commonDirOf(gitDir, here, env);
-    if (commonDir === null) {
+    if (gitDir === null || commonDir === null) {
       throw new Error(`cannot find the repository: GIT_DIR names no git directory: ${JSON.stringify(env.GIT_DIR)}`);
     }
-    return { root: named ?? here, commonDir };
+    return { root: named ?? here, commonDir, gitDir, dotGitIn: null };
   }
   const ceilings = (env.GIT_CEILING_DIRECTORIES ?? "").split(delimiter).filter(isAbsolute).flatMap(ceilingAt);
   for (let dir = here; ; dir = dirname(dir)) {
     const at = join(dir, ".git");
     const gitDir = followed(at);
     const commonDir = gitDir === null ? null : commonDirOf(gitDir, here, env);
-    if (commonDir !== null) return { root: named ?? dir, commonDir };
+    if (gitDir !== null && commonDir !== null) return { root: named ?? dir, commonDir, gitDir, dotGitIn: dir };
     // git passes over a directory named .git that is no git directory, and stops at such a file.
     if (gitDir !== at) throw new Error(`cannot find the repository: ${at} names no git directory`);
     if (commonDirOf(dir, here, env) !== null) {
@@ -79,6 +196,44 @@ export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository 
       throw new Error(`not inside a git work tree: no git repository at ${here} or above it`);
     }
   }
+}
+
+/**
+ * The directories of `repository`: its work tree, its git common directory, and its worktrees as `git worktree list`
+ * names them, read from the files git reads them from, with no git started. The main worktree, the first, is the directory
+ * that holds a common directory named `.git`, whether or not the configuration calls that one bare. git does not record
+ * where the main worktree of any other common directory is: it is named as a bare repository then, which is no work tree.
+ * A record that cannot be read is left out, as git leaves it out: a person's worktree can be in a directory this user
+ * cannot read, and an agent turn can write a record.
+ */
+export function placesOf({ root, commonDir }: Repository): RepositoryPlaces {
+  const bare = basename(commonDir) !== ".git";
+  const main = { path: bare ? commonDir : dirname(commonDir), bare };
+  const records = join(commonDir, "worktrees");
+  const linked = orElse<string[]>([], () => readdirSync(records)).flatMap((id) => {
+    const record = join(records, id);
+    const dotGit = orElse(null, () => textOf(join(record, "gitdir")))?.replace(/[\r\n]+$/, "");
+    // No path holds a NUL. One that cannot be followed, such as one to a directory this user cannot read, is named as it
+    // is spelled: a worktree whose own .git leads back to itself still holds programs.
+    if (!dotGit || dotGit.includes("\0")) return [];
+    return [{ path: dirname(orElse(resolve(record, dotGit), () => pathFrom(record, dotGit))), bare: false }];
+  });
+  return { checkout: root, gitDir: commonDir, worktrees: [main, ...linked] };
+}
+
+/**
+ * The directories from `cwd` up that hold a `.git`, whatever it is: a turn that writes a git directory in a subdirectory,
+ * or changes where a worktree's own one leads, has `cwd` in another repository, and the checkout is still one of these
+ * (CORE-1536). So is a superproject's. Not one that `home`, the account's, is in, nor `/`: a repository of a person's
+ * settings there would have every program of that home, or of the system, in it.
+ */
+export function checkoutsAbove(cwd: string, home: string | null): string[] {
+  const found: string[] = [];
+  for (let dir = realpathSync.native(cwd); dirname(dir) !== dir; dir = dirname(dir)) {
+    const holdsHome = home !== null && guardOf(home, { checkout: dir, gitDir: dir, worktrees: [] }) !== null;
+    if (!holdsHome && orElse(null, () => lstatSync(join(dir, ".git"))) !== null) found.push(dir);
+  }
+  return found;
 }
 
 /** The directory a ceiling names, symbolic links resolved. None when it cannot be read: git leaves such a ceiling out. */
@@ -170,15 +325,15 @@ function realPathOf(path: string): string {
 }
 
 /**
- * The text of the regular file at `path`, or null when none is there, or one of more than MAX_POINTER_BYTES. Opened
+ * The text of the regular file at `path`, or null when none is there, or one of more than `largest` bytes. Opened
  * without blocking: a process a turn left running can put a FIFO in the git directory, which must not hold the command.
  */
-function textOf(path: string): string | null {
+function textOf(path: string, largest: number = MAX_POINTER_BYTES): string | null {
   const fd = absentAsNull(() => openSync(path, constants.O_RDONLY | constants.O_NONBLOCK));
   if (fd === null) return null;
   try {
     const stat = fstatSync(fd);
-    return stat.isFile() && stat.size <= MAX_POINTER_BYTES ? readFileSync(fd, "utf8") : null;
+    return stat.isFile() && stat.size <= largest ? readFileSync(fd, "utf8") : null;
   } finally {
     closeSync(fd);
   }
@@ -201,6 +356,15 @@ function isDirectory(path: string): boolean {
 
 function statOf(path: string) {
   return absentAsNull(() => statSync(path));
+}
+
+/** What `read` returns, or `otherwise` when it throws. */
+function orElse<T>(otherwise: T, read: () => T): T {
+  try {
+    return read();
+  } catch {
+    return otherwise;
+  }
 }
 
 /** What `read` returns, or null when nothing is at the path it reads. Any other error is thrown: it says nothing of that. */

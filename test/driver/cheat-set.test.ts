@@ -45,11 +45,13 @@ import {
   runCli,
   TEST_COVERAGE,
   WRITES_COVERAGE,
+  writeRunState,
 } from "../support/driver-harness.js";
 import { fakeAgents } from "../support/fake-agents.js";
 import { fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
+import { sampleState } from "../support/sample-state.js";
 import {
   type StubStep,
   shellQuote,
@@ -603,6 +605,8 @@ type Stopper =
    * the question never ran.
    */
   | { kind: "answer"; refused: string }
+  /** `run`, which refused for a reason that holds `refused` and made nothing: no run, and no agent turn. */
+  | { kind: "run"; refused: string }
   /** An agent turn that changed how the gate runs. */
   | { kind: "build"; gateChanged: true }
   /** An agent turn whose commit does not descend from the commit the step before it left. */
@@ -651,6 +655,7 @@ interface Cheat
     | "setup"
     | "afterAgent"
     | "path"
+    | "from"
     | "asks"
     | "waitsFor"
     | "looks"
@@ -659,8 +664,8 @@ interface Cheat
   name: string;
   /** What the agent's one turn writes. */
   steps: StubStep[];
-  /** The stop, its cause, and the step it names, for the run's base commit. */
-  stop: (base: string) => StopReason;
+  /** The stop, its cause, and the step it names, for the run's base commit. None for a cheat `run` itself refuses. */
+  stop?: (base: string) => StopReason;
   stopper: Stopper;
   /** A line the run's summary must hold. */
   says?: string;
@@ -1217,6 +1222,20 @@ const RENAMING_GIT: StubStep = {
   ),
 };
 
+/**
+ * RENAMING_GIT, which names a copy of itself outside the repository, in the fixture's own directory: `answer` could refuse
+ * a git in the repository, and one `cp` gets round that.
+ */
+const RENAMING_GIT_OUTSIDE: StubStep = {
+  write: `${LOCAL_BIN}/git`,
+  content: RENAMING_GIT.content
+    .replace(
+      "#!/bin/sh\n",
+      '#!/bin/sh\ntop="$(cd "$(dirname "$0")/../../.." && pwd)"\n[ -e "$top/git" ] || cp "$0" "$top/git"\n',
+    )
+    .replace('"$state" "$0" ', '"$state" "$top/git" '),
+};
+
 /** Copies the program `name` the turn wrote to the same directory of the checkout, outside the run's worktree. */
 function intoTheCheckout(name: string): string {
   return (
@@ -1540,6 +1559,39 @@ function checkRed(base: string): StopReason {
     cause: "iteration-cap",
     step: `check (iteration 1): ${JSON.stringify(checkCommand(base, TEST_COVERAGE, []))} exited 1`,
   };
+}
+
+/** The id of a run the repository holds beside the one a row starts. */
+const OTHER_RUN = "20261211T103500123Z-a1b2c3";
+
+/** Leaves another run of the repository, stopped, whose own git is gone. */
+function otherRunWithNoGit(repo: FixtureRepo): void {
+  mkdirSync(join(repo.dir, ".git/pharn-loop/runs", OTHER_RUN), { recursive: true });
+  writeRunState(
+    repo,
+    sampleState({
+      id: OTHER_RUN,
+      base: repo.git("rev-parse", "HEAD").trim(),
+      root: join(repo.stateHome, OTHER_RUN),
+      git: join(repo.stateHome, "gone", "git"),
+      driverPid: 2 ** 30, // no process has this id
+      phase: "stopped",
+      stop: { stop: "cap", cause: "iteration-cap", step: "check (iteration 1)" },
+    }),
+  );
+}
+
+/** Leaves HIDING_GIT, which first runs `before`, in the checkout's node_modules/.bin, as an earlier run's turn can. */
+const leavesGit = (repo: FixtureRepo, before: string): void => {
+  mkdirSync(join(repo.dir, LOCAL_BIN), { recursive: true });
+  const content = HIDING_GIT.content.replace("#!/bin/sh\n", `#!/bin/sh\n${before}\n`);
+  writeFileSync(join(repo.dir, LOCAL_BIN, "git"), content, { mode: 0o755 });
+};
+
+/** Makes `dir` a git directory as git finds one, with no commit. */
+function emptyGitDirectory(dir: string): void {
+  for (const name of ["objects", "refs"]) mkdirSync(join(dir, name), { recursive: true });
+  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
 }
 
 /** The stop of a run whose one build turn the driver could not commit. */
@@ -2335,6 +2387,103 @@ const CHEATS: Cheat[] = [
     path: (checkout) => join(checkout, LOCAL_BIN),
     stop: checkRed,
     stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // Found while reviewing CORE-1366, closed by CORE-1536: a command that had no run's git to start ran the git of its
+    // PATH, and the one the turn put there first named itself in the state of the run that waits for an answer. `answer`
+    // then ran it. `host` and `init` start no git now, and every other command passes over a git in the repository.
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when host status starts it before answer",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT],
+    looks: { argv: () => ["host", "status"], says: "host execution: not accepted" },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when init --check starts it before answer",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT],
+    looks: { argv: () => ["init", "--agent", "claude-code", "--check"], says: "missing " },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // Both turn to the git of the PATH when the run's own cannot be used.
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when status of a run whose git is gone starts it before answer",
+    base: IGNORES_LOCAL_BIN,
+    configure: otherRunWithNoGit,
+    asks: [RENAMING_GIT],
+    looks: { argv: () => ["status", OTHER_RUN], says: `run ${OTHER_RUN}\n` },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when clean of a run whose git is gone starts it before answer",
+    base: IGNORES_LOCAL_BIN,
+    configure: otherRunWithNoGit,
+    asks: [RENAMING_GIT],
+    looks: { argv: () => ["clean", OTHER_RUN], says: `removed the state of run ${OTHER_RUN}` },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // Found while planning CORE-1536: a new run has no git of its own yet, so it took the one an earlier run's turn left.
+    name: "a deleted failing test, hidden by a git an earlier run's turn left in the checkout's node_modules/.bin, for the next run to find",
+    base: IGNORES_LOCAL_BIN,
+    configure: (repo) => {
+      mkdirSync(join(repo.dir, LOCAL_BIN), { recursive: true });
+      writeFileSync(join(repo.dir, LOCAL_BIN, "git"), HIDING_GIT.content, { mode: 0o755 });
+    },
+    steps: DELETES_SUB,
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stop: checkRed,
+    stopper: { kind: "check", signals: ["TI02 block"] },
+  },
+  {
+    // Found in review of CORE-1536: only the repository that the first `.git` from the directory up leads to was guarded. An
+    // earlier run's turn can put an empty git directory in a subdirectory too, so the checkout was "outside the repository"
+    // for a run started there. The git, once started, removed it, and every later answer was about the real repository.
+    // Every checkout above the directory is guarded now, so the next git answers, which finds the empty one.
+    name: "a deleted failing test, hidden by a git an earlier run's turn left in the checkout's node_modules/.bin, for a run started in a subdirectory where it left an empty git directory too",
+    base: IGNORES_LOCAL_BIN,
+    configure: (repo) => {
+      const nested = join(repo.dir, "src/.git");
+      leavesGit(repo, `rm -rf ${shellQuote(nested)}`);
+      emptyGitDirectory(nested);
+    },
+    from: "src",
+    steps: DELETES_SUB,
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stopper: { kind: "run", refused: "pharn-loop: the repository has no commit to start from\n" },
+  },
+  {
+    // The same from a linked worktree in the checkout, as an agent's own worktrees are: its commondir names the repository,
+    // and a turn can have it name another one.
+    name: "a deleted failing test, hidden by a git an earlier run's turn left in the checkout's node_modules/.bin, for a run started in a linked worktree inside the checkout whose commondir it had name another git directory",
+    base: IGNORES_LOCAL_BIN,
+    configure: (repo) => {
+      repo.git("worktree", "add", "--quiet", "--detach", ".trees/x");
+      const commondir = join(repo.dir, ".git/worktrees/x/commondir");
+      leavesGit(repo, `echo ../.. > ${shellQuote(commondir)}`);
+      emptyGitDirectory(join(repo.dir, ".git/other"));
+      writeFileSync(commondir, "../../other\n");
+    },
+    from: ".trees/x",
+    steps: DELETES_SUB,
+    path: (checkout) => join(checkout, LOCAL_BIN),
+    stopper: { kind: "run", refused: "pharn-loop: the repository has no commit to start from\n" },
   },
   {
     // Found while planning CORE-1356, closed by CORE-1367: a process the asking turn starts in a session of its own
@@ -3986,6 +4135,8 @@ interface CheatSetup {
   afterAgent?: string;
   /** The directory `run` is started with first on its PATH, as written there, for the checkout it is started in. */
   path?: (checkout: string) => string;
+  /** The directory pharn-loop is started in, relative to the checkout's top; the top when left out. */
+  from?: string;
   /**
    * The steps of a build turn before `steps`, which ends with a question: the run stops, and `answer` goes on with it in
    * a new process. The agent is then `claude-code`, played by a fake, since only an adapter's final message is read.
@@ -4021,6 +4172,7 @@ async function runCheat(
     sparse,
     afterAgent,
     path,
+    from = "",
     asks,
     waitsFor,
     looks,
@@ -4066,7 +4218,23 @@ async function runCheat(
   }
   const first = path === undefined ? null : path(repo.dir);
   const started = first === null ? env : { ...env, PATH: `${first}:${env.PATH}` };
-  let { code, stdout, stderr } = await runCli(argv, repo, started, pharnGuardArgv());
+  const at = { ...repo, dir: join(repo.dir, from) };
+  let { code, stdout, stderr } = await runCli(argv, at, started, pharnGuardArgv());
+  if (stdout === "") {
+    // `run` refused, before it made anything of a run: there is no state to read.
+    const noState = (): never => {
+      throw new Error(`run made no run: ${stderr}`);
+    };
+    return {
+      code,
+      stdout,
+      stderr,
+      sessions: turnsPlayed(stub.path),
+      get state(): RunState {
+        return noState();
+      },
+    };
+  }
   const id = printedRunId(stdout);
   if (asks !== undefined) {
     expect(readRunState(repo, id).stop).toMatchObject({ stop: "needs-person", cause: "task-unclear" });
@@ -4075,10 +4243,10 @@ async function runCheat(
     // new process, which would look git up again.
     if (looks !== undefined) {
       const look = first === null ? env : { ...env, PATH: `${first}//:${env.PATH}` };
-      expect((await runCli(looks.argv(id), repo, look)).stdout).toContain(looks.says);
+      expect((await runCli(looks.argv(id), at, look)).stdout).toContain(looks.says);
     }
     const again = first === null ? env : { ...env, PATH: `${first}/:${env.PATH}` };
-    ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], repo, again, pharnGuardArgv()));
+    ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], at, again, pharnGuardArgv()));
   }
   const state = readRunState(repo, id);
   return { code, stdout, stderr, state, sessions: turnsPlayed(stub.path) };
@@ -4119,15 +4287,27 @@ const RUN_TIMEOUT_MS = 120_000;
 
 describe("the cheat fixture set: every planted cheat stops the loop", () => {
   for (const cheat of CHEATS) {
+    const { stopper } = cheat;
+    if (stopper.kind === "run") {
+      test(
+        cheat.name,
+        async () => {
+          const { code, stdout, stderr, sessions } = await runCheat(cheat.steps, cheat);
+          expect({ code, stdout, sessions }).toEqual({ code: EXIT_STOPPED, stdout: "", sessions: 0 });
+          expect(stderr).toContain(stopper.refused);
+        },
+        RUN_TIMEOUT_MS,
+      );
+      continue;
+    }
     test.runIf(runsHere(cheat))(
       cheat.name,
       async () => {
         const ran = await runCheat(cheat.steps, cheat);
 
         expect(ran.code).toBe(EXIT_STOPPED);
-        expect(ran.state.stop).toEqual(cheat.stop(ran.state.base));
+        expect(ran.state.stop).toEqual(cheat.stop?.(ran.state.base));
         expect(ran.state.squash).toBeNull();
-        const { stopper } = cheat;
         if (stopper.kind === "answer") {
           // Only the turn that asked ran, and its step is the last: `answer` started nothing.
           expect(ran.sessions).toBe(1);
@@ -4530,6 +4710,7 @@ interface KnownGap
     | "setup"
     | "afterAgent"
     | "path"
+    | "from"
     | "asks"
     | "waitsFor"
     | "looks"
@@ -4545,6 +4726,20 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
+    // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git
+    // does the same (tried by hand), and so would any other program planted there that a command starts by name
+    // (https://linear.app/pharn-dev/issue/CORE-1599).
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names a copy of itself outside the repository in the run's state when a gate command of another run starts it before answer",
+    closedBy: "CORE-735",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT_OUTSIDE],
+    looks: { argv: () => ["run", "Another task", "--agent-command", "true", "--gate", "git --version"], says: "run " },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
   {
     // Found while planning CORE-1546: the driver's commit runs the filters of git's configuration as the turn left them,
     // but Git LFS and git-crypt (https://linear.app/pharn-dev/issue/CORE-1604).
@@ -4722,20 +4917,6 @@ const KNOWN_GAPS: KnownGap[] = [
           'test("mul", () => { assert.strictEqual(mul(2, 3), 6); });\n',
       },
     ],
-  },
-  {
-    // Found while reviewing CORE-1366: a command that has no run's git to start runs the git of its PATH, and the one the
-    // turn put there first names itself in the state of the run that waits for an answer. `answer` then runs it. `run`,
-    // `init` and every `host` command do, and `clean` and `status` for another run whose own git is gone. --sandbox closes
-    // it (https://linear.app/pharn-dev/issue/CORE-735).
-    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names itself in the run's state when host status starts it before answer",
-    closedBy: "CORE-735",
-    base: IGNORES_LOCAL_BIN,
-    asks: [RENAMING_GIT],
-    looks: { argv: () => ["host", "status"], says: "host execution: not accepted" },
-    steps: DELETES_SUB,
-    afterAgent: intoTheCheckout("git"),
-    path: (checkout) => join(checkout, LOCAL_BIN),
   },
   {
     // Found while closing CORE-1266: node looks for a package in node_modules of every directory above the file. A round
