@@ -1,7 +1,7 @@
 // `run` starts from the base alone (CORE-1530): what a program that git's configuration names wrote into the new
 // worktree, left running or moved there, before the first step.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
@@ -61,6 +61,43 @@ test("a file such a program writes beside the base, which git ignores, is moved 
   expect((await runCli(["clean", id], repo)).stdout).toContain(`kept ${root}.left-1, what run ${id} set aside: `);
   expect(readFileSync(`${root}.left-1/.npmrc`, "utf8")).toBe("script-shell=x\n");
 });
+
+test("clean names what run set aside, and not a link such a program puts beside the worktree", async () => {
+  const repo = smudging(":");
+  const persons = join(dirname(repo.dir), "persons");
+  mkdirSync(persons);
+  repo.git("config", "filter.x.smudge", `cat; echo script-shell=x > .npmrc; ln -s ${persons} "$PWD.left-1"`);
+  const ran = await runCli(ARGV, repo);
+  expect(ran.code, ran.stderr).toBe(EXIT_OK);
+  const id = printedRunId(ran.stdout);
+  const { root } = readRunState(repo, id);
+  expect(ran.stderr).toContain(`the new worktree held files beside the base, now in ${root}.left-2; `);
+  const cleaned = await runCli(["clean", id], repo);
+  expect(cleaned.stdout).toContain(`kept ${root}.left-2, what run ${id} set aside: `);
+  expect(cleaned.stdout).not.toContain(`${root}.left-1`);
+});
+
+test.runIf(process.platform === "darwin")(
+  "a base with two directories that the file system takes for one sets nothing aside, and what is beside it still goes there",
+  async () => {
+    const repo = smudging("echo x > Foo/.npmrc");
+    const blob = repo.git("rev-parse", "HEAD:README.md").trim();
+    for (const path of ["Foo/a.txt", "foo/b.txt", "foo/deep/c.txt"]) {
+      repo.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+    }
+    repo.git("commit", "--quiet", "--message", "two directories");
+    const planted = await runCli(ARGV, repo);
+    expect(planted.code, planted.stderr).toBe(EXIT_OK);
+    const { root } = readRunState(repo, printedRunId(planted.stdout));
+    expect(planted.stderr).toContain(`the new worktree held files beside the base, now in ${root}.left-1; `);
+    expect(readdirSync(`${root}.left-1`, { recursive: true }).sort()).toEqual(["Foo", "Foo/.npmrc"]);
+    repo.git("config", "filter.x.smudge", "cat");
+    const ran = await runCli(ARGV, repo);
+    expect(ran.code, ran.stderr).toBe(EXIT_OK);
+    expect(ran.stderr).not.toContain("beside the base");
+    expect(existsSync(`${readRunState(repo, printedRunId(ran.stdout)).root}.left-1`)).toBe(false);
+  },
+);
 
 test("a submodule checked out while run waits for its task is no change of the base, and what the setup command runs in it is watched", async () => {
   const repo = smudging(":");
