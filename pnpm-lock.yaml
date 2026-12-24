@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       pharn-guard:
-        specifier: 0.16.0
-        version: 0.16.0
+        specifier: 0.17.0
+        version: 0.17.0
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.10
@@ -537,8 +537,8 @@ packages:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
 
-  pharn-guard@0.16.0:
-    resolution: {integrity: sha512-JtczQP+FXxXPz93fAj2hFgPdrE++Bj8Lpi7XLy0uNqBdy9x0xiEZXoyRk+1VonqHEkSN5m0X23ue4QKU/tb1AA==}
+  pharn-guard@0.17.0:
+    resolution: {integrity: sha512-eO0U/O0ihsxLR/25P6zVotLwtDegetoGKAH0fTgyAUSfhehbFxvz3o8c9upDRfAcQFGu0BsctOyJBe2iZlTqCg==}
     engines: {node: '>=24'}
     hasBin: true
 
@@ -549,8 +549,8 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
-  postcss@8.5.34:
-    resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
+  postcss@8.5.35:
+    resolution: {integrity: sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==}
     engines: {node: ^10 || ^12 || >=14}
 
   rolldown@1.4.0:
@@ -998,13 +998,13 @@ snapshots:
 
   obug@3.0.0: {}
 
-  pharn-guard@0.16.0: {}
+  pharn-guard@0.17.0: {}
 
   picocolors@1.1.1: {}
 
   picomatch@4.0.7: {}
 
-  postcss@8.5.34:
+  postcss@8.5.35:
     dependencies:
       nanoid: 3.3.20
       picocolors: 1.1.1
@@ -1076,7 +1076,7 @@ snapshots:
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
-      postcss: 8.5.34
+      postcss: 8.5.35
       rolldown: 1.4.0
       tinyglobby: 0.2.17
     optionalDependencies:
