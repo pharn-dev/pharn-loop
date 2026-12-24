@@ -371,6 +371,14 @@ function withLeft(stop: StopReason, left: LeftRunning | null, says = true): Stop
   };
 }
 
+/** What a turn and then the gits of its commit left, with why the commit says it cannot go on beside that. */
+function bothLeft(turn: LeftRunning | null, commit: LeftRunning | null): LeftRunning | null {
+  if (turn === null || commit === null) return commit ?? turn;
+  const known = new Set(turn.processes.map(({ pid, start }) => `${pid} ${start}`));
+  const others = commit.processes.filter(({ pid, start }) => !known.has(`${pid} ${start}`));
+  return { why: commit.why, processes: [...turn.processes, ...others] };
+}
+
 /** What names this driver in the state: its process, and what tells its steps' processes. */
 const driverOf = async (
   ports: Pick<Ports, "selfPid" | "processStart" | "stepMark">,
@@ -852,7 +860,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       promptPath === null || asked || untestable || held ? null : await commitTurn(ports, state, step, programs);
     const notCommitted = uncommitted?.why ?? null;
     const committed = uncommitted === null && !held;
-    left = uncommitted?.left ?? left;
+    left = bothLeft(left, uncommitted?.left ?? null);
     // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit
     // to the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
     const workTree = committed ? readWorkTreeAfter(ports, state, step) : null;

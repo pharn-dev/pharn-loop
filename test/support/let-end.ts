@@ -6,13 +6,19 @@ import { LET_END } from "../../src/left-running.js";
 // step of another test file, running at the same time, sees the processes a test leaves so, and gives each a minute
 // to end by itself. So a test that leaves one gives it half a second, kills it, and is done long before that.
 
-/** For the test that calls it: what is not told gets half a second to end by itself. */
-export function letEndSoon(): void {
+/**
+ * For the test that calls it: what is not told gets half a second to end by itself, until the function it gives is called.
+ * A test does that before a step whose result has to count: what a test of another file leaves meanwhile, on Linux with
+ * no mark that says whose it is, gets its minute again then.
+ */
+export function letEndSoon(): () => void {
   const { ms } = LET_END;
   LET_END.ms = 500;
-  onTestFinished(() => {
+  const again = (): void => {
     LET_END.ms = ms;
-  });
+  };
+  onTestFinished(again);
+  return again;
 }
 
 /** The same for a built binary started with this environment. */

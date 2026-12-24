@@ -282,7 +282,7 @@ export function createCheckPort(
     // Something at the policy's path that cannot be removed leaves a work tree no step left: the check is not judged.
     if (notRemoved !== null) return done(notJudged(notRemoved));
     const { left } = outcome;
-    if (left !== undefined) return done({ ...notJudged(left.why), left });
+    if (left !== undefined) return done({ ...notJudged(left.why), timedOut: outcome.timedOut, left });
     if (!("exitCode" in outcome)) return done(notJudged(outcome.spawnError));
     // A check that printed nothing wrote no report: the empty file is removed, and the step names none.
     let report = outcome.transcript;

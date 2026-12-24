@@ -508,7 +508,7 @@ test("a resume kills what the setup command of the step in flight left running b
 });
 
 test("a resume refuses while something runs that the step in flight may have left in a session of its own, names it, and goes on once it has ended", async () => {
-  letEndSoon();
+  const waits = letEndSoon();
   const { repo, id } = await killed({
     when: () => false,
     ports: ({ gate }) => ({
@@ -538,6 +538,7 @@ test("a resume refuses while something runs that the step in flight may have lef
   const left = Number(reason.match(/meanwhile: (\d+) /)?.[1]);
   expect(isAlive(left)).toBe(true);
   process.kill(left, "SIGKILL");
+  waits();
   const resumed = await resumeRun(id, fixturePorts(repo));
   expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
 });

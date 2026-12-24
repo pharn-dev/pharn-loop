@@ -106,7 +106,7 @@ test("two marks tell their gits apart", async () => {
  * the JSON it prints. There `git` runs a script as a marked git does, `job` as a shell of a person's does, and each
  * returns the process ids it wrote; `ran` says which of them still run, and ends those.
  */
-function inItsOwnGroup(script: string, under: readonly string[] = []): unknown {
+function inItsOwnGroup(script: string, under: readonly string[] = [], timeout = 20_000): unknown {
   const module = fileURLToPath(new URL("../../dist/left-running.js", import.meta.url));
   const text = `import { spawnSync } from "node:child_process";
     import { newMark, endLeft, LET_END } from ${JSON.stringify(module)};
@@ -121,7 +121,7 @@ function inItsOwnGroup(script: string, under: readonly string[] = []): unknown {
     const ran = (pids) => pids.map((pid) => { try { return process.kill(pid, "SIGKILL"); } catch { return false; } });
     ${script}`;
   const [program = "", ...args] = [...under, process.execPath, "--input-type=module", "-e", text];
-  const options = { detached: true, encoding: "utf8", timeout: 20_000 } as const;
+  const options = { detached: true, encoding: "utf8", timeout } as const;
   const ran = spawnSync(program, args, options);
   expect(ran.stderr).toBe("");
   return JSON.parse(ran.stdout);
@@ -270,19 +270,22 @@ describe.runIf(process.platform === "darwin")("on macOS", () => {
   });
 
   const under = (profile: string): string[] => ["/usr/bin/sandbox-exec", "-p", `(version 1)${profile}`];
-  const both = `${SOON}
-    const pids = [...git(${JSON.stringify(leaves("sleep 60"))}), ...job(${JSON.stringify(leaves("sleep 61"))})];
+  const both = `const pids = [...git(${JSON.stringify(leaves("sleep 60"))}), ...job(${JSON.stringify(leaves("sleep 61"))})];
     const left = await endLeft(mark);
     console.log(JSON.stringify({ pids, left, alive: ran(pids) }));`;
 
+  // It reads no command line there, so what a test of another file leaves just then is not told: that gets its minute.
   test("in another sandbox that starts no ps, what git left is ended, and a job started meanwhile stays", () => {
-    const { pids, left, alive } = inItsOwnGroup(both, under("(allow default)")) as Looked;
+    const { pids, left, alive } = inItsOwnGroup(both, under("(allow default)"), 80_000) as Looked;
     expect(left).toEqual({ ended: [expect.stringMatching(new RegExp(`^${pids[0]} \\(sleep`))], notTold: [] });
     expect(alive).toEqual([false, true]);
-  });
+  }, 90_000);
 
   test("in one that refuses to make a process nicer, what holds the file is ended, and such a job is not taken for another's: it is not told, and gets no signal", () => {
-    const { pids, left, alive } = inItsOwnGroup(both, under("(allow default)(deny system-sched)")) as Looked;
+    const { pids, left, alive } = inItsOwnGroup(
+      `${SOON}${both}`,
+      under("(allow default)(deny system-sched)"),
+    ) as Looked;
     expect(left).toEqual({
       ended: [expect.stringMatching(new RegExp(`^${pids[0]} \\(sleep`))],
       notTold: [expect.stringMatching(new RegExp(`^${pids[1]} \\(sleep`))],

@@ -3910,7 +3910,7 @@ export function createGit(
       const run: RunStaging = (call, from = quiet) =>
         runGit(cwd, call, { env: from, deadline, limitMs, signals, mark });
       try {
-        let left: LeftRunning | null;
+        const ends = () => endLeftOf(mark, "a program git started for the turn's commit", say);
         let last: string;
         try {
           const listing = programListing(cwd, quiet);
@@ -3926,9 +3926,12 @@ export function createGit(
           const leftOff = ({ key }: { key: string }): boolean =>
             filterKey(key) !== null && !Object.hasOwn(filters, key);
           if (!settled && configRecords(last).some(leftOff)) await settleIndex(cwd, run);
-        } finally {
-          left = await endLeftOf(mark, "a program git started for the turn's commit", say);
+        } catch (error) {
+          // Why git failed stays what the error says. What still runs goes with it, for the stop to name.
+          const left = await ends();
+          throw left !== null && error instanceof Error ? Object.assign(error, { left }) : error;
         }
+        const left = await ends();
         // Before the commit, so that HEAD stays where it was.
         if (left !== null) throw new LeftRunningError(left);
         // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does

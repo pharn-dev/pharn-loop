@@ -10,6 +10,7 @@ import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { isAlive } from "../../src/command-ports.js";
 import { resumeRun, startRun } from "../../src/driver/driver.js";
 import { runRefs } from "../../src/driver/ports.js";
+import type { LeftProcess } from "../../src/driver/stops.js";
 import { createCheckPort } from "../../src/gate/pharn-guard.js";
 import {
   driverRepo,
@@ -69,7 +70,7 @@ const leavesOne = (file: string): string =>
   `until [ -s ${file} ]; do sleep 0.02; done)`;
 
 test("a turn that leaves a process names it in the stop and in status, and a resume goes on from that turn once it has ended", async () => {
-  letEndSoon();
+  const waits = letEndSoon();
   const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never" }\n' });
   onTestFinished(repo.cleanup);
   const file = join(dirname(repo.dir), "left");
@@ -102,6 +103,7 @@ test("a turn that leaves a process names it in the stop and in status, and a res
   expect(readRunState(repo, id)).toEqual(stopped);
 
   process.kill(pid(), "SIGKILL");
+  waits();
   const resumed = await runCli(["resume", id], repo);
   expect(resumed.code, resumed.stderr).toBe(EXIT_OK);
   const state = readRunState(repo, id);
@@ -111,7 +113,7 @@ test("a turn that leaves a process names it in the stop and in status, and a res
 }, 120_000);
 
 test("a turn that changes a hook too stops for that and is not committed, with the process named, and a resume refuses a hook changed since the turn", async () => {
-  letEndSoon();
+  const waits = letEndSoon();
   const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never" }\n' });
   onTestFinished(repo.cleanup);
   const file = join(dirname(repo.dir), "left");
@@ -147,9 +149,38 @@ test("a turn that changes a hook too stops for that and is not committed, with t
   expect(refused.code).toBe(EXIT_STOPPED);
   expect(refused.stderr).toContain("the repository's hooks or git settings changed since the run recorded them: ");
   rmSync(hook);
+  waits();
   const resumed = await runCli(["resume", id], repo);
   expect(resumed.code, resumed.stderr).toBe(EXIT_OK);
 }, 120_000);
+
+test("a turn whose commit leaves a process too names both in the stop, each once, and why the commit failed", async () => {
+  const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never" }\n' });
+  onTestFinished(repo.cleanup);
+  const [one, both, other] = [7, 8, 9].map((pid) => ({ pid, start: "then", command: "sleep 60" })) as [
+    LeftProcess,
+    LeftProcess,
+    LeftProcess,
+  ];
+  const ports = fixturePorts(repo);
+  const state = await startRun(fixtureRun(repo), {
+    ...ports,
+    agent: {
+      ...ports.agent,
+      run: async (request) => ({
+        ...(await ports.agent.run(request)),
+        left: { why: "it cannot tell the turn's", processes: [one, both] },
+      }),
+    },
+    commit: () => {
+      const left = { why: "it cannot tell the commit's", processes: [both, other] };
+      throw Object.assign(new Error("the filter failed"), { left });
+    },
+  });
+  expect(state.stop).toMatchObject({ stop: "terminal", cause: "git-error", left: [one, both, other] });
+  expect(state.stop?.step).toContain("the filter failed");
+  expect(state.stop?.goesOn).toBeUndefined();
+}, 60_000);
 
 test("a resume that finds a turn cut off names what it left, by the mark of the driver that is gone", async () => {
   letEndSoon();

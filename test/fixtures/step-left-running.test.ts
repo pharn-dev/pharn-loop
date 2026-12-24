@@ -88,7 +88,7 @@ const FROM_NODE = `const child = require("node:child_process").spawn("sleep", ["
   require("node:fs").writeFileSync("left", child.pid + "\\n"); child.unref();`;
 
 test("what node starts in a session of its own is ended on Linux, and not told on macOS", async () => {
-  letEndSoon();
+  if (!LINUX) letEndSoon();
   const dir = scratch();
   const left = idsIn(dir);
   const { ended, said } = await step(dir, process.execPath, "-e", FROM_NODE);
@@ -339,6 +339,7 @@ const named = (left: () => number[]) => ({
   processes: expect.arrayContaining([{ pid: left()[0], start: expect.any(String), command: "sleep 60" }]),
 });
 
+// Nice values of 17 and more: a driver of another test file, which runs meanwhile, takes one of the lowest it can.
 // The mark the driver that is gone gave, the value of what its step left, and that of the driver that looks now.
 const AT = lowestValue(getPriority());
 test.each<[string, number, number, number]>(
@@ -349,7 +350,7 @@ test.each<[string, number, number, number]>(
       ]
     : [
         ["above the leftover's", AT, AT, AT + 2],
-        ["the leftover's own", AT, AT + 1, AT + 1],
+        ["the leftover's own", 17, 17, 17],
       ],
 )(
   "a later driver finds what a step of one that is gone left, whatever its own limit or nice value is: one that is %s",
@@ -365,15 +366,12 @@ test.each<[string, number, number, number]>(
 test("a leftover that starts what reads as another driver's marked process is found by a driver whose own value is the leftover's", () => {
   const dir = scratch();
   const left = idsIn(dir);
-  const [mark, value, lower] = LINUX ? [2 ** 47, 2 ** 42, 2 ** 41] : [AT, AT + 1, 20];
+  idsIn(dir, "child");
+  const [mark, value, lower] = LINUX ? [2 ** 47, 2 ** 42, 2 ** 41] : [17, 18, 20];
   // The child is in the leftover's process group, with a mark below, and says that a driver gives the leftover's.
   const takes = LINUX ? `ulimit -w ${lower} 2> /dev/null || ulimit -x ${lower}` : `renice ${lower} -p $$ > /dev/null`;
-  const shows = `exec > /dev/null 2>&1; ${takes}; exec /bin/sh -c "sleep 60; :" pharn-loop-mark ${value}`;
+  const shows = `exec > /dev/null 2>&1; ${takes}; echo $$ > child; exec /bin/sh -c "while :; do sleep 0.1; done" pharn-loop-mark ${value}`;
   const since = leftBefore(dir, value, `unless (fork) { exec "/bin/sh", "-c", q(${shows}); }`).toISOString();
-  const [leader = 0] = left();
-  onTestFinished(() => {
-    if (leader > 0) spawnSync("kill", ["-9", "--", `-${leader}`]);
-  });
   const body = `await new Promise((resolve) => setTimeout(resolve, 500));
     LET_END.ms = 500; print(await leftSince({ since: "${since}", step: "its step", mark: ${mark} }));`;
   expect(inADriver(dir, body, startedAt(value))).toEqual(named(left));

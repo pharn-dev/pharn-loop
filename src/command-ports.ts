@@ -65,7 +65,7 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
         }
         // The next command would run beside it, so this one's result does not count.
         const { left } = outcome;
-        if (left !== undefined) return { spawnError: left.why, timedOut: false, tail: "", left };
+        if (left !== undefined) return { spawnError: left.why, timedOut: outcome.timedOut, tail: "", left };
         // A sandbox that never started the command, such as a profile sandbox-exec cannot compile or a bind bubblewrap
         // cannot make, exits with a code of its own, never 0: the command did not run, so the run stops on a command that
         // could not start, not on a red one. What the sandbox said is in the output already. One past its time limit is

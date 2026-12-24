@@ -22,7 +22,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
-import type { SquashRequest } from "../../src/driver/ports.js";
+import type { LeftRunning, SquashRequest } from "../../src/driver/ports.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
@@ -1282,6 +1282,26 @@ describe("commitAll", () => {
 
       expect(inPath("rev-parse", "HEAD").trim()).toBe(base);
       expect(isAlive(pid())).toBe(true);
+    });
+
+    test("that leaves one which is not told and then fails says why git failed, and the error names the process", async () => {
+      letEndSoon();
+      const { repo, git, base, path, inPath } = withFilter(UPPER);
+      const drops = "exec 3<&-; ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null";
+      const holder =
+        'use POSIX; exit if fork; setsid; close STDOUT; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "600"';
+      const pid = leavesOnce(repo, (file) => `(${drops}; perl -e ${shellQuote(holder)} ${file} < /dev/null); exit 1`);
+      repo.git("config", "filter.x.required", "true");
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      const failed = await git.commitAll(path, "turn").then(
+        () => null,
+        (error: Error & { left?: LeftRunning }) => error,
+      );
+
+      expect(failed?.message).toContain("clean filter 'x' failed");
+      expect(failed?.left?.processes).toContainEqual(expect.objectContaining({ pid: pid(), command: "sleep 600" }));
+      expect(inPath("rev-parse", "HEAD").trim()).toBe(base);
     });
 
     test.each<[string, Record<string, string>, (inPath: (...args: string[]) => string) => void]>([
