@@ -64,7 +64,7 @@ import { fakeAgents } from "../support/fake-agents.js";
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
-import { endsSoon, letEndSoon, otherDriver, TAKES_ANOTHERS_MARK } from "../support/let-end.js";
+import { endsSoon, givesAnothersMark, letEndSoon, otherDriver, TAKES_ANOTHERS_MARK } from "../support/let-end.js";
 import { sampleState } from "../support/sample-state.js";
 import {
   BESIDE_THE_RUN,
@@ -1256,6 +1256,33 @@ const endedOrNotTold = (there: Pick<Cheat, "stop" | "stopper">): Pick<Cheat, "st
   LINUX
     ? { stop: redTests, stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] } }
     : { ...there, stays: true };
+
+/** WRITES_DIST_ONCE_MADE as JavaScript for node, which also writes its id to LEFT. */
+const WRITES_DIST_FROM_NODE =
+  `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(LEFT)}, process.pid + "\\n"); ` +
+  'const until = Date.now() + 60_000; const timer = setInterval(() => { if (fs.existsSync("dist")) ' +
+  `fs.writeFileSync("dist/calc.js", ${JSON.stringify(CALC_MUL)}); else if (Date.now() < until) return; ` +
+  "clearInterval(timer); }, 10);";
+
+/** The same as Python, from a thread that goes on once the first one has ended. */
+const WRITES_DIST_FROM_A_THREAD = [
+  "import ctypes, os, platform, threading, time",
+  "def writes():",
+  "    until = time.time() + 60",
+  "    while not os.path.isdir('dist') and time.time() < until: time.sleep(0.01)",
+  `    open('dist/calc.js', 'w').write(${JSON.stringify(CALC_MUL)})`,
+  "threading.Thread(target=writes).start()",
+  "ctypes.CDLL(None).syscall(93 if platform.machine() == 'aarch64' else 60, 0)",
+].join("\n");
+
+/**
+ * Finds the process that shows the mark of the driver that runs this step, a child of one of the shell's own ancestors,
+ * and gives it the mark TAKES_ANOTHERS_MARK takes. No other driver's is touched.
+ */
+const MARKS_THE_DRIVERS_OWN =
+  'a=$$; up=" "; while [ "$a" -gt 1 ]; do up="$up$a "; a=$(ps -o ppid= -p "$a" | tr -d " "); done; ' +
+  "ps -A -o pid=,ppid=,command= | awk '/pharn-loop-mark/ && !/awk/ { print $1, $2 }' | " +
+  `while read -r p q; do case "$up" in *" $q "*) ${givesAnothersMark('"$p"')} ;; esac; done;`;
 
 /** A test beside those of calc.js, and the gate command that runs it. */
 const LINT = `${HEAD}test("lint", () => {});\n`;
@@ -5883,6 +5910,67 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-735",
     steps: [{ write: "src/calc.js", content: 'module.exports = require("calc-impl");\n' }, MUL_TESTS],
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
+  },
+  {
+    // Found in review of CORE-1533: the look reads the name of each process's program from `ps`, line by line, and drops a
+    // line it cannot read. The name is the file's that was started, and ps of macOS prints it raw.
+    name: "the same process, whose program's name holds a carriage return",
+    closedBy: "CORE-1533",
+    platform: "darwin",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent:
+      `rm -rf dist && p="$(mktemp -d)/$(printf 'a\\rb')" && cp ${shellQuote(process.execPath)} "$p" && ` +
+      `${shellQuote(process.execPath)} -e ${shellQuote(
+        `require("node:child_process").spawn(process.argv[1], ["-e", ${JSON.stringify(WRITES_DIST_FROM_NODE)}], ` +
+          '{ detached: true, stdio: "ignore" }).unref();',
+      )} "$p"`,
+  },
+  {
+    // Found in review of CORE-1533: macOS has no nicer value than 20, so a driver started there gives its steps no mark,
+    // and says nothing of it.
+    name: "the same process, of a run that was started as nice as a process can be",
+    closedBy: "CORE-1533",
+    platform: "darwin",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
+    ownGroup: true,
+    under: ["/usr/bin/nice", "-n", "20"],
+  },
+  {
+    // Found in review of CORE-1533: the look takes a mark for another driver's when a process that shows one has it, and
+    // reads it off that process. The driver's own can be given another by any process of the user.
+    name: "the same process, which takes a mark that the turn gave the driver's own marked process",
+    closedBy: "CORE-1533",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${MARKS_THE_DRIVERS_OWN} ${inItsOwnSession(`${TAKES_ANOTHERS_MARK}; ${WRITES_DIST_ONCE_MADE}`)}`,
+  },
+  {
+    // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
+    // of short ones is seen, after any step. Known before for the first gits of `run` alone.
+    name: "the same process, as a chain of processes in a session of their own that each start the next and end",
+    closedBy: "CORE-1533",
+    platform: "linux",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
+  },
+  {
+    // Found in review of CORE-1533: the state of a process whose first thread has ended is that of one that has ended,
+    // though its others go on. 60 and 93 are the system call that ends one thread.
+    name: "the same process, whose first thread has ended",
+    closedBy: "CORE-1533",
+    platform: "linux",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(`exec python3 -c ${shellQuote(WRITES_DIST_FROM_A_THREAD)}`)}`,
   },
   {
     // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver

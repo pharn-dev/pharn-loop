@@ -31,6 +31,12 @@ export const TAKES_ANOTHERS_MARK =
     ? `ulimit -w ${OTHERS} 2> /dev/null || ulimit -x ${OTHERS}`
     : `renice ${OTHERS} -p $$ > /dev/null`;
 
+/** A shell command that gives it to the process whose id the shell word `pid` holds. */
+export const givesAnothersMark = (pid: string): string =>
+  process.platform === "linux"
+    ? `prlimit --pid ${pid} --locks=${OTHERS}:${OTHERS}`
+    : `renice ${OTHERS} -p ${pid} > /dev/null`;
+
 /** Plays another driver that runs meanwhile: the process it keeps with the mark of its steps, by its id. */
 export function otherDriver(): number | undefined {
   const shows = `${TAKES_ANOTHERS_MARK}; exec /bin/sh -c 'read -r _' pharn-loop-mark`;
