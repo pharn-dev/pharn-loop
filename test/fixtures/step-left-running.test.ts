@@ -52,12 +52,12 @@ async function step(dir: string, ...argv: [string, ...string[]]): Promise<{ ende
 
 /**
  * Runs `first`, then has perl take `how` in the background, write its id to ./left and wait for a minute as `sleep`. Ends
- * once that id is there: before, the kill of the step's group would reach it.
+ * once it is that sleep: before its id is there the kill of the step's group would reach it, and then it still is perl.
  */
 const leaves = (how: string, first = ":"): [string, ...string[]] => [
   "sh",
   "-c",
-  `${first}; perl -e "$1"; until [ -s left ]; do sleep 0.02; done`,
+  `${first}; perl -e "$1"; until [ -s left ] && ps -o command= -p "$(cat left)" | grep -q ^sleep; do sleep 0.02; done`,
   "sh",
   `use POSIX; my $dir = getcwd; exit if fork; ${how} open my $f, ">>", "$dir/left"; print $f "$$\\n"; close $f; ` +
     'open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; exec "sleep", "60";',
