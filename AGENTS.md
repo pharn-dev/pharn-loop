@@ -40,7 +40,7 @@ and reads `status`.
   that judges a run, outside the repository, and for `resume`, `answer`, `clean`
   and `status` puts the one the run's state names in its place,
   reads git facts, makes a run's git writes (worktree, commits, squash, clean), runs each git of a turn's
-  commit in a process group of its own, killed once it ends, and holds the oldest
+  commit that may start a filter through `process.ts`, in a process group of its own, and holds the oldest
   git the driver runs, `branch.ts` names a run's branch, `worktree-path.ts` places its worktree,
   `work-tree-files.ts` empties it before a gate round, once `git.ts` has checked that it is the
   run's own, finds a file system mounted in it, and marks beside it when the driver last left it

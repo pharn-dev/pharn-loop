@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
+import { beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
 import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
@@ -371,12 +371,18 @@ describe("resume at the first command of a round, which removes the reports an e
   );
 });
 
-test("an interrupted turn that wrote no transcript records none", async () => {
+test("an interrupted turn that wrote no transcript records none, and its HEAD but not its tree", async () => {
   const { repo, id } = await startAndKill(3, "before-result");
-  rmSync(fixturePorts(repo).store.transcriptPath(id, 3));
-  const result = await resumeRun(id, fixturePorts(repo));
+  const ports = fixturePorts(repo);
+  rmSync(ports.store.transcriptPath(id, 3));
+  // Reading the tree runs the recorded filters, and one that does not end may be what the driver was stopped in.
+  const tree = vi.fn(ports.tree);
+  const result = await resumeRun(id, { ...ports, tree });
   expect(result.kind).toBe("stopped");
-  expect(readRunState(repo, id).steps.at(-1)).toMatchObject({ seq: 3, interrupted: true, transcript: null });
+  expect(tree).not.toHaveBeenCalled();
+  const { root, steps } = readRunState(repo, id);
+  const commit = ports.head(root);
+  expect(steps.at(-1)).toMatchObject({ seq: 3, interrupted: true, transcript: null, commit, tree: null });
 });
 
 test.each([
@@ -968,6 +974,33 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     driver.kill("SIGTERM");
     expect(await exited).toEqual([null, "SIGTERM"]);
     await waitFor(() => !isAlive(stepPid), "the agent to be gone");
+  });
+
+  test("SIGTERM to the driver during its commit of a turn is passed on to the commit's git and the filter it runs", async () => {
+    const repo = driverRepo({ "code.txt": "ok\n", ".gitattributes": "feature.txt filter=x\n" });
+    onTestFinished(repo.cleanup);
+    const marker = markerPath();
+    // It never ends, and says which processes it and its git are.
+    const clean = `echo $$ $PPID > ${shellQuote(`${marker}.new`)}; mv ${shellQuote(`${marker}.new`)} ${shellQuote(marker)}; exec sleep 600`;
+    repo.git("config", "filter.x.clean", clean);
+    const stub = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
+    onTestFinished(stub.cleanup);
+
+    const { driver, exited, id } = await startBinary(
+      repo,
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE],
+      marker,
+    );
+    const pids = readFileSync(marker, "utf8").trim().split(" ").map(Number);
+    onTestFinished(() => {
+      for (const pid of pids) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    expect(pids.map((pid) => isAlive(pid))).toEqual([true, true]);
+    driver.kill("SIGTERM");
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    await waitFor(() => !pids.some((pid) => isAlive(pid)), "the commit's git and its filter to be gone");
+    const resumed = pharnLoop(repo, "resume", id);
+    expect(resumed.stdout).toContain("stop: terminal (interrupted-agent-turn): build (iteration 1)\n");
   });
 
   test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {

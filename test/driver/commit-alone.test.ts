@@ -755,8 +755,8 @@ describe("a project whose checkout git converts through its configuration (CORE-
       gates: ["true"],
       turns: [{ steps: [CHANGE] }],
       ports: (built) => ({
-        commit: (...call) => {
-          built.commit(...call);
+        commit: async (...call) => {
+          await built.commit(...call);
           const [root] = call;
           const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: root, encoding: "utf8" });
           writeFileSync(join(gitDir.trim(), "git-crypt/keys/default"), "other\n");

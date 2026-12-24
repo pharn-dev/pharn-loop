@@ -405,8 +405,9 @@
   `include.path` names. So is code that a filter writes there which such an `include.path` names in a file git
   ignores, once the round after `answer` moved that file beside the worktree. So is code that a process a filter left running wrote where
   git ignores it, once a gate command had made its directory: the driver kills that process when git ends,
-  unless the driver is stopped meanwhile, and then the run is not judged
-  ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So is code that a clean filter the turn sets in the git
+  unless the driver is killed with SIGKILL meanwhile, and then the run is not judged
+  ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), or the process is in a session of its own (known gap
+  [CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). So is code that a clean filter the turn sets in the git
   directory of a checked-out submodule writes there, which the driver's own read of the round's tree ran.
   `ident`,
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
@@ -1706,13 +1707,26 @@
   UTF-8, stops the run too. A filter that is not `required` and fails only on files the run did not change
   stops nothing, unless the time of such a file, as the turn left it, is still to come. Not covered: a file
   delivered as it is with no filter failing, and one committed inside a submodule (known gaps of the cheat
-  set, above). A
-  signal that stops the driver meanwhile, such as Ctrl-C, does not reach that git: it goes on with that one
-  command, and `resume` stops the run `terminal (interrupted-agent-turn)`. The commit has no time limit:
-  a filter that does not end, or leaves a process that holds git's output open, holds the run until you
-  stop it. A filter that does not end then runs on with its git, after `clean` too, and nothing kills what
-  a filter left running once the driver is gone: end them yourself.
-  [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546) is open for this. The driver's commits are not signed. git
+  set, above). SIGINT
+  (Ctrl-C), SIGTERM or SIGHUP to the driver meanwhile is passed on to that git and its filter. git ends at it,
+  and what still runs of the filter in git's process group is killed then, within milliseconds: a filter gets no
+  time to clean up after itself. A git that does not end is killed 5 seconds later, or at a second signal.
+  `resume` stops the run `terminal (interrupted-agent-turn)`.
+  The whole commit has a limit of 30 minutes, chosen, not measured, and no option changes it: past it, git and
+  the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
+  killed at its limit of 1800s`. In a large commit that is about 900 changed files behind a filter that takes 1 s
+  for each and is not `required`, since it cleans each one twice, and about 1,800 when it is. A file written in the
+  second before the commit was cleaned up to 3 times. The gits of the commit that only list the index or read
+  attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
+  not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
+  the log names the commit. A process a filter leaves in a session of its own that
+  holds git's error output open holds each git for 2 seconds, not the run. The limit and the signals are the
+  commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
+  tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
+  there holds the run, and SIGTERM to the driver alone leaves it running: end it yourself
+  ([CORE-1606](https://linear.app/pharn-dev/issue/CORE-1606)). A driver killed with SIGKILL
+  passes nothing on: that git and its filter go on, after `clean` too, and neither `status` nor `resume` names
+  them. End them yourself. The driver's commits are not signed. git
   needs a name and an email to commit with: without them, the run does not start. An agent that
   commits or switches branch in the worktree is not detected; one after which the turn's commit does
   not descend from the commit the step before it left, as after a reset to an older commit, an amend
@@ -2094,8 +2108,8 @@
   a sparse checkout's definition, and the
   files of checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes
   unseen, and the gate command runs again with it. If the driver is killed while an agent turn
-  runs, resume runs nothing: the turn may have committed, so its record takes HEAD and the tree as
-  resume finds them, and the run stops.
+  runs, resume runs nothing: the turn may have committed, so its record takes HEAD as resume finds it,
+  and no tree, and the run stops. The record of a turn the driver could not commit holds no tree either.
 - **The index and the tree are read whatever their size.** git writes its listings of them, and
   `run`'s status of your checkout, to a file in the system's temporary directory, as it does the
   copy of the index the tree id is taken from. The driver reads that file a record at a time and
@@ -2201,13 +2215,15 @@
   committed and judged by the gate like any other turn, so a run can end green on a turn that was
   killed, and the fix turn after a red one is not told that the turn before it was. The second, in a
   row or not, stops the run `terminal (agent-timeout)`. When a turn exits, whatever it left running in its group is killed,
-  and so is what a filter leaves running when the driver then commits the turn, unless the driver is
-  stopped meanwhile. Three kinds of process in a
+  and so is what a filter leaves running in git's group when the driver then commits the turn, unless the driver is
+  killed with SIGKILL meanwhile. Three kinds of process in a
   process group or session of their own are not killed, and can change the work tree while the gate runs: one left by a
   turn that exits by itself, one whose parent had ended before the time limit, as a daemon's has, and one
   a filter starts at that commit. The agent
-  runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it, and
-  a driver killed with SIGKILL leaves it running, so `resume` waits for it to end.
+  runs in a process group of its own: SIGINT, SIGTERM or SIGHUP to the driver is passed on to it. A
+  signal that arrives in the last tenth of a millisecond or so of any step can be lost, since Node gives no way to
+  close that window: send it again. A driver killed with SIGKILL leaves the agent running, so `resume` waits
+  for it to end.
 - **`--gate` and `--setup` are shell commands** run with `sh -c`, in the run's worktree, with your
   environment. The setup command has no time limit at entry, so a hung one holds the run until you
   kill it; after a turn it has one (above). It runs in a process group of its own, as a gate command

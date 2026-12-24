@@ -2,14 +2,15 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import { constants } from "node:os";
 import type { Writable } from "node:stream";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { ProcessResult } from "./driver/ports.js";
 import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js";
 
-// Starts the processes of a run: the gate and setup commands and the agent. Every process is held until the driver has
-// recorded its process id: a shell first waits for "go" on descriptor 3, and exits without running anything when the
-// driver closes it instead, or dies. So a step whose process id the state does not hold never ran, and a resume can
-// run it. Then the shell replaces itself with the program, given as an argument list: no argument is ever joined into a
-// command line.
+// Starts the processes of a run: the gate and setup commands, the agent and the gits of a turn's commit. Every process
+// is held until the driver has recorded its process id: a shell first waits for "go" on descriptor 3, and exits without
+// running anything when the driver closes it instead, or dies. So a step whose process id the state does not hold never
+// ran, and a resume can run it. Then the shell replaces itself with the program, given as an argument list: no argument
+// is ever joined into a command line.
 //
 // An agent runs in a process group of its own, so that the whole tree it started can be killed: at its time limit, and
 // after it exits, so that nothing it left behind changes the work tree once the turn is committed. At the time limit the
@@ -19,9 +20,12 @@ import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js
 // stop the driver (SIGINT, SIGTERM, SIGHUP) is passed on to that group first, because a terminal sends it to the
 // driver's group only. The driver then waits for the agent to exit, kills the group with SIGKILL if it has not exited
 // after the grace, or at once on a second signal, and only then stops as the signal asks: an agent that ignores the
-// signal does not outlive its driver. A driver killed with SIGKILL cannot pass anything on: its agent runs on, and a
-// resume waits for it. A gate command, the setup command and the check run in a group of their own too, killed once
-// the process exits: what one leaves running in the background cannot write after the driver's checks of it.
+// signal does not outlive its driver. The gits of a turn's commit run one after another under one hold on those signals
+// (SignalHold), so that none is lost between two of them. A driver killed with SIGKILL cannot pass anything on: its
+// agent runs on, and a resume waits for it. A gate command, the setup command and the check run in a group of their own
+// too, killed once the process exits: what one leaves running in the background cannot write after the driver's checks
+// of it. So does each git of the driver's commit of a turn that may start a filter, but its process id is not recorded:
+// a driver killed with SIGKILL leaves it running, and a resume does not wait for it.
 const HOLD = 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec "$@"';
 
 /** How long a process group killed at its time limit, or by a signal to the driver, gets before SIGKILL. */
@@ -41,6 +45,8 @@ export interface ProcessSpec {
   stdin: number | "ignore";
   /** Receives standard output and standard error as they arrive. */
   output: (chunk: string) => void;
+  /** A descriptor standard output goes to, byte for byte, in place of `output`, the transcript and `onStdoutLine`. */
+  stdout?: number;
   /** False to keep standard output from `output`: it then goes to the transcript and `onStdoutLine` only. */
   echoStdout?: boolean;
   /** Called with the process id once it has started; the program runs only after it returns. A throw stops it. */
@@ -65,7 +71,48 @@ export interface ProcessSpec {
   timeoutMs?: number | null;
   /** Runs the process in a process group of its own, killed after the process exits. */
   ownGroup?: boolean;
+  /** The hold on the signals that stop the driver which this process shares with others; one of its own by default. */
+  signals?: SignalHold;
   graceMs?: number;
+}
+
+/**
+ * The signals that stop the driver (FORWARDED_SIGNALS), taken from the system from `holdSignals` to `release`, for
+ * processes that run one after another. Node hands a signal to its listeners on a later turn of the event loop, and one
+ * whose last listener is removed before that turn is lost: the driver goes on as if none had come. So the listeners
+ * stay between two processes of one step (CORE-1546).
+ */
+export interface SignalHold {
+  /** What gets a signal while a process runs. Null when none does: the driver then stops at once. */
+  forward: ((signal: NodeJS.Signals) => void) | null;
+  /** Stops the driver as `signal` asks. */
+  stop: (signal: NodeJS.Signals) => void;
+  /** Gives the signals back to the system, once those that have arrived are handed on. */
+  release: () => Promise<void>;
+}
+
+/** Takes the signals that stop the driver: see SignalHold. */
+export function holdSignals(): SignalHold {
+  const hold: SignalHold = {
+    forward: null,
+    stop: (signal) => {
+      remove();
+      process.kill(process.pid, signal);
+    },
+    release: async () => {
+      // This turn of the event loop may have read its signals already, the next one reads what has come since. One that
+      // arrives between that read and the removal is lost all the same: tens of microseconds, down from about 200.
+      await nextTurn();
+      await nextTurn();
+      remove();
+    },
+  };
+  const handlers = FORWARDED_SIGNALS.map((signal) => [signal, () => (hold.forward ?? hold.stop)(signal)] as const);
+  const remove = (): void => {
+    for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+  };
+  for (const [signal, handler] of handlers) process.on(signal, handler);
+  return hold;
 }
 
 export type ProcessOutcome = ProcessResult & {
@@ -109,7 +156,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     const child = spawn("/bin/sh", ["-c", HOLD, "sh", ...spec.argv], {
       cwd: spec.cwd,
       env: spec.env,
-      stdio: [spec.stdin, "pipe", "pipe", "pipe"],
+      stdio: [spec.stdin, spec.stdout ?? "pipe", "pipe", "pipe"],
       detached: ownGroup,
     });
     const hold = child.stdio[3] as Writable;
@@ -127,6 +174,8 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     let settled = false;
     /** The signal the driver received during the turn: the driver stops with it once the agent has exited. */
     let stopping: NodeJS.Signals | null = null;
+    /** Null until the process has started, and for one in the driver's group, which gets the signals itself. */
+    let signals: SignalHold | null = null;
     const timers: NodeJS.Timeout[] = [];
 
     const killGroup = (signal: NodeJS.Signals): void => {
@@ -154,8 +203,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     const forward = (signal: NodeJS.Signals): void => {
       if (exit !== null) {
         // The agent has exited and its group is killed: only the streams are still open.
-        removeForwarding();
-        process.kill(process.pid, signal);
+        signals?.stop(signal);
         return;
       }
       if (stopping !== null) {
@@ -167,19 +215,14 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       killGroup(signal);
       timers.push(setTimeout(() => killGroup("SIGKILL"), graceMs));
     };
-    const handlers = FORWARDED_SIGNALS.map((signal) => [signal, () => forward(signal)] as const);
-    const removeForwarding = (): void => {
-      for (const [signal, handler] of handlers) process.removeListener(signal, handler);
-    };
 
     const finish = (): void => {
       if (settled) return;
       settled = true;
       for (const timer of timers) clearTimeout(timer);
-      removeForwarding();
       closeTranscript();
       if (unrecorded !== undefined) {
-        reject(unrecorded);
+        letGo(() => reject(unrecorded));
         return;
       }
       const code = exit?.code ?? null;
@@ -187,14 +230,19 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       // A process killed by a signal has no exit code. It is reported as a shell would: 128 plus the signal number.
       const exitCode = code ?? 128 + (signal ? constants.signals[signal] : 0);
       lines?.end();
-      resolve({ exitCode, timedOut, transcript: spec.transcript ?? null });
+      letGo(() => resolve({ exitCode, timedOut, transcript: spec.transcript ?? null }));
+    };
+    /** Settles once the signals are given back, or at once under a hold that goes on after this process. */
+    const letGo = (settle: () => void): void => {
+      if (signals !== null) signals.forward = null;
+      if (signals === null || spec.signals !== undefined) settle();
+      else void signals.release().then(settle);
     };
 
     child.once("error", (error) => {
       if (settled) return;
       settled = true;
       for (const timer of timers) clearTimeout(timer);
-      removeForwarding();
       closeTranscript();
       if (spec.transcript != null) {
         try {
@@ -203,10 +251,13 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
           // Best-effort cleanup of the empty file; the spawn error is still reported.
         }
       }
-      resolve({ spawnError: error.message, ...noOutput() });
+      letGo(() => resolve({ spawnError: error.message, ...noOutput() }));
     });
     child.once("spawn", () => {
-      if (ownGroup) for (const [signal, handler] of handlers) process.on(signal, handler);
+      if (ownGroup) {
+        signals = spec.signals ?? holdSignals();
+        signals.forward = forward;
+      }
       try {
         if (child.pid !== undefined) spec.onStart(child.pid);
       } catch (error) {
@@ -248,8 +299,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       else killGroup("SIGKILL");
       if (stopping !== null) {
         // The driver stops as the signal asks, now that its agent and the group are gone.
-        removeForwarding();
-        process.kill(process.pid, stopping);
+        signals?.stop(stopping);
         return;
       }
       if (closed) {

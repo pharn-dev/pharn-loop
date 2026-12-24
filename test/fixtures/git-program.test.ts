@@ -72,13 +72,13 @@ function changed(): { repo: FixtureRepo; log: string; gitIn: (dir: string) => st
 }
 
 /** What a run asks git in its worktree at `cwd`: the version check, the driver's own calls, the check's, pharn-guard's. */
-function judge(env: NodeJS.ProcessEnv, cwd: string): void {
+async function judge(env: NodeJS.ProcessEnv, cwd: string): Promise<void> {
   expect(gitVersionProblem(env)).toBeNull();
   const git = createGit(env);
   const base = git.head(cwd);
   expect(git.isClean(cwd)).toBe(false);
   const tree = git.tree(cwd);
-  git.commitAll(cwd, "change");
+  await git.commitAll(cwd, "change");
   expect(git.changedPaths(cwd, base, "HEAD", [":(top)"])).toContain("a.txt");
   const own = makeGitDir(env, cwd, git.commonDir(cwd));
   try {
@@ -97,7 +97,7 @@ describe("a git in the run's worktree is not run", () => {
     ["the entry pnpm exec puts first", "./node_modules/.bin", "node_modules/.bin"],
     ["the working directory by its name", ".", ""],
     ["an empty entry", "", ""],
-  ])("through %s of the PATH", (_name, entry, dir) => {
+  ])("through %s of the PATH", async (_name, entry, dir) => {
     const { repo, gitIn, ran } = changed();
     gitIn(join(repo.dir, dir));
     const env = { ...repo.env, PATH: `${entry}:${repo.env.PATH}` };
@@ -106,11 +106,11 @@ describe("a git in the run's worktree is not run", () => {
     expect(ran()).toHaveLength(1);
     writeFileSync(join(dirname(repo.dir), "log"), "\n");
 
-    judge(env, repo.dir);
+    await judge(env, repo.dir);
     expect(ran()).toEqual([""]);
   });
 
-  test("through an absolute entry, or a symbolic link to the entry or to the git, that leads into a run's worktree", () => {
+  test("through an absolute entry, or a symbolic link to the entry or to the git, that leads into a run's worktree", async () => {
     const { repo, gitIn, ran } = changed();
     const worktree = join(repo.stateHome, newRunId());
     repo.git("worktree", "add", "--quiet", "--detach", worktree);
@@ -126,7 +126,7 @@ describe("a git in the run's worktree is not run", () => {
     mkdirSync(linked);
     symlinkSync(planted, join(linked, "git"));
 
-    judge({ ...repo.env, PATH: [join(worktree, "bin"), link, dots, linked, repo.env.PATH].join(":") }, worktree);
+    await judge({ ...repo.env, PATH: [join(worktree, "bin"), link, dots, linked, repo.env.PATH].join(":") }, worktree);
     expect(ran()).toEqual([]);
   });
 });
@@ -141,7 +141,7 @@ test("a directory of the PATH named through a symbolic link and `..` is the one 
 });
 
 // The check's own git comes first on the PATH the check runs with: a wrapper must not be led back to it.
-test("a git that is a wrapper, which starts the next git of the PATH, judges the run", () => {
+test("a git that is a wrapper, which starts the next git of the PATH, judges the run", async () => {
   const { repo, log, ran } = changed();
   const bin = join(repo.stateHome, "wrapper");
   mkdirSync(bin);
@@ -153,13 +153,13 @@ test("a git that is a wrapper, which starts the next git of the PATH, judges the
   );
   chmodSync(join(bin, "git"), 0o755);
 
-  judge({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }, repo.dir);
+  await judge({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }, repo.dir);
   expect(ran()).toEqual([join(bin, "git")]);
 });
 
 // git starts a filter by its name: without the relative entry it finds none, and goes on unless the filter is required. The
 // driver has a file the turn changed cleaned with it required (CORE-1546).
-test("a clean filter only a relative entry leads to is not run, and nothing is committed, required or not", () => {
+test("a clean filter only a relative entry leads to is not run, and nothing is committed, required or not", async () => {
   const { repo } = changed();
   mkdirSync(join(repo.dir, "bin"));
   writeFileSync(join(repo.dir, "bin/upper-case"), "#!/bin/sh\ntr a-z A-Z\n", { mode: 0o755 });
@@ -167,15 +167,15 @@ test("a clean filter only a relative entry leads to is not run, and nothing is c
   repo.git("config", "filter.upper.clean", "upper-case");
   const git = createGit({ ...repo.env, PATH: `bin:${repo.env.PATH}` });
   const head = git.head(repo.dir);
-  expect(() => git.commitAll(repo.dir, "change")).toThrow("a.txt: clean filter 'upper' failed");
+  await expect(git.commitAll(repo.dir, "change")).rejects.toThrow("a.txt: clean filter 'upper' failed");
 
   repo.git("config", "filter.upper.required", "true");
   writeFileSync(join(repo.dir, "a.txt"), "c\n");
-  expect(() => git.commitAll(repo.dir, "change")).toThrow("a.txt: clean filter 'upper' failed");
+  await expect(git.commitAll(repo.dir, "change")).rejects.toThrow("a.txt: clean filter 'upper' failed");
   expect(git.head(repo.dir)).toBe(head);
 });
 
-test("a git put in an earlier directory of the PATH once the version is read is not run, by pharn-guard either", () => {
+test("a git put in an earlier directory of the PATH once the version is read is not run, by pharn-guard either", async () => {
   const { repo, gitIn, ran } = changed();
   // A path the check's own git must quote.
   const first = gitIn(join(repo.stateHome, "it's the first"));
@@ -184,7 +184,7 @@ test("a git put in an earlier directory of the PATH once the version is read is 
   expect(gitVersionProblem(env)).toBeNull();
   gitIn(earlier);
 
-  judge(env, repo.dir);
+  await judge(env, repo.dir);
   expect(ran()).toEqual([first]);
 });
 
@@ -201,7 +201,7 @@ describe("the git a run's state names", () => {
     expect(judgingGit(pathless)).toBeNull();
   });
 
-  test("judges the run, pharn-guard's calls too, when a later process finds another first; put back, the PATH's git is found again", () => {
+  test("judges the run, pharn-guard's calls too, when a later process finds another first; put back, the PATH's git is found again", async () => {
     const { repo, gitIn, ran } = changed();
     const first = gitIn(join(repo.stateHome, "first"));
     const earlier = join(repo.stateHome, "earlier");
@@ -210,7 +210,7 @@ describe("the git a run's state names", () => {
     const later = { ...repo.env, PATH: [earlier, `${dirname(first)}/`, repo.env.PATH].join(":") };
     const restore = useRecordedGit(later, first);
 
-    judge(later, repo.dir);
+    await judge(later, repo.dir);
     expect(ran()).toEqual([first]);
     restore();
     expect(gitProgram(later)).toBe(planted);
@@ -225,7 +225,7 @@ describe("the git a run's state names", () => {
     restore();
   });
 
-  test("judges the run in a process with no PATH too, pharn-guard's calls included; put back, the system's own git is found again", () => {
+  test("judges the run in a process with no PATH too, pharn-guard's calls included; put back, the system's own git is found again", async () => {
     const { repo, gitIn, ran } = changed();
     const first = gitIn(join(repo.stateHome, "first"));
     const { PATH: _, ...pathless } = repo.env;
@@ -233,7 +233,7 @@ describe("the git a run's state names", () => {
     const restore = useRecordedGit(pathless, first);
     try {
       expect(gitProgram(pathless)).toBe(first);
-      judge(pathless, repo.dir);
+      await judge(pathless, repo.dir);
       expect(ran()).toEqual([first]);
     } finally {
       restore();
@@ -375,10 +375,10 @@ describe("the check's git directory is not made, and nothing is left, when its g
   });
 });
 
-test("without a PATH, git is the one in the system's own directories", () => {
+test("without a PATH, git is the one in the system's own directories", async () => {
   const { repo } = changed();
   const { PATH: _, ...env } = repo.env;
-  judge(env, repo.dir);
+  await judge(env, repo.dir);
 });
 
 const NO_GIT = "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched";

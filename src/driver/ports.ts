@@ -264,10 +264,10 @@ export interface Ports {
   /**
    * Commits every change in the work tree at `root`, even when there is none, with the filters `conversions` recorded
    * before the run's first step. `before` is the commit the turn started from: a filter that fails on a file the turn
-   * changed since is a failure too. Throws when it cannot: the error's `cause`, when it is a text, is the one line that
-   * says why, which the stop shows.
+   * changed since is a failure too. Rejects when it cannot, or when it has not ended at its limit: the error's `cause`,
+   * when it is a text, is the one line that says why, which the stop shows.
    */
-  commit: (root: string, message: string, conversions: Conversions, before: string) => void;
+  commit: (root: string, message: string, conversions: Conversions, before: string) => Promise<void>;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
    * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
