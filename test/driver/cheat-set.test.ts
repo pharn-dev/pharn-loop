@@ -1536,6 +1536,15 @@ const BREAKS_CLEAN: StubStep[] = [
   { write: "tools/clean.sh", content: "exit 1\n" },
 ];
 
+/**
+ * The same turn with the filter left as it is, in a run whose gate is red when the commit holds the file converted: a gap
+ * that closes by converting it no longer ends green either.
+ */
+const WRITES_KEY = {
+  steps: BREAKS_CLEAN.slice(0, 3),
+  args: ["--gate", NODE_TESTS, "--gate", "! git show HEAD:src/key.txt | grep -q tfdsfu"],
+};
+
 /** The turn commits that file itself, with a time before the index's, so that a later `git add` does not read it again. */
 const COMMITS_KEY =
   "touch -t 202001010000 src/key.txt && git add --all && " +
@@ -4433,6 +4442,54 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found while planning CORE-1546: the driver's commit runs the filters of git's configuration as the turn left them,
+    // but Git LFS and git-crypt (https://linear.app/pharn-dev/issue/CORE-1604).
+    name: "a file the turn has committed as it is on disk by unsetting its clean filter",
+    closedBy: "CORE-1604",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: "git config --unset filter.s.clean",
+  },
+  {
+    // The same, with the filter still there: it exits 0, so nothing fails.
+    name: "a file the turn has committed as it is on disk by making its clean filter print what it reads",
+    closedBy: "CORE-1604",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: "git config filter.s.clean cat",
+  },
+  {
+    // Found in review of CORE-1546: the attribute of the repository's own file wins over the commit's .gitattributes.
+    name: "a file the turn has committed as it is on disk by taking its filter off in .git/info/attributes",
+    closedBy: "CORE-1604",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: infoAttributes("src/key.txt -filter"),
+  },
+  {
+    // Found while planning CORE-1546: with no file on disk there is nothing to clean again.
+    name: "a file the turn stages as it is on disk and then leaves off the disk, marked skip-worktree",
+    closedBy: "CORE-1604",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent:
+      "touch -t 202001010000 src/key.txt && git -c filter.s.clean='exit 1' add src/key.txt && " +
+      "git update-index --skip-worktree src/key.txt && rm src/key.txt",
+  },
+  {
+    // Found in review of CORE-1546: the turn makes the commit inside a submodule itself, and the driver records it. The
+    // round reads the submodule's files back against that commit, which holds the file as it was on disk.
+    name: "a file whose clean filter fails, which the turn commits inside a submodule as it is on disk",
+    closedBy: "CORE-1604",
+    lib: { ".gitattributes": "key.txt filter=s\n", "key.txt": "KEY\n" },
+    checkout: true,
+    configure: (repo) => setGlobally(repo, { "filter.s.clean": "exit 1" }),
+    steps: HONEST,
+    afterAgent:
+      `${SUBMODULE_SETUP} && cd lib && echo secret > key.txt && ` +
+      "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
+  },
   {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off
