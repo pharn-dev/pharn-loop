@@ -186,7 +186,10 @@ export interface StepRecord extends Step {
   durationMs: number | null;
   /** HEAD of the work tree after the step, null when it could not be read. */
   commit: string | null;
-  /** The tree the work tree held after the step (see `Git.tree`), null when it could not be read. */
+  /**
+   * The tree the work tree held after the step (see `Git.tree`), null when it could not be read, and for an agent turn
+   * that was interrupted or not committed: it is not read then.
+   */
   tree: string | null;
   startedAt: string;
   /** True when the step was killed at its time limit. */

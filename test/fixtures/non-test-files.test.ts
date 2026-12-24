@@ -22,13 +22,13 @@ function withSubmodules(...paths: string[]): FixtureRepo {
 }
 
 /** Runs `turn` in `repo` as a test turn does, commits it, and returns what the port names. */
-function testTurn(repo: FixtureRepo, before: () => void, turn: () => void): string[] {
+async function testTurn(repo: FixtureRepo, before: () => void, turn: () => void): Promise<string[]> {
   const git = createGit(repo.env);
   const base = git.head(repo.dir);
   before();
   const from = git.tree(repo.dir);
   turn();
-  git.commitAll(repo.dir, "test turn");
+  await git.commitAll(repo.dir, "test turn");
   return nonTestFiles(git, { root: repo.dir, base, from, to: git.tree(repo.dir), commit: git.head(repo.dir) });
 }
 
@@ -38,9 +38,9 @@ const write = (repo: FixtureRepo, path: string, text: string): void => {
 };
 
 describe("nonTestFiles", () => {
-  test("names what the turn changed that is not a test, and not what the work tree held before it", () => {
+  test("names what the turn changed that is not a test, and not what the work tree held before it", async () => {
     const repo = withSubmodules();
-    const named = testTurn(
+    const named = await testTurn(
       repo,
       () => write(repo, "junit.xml", "<testsuites/>\n"),
       () => {
@@ -51,11 +51,11 @@ describe("nonTestFiles", () => {
     expect(named).toEqual(["src/app.js"]);
   });
 
-  test("names every checked-out submodule when one's files changed: no commit holds them, even a test there", () => {
+  test("names every checked-out submodule when one's files changed: no commit holds them, even a test there", async () => {
     // The port cannot tell which submodule changed: each checked-out one is named.
     const repo = withSubmodules("vendor/lib", "test/support");
     expect(
-      testTurn(
+      await testTurn(
         repo,
         () => {},
         () => write(repo, "vendor/lib/lib.js", "export const x = 2;\n"),
@@ -63,7 +63,7 @@ describe("nonTestFiles", () => {
     ).toEqual(["test/support/", "vendor/lib/"]);
     const tests = withSubmodules("test/support");
     expect(
-      testTurn(
+      await testTurn(
         tests,
         () => {},
         () => write(tests, "test/support/lib.test.js", "test\n"),
@@ -71,7 +71,7 @@ describe("nonTestFiles", () => {
     ).toEqual(["test/support/"]);
   });
 
-  test("names a submodule the turn moved to another commit with the same files, whatever git is told to ignore", () => {
+  test("names a submodule the turn moved to another commit with the same files, whatever git is told to ignore", async () => {
     const repo = withSubmodules("lib");
     // The superproject's configuration would hide a changed gitlink from `git diff`, and .gitmodules from `git add`.
     repo.git("config", "diff.ignoreSubmodules", "all");
@@ -85,7 +85,7 @@ describe("nonTestFiles", () => {
       });
     // A second commit in the submodule with the same tree: the submodule's own files do not change, its commit does.
     expect(
-      testTurn(
+      await testTurn(
         repo,
         () => {},
         () => inLib("commit", "--quiet", "--allow-empty", "--message", "same files"),
@@ -93,9 +93,9 @@ describe("nonTestFiles", () => {
     ).toEqual(["lib"]);
   });
 
-  test("names pharn-guard's configuration when the turn's commit holds another than the base, whoever changed it", () => {
+  test("names pharn-guard's configuration when the turn's commit holds another than the base, whoever changed it", async () => {
     const repo = withSubmodules();
-    const named = testTurn(
+    const named = await testTurn(
       repo,
       () => write(repo, ".pharn/ci.yml", "test_integrity:\n  mode: warn\n"),
       () => write(repo, "test/app.test.js", "test\n"),

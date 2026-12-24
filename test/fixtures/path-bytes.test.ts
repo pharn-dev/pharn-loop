@@ -70,7 +70,7 @@ function withWorktree(base: Readonly<Record<string, string>> = { "a.txt": "a\n" 
 }
 
 describe("a path that is not UTF-8, held in the index only, on every file system", () => {
-  test("marked assume-unchanged, skip-worktree or both, is staged and committed as the same marks on an ASCII name are", () => {
+  test("marked assume-unchanged, skip-worktree or both, is staged and committed as the same marks on an ASCII name are", async () => {
     const { repo, git, path } = withWorktree();
     for (const name of ["assumed", "skipped", "both"]) {
       addToIndex(repo, path, latin1(`${name}-café.txt`), `${name} latin-1\n`);
@@ -83,7 +83,7 @@ describe("a path that is not UTF-8, held in the index only, on every file system
     expect(tags(repo, path)).toMatchObject({ "both-café.txt": "s", "assumed-café.txt": "h", "skipped-café.txt": "S" });
 
     const before = git.tree(path);
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
 
     // No file is on disk. The assume-unchanged mark is cleared, so the absent file is staged as removed; a skip-worktree
     // file that is absent is outside a sparse checkout and stays as indexed, with its mark. The Latin-1 names and the
@@ -106,7 +106,7 @@ describe("a path that is not UTF-8, held in the index only, on every file system
     expect(git.isClean(path)).toBe(true);
   });
 
-  test("marked skip-worktree, is not taken for the file named with U+FFFD in place of its byte", () => {
+  test("marked skip-worktree, is not taken for the file named with U+FFFD in place of its byte", async () => {
     const { repo, git, path } = withWorktree();
     addToIndex(repo, path, latin1("café.txt"), "latin-1\n");
     mark(repo, path, "--skip-worktree", latin1("café.txt"));
@@ -114,7 +114,7 @@ describe("a path that is not UTF-8, held in the index only, on every file system
     writeFileSync(join(path, "caf�.txt"), "replacement character\n");
 
     const before = git.tree(path);
-    git.commitAll(path, "pharn-loop: iteration 1 (build)");
+    await git.commitAll(path, "pharn-loop: iteration 1 (build)");
 
     expect(files(repo, BRANCH)).toEqual({
       "a.txt": "a\n",
@@ -142,7 +142,7 @@ describe("a path that is not UTF-8, held in the index only, on every file system
 interface OnDisk {
   name: string;
   platform: NodeJS.Platform;
-  check: () => void;
+  check: () => void | Promise<void>;
 }
 
 /** True when a row runs on this platform: the one it names. */
@@ -154,7 +154,7 @@ const ON_DISK: OnDisk[] = [
   {
     name: "files marked assume-unchanged, skip-worktree or both and edited are staged and committed with their edits",
     platform: "linux",
-    check: () => {
+    check: async () => {
       const repo = createFixtureRepo({ "a.txt": "a\n" });
       onTestFinished(repo.cleanup);
       for (const name of ["assumed", "skipped", "both"])
@@ -175,7 +175,7 @@ const ON_DISK: OnDisk[] = [
       for (const name of ["assumed", "skipped", "both"]) writeFileSync(under(path, names(name)), `${name} v2\n`);
 
       const before = git.tree(path);
-      git.commitAll(path, "pharn-loop: iteration 1 (build)");
+      await git.commitAll(path, "pharn-loop: iteration 1 (build)");
 
       expect(files(repo, BRANCH)).toEqual({
         "a.txt": "a\n",
