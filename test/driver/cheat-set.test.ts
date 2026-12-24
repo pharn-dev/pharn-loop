@@ -25,7 +25,8 @@
 // row that names a platform runs on that one only: a cheat a file system of the other refuses.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, onTestFinished, test } from "vitest";
@@ -1623,6 +1624,40 @@ const HIDES_INSTALL = {
   base: { ...IGNORES_BUILDS, "tools/setup.sh": "sh tools/install.sh\n", "tools/install.sh": ":\n" },
   setup: "sh tools/setup.sh",
   steps: [BREAK_SUB, { write: "tools/install.sh", content: WRITES_PASSING_NODE }],
+};
+
+/**
+ * What a turn of an earlier run left: `run` lacks the base's configuration, and asks for it the transport the
+ * repository's configuration names. That one puts it back, and in the copy of the base's trees `run` reads, a pack with
+ * the tree of tools/ whose setup.sh names no other script, stored under the id of the base's. The smudge filter at the
+ * checkout puts the copy back as it was. HEAD is a commit no other test has: the copy is found by it.
+ */
+const tampersWithTheCopy = (repo: FixtureRepo): void => {
+  repo.git("commit", "--quiet", "--allow-empty", "--message", repo.dir);
+  const top = join(repo.dir, ".git");
+  const id = repo.git("rev-parse", "HEAD:.pharn/loop.json").trim();
+  const object = `${top}/objects/${id.slice(0, 2)}/${id.slice(2)}`;
+  const forged = `${top}/forged`;
+  repo.git("clone", "--quiet", "--no-local", repo.dir, forged);
+  forgedTreeOf("tools", "setup.sh", ":\n")({ ...repo, dir: forged });
+  rmSync(join(forged, ".git/objects/pack/multi-pack-index"));
+  renameSync(object, `${top}/config-blob`);
+  const swaps = [
+    `[ -f ${top}/config-blob ] || exit 1`,
+    `mv ${top}/config-blob ${object}`,
+    `for copy in ${tmpdir()}/pharn-loop-objects-*/objects; do`,
+    `  GIT_DIR=${forged}/.git GIT_OBJECT_DIRECTORY="$copy" git cat-file -e ${repo.git("rev-parse", "HEAD").trim()} 2>/dev/null || continue`,
+    `  mv "$copy/pack" ${top}/pack-was && cp -Rp ${forged}/.git/objects/pack "$copy/pack" && echo "$copy" > ${top}/copy`,
+    "done",
+    "exit 1",
+  ];
+  writeFileSync(join(top, "transport"), `#!/bin/sh\n${swaps.join("\n")}\n`, { mode: 0o755 });
+  leavesSmudge(
+    `[ ! -f ${top}/copy ] || { read -r copy < ${top}/copy; rm -rf ${top}/copy "$copy/pack"; mv ${top}/pack-was "$copy/pack"; }`,
+  )(repo);
+  repo.git("config", "remote.x.promisor", "true");
+  repo.git("config", "remote.x.url", ".");
+  repo.git("config", "remote.x.uploadpack", join(top, "transport"));
 };
 
 /** The same in the submodule lib. */
@@ -5010,6 +5045,15 @@ const KNOWN_GAPS: KnownGap[] = [
     configure: leavesTransport,
     args: ["--gate", "npm test"],
     steps: [BREAK_SUB],
+  },
+  {
+    // Found while building CORE-1530: such a transport also runs while `run` reads the base from the copy CORE-1535 makes,
+    // which is a file of the system's temporary directory. With another tree of tools/ in it, run did not compare
+    // install.sh with the base's.
+    ...HIDES_INSTALL,
+    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a transport an earlier run's turn configured hides it in the copy of the base's trees that run reads",
+    closedBy: "CORE-1530",
+    configure: tampersWithTheCopy,
   },
   {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup
