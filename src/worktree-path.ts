@@ -122,6 +122,9 @@ function existingRealPath(path: string): string {
   }
 }
 
+/** The errors of a path nothing is at, or that this user cannot reach: no process of this user starts a program there. */
+const UNREADABLE: ReadonlySet<string | undefined> = new Set(["ENOENT", "ENOTDIR", "EACCES", "ELOOP", "ENAMETOOLONG"]);
+
 /**
  * The device and inode of what is at `path`, symbolic links followed: one directory has one, whatever its name. Null
  * when nothing is there or it cannot be read, as a worktree whose directory was removed or is not mounted.
@@ -131,8 +134,7 @@ function identity(path: string): string | null {
     const stat = statSync(path, { bigint: true });
     return `${stat.dev}:${stat.ino}`;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return null;
+    if (UNREADABLE.has((error as NodeJS.ErrnoException).code)) return null;
     throw error;
   }
 }

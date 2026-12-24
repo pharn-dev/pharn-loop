@@ -22,7 +22,7 @@ import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 // It finds what git finds (gitrepository-layout, and GIT_DIR in git's manual), with two differences, since it reads no
 // configuration: `core.worktree` does not move the root, and a GIT_DIR that names a bare repository is not refused. Nor
 // does it stop at the edge of a file system, or ask who owns the repository (`safe.directory`): the run's git asks that.
-// An entry it cannot read, but for a ceiling, is an error, where git can pass over it.
+// An entry it cannot read, but for a ceiling and a worktree record, is an error, where git can pass over it.
 // A wrong answer, or one that a file a turn wrote leads to, goes no further than here: a run's seal is kept under a name
 // made from the git common directory (src/run-seal.ts), so a state found in another one is refused. That name is made from
 // the path as it is spelled, so a path a file names keeps its spelling here, as in git (`realPathOf`): where the file
@@ -89,15 +89,20 @@ export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository 
  * names them, read from the files git reads them from, with no git started. The main worktree, the first, is the directory
  * that holds a common directory named `.git`, whether or not the configuration calls that one bare. git does not record
  * where the main worktree of any other common directory is: it is named as a bare repository then, which is no work tree.
+ * A record that cannot be read is left out, as git leaves it out: a person's worktree can be in a directory this user
+ * cannot read, and an agent turn can write a record.
  */
 export function placesOf({ root, commonDir }: Repository): RepositoryPlaces {
   const bare = basename(commonDir) !== ".git";
   const main = { path: bare ? commonDir : dirname(commonDir), bare };
   const records = join(commonDir, "worktrees");
-  const linked = (absentAsNull(() => readdirSync(records)) ?? []).flatMap((id) => {
+  const linked = orElse<string[]>([], () => readdirSync(records)).flatMap((id) => {
     const record = join(records, id);
-    const dotGit = textOf(join(record, "gitdir"))?.replace(/[\r\n]+$/, "");
-    return dotGit ? [{ path: dirname(pathFrom(record, dotGit)), bare: false }] : [];
+    const dotGit = orElse(null, () => textOf(join(record, "gitdir")))?.replace(/[\r\n]+$/, "");
+    // No path holds a NUL. One that cannot be followed, such as one to a directory this user cannot read, is named as it
+    // is spelled: a worktree whose own .git leads back to itself still holds programs.
+    if (!dotGit || dotGit.includes("\0")) return [];
+    return [{ path: dirname(orElse(resolve(record, dotGit), () => pathFrom(record, dotGit))), bare: false }];
   });
   return { checkout: root, gitDir: commonDir, worktrees: [main, ...linked] };
 }

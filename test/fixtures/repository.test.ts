@@ -1,11 +1,15 @@
 // Where a repository is, found from its files with no git started (CORE-1366): the same place git itself names.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
-import { createGit } from "../../src/git.js";
+import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { newRunId } from "../../src/driver/run-id.js";
+import { createGit, gitProgram, passOverRepository } from "../../src/git.js";
 import { checkoutsAbove, findRepository, placesOf } from "../../src/repository.js";
+import { runCli, writeRunState } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { sampleState, sampleStep } from "../support/sample-state.js";
 
 /** Where a command runs, and the variables of git's it runs with. */
 interface Place {
@@ -479,6 +483,130 @@ test("a worktree record that names nothing is left out", () => {
   writeFileSync(join(records, "file"), "");
   expect(readdirSync(records)).toHaveLength(3);
   expect(placesOf(findRepository(repo.dir, envOf(repo))).worktrees).toEqual([{ path: repo.dir, bare: false }]);
+});
+
+/** The file that says where the worktree `linked` of `repo` is. */
+const recordOf = (repo: FixtureRepo): string => join(repo.dir, ".git/worktrees/linked/gitdir");
+
+const NO_ERROR = /^$/;
+/** What `clean` said before too: it cannot tell what a worktree holds whose record it cannot read. */
+const CLEAN_REFUSES = /^pharn-loop: cannot clean run \S+: cannot tell whether its worktree holds the only copy of /;
+
+/**
+ * Each record of a worktree, `linked`, that cannot be read or followed, and what `run` and `clean` say with it. git made
+ * each one first, so git's own list names it or leaves it out the same way every time.
+ */
+const UNREADABLE: [string, (repo: FixtureRepo, top: string) => void, { run?: RegExp; clean?: RegExp }?][] = [
+  [
+    "that names a worktree in a directory this user cannot read",
+    (repo, top) => {
+      withWorktree(repo, join(top, "private/linked"));
+      chmodSync(join(top, "private"), 0);
+      onTestFinished(() => chmodSync(join(top, "private"), 0o755));
+    },
+  ],
+  [
+    "that this user cannot read",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      chmodSync(recordOf(repo), 0);
+    },
+    { clean: CLEAN_REFUSES },
+  ],
+  [
+    "that is a link to itself",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      rmSync(recordOf(repo));
+      symlinkSync("gitdir", recordOf(repo));
+    },
+    { clean: CLEAN_REFUSES },
+  ],
+  [
+    "that names a path through a link to itself",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      symlinkSync("loop", join(top, "loop"));
+      writeFileSync(recordOf(repo), `${top}/loop/linked/.git\n`);
+    },
+  ],
+  [
+    "that names a path with a name longer than a file system takes",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      writeFileSync(recordOf(repo), `${top}/${"a".repeat(300)}/.git\n`);
+    },
+  ],
+  [
+    "that names a path with a NUL byte",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      writeFileSync(recordOf(repo), `${top}/a\0b/.git\n`);
+    },
+  ],
+  ["that names a worktree whose .git is a link to itself", (repo, top) => loopingWorktree(repo, top)],
+  [
+    "in a directory of records that is a link to itself",
+    (repo) => symlinkSync("worktrees", join(repo.dir, ".git/worktrees")),
+    // git itself can make no worktree there.
+    { run: /^pharn-loop: cannot create the run's worktree /, clean: CLEAN_REFUSES },
+  ],
+];
+
+/** A worktree at `linked` whose own `.git` leads back to itself. */
+function loopingWorktree(repo: FixtureRepo, top: string): string {
+  const linked = withWorktree(repo, join(top, "linked"));
+  rmSync(join(linked, ".git"));
+  symlinkSync(".git", join(linked, ".git"));
+  return linked;
+}
+
+// A turn can write such a record, and a person's own worktree can be in a directory this user cannot read: the run that
+// waits would then not be shown, answered or removed.
+test.each(UNREADABLE)("no command stops at a worktree record %s", async (_name, make, says = {}) => {
+  const { repo, top } = newRepo();
+  const id = newRunId();
+  mkdirSync(join(repo.dir, ".git/pharn-loop/runs", id), { recursive: true });
+  writeRunState(
+    repo,
+    sampleState({
+      id,
+      base: repo.git("rev-parse", "HEAD").trim(),
+      root: join(repo.stateHome, id),
+      git: gitProgram(repo.env),
+      driverPid: 2 ** 30, // no process has this id
+      phase: "stopped",
+      gateSandbox: null,
+      steps: [sampleStep({ kind: "build", iteration: 1, questions: ["Which?"] })],
+      stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+    }),
+  );
+  make(repo, top);
+
+  expect(await runCli(["status", id], repo)).toMatchObject({ code: EXIT_OK, stderr: "" });
+  const host = await runCli(["host", "status"], repo);
+  expect(host).toMatchObject({ stdout: expect.stringContaining("host execution: not accepted"), stderr: "" });
+  // Both read the run's state. The run waits for an answer, and has no work tree here to go on in.
+  const resumed = await runCli(["resume", id], repo);
+  expect(resumed).toMatchObject({ stdout: expect.stringContaining("Which?"), stderr: "" });
+  const answered = await runCli(["answer", id, "yes"], repo);
+  expect(answered.stderr).toContain(`pharn-loop: cannot answer run ${id}: its work tree ${join(repo.stateHome, id)} `);
+  const ran = await runCli(["run", "a task", "--agent-command", "true", "--gate", "false"], repo);
+  expect(ran.stderr).toMatch(says.run ?? NO_ERROR);
+  if (says.run === undefined) expect(ran.stdout).toContain("blocked-at-entry");
+  const cleaned = await runCli(["clean", id], repo);
+  expect(cleaned.stderr).toMatch(says.clean ?? NO_ERROR);
+  expect(cleaned.code).toBe(says.clean === undefined ? EXIT_OK : EXIT_STOPPED);
+});
+
+test("no git may come from a worktree whose .git is a link to itself: what is beside that can still be started", () => {
+  const { repo, top } = newRepo();
+  const linked = loopingWorktree(repo, top);
+  writeFileSync(join(linked, "git"), "#!/bin/sh\n", { mode: 0o755 });
+  const env = { ...envOf(repo), PATH: `${linked}:${repo.env.PATH}` };
+  expect(passOverRepository(env, placesOf(findRepository(repo.dir, env)))).toBe(
+    `the git at "${linked}/git" is passed over: it is reached through the worktree ${linked}`,
+  );
 });
 
 // A turn can have the first `.git` from the directory up lead to another repository: no git may come from any of these.
