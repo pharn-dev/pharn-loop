@@ -74,17 +74,17 @@ base's and the run's trees and reads the change as your git shows it. The median
 
 | Files | Changed | Packs | Copy of the trees | The look |
 | ---: | ---: | ---: | ---: | ---: |
-| 20 | 1 | 1 | 0.08 s | 0.20 s |
-| 69 | 1 | 50, a file of the tree in each | 0.08 s | 0.89 s |
-| 69 | 1 | 50, with a multi-pack-index over them | 0.09 s | 1.08 s |
-| 5,000 | 5,000 | 1 | 0.11 s | 1.43 s |
-| 80,000 of 2,500 bytes | 20 | 1 | 0.15 s | 1.08 s |
-| 80,003 of 12,000 bytes on average (`object-copy.mjs --generate`) | 27 | 1 | 0.18 s | 5.26 s |
+| 20 | 1 | 1 | 0.08 s | 0.26 s |
+| 69 | 1 | 50, a file of the tree in each | 0.09 s | 1.03 s |
+| 69 | 1 | 50, with a multi-pack-index over them | 0.08 s | 1.01 s |
+| 5,000 | 5,000 | 1 | 0.14 s | 1.97 s |
+| 80,000 of 2,500 bytes | 20 | 1 | 0.18 s | 1.29 s |
+| 80,003 of 12,000 bytes on average (`object-copy.mjs --generate`) | 27 | 1 | 0.18 s | 5.01 s |
 
-- Other work kept the laptop busy meanwhile, with a load average of 5 to 11. A second round gave 0.23 s for the first
-  row, 0.98 s for the second and 2.01 s for the fourth.
+- Other work kept the laptop busy meanwhile, with a load average of 5 to 9. Another round gave 0.33 s for the first
+  row, 1.28 s for the second and 2.70 s for the fourth.
 - A pack that holds none of the run's objects starts no git. One that holds some costs a git of its own, so 50 packs with a
-  file of the tree in each took 0.89 s, and one pack 0.20 s.
+  file of the tree in each took 1.03 s, and one pack 0.26 s.
 - Where a multi-pack-index is over the packs, git is asked for every object once more, by that index.
 - The last row reads about 1 GB of files, 420 MB packed.
 - The copy of the trees and the links to the packs are in the temporary directory, and are removed after the look.

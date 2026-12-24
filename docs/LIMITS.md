@@ -1976,7 +1976,7 @@
     looks again and squashes the run. It does so too when the look could not read something or took more than 10
     minutes, and when the squash could not be made. `resume` and `clean` look before they squash any run.
   - The look writes nothing to your repository, starts no filter, hook or other program its configuration names
-    and fetches nothing. It costs 0.3 s once per green run, 1.5 s for a change of 5,000 files and about 5 s for a
+    and fetches nothing. It costs 0.3 s once per green run, 2 s for a change of 5,000 files and about 5 s for a
     tree of 80,000 files and 1 GB. After 10 minutes it is ended, and the run stops `terminal (git-error)`. What the
     driver writes around it are the squash commit and the `candidate` ref before it, and after it, once it found
     nothing, the run's state, the `iterations` ref, the branch, and the removal of the `candidate` ref.

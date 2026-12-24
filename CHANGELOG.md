@@ -140,7 +140,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   under a ref of the run (`refs/pharn-loop/runs/<id>/candidate`), and the run's branch moves to it only after the look.
   `resume` and `clean` look too before they squash a run, and `pharn-loop resume <id>` looks again at a run the look
   stopped: put right what the stop names first. The look writes nothing to your repository. It costs about
-  0.3 s once per green run, 1.5 s for a change of 5,000 files and about 5 s for a tree of 80,000 files and 1 GB
+  0.3 s once per green run, 2 s for a change of 5,000 files and about 5 s for a tree of 80,000 files and 1 GB
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/after-green.md)). Your own replace refs stop
   no run: the run names those on the base once, before its first agent turn. One added or changed on such an object
   while the run goes on stops it, by you too. Take a green run by the id of its squash:
