@@ -975,15 +975,28 @@
        agent that your global configuration names for one server, which that version looks up by the remote's
        URL.
 
-       `run` downloads the base's objects before the first step,
-       with your whole configuration, and Git LFS keeps what a turn commits. An object missing at a round
-       fails its checkout, and the run stops `terminal (git-error)`, naming the file. That stops an honest
-       run in three rare cases: when a person deletes the objects during the run, such as with
-       `git lfs prune --force` on another branch (a new run downloads those of its base again); when a turn
-       commits a pointer without its content, such as with `GIT_LFS_SKIP_SMUDGE=1` in the agent's shell; and
-       when the run moves a submodule whose `lfs.storage` is relative, at the round after (the item on
-       `pharn-loop-left-*` below). Where `filter.lfs.required` is not `true`, or
-       `lfs.skipdownloaderrors` is, the pointer's text is left instead, and the gate runs on that.
+       So a round needs each Git LFS object of its commit to be in the repository already, or in the
+       submodule. `run` downloads those of the base before the first step, with your whole configuration, but
+       none that this configuration or the environment leaves out, and Git LFS keeps what a turn commits. An
+       object missing at a round fails its checkout, and the run stops `terminal (git-error)`, naming the
+       file. That stops these honest runs:
+       - a person deletes the objects during the run, such as with `git lfs prune --force` on another
+         branch. A new run downloads those of its base again;
+       - `run` left an object out that a later commit needs. `lfs.fetchexclude` or `lfs.fetchinclude`, such as
+         in the base's `.lfsconfig`, leaves out the files of a directory, and a turn moves one out of it or
+         drops the setting. Or `GIT_LFS_SKIP_SMUDGE=1` was set for `run` and is not for a later round, as in a
+         `resume` from another shell;
+       - a turn commits a pointer without its content, such as with `GIT_LFS_SKIP_SMUDGE=1` in the agent's
+         shell, or restores an old version with `git show <commit>:a.bin > a.bin`;
+       - the setup command checks a submodule out with `GIT_LFS_SKIP_SMUDGE=1`, and the run moves it. That
+         clone is the setup command's: what you fetch in your repository does not reach it;
+       - the run moves a submodule whose `lfs.storage` is relative, at the round after (the item on
+         `pharn-loop-left-*` below).
+
+       In the second and third case, `git lfs fetch --all` in the repository before a new run avoids the
+       stop: it gets the objects of every commit there, when your server has them. Where
+       `filter.lfs.required` is not `true`, or `lfs.skipdownloaderrors` is, the pointer's text is left
+       instead, and the gate runs on that.
     2. **Every file of the commit is read back after the checkout**: its bytes, a symbolic link's
        target, its type and its executable bit. One that differs stops the run `terminal (git-error)`
        before the setup command, and the output names it, unless one of these holds:

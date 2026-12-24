@@ -1658,10 +1658,24 @@ export function lfsExtensionMessage(names: readonly string[]): string {
   );
 }
 
-/** What the error of a round's checkout says too when the run recorded Git LFS: git-lfs says only that it has no server. */
-const LFS_OBJECT_MISSING =
-  "a round downloads no Git LFS object: when git-lfs names one above, the repository lost it during the run, or an agent " +
-  "turn committed its pointer without its content. A new run downloads those of its base";
+/** What git-lfs says of an object it cannot get, in English whatever the language git speaks: with no server, that is all. */
+const LFS_OBJECT_MISSING = "Error downloading object: ";
+
+/** What the error of a round's checkout says too then. */
+const NOT_DOWNLOADED =
+  "a round downloads no Git LFS object: the repository, or the submodule, has to hold it by then. In the repository, " +
+  "git lfs fetch --all before a new run gets those its commits name and your server has. docs/LIMITS.md lists when one " +
+  "is missing";
+
+/** Runs a checkout of a round, whose git-lfs downloads nothing (lfsConfig). */
+function checkOut(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): void {
+  try {
+    outputOf(args, spawnGit(cwd, args, { env }));
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes(LFS_OBJECT_MISSING)) throw error;
+    throw new Error(`${error.message}\n${NOT_DOWNLOADED}`);
+  }
+}
 
 /** Why a run cannot start from a base whose files `paths` git would record otherwise once checked out (CORE-1370). */
 export function recordedOtherwiseMessage(paths: readonly string[]): string {
@@ -3250,15 +3264,6 @@ export function createGit(
       // off the disk for a test to write and remove unseen (CORE-1342).
       rmSync(join(gitDir, "index"), { force: true });
       const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
-      /** Runs a checkout of the round, whose git-lfs downloads nothing (lfsConfig). */
-      const checkOut = (...call: Parameters<typeof write>): void => {
-        try {
-          write(...call);
-        } catch (error) {
-          if (!smudges(conversions.filters, LFS_NAME)) throw error;
-          throw new Error(`${error instanceof Error ? error.message : String(error)}\n${LFS_OBJECT_MISSING}`);
-        }
-      };
       // Each moved submodule's index is one of its own: its `.git` can name any repository, a person's included.
       const indexes = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
       const indexOf = (at: number): string => join(indexes, String(at));
