@@ -24,10 +24,12 @@ import {
   statSync,
   symlinkSync,
   utimesSync,
+  writeFileSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  cleaningFilters,
   configRecords,
   filterKey,
   filtersLeftOff,
@@ -35,9 +37,11 @@ import {
   gitCryptKey,
   isGitCrypt,
   knownFilters,
+  lfsConfig,
   lfsExtensions,
   lfsSettings,
   NO_CONVERSIONS,
+  NO_LFS_DOWNLOAD,
   namedFilters,
   outerFilters,
   outerNames,
@@ -93,6 +97,10 @@ const DRIVER_CONFIG = [
   // checkouts write them as a clone does, whatever `core.autocrlf` says (CLONE_LINE_ENDS).
   "-c",
   "core.safecrlf=false",
+  // `true` marks each file git writes to the index unchanged, and git then stages none of them again, whatever is on disk:
+  // a commit would hold a file whose filter failed as it is (CORE-1546).
+  "-c",
+  "core.ignoreStat=false",
 ];
 
 /**
@@ -640,8 +648,10 @@ export interface Git {
    * the tree whose id `tree` gives with the same `conversions`, before its "+", but for a file that another filter
    * converts, which runs here and not for `tree`. So does a Git LFS extension. Nothing is committed inside a submodule.
    * What a filter leaves running in the process group of its git is killed once that git has ended (CORE-1379).
+   * Throws, and commits nothing, when a filter fails on a file that differs from `before`, the commit the turn started
+   * from, HEAD by default: git would commit the file as it is unless the filter is `required` (CORE-1546).
    */
-  commitAll: (cwd: string, message: string, conversions?: Conversions) => void;
+  commitAll: (cwd: string, message: string, conversions?: Conversions, before?: string) => void;
   /**
    * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
    * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
@@ -844,7 +854,11 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
     killSignal: call.timeout === undefined ? "SIGTERM" : "SIGKILL",
   });
   if (call.ownGroup === true) endGroupOf(result.pid);
-  return result.error === undefined ? result : { ...result, status: null };
+  if (result.error === undefined) return result;
+  // A git that fails before it has read all of its input closes the pipe: its status and what it said tell why (CORE-1546).
+  const { error, ...failed } = result;
+  if ((error as NodeJS.ErrnoException).code === "EPIPE" && (result.status ?? 0) !== 0) return failed;
+  return { ...result, status: null };
 }
 
 /**
@@ -889,12 +903,17 @@ export function endGroupOf(leader: number): void {
   }
 }
 
-/** The standard output of `result`, git's run of `args`; throws with what git said when it failed. */
+/**
+ * The standard output of `result`, git's run of `args`; throws with what git said when it failed. The error's `cause` is
+ * the one line of it that says why: the one git starts with `fatal: `, else the first.
+ */
 function outputOf<Output extends string | Buffer>(args: readonly string[], result: SpawnSyncReturns<Output>): Output {
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) {
     const said = result.stderr.toString().trim() || `git exited with ${result.status ?? result.signal}`;
-    throw new Error(`git ${args.join(" ")} failed: ${said}`);
+    const lines = said.split("\n");
+    const cause = lines.find((line) => line.startsWith("fatal: "))?.slice("fatal: ".length) ?? lines[0];
+    throw new Error(`git ${args.join(" ")} failed: ${said}`, { cause });
   }
   return result.stdout;
 }
@@ -975,29 +994,56 @@ export function setupCommandEnv(cwd: string, env: NodeJS.ProcessEnv): NodeJS.Pro
  */
 const COPY = existsSync("/bin/cat") ? "/bin/cat" : "";
 
+/** The listing of the `.lfsconfig` that `commit` holds, in the scope git-lfs gives it: empty when it holds none git reads. */
+function committedLfsConfig(cwd: string, env: NodeJS.ProcessEnv, gitArgs: readonly string[], commit: string): string {
+  const args = [...gitArgs, "config", "--null", "--show-scope", "--blob", `${commit}:.lfsconfig`, "--list"];
+  const listed = spawnGit(cwd, args, { env: { ...env, ...NO_FETCH } });
+  return listed.status === 0 ? listed.stdout : "";
+}
+
 /**
  * `env` with every filter turned off that git's configuration at `cwd` defines, but for the settings `recorded`: see
  * filterSettings. When `cwd` is a `submodule`, only those of `recorded` count that git's configuration outside it defines
- * too (outerFilters). So is each Git LFS extension, and each transfer agent the repository's own configuration names
- * (lfsSettings), and with `checkout`, where git-lfs downloads an object the repository lacks, those it reaches a server with (transportSettings).
+ * too (outerFilters).
+ * git-lfs reads its settings from a file in `scratch`, a directory of the driver's own, and nothing else (lfsConfig):
+ * `git config`, which it asks for them, reads the file GIT_CONFIG names and no other, and no other git reads that variable.
+ * `commit` is the one a checkout writes. The settings of lfsSettings, transportSettings and NO_LFS_DOWNLOAD are set beside
+ * that file: git-lfs does not see them while it is there. They are what stops the settings that `listing` holds, and no
+ * others, should a git-lfs read git's configuration after all.
  * git reads the configuration with `gitArgs` first, such as the git directory of a run's worktree.
  */
 function filtersOff(
   cwd: string,
   env: NodeJS.ProcessEnv,
+  scratch: string,
   recorded: Readonly<Record<string, string>> = {},
   {
     gitArgs = [],
-    checkout = false,
+    commit,
     submodule = false,
-  }: { gitArgs?: readonly string[]; checkout?: boolean; submodule?: boolean } = {},
+  }: { gitArgs?: readonly string[]; commit?: string; submodule?: boolean } = {},
 ): NodeJS.ProcessEnv {
   const listing = programListing(cwd, env, gitArgs);
-  return withSettings(env, [
-    ...filterSettings(listing, submodule ? outerFilters(listing, recorded) : recorded),
+  const run = submodule ? outerFilters(listing, recorded) : recorded;
+  const off = withSettings(env, [
+    ...filterSettings(listing, run),
     ...lfsSettings(listing, COPY),
-    ...(checkout ? transportSettings(listing) : []),
+    ...(commit === undefined ? [] : transportSettings(listing)),
+    ...NO_LFS_DOWNLOAD,
   ]);
+  // No git-lfs runs where the record has none: filterSettings turns off the one a turn sets.
+  if (!Object.keys(run).some((key) => filterKey(key)?.name === LFS_NAME)) return off;
+  const text = lfsConfig(listing, commit === undefined ? "" : committedLfsConfig(cwd, env, gitArgs, commit));
+  const file = join(mkdtempSync(join(scratch, "lfs-")), "config");
+  writeFileSync(file, text);
+  const asLfs = { ...off, GIT_CONFIG: file };
+  // The question git-lfs asks: a git that answered it from any other file would give git-lfs what a turn wrote there.
+  const asked = ["config", "--includes", "--null", "--name-only", "--list"];
+  const keys = [...text.matchAll(/^\[(.*)\]\n\t(\w+)/gm)].map(([, section, name]) => `${section}.${name}\0`).join("");
+  if (outputOf(asked, spawnGit(cwd, asked, { env: asLfs })) !== keys) {
+    throw new Error("git does not read its settings from the file GIT_CONFIG names, so Git LFS would read others");
+  }
+  return asLfs;
 }
 
 /**
@@ -1674,7 +1720,7 @@ export function unknownFilterMessage(paths: readonly string[], filters: readonly
 
 /**
  * Why a run cannot start from a base that keeps files in Git LFS while git's configuration sets the extensions `names` of
- * it: no round runs their programs (lfsSettings).
+ * it: no round runs their programs (lfsConfig).
  */
 export function lfsExtensionMessage(names: readonly string[]): string {
   const many = names.length > 1;
@@ -1683,6 +1729,25 @@ export function lfsExtensionMessage(names: readonly string[]): string {
     `${many ? "their programs" : "its program"}, since an agent turn could change what it runs. Remove ` +
     `${many ? "them" : "it"} from the configuration and run again. A project that needs ${many ? "them" : "it"} cannot run`
   );
+}
+
+/** What git-lfs says of an object it cannot get, in English whatever the language git speaks: with no server, that is all. */
+const LFS_OBJECT_MISSING = "Error downloading object: ";
+
+/** What the error of a round's checkout says too then. */
+const NOT_DOWNLOADED =
+  "a round downloads no Git LFS object: the repository, or the submodule, has to hold it by then. In the repository, " +
+  "git lfs fetch --all before a new run gets those its commits name and your server has. docs/LIMITS.md lists when one " +
+  "is missing";
+
+/** Runs a checkout of a round, whose git-lfs downloads nothing (lfsConfig). */
+function checkOut(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): void {
+  try {
+    outputOf(args, spawnGit(cwd, args, { env }));
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes(LFS_OBJECT_MISSING)) throw error;
+    throw new Error(`${error.message}\n${NOT_DOWNLOADED}`, { cause: error.cause });
+  }
 }
 
 /** Why a run cannot start from a base whose files `paths` git would record otherwise once checked out (CORE-1370). */
@@ -1769,7 +1834,9 @@ export function createGit(
     // In a sparse checkout, `git add --all` passes over files outside the sparse definition even when present;
     // `--sparse` reads them, and the files still marked skip-worktree stay as indexed. Git before 2.34 does not know
     // `--sparse` and fails, so a sparse checkout there stops the run rather than going unchecked.
-    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], call);
+    // From git's own configuration, not from the file that is there for git-lfs (filtersOff).
+    const own = { env: { ...call.env, GIT_CONFIG: undefined } };
+    const sparse = spawnGit(cwd, ["config", "--type=bool", "--get", "core.sparseCheckout"], own);
     const add = sparse.stdout.trim() === "true" ? ["add", "--sparse", "--all"] : ["add", "--all"];
     // `git add --all` starts a `git status` in each submodule that is checked out, which runs the filters of the
     // submodule's own configuration, and an agent turn can write that (CORE-1393). So those the index records are left
@@ -1836,7 +1903,7 @@ export function createGit(
       // The hooks the configuration names are read once for this tree id, and are off for each git call that makes it;
       // so is each filter, whose program a turn can set or change (CORE-1345, CORE-1393), but those the run recorded
       // before its first step (CORE-1369).
-      const scoped = { ...filtersOff(cwd, hooksOff(cwd, env), recorded, { submodule }), GIT_INDEX_FILE: copy };
+      const scoped = { ...filtersOff(cwd, hooksOff(cwd, env), dir, recorded, { submodule }), GIT_INDEX_FILE: copy };
       const run = (args: string[]): string => outputOf(args, spawnGit(cwd, args, { env: scoped }));
       stageAll(cwd, { env: scoped });
       for (const path of without) {
@@ -2866,7 +2933,7 @@ export function createGit(
     return found;
   };
   /**
-   * Writes the index of the work tree at `cwd`, just committed from it, again in a later second. git hashes a file again
+   * Writes the index of the work tree at `cwd`, just staged or committed, again in a later second. git hashes a file again
    * when its time is not before the index's, in whole seconds: one a turn wrote just before its commit would be read by
    * `tree` with a filter off that ran at the commit, such as nbstripout's, so the tree would not be the commit's
    * (CORE-1393). git compares each such file, with the filters of `call`, before it writes. It waits a second at most, and
@@ -2880,15 +2947,84 @@ export function createGit(
     outputOf(args, spawnGit(cwd, args, call));
   };
   /**
+   * The regular files that the index of the work tree at `cwd` holds otherwise than `before`, the commit a turn started
+   * from, by their paths as pathText gives them, each as the record `git update-index --index-info` takes.
+   */
+  const stagedSince = (cwd: string, before: string, call: Pick<GitCall, "env" | "ownGroup">): Map<string, Buffer> => {
+    const found = new Map<string, Buffer>();
+    const listing = [
+      "diff-index",
+      "--cached",
+      "--raw",
+      "--no-renames",
+      "--no-abbrev",
+      "--diff-filter=AMT",
+      "-z",
+      before,
+    ];
+    let entry = "";
+    // Each file is `:<mode> <mode> <id> <id> <status>`, then its path.
+    eachRecord(cwd, listing, call, (record) => {
+      if (entry === "") {
+        entry = record.toString("latin1");
+        return;
+      }
+      const [, mode = "", , id = ""] = entry.split(" ");
+      entry = "";
+      if (mode.startsWith("100")) found.set(pathText(record), Buffer.concat([Buffer.from(`${mode} ${id}\t`), record]));
+    });
+    return found;
+  };
+  /**
+   * Stages every change in the work tree at `cwd`, as stageAll does, and then again, with its filter `required`, each file
+   * on disk that a filter cleans, that the index holds otherwise than `before`, the commit the turn started from, and that
+   * git may have taken as it is on disk: one whose filter is not `required`, since git goes on where that fails, and one
+   * the turn staged or committed itself, which `git add` does not read again, whatever its filter. Where a filter fails git
+   * then fails too, and names the file (CORE-1546). A file the turn did not change is not read: a filter that does not work
+   * stops no run that leaves its files alone. True when it left the index as settleIndex does.
+   */
+  const stageTurn = (cwd: string, before: string, call: Pick<GitCall, "env" | "ownGroup">): boolean => {
+    const cleaning = cleaningFilters(programListing(cwd, call.env));
+    const own = cleaning.size === 0 ? new Map<string, Buffer>() : stagedSince(cwd, before, call);
+    stageAll(cwd, call);
+    if (own.size === 0 && ![...cleaning.values()].includes(false)) return false;
+    const changed = stagedSince(cwd, before, call);
+    if (changed.size === 0) return false;
+    const again: string[] = [];
+    const attributes = ["check-attr", "-z", "--stdin", "filter"];
+    eachAttribute(cwd, attributes, { ...call, input: records([...changed.keys()].map(pathBytes)) }, (path, value) => {
+      const file = pathText(path);
+      const required = cleaning.get(value.toString("utf8"));
+      // Off the disk there is nothing to clean: only a file marked skip-worktree is so once every change is staged.
+      if (required === undefined || lstatIfPresent(within(cwd, path)) === undefined) return;
+      if (!isUtf8(value)) {
+        throw new Error(`${file}: its filter's name is not UTF-8, so git cannot be told to require it`);
+      }
+      if (!required || own.has(file)) again.push(file);
+    });
+    if (again.length === 0) return false;
+    const run = (args: string[], env: NodeJS.ProcessEnv, input: Buffer[]): string =>
+      outputOf(args, spawnGit(cwd, args, { ...call, env, input: records(input) }));
+    // Without their stat, so that git reads each one again.
+    const entries = again.map((path) => changed.get(path) ?? NUL);
+    run(["update-index", "-z", "--index-info"], call.env, entries);
+    // git also reads each file whose time is not before the index's whenever it writes the index, one the turn did not
+    // change included: with its filter required, one that fails there would stop the run.
+    settleIndex(cwd, call);
+    const required = [...cleaning.keys()].map((name): [string, string] => [`filter.${name}.required`, "true"]);
+    run(["update-index", "-z", "--stdin"], withSettings(call.env, required), again.map(pathBytes));
+    return true;
+  };
+  /**
    * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there in the
    * environment `from`, which says which filters run: a round's, or that of the driver's commit of a turn. Every file is
    * hashed, into an index of its own that holds no file's stat: with the worktree's own index, as `tree` reads it, git passes over a file whose stat it
    * has, and a round may name later what this did not (CORE-1390).
    */
-  const recordedOtherwise = (path: string, base: string, from: NodeJS.ProcessEnv): string[] => {
+  const recordedOtherwise = (path: string, base: string, from: (scratch: string) => NodeJS.ProcessEnv): string[] => {
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
     try {
-      const scoped = { ...from, GIT_INDEX_FILE: join(scratch, "index") };
+      const scoped = { ...from(scratch), GIT_INDEX_FILE: join(scratch, "index") };
       const run = (args: string[]): string => outputOf(args, spawnGit(path, args, { env: scoped }));
       run([...WHOLE_CHECKOUT, "read-tree", base]);
       stageAll(path, { env: scoped });
@@ -2975,7 +3111,7 @@ export function createGit(
     if (extensions.length > 0 && run.has(LFS_NAME) && [...by.values()].includes(LFS_NAME)) {
       throw new Error(lfsExtensionMessage(extensions));
     }
-    const other = recordedOtherwise(path, commit, filtersOff(path, quiet, filters));
+    const other = recordedOtherwise(path, commit, (scratch) => filtersOff(path, quiet, scratch, filters));
     // A file that holds what its Git LFS pointer names is not in `converted`, and is recorded as it is when no round runs
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
@@ -2998,7 +3134,7 @@ export function createGit(
     }
     if (cleaned.size > 0) {
       const named = new Set(other);
-      const committed = recordedOtherwise(path, commit, withSettings(quiet, Object.entries(filters)));
+      const committed = recordedOtherwise(path, commit, () => withSettings(quiet, Object.entries(filters)));
       other.push(...committed.filter((file) => cleaned.has(file) && !named.has(file)));
     }
     if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
@@ -3216,18 +3352,18 @@ export function createGit(
         throw error;
       }
     },
-    commitAll: (cwd, message, { filters } = NO_CONVERSIONS) => {
+    commitAll: (cwd, message, { filters } = NO_CONVERSIONS, before = "HEAD") => {
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
       const quiet = withSettings(hooksOff(cwd, env), Object.entries(filters));
       // Every filter git's configuration defines runs here, one an agent turn set or changed included, and so in groups of
       // their own: what one leaves running is killed before the round, as what the turn itself left is (CORE-1379).
       const call = { env: quiet, ownGroup: true } as const;
-      stageAll(cwd, call);
+      const settled = stageTurn(cwd, before, call);
       const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
       outputOf(commit, spawnGit(cwd, commit, call));
       const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
-      if (configRecords(programListing(cwd, quiet)).some(leftOff)) settleIndex(cwd, call);
+      if (!settled && configRecords(programListing(cwd, quiet)).some(leftOff)) settleIndex(cwd, call);
     },
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);
@@ -3247,16 +3383,6 @@ export function createGit(
       // worktree's git directory, which a turn can write, could name one whose objects hold other content under the ids
       // the run's commits name (CORE-1276).
       const common = { GIT_COMMON_DIR: commonDir };
-      // No filter but those recorded runs at the checkout (CORE-1345): an agent turn can set one, or change what one of
-      // the user's runs (CORE-1393), and the gate would run what it writes. Nor is anything fetched (CORE-1344): a promisor remote, its
-      // upload-pack and its transport are configuration a turn can write too.
-      const quiet = {
-        ...filtersOff(path, { ...hooksOff(path, inWorktree), ...common }, conversions.filters, {
-          gitArgs: [`--git-dir=${gitDir}`],
-          checkout: true,
-        }),
-        ...NO_FETCH,
-      };
       const from = objects === undefined ? {} : { GIT_OBJECT_DIRECTORY: objects };
       // Which submodules the run moved, and at which commit each is kept, is read from the copy too (CORE-1384).
       const moved = movedSubmodules(path, "HEAD", before, objects);
@@ -3279,27 +3405,41 @@ export function createGit(
       // off the disk for a test to write and remove unseen (CORE-1342).
       rmSync(join(gitDir, "index"), { force: true });
       const reset = ["reset", "--hard", "--quiet", "--no-recurse-submodules"];
-      write(
-        path,
-        { ...quiet, ...from },
-        ...WHOLE_CHECKOUT,
-        ...CLONE_LINE_ENDS,
-        `--git-dir=${gitDir}`,
-        `--work-tree=${path}`,
-        ...reset,
-      );
-      // Each moved submodule's into an index of its own: its `.git` can name any repository, a person's included.
+      // Each moved submodule's index is one of its own: its `.git` can name any repository, a person's included.
       const indexes = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
       const indexOf = (at: number): string => join(indexes, String(at));
       try {
+        // No filter but those recorded runs at the checkout (CORE-1345): an agent turn can set one, or change what one of
+        // the user's runs (CORE-1393), and the gate would run what it writes. Nor is anything fetched (CORE-1344): a promisor remote, its
+        // upload-pack and its transport are configuration a turn can write too. Read only now: what was moved aside above
+        // can be a file that git's configuration includes there.
+        const off = filtersOff(
+          path,
+          { ...hooksOff(path, inWorktree), ...common, ...from },
+          indexes,
+          conversions.filters,
+          {
+            gitArgs: [`--git-dir=${gitDir}`],
+            commit: "HEAD",
+          },
+        );
+        checkOut(
+          path,
+          { ...off, ...NO_FETCH },
+          ...WHOLE_CHECKOUT,
+          ...CLONE_LINE_ENDS,
+          `--git-dir=${gitDir}`,
+          `--work-tree=${path}`,
+          ...reset,
+        );
         for (const [index, { path: at, commit, repository }] of moved.entries()) {
           const dir = startablePath(join(path, at));
-          const off = filtersOff(dir, hooksOff(dir, inWorktree), conversions.filters, {
+          const off = filtersOff(dir, { ...hooksOff(dir, inWorktree), ...from }, indexes, conversions.filters, {
             gitArgs: [`--git-dir=${repository}`],
-            checkout: true,
+            commit,
             submodule: true,
           });
-          const reads = { ...off, ...from, GIT_INDEX_FILE: indexOf(index), GIT_ATTR_NOSYSTEM: "1" };
+          const reads = { ...off, GIT_INDEX_FILE: indexOf(index), GIT_ATTR_NOSYSTEM: "1" };
           // Every file of it too, whatever sparse checkout its repository sets: configuration in the commit just written,
           // such as a file an `include.path` there names, can turn one on (CORE-1342). Its line ends are a clone's, as
           // the worktree's are. The index in one file: it goes to the repository below.
@@ -3309,7 +3449,7 @@ export function createGit(
           // And no file of a submodule inside it: `submodule.recurse` in its configuration would have git check those out,
           // from repositories of their own that no copy holds and with the filters these set. git clears for them every
           // variable that says otherwise here.
-          write(dir, reads, ...clone, ...place, "read-tree", "--reset", "-u", "--no-recurse-submodules", commit);
+          checkOut(dir, reads, ...clone, ...place, "read-tree", "--reset", "-u", "--no-recurse-submodules", commit);
         }
         // The checkout converts what the commit holds as git's configuration and attributes say, those an agent turn
         // writes in the git directory the worktree shares included: the gate would run other files than the commit holds

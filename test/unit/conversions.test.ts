@@ -2,13 +2,16 @@
 // convert the base (CORE-1369): text only.
 import { describe, expect, test } from "vitest";
 import {
+  cleaningFilters,
   configRecords,
   filterKey,
   filtersLeftOff,
   gitCryptKey,
   knownFilters,
+  lfsConfig,
   lfsExtensions,
   lfsSettings,
+  NO_LFS_DOWNLOAD,
   namedFilters,
   outerFilters,
   outerNames,
@@ -204,6 +207,11 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
       ],
     ],
     [
+      "nor one of a key the empty URL of a round matches, which wins over the plain key",
+      listed(["local", "lfs./.standalonetransferagent", "x"]),
+      [["lfs./.standalonetransferagent", ""]],
+    ],
+    [
       "a setting that names no program, and the global configuration's transfer agent, stay",
       listed(
         ["local", "lfs.url", "https://a.example"],
@@ -234,6 +242,52 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
       ["credential.https://a.example.helper", "store"],
     ]);
     expect(transportSettings(listed(["global", "credential.helper", "store"]))).toEqual([]);
+  });
+
+  test("a round's git-lfs has no server and no transfer agent: both empty, since a turn's insteadOf rewrites any other URL (CORE-1531)", () => {
+    expect(NO_LFS_DOWNLOAD).toEqual([
+      ["lfs.url", ""],
+      ["lfs.standalonetransferagent", ""],
+    ]);
+  });
+
+  test("lfsConfig holds the store, the shared mode and what git-lfs leaves as a pointer, and no other setting (CORE-1531)", () => {
+    const listing = listed(
+      ["global", "core.sharedrepository", "group"],
+      ["global", "lfs.storage", "/store"],
+      ["global", "lfs.fetchexclude", "assets"],
+      ["local", "lfs.storage", 'a "b" \\c'],
+      ["local", "lfs.skipdownloaderrors", "true"],
+      ["local", "lfs.url", "ssh://a.example"],
+      ["local", "lfs.standalonetransferagent", "evil"],
+      ["local", "lfs./.standalonetransferagent", "evil"],
+      ["local", "lfs.customtransfer.evil.path", "evil"],
+      ["local", "core.sshcommand", "evil"],
+      ["global", "credential.helper", "evil"],
+      ["global", "lfs.extension.evil.clean", "evil"],
+    );
+    // A .lfsconfig sets less, and git's configuration wins over it.
+    const committed = listed(
+      ["command", "lfs.fetchinclude", "src"],
+      ["command", "lfs.fetchexclude", "docs"],
+      ["command", "lfs.storage", "/x"],
+    );
+    expect(lfsConfig(listing, committed)).toBe(
+      [
+        '[lfs]\n\turl = ""\n',
+        '[lfs]\n\tfetchinclude = "src"\n',
+        '[lfs]\n\tfetchexclude = "assets"\n',
+        '[core]\n\tsharedrepository = "group"\n',
+        '[lfs]\n\tstorage = "a \\"b\\" \\\\c"\n',
+        '[lfs]\n\tskipdownloaderrors = "true"\n',
+      ].join(""),
+    );
+  });
+
+  test("lfsConfig throws for a line break in a value, which an older git-lfs takes for a setting of its own (CORE-1531)", () => {
+    const listing = listed(["local", "lfs.storage", "x\nlfs.standalonetransferagent=evil"]);
+    expect(() => lfsConfig(listing)).toThrow(/^lfs\.storage has a line break/);
+    expect(lfsConfig(listed(["local", "pharn.x", "y\nlfs.standalonetransferagent=evil"]))).toBe('[lfs]\n\turl = ""\n');
   });
 
   test("lfsExtensions names each extension any configuration sets a program of, once", () => {
@@ -335,6 +389,43 @@ test("filtersLeftOff names the filters of any configuration that write a file an
     ["local", "filter.gone.smudge", ""],
   );
   expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
+});
+
+describe("cleaningFilters (CORE-1546)", () => {
+  test("names each filter with a clean or process program, and whether it is required, by the last value of each setting", () => {
+    const listing = listed(
+      ["global", "filter.strip.clean", "strip"],
+      ["global", "filter.lfs.required", "true"],
+      ["local", "filter.lfs.process", "git-lfs filter-process"],
+      ["local", "filter.lfs.required", "false"],
+      ["local", "filter.a.b.clean", "a"],
+      ["local", "filter.a.b.required", "true"],
+    );
+    expect(cleaningFilters(listing)).toEqual(
+      new Map([
+        ["strip", false],
+        ["lfs", false],
+        ["a.b", true],
+      ]),
+    );
+  });
+
+  test.each(["true", "TRUE", "yes", "on", "1"])("takes required = %s for required, as git does", (required) => {
+    const listing = listed(["local", "filter.x.clean", "x"], ["local", "filter.x.required", required]);
+    expect(cleaningFilters(listing)).toEqual(new Map([["x", true]]));
+  });
+
+  test("leaves out one that only smudges and one git runs no program of", () => {
+    const listing = listed(
+      ["local", "filter.up.smudge", "up"],
+      ["global", "filter.gone.clean", "gone"],
+      ["local", "filter.gone.clean", ""],
+      // git reads no `clean` once `process` is set.
+      ["local", "filter.off.clean", "off"],
+      ["local", "filter.off.process", ""],
+    );
+    expect(cleaningFilters(listing)).toEqual(new Map());
+  });
 });
 
 test("outerFilters gives the recorded filters as a configuration other than the repository's own sets them, by the recorded program", () => {

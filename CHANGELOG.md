@@ -131,25 +131,40 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
-  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A known gap
-  stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux
-  ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
+  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
+  stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux, and no check of
+  the loop stops it ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/letter-case.md)).
 - With `core.ignoreCase=true` where the file system tells letter case apart, as on Linux when an agent turn sets it, or in a
   worktree that `XDG_STATE_HOME` puts on a case-sensitive volume of macOS, git took `Impl.js` and `impl.js` for one file: a
   file the turn added or renamed could be missing from a green squash, and code that a test wrote beside the commit's
   was not seen. The driver's git now tells them apart there
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)).
+- A file whose clean filter fails when the driver commits a turn no longer reaches a green run as it is on disk
+  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). git goes on after a filter that fails, unless
+  `filter.<name>.required` is `true`, so a file meant to be encrypted or stripped was delivered raw. The driver now has
+  git clean such a file again with its filter required: one that fails, is not installed or asks on a terminal stops the
+  run `terminal (git-error)`, and the output and `status` name the file. So does a `process` filter that only smudges,
+  when a turn changes a file it covers. A project with a broken filter that is not `required` stops once a turn changes a
+  file it covers, and goes on while none does. A file the agent staged or committed itself is cleaned again whatever its
+  filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
+  is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. The
+  commit takes about twice as long for changed files behind a filter that is not `required`: 3.8 s in place of 1.8 s for 300
+  files with `tr`, on macOS. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
+  staged file it leaves off the disk, and a file it commits inside a submodule
+  ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- The stop of a turn that the driver cannot commit now says why, in `status` too, such as
+  `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
+  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
 - A process that a filter leaves running when the driver commits a turn no longer reaches the gate
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). git runs the filters of its configuration at that
   commit, one the turn set or whose script it changed included, after the turn's own processes are killed. A
   process one left running could wait for a gate command to make `dist/`, write the code under test there,
   where no commit holds it, and the run ended green. Each git of that commit now runs in a process group of
   its own, which is killed once it ends. Filters run at the commit as before, but with no terminal: one that
-  asks for a passphrase on it fails there, and the commit holds the raw file unless
-  `filter.<name>.required` is `true`. Ctrl-C no longer reaches that git, which goes on with the command it
-  runs, for good when its filter does not end (both:
-  [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). Not covered: a process started in a
+  asks for a passphrase on it fails there. Ctrl-C no longer reaches that git, which goes on with the command it
+  runs, for good when its filter does not end
+  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). Not covered: a process started in a
   process group or session of its own, by a filter or by the turn
   ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and one a filter that an earlier run's turn
   configured leaves running when the next run starts
@@ -190,9 +205,19 @@ All notable changes to pharn-loop are recorded here. The format follows
 - An agent turn can no longer have Git LFS start a program of its own in a gate round
   ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)). Of the repository's own configuration, a round's checkout and the
   tree ids the driver reads now run no custom transfer agent, and of any configuration no Git LFS extension
-  ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)), and a download at that checkout uses
-  no `core.sshCommand`, `core.askPass` or credential helper. `run` refuses a base with files in Git LFS when
+  ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)). `run` refuses a base with files in Git LFS when
   git's configuration sets an extension.
+- A gate round no longer downloads a Git LFS object ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)). When a
+  turn's commit needed one the repository lacked, git-lfs started the ssh, credential helper, askpass or transfer agent of
+  your global configuration, or an `ssh` or `git-lfs` of the `PATH`, and a turn can change what these run: such a program
+  could write code where git ignores it, and the run ended green on it. `run` still downloads the base's objects at its
+  start, with your configuration. An object missing in a round stops the run `terminal (git-error)`, naming the file.
+  git-lfs reads its settings in a round from a file the driver writes, so a setting that a turn hides in another's value,
+  or that a file the checkout writes brings, starts nothing. A line break in a setting that file takes from git's
+  configuration, such as `lfs.storage`, stops the run.
+- The first round after `resume` or `answer` no longer runs a filter that is set in a file it moved beside the worktree,
+  where an `include.path` of the repository's configuration can name it
+  ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
 - `run` names the filter when it refuses a base whose Git LFS is set up in the repository's configuration with a command
   no round runs. It said to commit the output of `git add --renormalize .`, which changed nothing.
 - An agent turn that removes or rewrites the base round's coverage report, which the check at entry keeps
@@ -298,9 +323,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   that git can no longer judge the run, keeps its iterations, not squashed, under the run's ref and
   on its branch. `run` refuses
   to start when only a relative or an empty entry leads to a git. A clean or smudge filter the
-  driver's git starts is no longer looked up through such an entry: without its program, git commits
-  the raw file, and its error is not shown; with `filter.<name>.required` set to `true`, the command
-  ends with that error. The setup, agent and gate commands keep the `PATH` as it is. pharn-guard
+  driver's git starts is no longer looked up through such an entry: without its program, a clean
+  filter over a file the run changed stops the run
+  ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). The setup, agent and gate commands keep the `PATH` as it is. pharn-guard
   finds that git through a script in the temporary directory: where no program can be started from
   it, because it is mounted `noexec` or has a `:` in its path, the run stops
   `terminal (check-error)` before any agent turn and asks for another `TMPDIR`.
