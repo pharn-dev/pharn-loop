@@ -6,10 +6,18 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
-import { closeMark, endLeft, type GitMark, lockLimit, type Member, newMark } from "../../src/left-running.js";
+import {
+  closeMark,
+  endLeft,
+  type GitMark,
+  type Left,
+  lockLimit,
+  type Member,
+  newMark,
+} from "../../src/left-running.js";
 import { driverRepo, runCli, WRITES_COVERAGE, WRITES_FEATURE } from "../support/driver-harness.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
@@ -80,17 +88,28 @@ test("two marks tell their gits apart", async () => {
   expect([whose(one), whose(other)]).toEqual(["git's", "not told"]);
 });
 
-/** Runs `script` in the module's own process, in a group of its own, and returns the JSON it prints. */
-function inItsOwnGroup(script: string): unknown {
+/**
+ * Runs `script` in the module's own process, in a group of its own, started by `under` when that is given, and returns
+ * the JSON it prints. There `git` runs a script as a marked git does, `job` as a shell of a person's does, and each
+ * returns the process ids it wrote; `ran` says which of them still run, and ends those.
+ */
+function inItsOwnGroup(script: string, under: readonly string[] = []): unknown {
   const module = fileURLToPath(new URL("../../dist/left-running.js", import.meta.url));
   const text = `import { spawnSync } from "node:child_process";
     import { newMark, endLeft } from ${JSON.stringify(module)};
     const mark = await newMark();
-    const git = (script) => spawnSync(mark.prefix[0], [...mark.prefix.slice(1), "/bin/sh", "-c", script],
-      { stdio: ["ignore", "pipe", "ignore", mark.file], encoding: "utf8" }).stdout.trim().split("\\n").map(Number);
+    const shell = (prefix, script, ...files) => {
+      const [program, ...args] = [...prefix, "/bin/sh", "-c", script];
+      const { stdout } = spawnSync(program, args, { stdio: ["ignore", "pipe", "ignore", ...files], encoding: "utf8" });
+      return stdout.trim().split("\\n").map(Number);
+    };
+    const git = (script) => shell(mark.prefix, script, mark.file);
+    const job = (script) => shell([], script);
+    const ran = (pids) => pids.map((pid) => { try { return process.kill(pid, "SIGKILL"); } catch { return false; } });
     ${script}`;
+  const [program = "", ...args] = [...under, process.execPath, "--input-type=module", "-e", text];
   const options = { detached: true, encoding: "utf8", timeout: 20_000 } as const;
-  const ran = spawnSync(process.execPath, ["--input-type=module", "-e", text], options);
+  const ran = spawnSync(program, args, options);
   expect(ran.stderr).toBe("");
   return JSON.parse(ran.stdout);
 }
@@ -136,6 +155,124 @@ test("what a git leaves without the proof is named, and gets no signal", () => {
   });
 });
 
+interface Looked {
+  pids: number[];
+  left: Left;
+  alive: boolean[];
+}
+
+test("a server that a target of make -j starts meanwhile, and leaves, stays, and what git left is ended", () => {
+  // An old make ends only once nothing holds the pipe it counts its jobs with, descriptors 3 and 4.
+  const makefile = `all: one other\none:\n\t@${leaves("sleep 62 3>&- 4>&-").replaceAll("$", "$$$$")}\nother:\n\t@true\n`;
+  const { servers, left, alive } = inItsOwnGroup(`
+    const pids = git(${JSON.stringify(leaves("sleep 60"))});
+    const servers = job(${JSON.stringify(`printf %s ${shellQuote(makefile)} | make -s -j2 -f -`)});
+    const left = await endLeft(mark);
+    console.log(JSON.stringify({ servers, left, alive: [ran(pids), ran(servers)] }));
+  `) as { servers: number[]; left: Left; alive: boolean[][] };
+  expect(servers).toEqual([expect.any(Number)]);
+  expect(left).toEqual({ ended: [expect.stringContaining("(sleep 60, ")], notTold: [] });
+  expect(alive).toEqual([[false], [true]]);
+});
+
+test.each<[string, string, number]>([
+  ["whose git still runs, is left alone with it", "spawn", 0],
+  ["whose git left a process, is left alone, and that process is not told: it gets no signal", "spawnSync", 1],
+])("a second run that a script starts meanwhile, and then ends, %s", (_, runs, notTold) => {
+  const dir = mkdtempSync(join(tmpdir(), "pharn-loop-two-runs-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const wait = `const wait = async (file) => {
+      for (let n = 0; n < 500 && !existsSync(file); n += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    };`;
+  // It looks once the first has.
+  const second = `
+    import { spawn, spawnSync } from "node:child_process"; import { existsSync, renameSync, writeFileSync } from "node:fs";
+    import { newMark, endLeft } from ${JSON.stringify(fileURLToPath(new URL("../../dist/left-running.js", import.meta.url)))};
+    ${wait}
+    const mark = await newMark();
+    const script = ${JSON.stringify(runs === "spawn" ? "echo $$; exec sleep 61" : leaves("sleep 61"))};
+    const [program, ...args] = [...mark.prefix, "/bin/sh", "-c", script];
+    const git = ${runs}(program, args, { stdio: ["ignore", "pipe", "ignore", mark.file], encoding: "utf8" });
+    const said = git.pid !== undefined && git.kill ? await new Promise((done) => git.stdout.once("data", done)) : git.stdout;
+    writeFileSync("new", String(Number(said))); renameSync("new", "git");
+    await wait("go");
+    git.kill?.();
+    writeFileSync("new", JSON.stringify(await endLeft(mark))); renameSync("new", "second");`;
+  writeFileSync(join(dir, "second.mjs"), second);
+  const starts = `cd ${shellQuote(dir)}; ${shellQuote(process.execPath)} second.mjs > /dev/null 2>&1 & echo $!`;
+  const { first, ends, git, still, after } = inItsOwnGroup(`
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    ${wait}
+    process.chdir(${JSON.stringify(dir)});
+    const [run] = job(${JSON.stringify(starts)});
+    const pids = git(${JSON.stringify(leaves("sleep 60"))});
+    await wait("git");
+    const theirs = Number(readFileSync("git", "utf8"));
+    const first = await endLeft(mark);
+    const still = [run, theirs].map((pid) => process.kill(pid, 0));
+    writeFileSync("go", "");
+    await wait("second");
+    const ends = JSON.parse(readFileSync("second", "utf8"));
+    console.log(JSON.stringify({ first, ends, git: theirs, still, after: ran([...pids, theirs]) }));
+  `) as { first: Left; ends: Left; git: number; still: boolean[]; after: boolean[] };
+  const theirs = expect.stringMatching(new RegExp(`^${git} \\(sleep 61, `));
+  expect(first).toEqual({ ended: [expect.stringContaining("(sleep 60, ")], notTold: Array(notTold).fill(theirs) });
+  expect(still).toEqual([true, true]);
+  // Each ends what its own gits left.
+  expect(ends).toEqual({ ended: Array(notTold).fill(theirs), notTold: [] });
+  expect(after).toEqual([false, false]);
+});
+
+describe.runIf(process.platform === "darwin")("on macOS", () => {
+  /** A chain of processes that ignore SIGTERM, each of which starts the next and ends, until `stop` is there or for 20 s. */
+  const chain = (stop: string, first: string): string =>
+    `${first}perl -e ${shellQuote(
+      `$SIG{TERM} = "IGNORE"; my $end = time + 20; while (time < $end && !-e "${stop}") ` +
+        "{ select(undef, undef, undef, 0.001); my $next = fork; exit if $next or !defined $next }",
+    )} > /dev/null 2>&1`;
+
+  test.each([
+    ["that keeps the file and that lsof does not show", ""],
+    ["that closes the file", "exec 3<&-; "],
+  ])("a chain of short processes %s is named, and never passed over in silence", (_, first) => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-chain-"));
+    const stop = join(dir, "stop");
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const left = inItsOwnGroup(`
+      import { writeFileSync } from "node:fs";
+      git(${JSON.stringify(chain(stop, first))});
+      let left;
+      try { left = await endLeft(mark); } finally { writeFileSync(${JSON.stringify(stop)}, ""); }
+      console.log(JSON.stringify(left));
+    `) as Left;
+    expect(left).toEqual({ ended: expect.any(Array), notTold: expect.any(Array) });
+    // One at a time, or two where the look falls between the start of the next and the end.
+    expect(left.notTold.length).toBeGreaterThan(0);
+    expect(left.notTold.every((text) => /^\d+ \(perl/.test(text))).toBe(true);
+  });
+
+  const under = (profile: string): string[] => ["/usr/bin/sandbox-exec", "-p", `(version 1)${profile}`];
+  const both = `
+    const pids = [...git(${JSON.stringify(leaves("sleep 60"))}), ...job(${JSON.stringify(leaves("sleep 61"))})];
+    const left = await endLeft(mark);
+    console.log(JSON.stringify({ pids, left, alive: ran(pids) }));`;
+
+  test("in another sandbox that starts no ps, what git left is ended, and a job started meanwhile stays", () => {
+    const { pids, left, alive } = inItsOwnGroup(both, under("(allow default)")) as Looked;
+    expect(left).toEqual({ ended: [expect.stringMatching(new RegExp(`^${pids[0]} \\(sleep`))], notTold: [] });
+    expect(alive).toEqual([false, true]);
+  });
+
+  test("in one that refuses to make a process nicer, what holds the file is ended, and such a job is not taken for another's: it is not told, and gets no signal", () => {
+    const { pids, left, alive } = inItsOwnGroup(both, under("(allow default)(deny system-sched)")) as Looked;
+    expect(left).toEqual({
+      ended: [expect.stringMatching(new RegExp(`^${pids[0]} \\(sleep`))],
+      notTold: [expect.stringMatching(new RegExp(`^${pids[1]} \\(sleep`))],
+    });
+    expect(alive).toEqual([false, true]);
+  });
+});
+
 /** A mark whose group is what `members` gives, for processes that are each in a group of their own. */
 const groupOf = (members: () => Member[] | null): GitMark => ({ prefix: [], file: -1, members, known: new Set() });
 
@@ -169,6 +306,71 @@ test("endLeft sends a signal to what is git's alone: SIGTERM, then SIGKILL to wh
     [stubborn.pid, "SIGKILL"],
   ]);
   expect([isAlive(person.pid), isAlive(untold.pid)]).toEqual([true, true]);
+});
+
+test.each([1_100, 5_100])(
+  "endLeft gives a process its second from SIGTERM on, and ends what goes on, when a look at the group takes %i ms",
+  async (takes) => {
+    // The clock alone goes on by that much in each look.
+    let later = 0;
+    const real = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => real() + later);
+    onTestFinished(() => clock.mockRestore());
+    const polite = await starts(WAITS, undefined, true);
+    const stubborn = await starts('trap "" TERM; echo; while :; do sleep 0.1; done', undefined, true);
+    const got: string[] = [];
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      got.push(`${pid === polite.pid ? "polite" : "stubborn"} ${signal}`);
+      (pid === polite.pid ? polite : stubborn).kill(signal as NodeJS.Signals);
+      return true;
+    });
+    onTestFinished(() => kill.mockRestore());
+    const has = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null;
+    let looks = 0;
+    const left = await endLeft({
+      ...groupOf(() => {
+        later += takes;
+        looks += 1;
+        // The first look and the second show both: the polite one ends in between, which is no error.
+        if (looks <= 2) return [memberOf(polite, "git's"), memberOf(stubborn, "git's")].slice(looks - 1);
+        return has(stubborn) ? [] : [memberOf(stubborn, "git's")];
+      }),
+    });
+    expect(got).toEqual(["polite SIGTERM", "stubborn SIGTERM", "stubborn SIGKILL"]);
+    expect(left).toEqual({ ended: [expect.any(String), expect.any(String)], notTold: [] });
+  },
+);
+
+test("endLeft throws when what git left goes on after SIGKILL, or is another process at each look", async () => {
+  let later = 0;
+  const real = performance.now.bind(performance);
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => real() + later);
+  const signals: string[] = [];
+  const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    signals.push(`${pid} ${signal}`);
+    return true;
+  });
+  onTestFinished(() => {
+    clock.mockRestore();
+    kill.mockRestore();
+  });
+  const goesOn = /git left processes running that do not end, or that go on starting others: /;
+  const after = (more: (look: number) => number) => {
+    let look = 0;
+    return endLeft(
+      groupOf(() => {
+        later += 900;
+        look += 1;
+        return [memberOf({ pid: more(look) }, "git's")];
+      }),
+    );
+  };
+  // No process has such ids, and no signal is sent: each is recorded alone.
+  await expect(after(() => 2 ** 30)).rejects.toThrow(goesOn);
+  expect(signals).toEqual([`${2 ** 30} SIGTERM`, `${2 ** 30} SIGKILL`]);
+  signals.length = 0;
+  await expect(after((look) => 2 ** 30 + look)).rejects.toThrow(goesOn);
+  expect(signals.every((sent) => sent.endsWith(" SIGTERM"))).toBe(true);
 });
 
 test("endLeft cuts a long command line, and names a process it cannot read by its program", async () => {

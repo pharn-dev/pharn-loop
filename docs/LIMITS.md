@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -603,11 +603,10 @@
     group, and goes on beside it ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). So end the process
     that the message names before you start again.
   - **The same code, where another sandbox on macOS hides the processes of the machine from `run`.** `run` then
-    says that it cannot look for what git left running, and goes on (a follow-up of
-    [CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
-  - **Two forms of a program that an earlier run's turn left in git's configuration**, at the start of the next `run`
-    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)): one leaves on macOS a chain of short processes
-    running, and one makes your branch a name for the run's.
+    says that it cannot look for what git left running, and goes on
+    ([CORE-1617](https://linear.app/pharn-dev/issue/CORE-1617)).
+  - **A program that an earlier run's turn left in git's configuration, which makes your branch a name for the next run's**
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -1895,22 +1894,32 @@
       - on Linux a limit on file locks that is this run's own number, which nothing raises again without root and the
         kernel does not enforce. A process with that number is git's. One with no limit is not.
 
-      What is git's gets SIGTERM, and SIGKILL after a second. So the daemon of `git credential-cache` ends when a
-      fetch of this `run` started it, and git asks for that password again.
-    - refuses to start, and sends no signal, when a process that started in the group meanwhile is not told: on macOS
-      one at least as nice as those gits that does not hold the file, on Linux one with another limit. That is a
-      program that took the mark off, a job of yours started with `nice` whose parent has ended, or a program that
-      Python or node started for git, since both close such a file. In a sandbox on macOS that refuses to make a process
-      nicer, it is any that started meanwhile, does not hold the file and whose parent has ended. The message names it. End
-      it if it is not yours, and start again.
+      What is git's gets SIGTERM, and SIGKILL when it still runs a second after that. So the daemon of
+      `git credential-cache` ends when a fetch of this `run` started it, and git asks for that password again.
+    - refuses to start, names the process and sends it no signal, when one that started in the group meanwhile is not
+      told, and it, or another such one, is there for a second: on macOS one at least as nice as those gits that is not
+      shown to hold the file, on Linux one with another limit. That is a program that took the mark off, a program that Python
+      or node started for git, since both close such a file, or on macOS one of a chain of processes that each start the
+      next and end at once: `ps` shows it, and `lsof`, which shows the file, does not. End what is not yours, and start again.
+    - can refuse so for a process of yours too, and sends that one no signal either. It is one that started in `run`'s
+      process group after `run` did and before its worktree was made, though not while `run -` waited for the task, whose
+      parent has ended, and which:
+      - on macOS is 6 or more nicer than `run`, such as a job a script starts with `nice -n 10`;
+      - on macOS is as nice as `run`, when `run` itself was started at nice 20, as in `nice -n 20 ./ci.sh`: no value is
+        higher, so every such job looks like git's;
+      - in a sandbox on macOS that refuses to make a process nicer, is any at all;
+      - on Linux has a limit on file locks that `run` does not have, or is any at all where the shell cannot set that limit;
+      - was left by the gits of another `run` in the same group.
     - leaves alone each process that lacks the mark, whether its parent still runs or not. Tested in one process group
       with `run`: a job a script starts meanwhile, what the program that writes the task of `run -` leaves running, a second
       `run`, a server that a target of `make -j` leaves, and the `tee` of a block at the end of a pipe in zsh. By reasoning
       alone: the same in a container where process 1 is in `run`'s group.
     - keeps the first gits in your process group: in one of their own Ctrl-C would not reach a fetch, and `ssh` could
       not ask for a passphrase on the terminal.
-    - says that it cannot look, and goes on, where the processes cannot be read (known gap above). In a sandbox that only
-      refuses to start `ps`, as Seatbelt does with a profile that allows everything, it looks as anywhere else.
+    - says that it cannot look, and goes on, where the processes cannot be read: in a sandbox on macOS that hides them
+      (known gap above), and, by reasoning alone, where `lsof` is missing or takes over 10 s, as beside a network mount
+      that does not answer. In a sandbox that only refuses to start `ps`, as Seatbelt does with a profile that allows
+      everything, it looks as anywhere else, but does not see the chain above.
     - copies the base again from its objects' content, and refuses to start when the configuration or the
       `package.json` it read is not what that copy holds: such a program can also change the first copy, a file of the
       system's temporary directory. What the setup command reaches is read again from the new copy. `run`
@@ -1931,8 +1940,9 @@
     mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. After a
     run of an agent you do not trust, read `.git/config` before you start another.
 
-    By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux a chain of
-    processes that each start the next within milliseconds, which a listing of `/proc` can miss, and a process that took
+    By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux the chain
+    above, which a listing of `/proc` can miss, since it shows each process at another moment and nothing there shows all
+    at one: `run` then says nothing of it; and a process that took
     the mark off and that another in `run`'s group takes in as its child. A new process that gets the id of one of git's
     between the reading and the signal, a few milliseconds, would get the signal.
 

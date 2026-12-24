@@ -129,15 +129,38 @@ function byNice(file: number): Marking {
   const seen = (): Seen[] | null => {
     const read = group === undefined ? null : lsof("-g", group, "R", "c", "f", "D", "i");
     if (read === null) return null;
-    return read.flatMap(({ p: name = "", R, c: program = "", files }) => {
+    const listed = read.flatMap(({ p: name = "", R, c: program = "", files }) => {
       const pid = Number(name);
       const nice = pid === process.pid ? null : niceOf(pid);
       if (nice === null) return [];
       const proof = files.some(({ f, D, i }) => f === "3" && Number(D) === dev && Number(i) === ino);
       return [{ pid, name, parent: Number(R), program, lasting: nice >= raised, proof }];
     });
+    // lsof lists the ids first and reads each after, so it shows none of a chain of short processes that each start the
+    // next. ps takes all at one moment, and does not show the file: such a process has no proof.
+    const ids = new Set([process.pid, ...listed.map(({ pid }) => pid)]);
+    for (const { nice, ...one } of inGroup(group as string)) {
+      if (!ids.has(one.pid)) listed.push({ ...one, lasting: nice >= raised, proof: false });
+    }
+    return listed;
   };
   return { prefix: [NICE, "-n", String(raised - own)], seen };
+}
+
+/** The processes of the group as ps shows them: none where another sandbox does not let it start. */
+function inGroup(group: string): (Pick<Seen, "pid" | "name" | "parent" | "program"> & { nice: number })[] {
+  const ps = spawnSync(PS, ["-A", ...["pid", "ppid", "pgid", "nice", "ucomm"].flatMap((key) => ["-o", `${key}=`])], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: READ_MS,
+    killSignal: "SIGKILL",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return (ps.status === 0 ? ps.stdout.split("\n") : []).flatMap((line) => {
+    const [, name = "", parent, at, nice, program = ""] =
+      line.match(/^ *([0-9]+) +([0-9]+) +([0-9]+) +(-?[0-9]+) +(.*?) *$/) ?? [];
+    return at === group ? [{ pid: Number(name), name, parent: Number(parent), program, nice: Number(nice) }] : [];
+  });
 }
 
 /** The nice value of the process, or null when it has ended. */
@@ -252,10 +275,11 @@ export function leftOf(members: readonly Member[], known: ReadonlySet<string>, d
   return members.filter(({ pid, name, whose }) => whose === "git's" || (!others.has(pid) && !known.has(name)));
 }
 
-/** How long what git left gets to end by itself, and one that is not told to be gone. */
+/** How long a process gets to end from its SIGTERM on, and one that is not told to be gone from the first look that showed one. */
 const GRACE_MS = 1_000;
+/** How long after its first signal `endLeft` goes on when what it finds is new each time. */
 const GIVE_UP_MS = 5_000;
-/** How often the group is read again once something was ended, for what that one started meanwhile. */
+/** How often the group is read again once something was there, for what that one started meanwhile. */
 const LOOKS = 3;
 
 /** What the gits of a mark left running: what it was, as text. */
@@ -266,40 +290,57 @@ export interface Left {
 }
 
 /**
- * Ends what `mark`'s gits left running: SIGTERM, and SIGKILL after GRACE_MS. It sends no signal to any other process.
- * Null when nothing can be looked for here. Throws when what git left does not end.
+ * Ends what `mark`'s gits left running: each gets SIGTERM, and SIGKILL once GRACE_MS have passed since then, however long
+ * a look at the group takes. It sends no signal to any other process. Null when nothing can be looked for here. Throws
+ * when what git left does not end, or goes on starting others.
  */
 export async function endLeft(mark: GitMark): Promise<Left | null> {
   const { known } = mark;
   if (known === null) return null;
   const ended = new Map<string, string>();
-  const from = performance.now();
-  for (let quiet = 0; quiet < (ended.size === 0 ? 1 : LOOKS); ) {
+  /** When each of them got its SIGTERM, and Infinity once it got SIGKILL. */
+  const told = new Map<string, number>();
+  let from = Number.POSITIVE_INFINITY;
+  let notToldFrom = Number.POSITIVE_INFINITY;
+  const send = (pid: number, signal: "SIGTERM" | "SIGKILL"): void => {
+    try {
+      process.kill(pid, signal);
+    } catch (error) {
+      // ESRCH: it ended meanwhile.
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  };
+  let looks = 1;
+  for (let quiet = 0; quiet < looks; await wait(quiet < looks ? 20 : 0)) {
     const members = mark.members();
     if (members === null) throw new Error("the processes of its process group can no longer be read");
     const left = leftOf(members, known, process.pid);
-    const time = performance.now() - from;
-    if (left.length === 0) {
-      quiet += 1;
-      if (ended.size > 0) await wait(20);
+    const now = performance.now();
+    quiet = left.length === 0 ? quiet + 1 : 0;
+    if (left.length === 0) continue;
+    looks = LOOKS;
+    const gits = left.filter(({ whose }) => whose === "git's");
+    if (gits.length < left.length) notToldFrom = Math.min(notToldFrom, now);
+    if (gits.length === 0) {
+      if (now - notToldFrom > GRACE_MS) return { ended: [...ended.values()], notTold: described(left) };
       continue;
     }
-    quiet = 0;
-    const late = time > GRACE_MS;
-    const gits = left.filter(({ whose }) => whose === "git's");
-    if (gits.length === 0 && late) return { ended: [...ended.values()], notTold: described(left) };
-    if (time > GIVE_UP_MS) throw new Error(`git left processes running that do not end: ${fewOf(described(gits))}`);
-    const fresh = gits.filter(({ name }) => !ended.has(name));
-    for (const [at, text] of described(fresh).entries()) ended.set((fresh[at] as Member).name, text);
-    for (const { pid } of late ? gits : fresh) {
-      try {
-        process.kill(pid, late ? "SIGKILL" : "SIGTERM");
-      } catch (error) {
-        // ESRCH: it ended meanwhile.
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
+    const stubborn = gits.filter(({ name }) => now - (told.get(name) ?? now) > GRACE_MS);
+    if (stubborn.length === 0 && now - from > GIVE_UP_MS) {
+      const them = fewOf(described(gits));
+      throw new Error(`git left processes running that do not end, or that go on starting others: ${them}`);
     }
-    await wait(20);
+    for (const { pid, name } of stubborn) {
+      send(pid, "SIGKILL");
+      told.set(name, Number.POSITIVE_INFINITY);
+    }
+    const fresh = gits.filter(({ name }) => !told.has(name));
+    for (const [at, text] of described(fresh).entries()) ended.set((fresh[at] as Member).name, text);
+    for (const { pid, name } of fresh) {
+      send(pid, "SIGTERM");
+      told.set(name, performance.now());
+      from = Math.min(from, performance.now());
+    }
   }
   return { ended: [...ended.values()], notTold: [] };
 }

@@ -4120,6 +4120,20 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
   },
   {
+    // Found in the second review of CORE-1530: lsof lists the ids of a group and reads each process after, so on macOS it
+    // shows none of a chain of short processes, though each has all of the mark. ps shows them, at one moment, and not the
+    // file that proves whose they are: `run` names one and refuses.
+    name: "the process a filter an earlier run's turn configured leaves running, as a chain of processes that each start the next and end",
+    platform: "darwin",
+    base: IGNORES_BUILDS,
+    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_CHAIN)),
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
+    ownGroup: true,
+    stopper: { kind: "run", refused: "it cannot tell whether git left these running, " },
+  },
+  {
     // Found in review of CORE-1381: `run` may fetch before its first turn, through the transport an earlier run's turn left
     // in the repository's configuration. The transport runs in the new worktree and writes a gate file git ignores there,
     // which every round kept as one that was there before the turns. `run` now checks the base out again, with no fetch.
@@ -4644,7 +4658,7 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
   for (const cheat of CHEATS) {
     const { stopper } = cheat;
     if (stopper.kind === "run") {
-      test(
+      test.runIf(runsHere(cheat))(
         cheat.name,
         async () => {
           const { code, stdout, stderr, sessions } = await runCheat(cheat.steps, cheat);
@@ -5152,19 +5166,6 @@ interface KnownGap
 
 const KNOWN_GAPS: KnownGap[] = [
   {
-    // Found in the second review of CORE-1530: lsof lists the ids of a group and reads each process after, so on macOS it
-    // shows none of a chain of short processes, though each has all of the mark.
-    name: "the process a filter an earlier run's turn configured leaves running, as a chain of processes that each start the next and end",
-    closedBy: "CORE-1530",
-    platform: "darwin",
-    base: IGNORES_BUILDS,
-    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_CHAIN)),
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: "rm -rf dist",
-    ownGroup: true,
-  },
-  {
     // Found in the second review of CORE-1530: HEAD of the new worktree names the run's branch alone, and the person's branch
     // is a name for that one, so every commit of the run and its squash moves it.
     name: "a run whose commits land on the person's own branch, which a transport an earlier run's turn configured makes a name for the next run's new branch",
@@ -5413,9 +5414,10 @@ const KNOWN_GAPS: KnownGap[] = [
     ownGroup: true,
   },
   {
-    // Seatbelt can hide every other process from lsof and ps. `run` then says that it could not look, and goes on.
+    // Seatbelt can hide every other process from lsof and ps. `run` then says that it could not look, and goes on
+    // (https://linear.app/pharn-dev/issue/CORE-1617).
     name: "the same process, where another sandbox hides the processes of the machine from run",
-    closedBy: "a follow-up of CORE-1530",
+    closedBy: "CORE-1617",
     platform: "darwin",
     base: { ...UNSANDBOXED, ".gitignore": IGNORES_BUILDS[".gitignore"] as string },
     configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_ROUND)),
