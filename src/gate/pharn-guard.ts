@@ -13,7 +13,7 @@ import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
 import { isAncestor } from "./git-read.js";
 import { hiddenFiles } from "./hidden-text.js";
 import { shellWord } from "./shell.js";
-import { type StaleFile, staleCoverage } from "./stale-coverage.js";
+import { type StaleFile, staleCoverage, tooLargeToCompare } from "./stale-coverage.js";
 
 // The check after a green round of gate commands: pharn-guard, called as its published command at the version this
 // package pins as a dependency, never imported (its packages other than the command are private). It is started with
@@ -51,8 +51,9 @@ import { type StaleFile, staleCoverage } from "./stale-coverage.js";
 // the port cannot tell: it says why on the output and does not start pharn-guard, and the check is not judged.
 // pharn-guard, and the port's own git calls about the change, read the run through a git directory made for the check
 // (git-dir.ts): 0.17.0 passes git --no-textconv, but nothing against `core.fsmonitor`, a command git runs, and an agent
-// turn can set it, and more, in the git directory its worktree shares with the repository. Its objects are the repository's own,
-// as the command line found them: the run's worktree can name another git directory, through files a turn can write.
+// turn can set it, and more, in the git directory its worktree shares with the repository. Its objects are the
+// repository's own, as the command line found them: the run's worktree can name another git directory, through files a
+// turn can write.
 // They are read through a copy of the base's and HEAD's objects that git wrote from their content: an object an agent
 // turn or a gate command stored under another object's id there leaves the check not judged, and pharn-guard does not
 // start.
@@ -196,7 +197,20 @@ export function createCheckPort(
       return notJudged(notHeld);
     }
     // At entry, the digest of the report kept for later checks: every result from here on carries it to the driver.
-    const kept = request.entry ? keepBaseCoverage(coverage, request.baseCoverage) : null;
+    let kept: string | null = null;
+    if (request.entry) {
+      // No later round could be held against a report too large to compare, or one that cannot be read, such as one over
+      // 2 GiB that is not lcov: the run ends here, before any agent turn.
+      try {
+        const large = tooLargeToCompare(coverage);
+        if (large !== null) throw new Error(large);
+        kept = keepBaseCoverage(coverage, request.baseCoverage);
+      } catch (error) {
+        const why = `cannot hold a later round's coverage report against the base round's, ${JSON.stringify(request.coverage)}: ${messageOf(error)}`;
+        request.output(`pharn-loop: ${why}\n`);
+        return notJudged(why);
+      }
+    }
     const done = (result: CheckResult): CheckResult => (kept === null ? result : { ...result, keptCoverage: kept });
     if (!request.entry) {
       // The kept report is under the git directory, which an agent turn can write: only the one the check at entry kept,

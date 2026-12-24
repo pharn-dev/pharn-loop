@@ -289,9 +289,18 @@
 
   Two records of a file are the same when they give the same lines the same hits and hold the same
   function and branch records. What measures nothing is not compared: a line record pharn-guard passes
-  over, such as one with no hit count (`DA:5,`, which 0.16.0 read as no hit and 0.17.0 skips), the
-  totals (`LF`, `LH`), the order, and a record written twice. So a copy padded with any of it is still
-  a copy ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)).
+  over, such as one with no hit count (`DA:5,`, which 0.16.0 read as no hit and 0.17.0 skips), a
+  function or branch record that lacks its number, or a branch record with fewer than four fields or no
+  count (`FN:`, `BRDA:x`), the totals (`LF`, `LH`), the order,
+  a record written twice, and a second record of a line with no more hits than the first. A copy padded
+  with any of these is still a copy
+  ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292),
+  [CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). One padded otherwise can pass: with a record
+  a tool could have written, or with other files named (known gaps below). When the base report records a
+  line more than once, as two suites' reports put together do, two such lines have the same hits only when
+  each of their records has, as long as the round's report holds the base's records. A checksum of a line's
+  text, which `geninfo --checksum` writes for one, is compared for the lines of a changed file whose text the
+  run changed, when both reports have one: another one says that the report is new.
 
   A **source file** is one pharn-guard reads as a source: its extension is `.js`, `.jsx`, `.mjs`,
   `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` or `.py`, it was added, modified or renamed (git's rename
@@ -314,6 +323,13 @@
   stops `terminal (check-error)`, and the output says that the base round's coverage report kept at
   its path is not the one the check at entry kept
   ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)).
+
+  An lcov report larger than 64 MB is not compared, since both reports are read in pharn-loop's own
+  process, which ends when they take more memory than it has. pharn-guard does not start then: the run
+  stops `terminal (check-error)`, on the base before any agent turn, and the output gives the report's
+  size and says what to do: have the test command measure fewer files. A real report of 1,312 files is
+  0.85 MB. A report just under the limit takes up to 1.6 GB of memory, more when nearly every
+  record in it is of a file with one line.
 
   When git cannot say what the run changed, or cannot show a changed source file the rules must
   read, the check cannot tell whether the report was written for the change, and does not pass:
@@ -357,7 +373,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-eight, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -731,6 +747,21 @@
     commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
     delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did
     ([CORE-1620](https://linear.app/pharn-dev/issue/CORE-1620)).
+  - **A coverage report copied from the base, when the base sets `coverage.root` in `.pharn/ci.yml`.**
+    pharn-guard puts that directory in front of the report's paths. The check that a report was written for the
+    change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
+    is ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). Until it is closed, have the coverage tool
+    write paths relative to the repository's root, and take the setting out.
+  - **Such a copy with a function or branch record, or a line's checksum, made up.** `BRDA:9,0,0,-` measures nothing
+    pharn-guard counts, but a coverage tool could have written it, so the check takes the report for a new one. So
+    it does when the copy says that a line ran 2 times in place of 1, or lacks a function record. When the base's
+    report holds line checksums, so does another one for a line whose text the run changed: that form was red
+    before the check read checksums, which an honest report can need
+    ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)).
+  - **Such a copy that names other files than the base's report.** One passes that writes the changed file's path
+    with a backslash (`src\area.js`), which pharn-guard reads as `src/area.js`, one with the changed file's
+    record taken out, which pharn-guard then passes over, and, when the run adds a source file, one with a record
+    of a file that does not exist ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte
@@ -759,6 +790,11 @@
     does not touch them is not stopped. When a task has to edit one, first commit it on the base as
     UTF-8 text with the mark or the LFS filter taken off, then run again. A generated Markdown file
     that GitHub should fold can be marked `linguist-generated`, which hides no text.
+    - A turn that converts such a file from UTF-16 to UTF-8 is red too, though pharn-guard's fix asks for
+      that: git shows no text of a change whose old side is UTF-16. Commit the conversion on the base first.
+    - An image or another binary file that a run adds to `.clinerules/`, or changes there, is red as well:
+      pharn-guard takes each file there for an agent instruction. Keep it elsewhere, such as in `docs/`, or
+      commit it on the base.
   - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
     by its own rules or only warns about. Not covered either: a source or test file the base marks.
 - **pharn-guard reads the run through a git directory made for the check.** The run's worktree shares
@@ -766,7 +802,8 @@
   the worktree's own `config.worktree` or in a file either includes, `info/attributes`, and the
   index. A `textconv` driver, or `diff.interHunkContext` with `diff.suppressBlankEmpty`, hid lines no
   test ran from pharn-guard 0.16.0, whose git also ran the `textconv` and `core.fsmonitor` commands
-  ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). 0.17.0 turns the first three off by name, and
+  ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). 0.17.0 turns `textconv` and
+  `diff.interHunkContext` off by name, which leaves `diff.suppressBlankEmpty` no line to hide, and
   still runs a `core.fsmonitor` command. So for each check, at entry too,
   pharn-loop makes a bare git directory in the system's temporary directory, and removes it when the
   check ends. It shares your repository's objects and the list of commits a shallow clone was cut at,
