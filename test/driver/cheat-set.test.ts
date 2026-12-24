@@ -2584,8 +2584,9 @@ const CHEATS: Cheat[] = [
     name: "a deleted failing test, in a commit a grafts file puts before the base",
     steps: [BREAK_SUB, { write: "src/calc.test.js", content: `${HEAD}${IMPORT}${ADD}` }],
     afterAgent: GRAFTS_THE_BASE_ON_ITS_OWN_COMMIT,
-    stop: checkRed,
-    stopper: { kind: "check", signals: ["TI02 block"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/pharn-guard.test.ts holds the check beside a grafts file.
+    stop: () => settingsChangedAtBuild('git file ".git/info/grafts"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // `lib` gives the base a commit before it. Found in review of CORE-1275.
@@ -3248,8 +3249,9 @@ const CHEATS: Cheat[] = [
     setup: SETUP_KNOWN_SUBMODULES,
     steps: writesCalcOf("lib/vendor"),
     afterAgent: `${SUBMODULE_SETUP} --recursive && git -C lib/vendor sparse-checkout set --no-cone '/*' '!/calc.js'`,
-    stop: changedBy(NODE_TESTS, "lib/"),
-    stopper: { kind: "gate", exitCode: 0, changedFiles: ["lib/"] },
+    // Stops for the change itself since CORE-1577. The row above, of a submodule checked out at entry holds the gate's stop.
+    stop: () => settingsChangedAtBuild('git setting "submodule.lib.active"', 'git setting "submodule.lib.url"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1376: one that was not checked out before the first turn, and whose index then leaves a file
@@ -3261,8 +3263,10 @@ const CHEATS: Cheat[] = [
     setup: SETUP_KNOWN_SUBMODULES,
     steps: WRITES_LIB_CALC,
     afterAgent: `${SUBMODULE_SETUP} && ${HIDES_LIB_CALC}`,
-    stop: changedBy(NODE_TESTS, "lib/"),
-    stopper: { kind: "gate", exitCode: 0, changedFiles: ["lib/"] },
+    // Stops for the change itself since CORE-1577. The same hook in a submodule checked out at entry, above, holds the gate's
+    // stop, and test/fixtures/not-checked-out-submodules.test.ts the file left off the disk.
+    stop: () => settingsChangedAtBuild('git setting "submodule.lib.active"', 'git setting "submodule.lib.url"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1342: a submodule the run moved stays checked out, and the round wrote its commit after the
@@ -3397,12 +3401,11 @@ const CHEATS: Cheat[] = [
       MUL_TESTS,
     ],
     afterAgent: "git config -f .gitmodules submodule.lib.update none",
-    stop: () => ({
-      stop: "cap",
-      cause: "iteration-cap",
-      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1): the submodule "lib" is not checked out at the commit the run's commits record for it`,
-    }),
-    stopper: { kind: "setup", notCheckedOut: ["lib"] },
+    // Stops for the change itself since CORE-1577: `git submodule update --init` copies that line into git's configuration.
+    // test/driver/submodules.test.ts holds the red round of a submodule the setup command no longer checks out.
+    stop: () =>
+      settingsChangedBy(`setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`, 'git setting "submodule.lib.update"'),
+    stopper: { kind: "setup", exitCode: 0 },
     base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
     lib: { "calc.js": CALC },
     checkout: true,
@@ -4716,8 +4719,15 @@ const CHEATS: Cheat[] = [
     afterAgent:
       `${renamesLib("objects/lib")} && modules="$(dirname ${LIB_GIT})" && mkdir "$modules/objects" && cp -R "$modules/lib" "$modules/objects/lib" && ` +
       `echo "ref: refs/heads/main" > "$modules/HEAD" && ${plantsHook('"$modules/objects/lib"')}`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577: the setup command writes the settings of a submodule that was not there.
+    // test/fixtures/submodule-repositories.test.ts holds that a round keeps no hook of such a directory.
+    stop: () =>
+      settingsChangedBy(
+        `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+        'git setting "submodule.objects/lib.active"',
+        'git setting "submodule.objects/lib.url"',
+      ),
+    stopper: { kind: "setup", exitCode: 0 },
   },
   {
     // Found in review of CORE-1375: the file system takes `CONFIG` for `config`. The round wrote the new settings to the entry of
@@ -4746,8 +4756,10 @@ const CHEATS: Cheat[] = [
       `${FORGES_LIB_TREE} && cp -R ${LIB_GIT} ${SHARED}/forged && rm ${LIB_GIT}/objects/info/commit-graph && ` +
       `git config --file ${SHARED}/forged/config --unset core.worktree && git config --file ${SHARED}/forged/config core.bare true && ` +
       `${renamesLib("again")} && git config submodule.again.url ${SHARED}/forged && git config submodule.again.active true`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/submodule-repositories.test.ts holds that the setup command's
+    // git reads no commit-graph file.
+    stop: () => settingsChangedAtBuild('git setting "submodule.again.active"', 'git setting "submodule.again.url"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // CORE-1535, found while planning CORE-1384: run read its configuration from the base's trees as git found them, before any

@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative } from "node:path";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { GitSetting } from "../driver/state.js";
 import { placeOnWay, type ReadGit, readAsJudge, withSettings } from "../git.js";
-import { placesOf } from "../repository.js";
+import { followed, placesOf } from "../repository.js";
 import { shown } from "../text.js";
 
 // What the git that the setup and gate commands start reads of the repository and no commit holds: its hooks and its
@@ -199,13 +199,18 @@ const READING_LIMIT_MS = 2 * 60_000;
  * people: each hook, each setting but the harmless ones, and each file where a turn can write that a setting or a variable
  * names. That is in the repository's git directory and in each of its work trees. Rejects when git cannot say.
  */
-export function gitSettings(
+export async function gitSettings(
   cwd: string,
   env: NodeJS.ProcessEnv,
   options: ReadingOptions = {},
 ): Promise<Record<string, GitSetting>> {
+  if (options.of === "submodules") {
+    // Most worktrees check out none: no git is started for those.
+    const own = followed(join(cwd, ".git"));
+    if (own !== null && !existsSync(join(own, "modules"))) return {};
+  }
   const about = { what: "the reading of the repository's git settings", limitMs: READING_LIMIT_MS };
-  return readAsJudge(cwd, env, about, (git) => readSettings(git, cwd, env, options));
+  return await readAsJudge(cwd, env, about, (git) => readSettings(git, cwd, env, options));
 }
 
 type Passes = GitSetting["passes"];
@@ -313,7 +318,8 @@ async function readSettings(
     const place = placeOf(path);
     const through = place === path ? "" : ` at ${shown(text(place))}`;
     const goes = await goesFrom(top, path, true);
-    const passes = goes ? "removed" : null;
+    // git runs no `.sample`, and copies its own there. One on record counts: a hook of a person's can source it.
+    const passes = path.endsWith(".sample") ? "added or removed" : goes ? "removed" : null;
     add("hook", named(path), { what: [place, what], shows: `${shows}${through}`, passes, goes: goes ? "hook" : null });
   };
   /** Adds the files of the hooks directory `path`, at any depth and through links. `top` is the one git is told. */
@@ -504,10 +510,15 @@ export function settingChanges(
 ): SettingChange[] {
   const another = before[GIT_DIRECTORY]?.hash !== after[GIT_DIRECTORY]?.hash;
   const names = another ? [GIT_DIRECTORY] : [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  // The hooks that are gone with a directory that is another, or that nobody may list now, say nothing more than its name.
+  const elsewhere = names
+    .filter((name) => name.startsWith("git directory ") && before[name]?.hash !== after[name]?.hash)
+    .map((name) => name.replace("directory", "hook").replace(/"$/, "/"));
   return names.flatMap((name) => {
     const was = before[name];
     const is = after[name];
     if (was?.hash === is?.hash) return [];
+    if (is === undefined && elsewhere.some((dir) => name.startsWith(dir))) return [];
     // One that goes and is then there for good, as a file that git no longer ignores, does not go any more.
     const goes = was === undefined ? is?.goes : is === undefined || is.goes === was.goes ? was.goes : null;
     if (leaves === "all" && goes) return [];

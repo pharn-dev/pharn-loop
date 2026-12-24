@@ -1489,7 +1489,7 @@
     record: a gate file git ignores that the setup command writes, and an entry command reads, is
     not compared.
   - **The repository's hooks and git settings** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)), which no commit holds and which
-    decide what git runs and says in the setup and gate commands: each file of `.git/hooks`, a `.sample` included, and of
+    decide what git runs and says in the setup and gate commands: each file of `.git/hooks`, a `.sample` that changes included, and of
     the directory `core.hooksPath` names; each setting of `.git/config`, of `config.worktree` and of the files they
     include, whatever an include's condition says; `.git/info/attributes` and `grafts`; and each file in the repository's git directory
     or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper. Where a
@@ -1508,8 +1508,8 @@
     - **A setup command may install the same hooks and settings each round, and only the same**: the same bytes, the same
       permission to execute, the same place that a link leads to, and the same values in the same file. Then it stops
       nothing, as with husky, lefthook and pre-commit, whose hooks hold no time. One that writes other hooks or settings
-      than at entry stops the run. That is what a hook tool does when the turn changed the file it reads and, since a run
-      cannot tell the two apart, also what an honest setup command does that puts a time or a new temporary path in a hook
+      than at entry stops the run. That is what a hook tool does when the turn changed the file it reads, what
+      `git submodule update --init` does for a submodule the turn added and, since a run cannot tell them apart, also what an honest setup command does that puts a time or a new temporary path in a hook
       or a setting.
     - **What git ignores in the run's worktree** goes at the start of a round, so it may be gone. A hook that a build or
       fix turn writes there stops nothing, since a round follows, as with an `npm install` that installs husky's `.husky/_`

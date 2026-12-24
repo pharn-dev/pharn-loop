@@ -472,7 +472,7 @@ describe("what a turn adds or changes is named", () => {
       chmodSync(join(git, "hooks"), 0o755);
       renameSync(join(git, "hooks"), join(git, "was"));
       symlinkSync(join(tree, "gen/hooks"), join(git, "hooks"));
-      expect(await since(recorded)).toContain('git directory ".git/hooks"');
+      expect(await since(recorded)).toEqual(['git directory ".git/hooks"']);
       rmSync(join(git, "hooks"));
       renameSync(join(git, "was"), join(git, "hooks"));
     }),
@@ -556,6 +556,10 @@ describe("what a turn adds or changes is named", () => {
         'git hook ".git/hooks/lib.sample"',
         'git hook ".git/hooks/reference-transaction"',
       ]);
+      // git copies its own samples there.
+      rmSync(join(git, "hooks"), { recursive: true });
+      harmless(join(git, "hooks/pre-commit.sample"));
+      expect(await since(recorded)).toEqual([]);
     }),
   );
 
@@ -644,7 +648,7 @@ describe("what a turn adds or changes is named", () => {
   );
 
   test(
-    "a remote, a URL to use in place of another, an attribute and what git diff --check refuses",
+    "a remote, a URL to use in place of another, an attribute, a graft and what git diff --check refuses",
     inRepository(async () => {
       const recorded = await record();
       set("remote.origin.url", "https://h.invalid/x");
@@ -652,8 +656,10 @@ describe("what a turn adds or changes is named", () => {
       set("core.whitespace", "-trailing-space");
       mkdirSync(join(git, "info"), { recursive: true });
       writeFileSync(join(git, "info/attributes"), "*.js -whitespace\n");
+      writeFileSync(join(git, "info/grafts"), "");
       expect(await since(recorded)).toEqual([
         'git file ".git/info/attributes"',
+        'git file ".git/info/grafts"',
         'git setting "core.whitespace"',
         'git setting "remote.origin.url"',
         'git setting "url.https://h.invalid/.insteadof"',
@@ -849,9 +855,10 @@ describe("what stops no run", () => {
       plant(join(tree, "gen/_/pre-commit"));
       plant(join(tree, "gen/_/sub/x"));
       symlinkSync("../../a.txt", join(tree, "gen/_/link"));
+      symlinkSync("../../cfg", join(tree, "gen/_/dir"));
       expect(await since(recorded, "hooks")).toEqual([]);
       // After a setup or a gate command nothing removes them.
-      const all = ["link", "pre-commit", "sub/x"].map((name) => `git hook "gen/_/${name}"`);
+      const all = ["dir", "dir/a.cfg", "link", "pre-commit", "sub/x"].map((name) => `git hook "gen/_/${name}"`);
       expect(await since(recorded)).toEqual(all);
     }),
   );
@@ -886,6 +893,25 @@ describe("what stops no run", () => {
       expect(await since(recorded, "hooks")).not.toEqual([]);
       set("alias.zz", "status");
       expect(await since(recorded, "all")).toEqual(['git setting "alias.zz"']);
+    }),
+  );
+
+  test(
+    "one that is there twice only where both may go: a setting that another file sets too, and a file that two of them name",
+    inRepository(async () => {
+      mkdirSync(join(tree, "gen"));
+      writeFileSync(join(tree, "gen/a.cfg"), "[alias]\n\tzz = status\n");
+      set("include.path", join(tree, "gen/a.cfg"));
+      set("alias.zz", "status");
+      const both = await record();
+      rmSync(join(tree, "gen"), { recursive: true });
+      expect(await since(both, "all")).toEqual(['git setting "alias.zz"']);
+      // A program that the turn names in the global configuration, and includes by one of the repository.
+      const recorded = await record();
+      writeFileSync(join(git, "x"), "");
+      globally(`[alias]\n\tx = !sh ${join(git, "x")}\n`);
+      set("include.path", join(git, "x"));
+      expect(await since(recorded)).toContain('git file ".git/x"');
     }),
   );
 
