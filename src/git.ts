@@ -2948,7 +2948,7 @@ export function createGit(
     return found;
   };
   /**
-   * Writes the index of the work tree at `cwd`, just staged or committed, again in a later second. git hashes a file again
+   * Writes the index of the work tree at `cwd`, just staged, again in a later second. git hashes a file again
    * when its time is not before the index's, in whole seconds: one a turn wrote just before its commit would be read by
    * `tree` with a filter off that ran at the commit, such as nbstripout's, so the tree would not be the commit's
    * (CORE-1393). git compares each such file, with the filters `run` gives it, before it writes. It waits a second at
@@ -3383,9 +3383,10 @@ export function createGit(
       const run = (call: StagingCall, from = quiet): Promise<void> =>
         runGit(cwd, call, { env: from, deadline, limitMs });
       const settled = await stageTurn(cwd, before, quiet, run);
-      await run({ args: ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message] });
       const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
       if (!settled && configRecords(programListing(cwd, quiet)).some(leftOff)) await settleIndex(cwd, run);
+      // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit already.
+      await run({ args: ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message] });
     },
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);

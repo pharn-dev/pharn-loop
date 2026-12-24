@@ -1035,6 +1035,21 @@ describe("commitAll", () => {
       );
     });
 
+    test("runs no more once HEAD is the turn's commit: one that then fails would report a turn that is committed as not", async () => {
+      const { repo, git, base, path, inPath } = withFilter(UPPER);
+      const ref = join(repo.dir, ".git", "refs", "heads", BRANCH);
+      repo.git("config", "filter.x.clean", `grep -q ${base} ${shellQuote(ref)} && ${UPPER}`);
+      repo.git("config", "filter.x.required", "true");
+      writeFileSync(join(path, "base.key"), "secret\n");
+      // git reads a file of a later time than the index again whenever it writes the index, whatever the clock says.
+      const later = Date.now() / 1000 + 3600;
+      utimesSync(join(path, "base.key"), later, later);
+
+      await git.commitAll(path, "turn");
+
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
+    });
+
     test("that leaves a process in a session of its own, holding git's output, does not hold the commit", async () => {
       const { repo, git, path, inPath } = withFilter(UPPER);
       const pid = join(repo.stateHome, "pid");
