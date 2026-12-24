@@ -178,7 +178,7 @@ describe("the acceptance criteria", () => {
     // The task is never committed: it lives in the run's state only.
     expect(repo.git("log", "--format=%B", `${state.base}..${ref}`)).not.toContain(TASK);
     expect(ran.stdout).toBe(
-      `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-guard 0.16.0\n${CI_LINES}` +
+      `run ${state.id}\nbranch: ${state.branch}\nworktree: ${state.root}\ngate: pharn-guard 0.17.0\n${CI_LINES}` +
         `${gateSandboxLine(state)}config: none at ${state.base}: the command line's options only\n` +
         `stop: green (gate-passed): gate (iteration 2)\n${whereLines(state)}`,
     );

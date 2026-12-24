@@ -6,7 +6,7 @@ import { nulFields, readGit } from "./git-read.js";
 // Whether the coverage report was written for the run's change, read before pharn-guard starts. pharn-guard counts an
 // added line only when the report holds a record for it, and passes over a changed file the report does not name: a
 // report copied from the base commit leaves out every line the run added past the base's lines, and so passes a
-// threshold with nothing measured. pharn-guard 0.16.0 has no rule of its own for this: it reports COVERAGE_PATHS_UNMATCHED
+// threshold with nothing measured. pharn-guard 0.17.0 has no rule of its own for this: it reports COVERAGE_PATHS_UNMATCHED
 // only when the report names no tracked file at all.
 //
 // The rule cannot ask for a record on each added line. A coverage tool records the first line of each statement, not
@@ -143,7 +143,7 @@ const LANGUAGES: ReadonlyMap<string, Language> = new Map([
   ["py", "py"],
 ]);
 
-/** The language of a source file by its extension, as pharn-guard 0.16.0 reads it (`sourceLanguage`), or null. */
+/** The language of a source file by its extension, as pharn-guard 0.17.0 reads it (`sourceLanguage`), or null. */
 export function sourceLanguage(path: string): Language | null {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
@@ -159,7 +159,7 @@ const TEST_NAMES = [
   /_test\.go$/,
 ];
 
-/** True for a test file as pharn-guard 0.16.0 names one (`isTestFile`): by its name, or a directory it is in. */
+/** True for a test file as pharn-guard 0.17.0 names one (`isTestFile`): by its name, or a directory it is in. */
 export function isTestFile(path: string): boolean {
   const segments = path.split("/");
   const name = segments.at(-1) ?? "";

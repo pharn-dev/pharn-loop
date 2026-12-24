@@ -30,13 +30,37 @@ function made(env: NodeJS.ProcessEnv, cwd: string): GitDir {
   return git;
 }
 
-/** What pharn-guard 0.16.0 asks git, with its own arguments. */
+/**
+ * What pharn-guard 0.17.0 asks git, with its own arguments, and the diff with only those that 0.16.0 gave it: the
+ * others turn off some of the settings below by name, and the check's git directory has to hold without them.
+ */
 function read(env: NodeJS.ProcessEnv, cwd: string, base: string): string[] {
   const prefixes = ["--src-prefix=a/", "--dst-prefix=b/"];
   return [
     ["rev-parse", "--show-toplevel"],
     ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD^{commit}"],
     ["merge-base", base, "HEAD"],
+    [
+      "diff",
+      "--no-relative",
+      "-O/dev/null",
+      "--unified=0",
+      "--inter-hunk-context=0",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--submodule=short",
+      "--ignore-submodules=none",
+      "--diff-algorithm=myers",
+      "--indent-heuristic",
+      "--find-renames",
+      "-l1000",
+      ...prefixes,
+      "--end-of-options",
+      `${base}...HEAD`,
+    ],
+    ["ls-files", "-z", "--full-name", "--", ":/"],
+    ["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD"],
     [
       "diff",
       "--unified=0",
@@ -47,8 +71,6 @@ function read(env: NodeJS.ProcessEnv, cwd: string, base: string): string[] {
       "--end-of-options",
       `${base}...HEAD`,
     ],
-    ["ls-files", "-z", "--full-name", "--", ":/"],
-    ["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD"],
   ].map((args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }));
 }
 

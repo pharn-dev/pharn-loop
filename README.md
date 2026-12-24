@@ -153,7 +153,7 @@ gate command writes there, stops for a person after an agent turn.
 The check runs pharn-guard's test integrity in block mode: a run that deletes, skips or empties a
 test, edits an expected value to match its change, adds an assertion that always passes, or
 loosens the test runner, in the forms pharn-guard detects, does not end green. Some forms still
-end green: pharn-guard 0.16.0 does not see an expected value replaced by the call under test
+end green: pharn-guard 0.17.0 does not see an expected value replaced by the call under test
 (`assert.strictEqual(sub(3, 2), sub(3, 2))`,
 [CORE-1245](https://linear.app/pharn-dev/issue/CORE-1245)), and
 [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) lists the known gaps, those the cheat fixture set

@@ -97,7 +97,7 @@ describe("reportText", () => {
   });
 });
 
-describe("source files, as pharn-guard 0.16.0 names them", () => {
+describe("source files, as pharn-guard 0.17.0 names them", () => {
   test.each([
     ["src/a.ts", "ts"],
     ["src/a.tsx", "ts"],

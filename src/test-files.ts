@@ -1,5 +1,5 @@
 // Which files are tests: the rules pharn-guard uses for its test-integrity checks, so that the loop and its gate agree
-// on what a test turn may change. They are copied from the pinned pharn-guard 0.16.0, whose bundle holds them as
+// on what a test turn may change. They are copied from the pinned pharn-guard 0.17.0, whose bundle holds them as
 // `core/src/testFiles.ts` (`TEST_DIRECTORIES`, `TEST_BASENAME` and `isTestFile`, with `JS_TS_EXTENSIONS` from its
 // language table), and test/unit/test-files.test.ts holds them equal to that bundle's. pharn-guard is never imported:
 // it runs as a pinned command.
