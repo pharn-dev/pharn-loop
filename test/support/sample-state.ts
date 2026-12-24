@@ -1,6 +1,10 @@
 import { type RunState, STATE_VERSION, type StepRecord } from "../../src/driver/state.js";
+import { PHARN_GUARD_VERSION } from "../../src/gate/pharn-guard.js";
 
-/** A valid run state at the start of the entry round, with two gate commands. Fields can be replaced. */
+/**
+ * A valid run state at the start of the entry round, with two gate commands, of a run judged by the pinned pharn-guard:
+ * `resume` and `answer` refuse a run of another version. Fields can be replaced.
+ */
 export function sampleState(overrides: Partial<RunState> = {}): RunState {
   return {
     version: STATE_VERSION,
@@ -35,9 +39,8 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     notCheckedOutBeforeTurns: null,
     junit: [],
     checker: {
-      version: "0.16.0",
-      command:
-        "pharn-guard@0.16.0 check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info --test-integrity block",
+      version: PHARN_GUARD_VERSION,
+      command: `pharn-guard@${PHARN_GUARD_VERSION} check --base 0123456789abcdef0123456789abcdef01234567 --format json --coverage coverage/lcov.info --test-integrity block`,
       policy: ".pharn-loop-policy.json",
     },
     entryTimeoutMs: 1_800_000,
