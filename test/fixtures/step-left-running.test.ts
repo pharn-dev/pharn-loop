@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
-import { lockLimit } from "../../src/left-running.js";
+import { lockLimit, lowestValue } from "../../src/left-running.js";
 import { type ProcessOutcome, runStep } from "../../src/process.js";
 import { holdsControlCharacter } from "../../src/text.js";
 import { isolatedGitEnv } from "../support/fixture-repo.js";
@@ -296,7 +296,7 @@ test.each<[string, readonly string[]]>([
   (_, under) => {
     const dir = scratch();
     const left = idsIn(dir);
-    const mark = LINUX ? 2 ** 40 + 5 : getPriority() + 6;
+    const mark = LINUX ? 2 ** 40 + 5 : lowestValue(getPriority());
     const takes = LINUX ? `ulimit -w ${mark} 2> /dev/null || ulimit -x ${mark}` : `renice ${mark} -p $$ > /dev/null`;
     const [program, ...args] = leaves("setsid;", takes);
     const since = new Date();

@@ -79,7 +79,7 @@ const SH = "/bin/sh";
 const NICE = "/usr/bin/nice";
 const LSOF = "/usr/sbin/lsof";
 const LAUNCHCTL = "/bin/launchctl";
-/** How much nicer a step is than the driver, at least: zsh makes a job in the background 5 nicer. */
+/** How much nicer a step is than the driver and than 0, at least: zsh makes a job in the background 5 nicer. */
 const RAISE = 6;
 const HIGHEST = 20;
 /** The most a read of the processes may take: lsof can hang on a file system that does not answer. */
@@ -335,8 +335,15 @@ const READING: SpawnSyncOptionsWithStringEncoding = {
   maxBuffer: 64 * 1024 * 1024,
 };
 
+/**
+ * The lowest nice value a driver whose own is `own` gives its steps: RAISE above it, and above 0, which is that of a
+ * person's processes. A CI system can start its jobs below that, and then nearly everything is nicer than they are.
+ */
+export const lowestValue = (own: number): number => Math.min(Math.max(own, 0) + RAISE, HIGHEST);
+
 async function byNice(): Promise<Marking> {
   const own = getPriority();
+  const lowest = lowestValue(own);
   const user = process.getuid?.();
   // The same one for the life of the driver: the two name a process in another way, and an old one would look new.
   const read = listByPs() === null ? listByLsof : listByPs;
@@ -354,12 +361,12 @@ async function byNice(): Promise<Marking> {
       read()?.map(({ uid, ...one }) => ({
         ...one,
         // From the lowest value on that another driver as nice as this one can give: its process shows which.
-        lasting: one.value > own && one.value >= Math.min(own + RAISE, HIGHEST),
+        lasting: one.value > own && one.value >= lowest,
         owned: uid === user,
       })) ?? null,
     alike: (one, other) => one === other,
     mayHave: (value, mark) => value >= mark,
-    value: Math.min(own + RAISE, HIGHEST),
+    value: lowest,
     unmarked: own < HIGHEST ? null : `it runs at nice ${own}, and no process can be nicer: start it at 19 or lower`,
     shows: undefined,
     commands: commandsByPs,
@@ -381,7 +388,7 @@ async function byNice(): Promise<Marking> {
       const taken = shownByOthers({ ...marking, value: Number.NaN }, marking.list() ?? []);
       tried.add(marking.value);
       const free: number[] = [];
-      for (let value = own + RAISE; value <= HIGHEST; value += 1) {
+      for (let value = lowest; value <= HIGHEST; value += 1) {
         if (!taken.includes(value) && !tried.has(value)) free.push(value);
       }
       // With more drivers at once than there are values, two share one.

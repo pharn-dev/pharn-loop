@@ -1979,7 +1979,7 @@
     - ends what those gits left running, in whatever process group or session, and names each by its id, its command and
       its start, as after every step (item on what a step leaves running, below). It sends a signal to a process only when it can show that one of these gits started it. Each of them
       starts with a mark, which what it starts gets too:
-      - on macOS a nice value at least 6 above `run`'s, which nothing lowers again without root, and a file with no name, open
+      - on macOS a nice value at least 6 above `run`'s and above 0, which nothing lowers again without root, and a file with no name, open
         as descriptor 3. A process that holds the file is git's. One that is less nice is not.
       - on Linux a limit on file locks that is this step's own number, which nothing raises again without root and the
         kernel does not enforce. A process with that number is git's. One with no limit is not.
@@ -2496,10 +2496,10 @@
   - **A run does not start where its steps cannot be marked**, and says why before any model is paid: at nice 20 on macOS,
     where no process can be nicer (at 19 and below it starts), in a sandbox that refuses to make a process nicer, and on
     Linux where the limit on file locks is below 2^41 already or `/bin/sh` cannot set it. `resume` and `answer` refuse the same way.
-  - On macOS a step runs at a nice value at least 6 above the driver's, or at 20, so it gets less of a processor that other
+  - On macOS a step runs at a nice value at least 6 above the driver's and above 0, or at 20, so it gets less of a processor that other
     work wants too. On Linux its limit on file locks is a number over 2^40, and the kernel does not enforce that limit: with
     a limit of one, three locks are taken on Ubuntu 26.04.
-  - **On macOS a job of yours can stop the run**: one started with `nice` at 6 or more above the driver while a step runs,
+  - **On macOS a job of yours can stop the run**: one started with `nice` at 6 or more, counted from the driver's value, while a step runs,
     whose shell has ended, and that is no job of launchd. It gets no signal. After an agent turn wait for it, and resume.
   - The look at what the last check left comes before the driver makes the commit a green run delivers and before it looks
     at what git shows of it (item on taking a green run by the id of its squash, above): with a process still there that

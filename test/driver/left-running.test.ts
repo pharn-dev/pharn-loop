@@ -3,6 +3,7 @@
 // what git shows of that commit (CORE-1534): a process still there could write to the repository between that look and the
 // delivery.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { getPriority } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
@@ -156,8 +157,10 @@ test.runIf(process.platform === "darwin")(
     const repo = driverRepo();
     onTestFinished(repo.cleanup);
     const argv = ["run", "Make the feature", "--agent-command", WRITES_FEATURE, "--gate", WRITES_COVERAGE];
-    const at = (nice: string) => runBinary(argv, repo, repo.env, ":", ["/usr/bin/nice", "-n", nice]);
-    expect(await at("20")).toEqual({
+    // Counted from the test's own, which a CI system can have started below 0.
+    const at = (nice: number) =>
+      runBinary(argv, repo, repo.env, ":", ["/usr/bin/nice", "-n", String(nice - getPriority())]);
+    expect(await at(20)).toEqual({
       code: EXIT_STOPPED,
       stdout: "",
       stderr:
@@ -165,7 +168,7 @@ test.runIf(process.platform === "darwin")(
         "no process can be nicer: start it at 19 or lower\n",
     });
     expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
-    const ran = await at("19");
+    const ran = await at(19);
     expect(ran.code, ran.stderr).toBe(EXIT_OK);
   },
   120_000,

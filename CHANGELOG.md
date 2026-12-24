@@ -133,7 +133,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   `redis-server --daemonize yes` and a dev server do, no longer outlives that step ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): it is ended and named, or, where
   the driver cannot tell it from a process of yours, as most of what node or Python started so on macOS, it is named and the
   run stops. That holds at entry too. Start such a service before the run, or start it in the gate command that needs it and
-  stop it there. No option allows one. On macOS a step now runs at a nice value 6 or more above the driver's.
+  stop it there. No option allows one. On macOS a step now runs at a nice value 6 or more above the driver's, and above 0.
 - `run`, `resume` and `answer` refuse where the driver cannot mark its steps ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): on macOS at nice 20, or in a sandbox
   that refuses to make a process nicer, and on Linux with a limit on file locks below 2^41. Start it at nice 19 or lower.
 - A project whose lcov report is larger than 64 MB can no longer be run

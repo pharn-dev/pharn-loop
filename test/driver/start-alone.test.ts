@@ -103,7 +103,8 @@ const until = (condition: string): string =>
  * What is not told from git's: on macOS a job that is as nice, at the last value a driver takes for its steps, since what
  * another driver's have is told. On Linux one with a limit on file locks of its own.
  */
-const LIKE_GITS = "sh -c 'ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec nice -n 20 sleep 60'";
+const LIKE_GITS =
+  "sh -c 'ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; [ -e /proc ] || renice 20 -p $$ > /dev/null; exec sleep 60'";
 
 /** Closes what `run` tells git's processes by, and takes the limit down on Linux: the rest stays. */
 const DROPS_THE_PROOF = "exec 3<&-; ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null";

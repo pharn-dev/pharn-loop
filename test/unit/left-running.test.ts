@@ -6,6 +6,7 @@ import {
   firstNumber,
   leftOf,
   lockLimit,
+  lowestValue,
   type Marking,
   type Member,
   parseJobs,
@@ -195,6 +196,17 @@ describe("told", () => {
     // Another process that takes that value later is not told.
     expect(whose(marking, seen(65, 9))).toBe("not told");
   });
+});
+
+test.each([
+  ["a job of a CI system that starts them below 0, as GitHub's on macOS", -20, 6],
+  ["just below 0", -1, 6],
+  ["a person's shell", 0, 6],
+  ["a job zsh starts in the background", 5, 11],
+  ["one with less room than that", 15, 20],
+  ["the last with any", 19, 20],
+])("the lowest value of a driver's steps is above that of ordinary processes: %s", (_, own, lowest) => {
+  expect(lowestValue(own)).toBe(lowest);
 });
 
 describe("firstNumber", () => {
