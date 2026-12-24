@@ -131,9 +131,9 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
-  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A known gap
-  stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux
-  ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
+  ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
+  stays: code that loads a file by a name in the wrong letter case ends green on macOS and fails on Linux, and no check of
+  the loop stops it ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
   [measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/letter-case.md)).
 - With `core.ignoreCase=true` where the file system tells letter case apart, as on Linux when an agent turn sets it, or in a
   worktree that `XDG_STATE_HOME` puts on a case-sensitive volume of macOS, git took `Impl.js` and `impl.js` for one file: a
@@ -207,9 +207,19 @@ All notable changes to pharn-loop are recorded here. The format follows
 - An agent turn can no longer have Git LFS start a program of its own in a gate round
   ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)). Of the repository's own configuration, a round's checkout and the
   tree ids the driver reads now run no custom transfer agent, and of any configuration no Git LFS extension
-  ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)), and a download at that checkout uses
-  no `core.sshCommand`, `core.askPass` or credential helper. `run` refuses a base with files in Git LFS when
+  ([CORE-1393](https://linear.app/pharn-dev/issue/CORE-1393)). `run` refuses a base with files in Git LFS when
   git's configuration sets an extension.
+- A gate round no longer downloads a Git LFS object ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)). When a
+  turn's commit needed one the repository lacked, git-lfs started the ssh, credential helper, askpass or transfer agent of
+  your global configuration, or an `ssh` or `git-lfs` of the `PATH`, and a turn can change what these run: such a program
+  could write code where git ignores it, and the run ended green on it. `run` still downloads the base's objects at its
+  start, with your configuration. An object missing in a round stops the run `terminal (git-error)`, naming the file.
+  git-lfs reads its settings in a round from a file the driver writes, so a setting that a turn hides in another's value,
+  or that a file the checkout writes brings, starts nothing. A line break in a setting that file takes from git's
+  configuration, such as `lfs.storage`, stops the run.
+- The first round after `resume` or `answer` no longer runs a filter that is set in a file it moved beside the worktree,
+  where an `include.path` of the repository's configuration can name it
+  ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
 - `run` names the filter when it refuses a base whose Git LFS is set up in the repository's configuration with a command
   no round runs. It said to commit the output of `git add --renormalize .`, which changed nothing.
 - An agent turn that removes or rewrites the base round's coverage report, which the check at entry keeps
