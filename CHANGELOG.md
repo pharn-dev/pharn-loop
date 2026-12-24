@@ -137,7 +137,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   gits left in its process group, holds what it read of the base against a new copy, checks the base out again as each round
   does, and says what it found. What the worktree held beside the base is moved to `<worktree>.left-<n>`, and `clean`
   names it. A process of another job in `run`'s process group whose parent ended while `run` starts is killed too
-  ([limits](./docs/LIMITS.md)). The start takes COST longer
+  ([limits](./docs/LIMITS.md)). The start takes 0.4 s longer for
+  300 files and 2.8 s for 12,000
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/run-start.md)). Not covered: a process in a
   process group or session of its own ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
