@@ -558,7 +558,7 @@ describe("what a turn adds or changes is named", () => {
       ]);
       // git copies its own samples there.
       rmSync(join(git, "hooks"), { recursive: true });
-      harmless(join(git, "hooks/pre-commit.sample"));
+      harmless(join(git, "hooks/new.sample"));
       expect(await since(recorded)).toEqual([]);
     }),
   );
@@ -700,6 +700,10 @@ describe("the gits of a reading", () => {
         ),
       );
       await expect(endless).rejects.toThrow("the reading was killed at its limit of 0.3s, in git -c alias.wait");
+      const goesOn = readAsJudge(tree, env, { what: "the reading", limitMs: 300 }, (read) =>
+        read(["-c", "alias.wait=!sleep 60", "wait"]).catch(() => "nothing"),
+      );
+      await expect(goesOn).rejects.toThrow("the reading was ended at its limit of 0.3s");
     }),
   );
 

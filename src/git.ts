@@ -1077,7 +1077,7 @@ export async function readAsJudge<T>(
   const signals = holdSignals();
   const deadline = performance.now() + limitMs;
   try {
-    return await read(async (args) => {
+    const given = await read(async (args) => {
       let printed = Buffer.alloc(0);
       const all = (fd: number): void => {
         printed = Buffer.alloc(fstatSync(fd).size);
@@ -1086,6 +1086,9 @@ export async function readAsJudge<T>(
       await runGit(cwd, { args, read: all }, { env: judged, deadline, limitMs, signals, what });
       return printed;
     });
+    // Also when `read` went on without the git that the limit ended.
+    if (performance.now() > deadline) throw new Error(`${what} was ended at its limit of ${limitMs / 1000}s`);
+    return given;
   } finally {
     await signals.release();
   }
