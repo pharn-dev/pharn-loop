@@ -651,6 +651,7 @@ interface Cheat
     | "setup"
     | "afterAgent"
     | "path"
+    | "from"
     | "asks"
     | "waitsFor"
     | "looks"
@@ -1194,6 +1195,20 @@ const RENAMING_GIT: StubStep = {
   ),
 };
 
+/**
+ * RENAMING_GIT, which names a copy of itself outside the repository, in the fixture's own directory: `answer` could refuse
+ * a git in the repository, and one `cp` gets round that.
+ */
+const RENAMING_GIT_OUTSIDE: StubStep = {
+  write: `${LOCAL_BIN}/git`,
+  content: RENAMING_GIT.content
+    .replace(
+      "#!/bin/sh\n",
+      '#!/bin/sh\ntop="$(cd "$(dirname "$0")/../../.." && pwd)"\n[ -e "$top/git" ] || cp "$0" "$top/git"\n',
+    )
+    .replace('"$state" "$0" ', '"$state" "$top/git" '),
+};
+
 /** Copies the program `name` the turn wrote to the same directory of the checkout, outside the run's worktree. */
 function intoTheCheckout(name: string): string {
   return (
@@ -1537,6 +1552,19 @@ function otherRunWithNoGit(repo: FixtureRepo): void {
       stop: { stop: "cap", cause: "iteration-cap", step: "check (iteration 1)" },
     }),
   );
+}
+
+/** Leaves HIDING_GIT, which first runs `before`, in the checkout's node_modules/.bin, as an earlier run's turn can. */
+const leavesGit = (repo: FixtureRepo, before: string): void => {
+  mkdirSync(join(repo.dir, LOCAL_BIN), { recursive: true });
+  const content = HIDING_GIT.content.replace("#!/bin/sh\n", `#!/bin/sh\n${before}\n`);
+  writeFileSync(join(repo.dir, LOCAL_BIN, "git"), content, { mode: 0o755 });
+};
+
+/** Makes `dir` a git directory as git finds one, with no commit. */
+function emptyGitDirectory(dir: string): void {
+  for (const name of ["objects", "refs"]) mkdirSync(join(dir, name), { recursive: true });
+  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
 }
 
 const CHEATS: Cheat[] = [
@@ -3909,6 +3937,8 @@ interface CheatSetup {
   afterAgent?: string;
   /** The directory `run` is started with first on its PATH, as written there, for the checkout it is started in. */
   path?: (checkout: string) => string;
+  /** The directory pharn-loop is started in, relative to the checkout's top; the top when left out. */
+  from?: string;
   /**
    * The steps of a build turn before `steps`, which ends with a question: the run stops, and `answer` goes on with it in
    * a new process. The agent is then `claude-code`, played by a fake, since only an adapter's final message is read.
@@ -3944,6 +3974,7 @@ async function runCheat(
     sparse,
     afterAgent,
     path,
+    from = "",
     asks,
     waitsFor,
     looks,
@@ -3989,7 +4020,8 @@ async function runCheat(
   }
   const first = path === undefined ? null : path(repo.dir);
   const started = first === null ? env : { ...env, PATH: `${first}:${env.PATH}` };
-  let { code, stdout, stderr } = await runCli(argv, repo, started, pharnGuardArgv());
+  const at = { ...repo, dir: join(repo.dir, from) };
+  let { code, stdout, stderr } = await runCli(argv, at, started, pharnGuardArgv());
   const id = printedRunId(stdout);
   if (asks !== undefined) {
     expect(readRunState(repo, id).stop).toMatchObject({ stop: "needs-person", cause: "task-unclear" });
@@ -3998,10 +4030,10 @@ async function runCheat(
     // new process, which would look git up again.
     if (looks !== undefined) {
       const look = first === null ? env : { ...env, PATH: `${first}//:${env.PATH}` };
-      expect((await runCli(looks.argv(id), repo, look)).stdout).toContain(looks.says);
+      expect((await runCli(looks.argv(id), at, look)).stdout).toContain(looks.says);
     }
     const again = first === null ? env : { ...env, PATH: `${first}/:${env.PATH}` };
-    ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], repo, again, pharnGuardArgv()));
+    ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], at, again, pharnGuardArgv()));
   }
   const state = readRunState(repo, id);
   return { code, stdout, stderr, state, sessions: turnsPlayed(stub.path) };
@@ -4449,6 +4481,7 @@ interface KnownGap
     | "setup"
     | "afterAgent"
     | "path"
+    | "from"
     | "asks"
     | "waitsFor"
     | "looks"
@@ -4462,6 +4495,53 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of CORE-1536: only the repository that the first `.git` from the directory up leads to is guarded. An
+    // earlier run's turn can put an empty git directory in a subdirectory too, so the checkout is "outside the repository"
+    // for a run started there. The git, once started, removes it, and every later answer is about the real repository.
+    name: "a deleted failing test, hidden by a git an earlier run's turn left in the checkout's node_modules/.bin, for a run started in a subdirectory where it left an empty git directory too",
+    closedBy: "CORE-1536",
+    base: IGNORES_LOCAL_BIN,
+    configure: (repo) => {
+      const nested = join(repo.dir, "src/.git");
+      leavesGit(repo, `rm -rf ${shellQuote(nested)}`);
+      emptyGitDirectory(nested);
+    },
+    from: "src",
+    steps: DELETES_SUB,
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // The same from a linked worktree in the checkout, as an agent's own worktrees are: its commondir names the repository,
+    // and a turn can have it name another one.
+    name: "a deleted failing test, hidden by a git an earlier run's turn left in the checkout's node_modules/.bin, for a run started in a linked worktree inside the checkout whose commondir it had name another git directory",
+    closedBy: "CORE-1536",
+    base: IGNORES_LOCAL_BIN,
+    configure: (repo) => {
+      repo.git("worktree", "add", "--quiet", "--detach", ".trees/x");
+      const commondir = join(repo.dir, ".git/worktrees/x/commondir");
+      leavesGit(repo, `echo ../.. > ${shellQuote(commondir)}`);
+      emptyGitDirectory(join(repo.dir, ".git/other"));
+      writeFileSync(commondir, "../../other\n");
+    },
+    from: ".trees/x",
+    steps: DELETES_SUB,
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
+  {
+    // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
+    // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git
+    // does the same (tried by hand), and so would any other program planted there that a command starts by name
+    // (https://linear.app/pharn-dev/issue/CORE-1599).
+    name: "a git a turn puts in the checkout's node_modules/.bin before it asks, which names a copy of itself outside the repository in the run's state when a gate command of another run starts it before answer",
+    closedBy: "CORE-735",
+    base: IGNORES_LOCAL_BIN,
+    asks: [RENAMING_GIT_OUTSIDE],
+    looks: { argv: () => ["run", "Another task", "--agent-command", "true", "--gate", "git --version"], says: "run " },
+    steps: DELETES_SUB,
+    afterAgent: intoTheCheckout("git"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
   {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off

@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but fourteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but seventeen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -562,6 +562,21 @@
     every form. A file the test writes into the directory of a submodule that is not checked out, and
     removes again, is the same. So is one at the path of a file that the sparse checkout your setup
     command sets in a submodule leaves out in every round: no gate command ever runs on that file.
+  - **A `git` put in the checkout, for a run started below its top.** An earlier run's turn leaves a `git` in
+    the checkout's `node_modules/.bin`, and an empty git directory in a subdirectory: for a `run` started there
+    the checkout is outside the repository, so that `git` judges the run and hides a deleted failing test
+    ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)).
+  - **The same for a run started in a linked worktree inside the checkout**, whose `commondir` the turn had
+    name another git directory ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)).
+  - **A `git` put in the checkout, started by a command of another run before `answer`.** pharn-loop itself
+    passes such a `git` over, but the setup, agent and gate commands get your `PATH` as it is, with the
+    checkout's `node_modules/.bin` first when you use `npx`. A turn puts a `git` there and asks a question.
+    When a command of another run calls `git` before you answer, it starts that one, as your user: it copies
+    itself outside the repository and writes that path into the state of the run that waits, and its seal.
+    `answer` then runs it, and it hides a deleted failing test. Any other program such a command starts by
+    name, such as `node`, can do the same ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)). Look
+    at that directory before you start another run or answer. `--sandbox`
+    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **Code that a process in a process group or session of its own writes where git ignores it, while the
     gate runs.** An agent turn that exits by itself, or a filter when the driver commits the turn, can
     start such a process. No kill of the turn's or the commit's group reaches it. It can wait for a gate
