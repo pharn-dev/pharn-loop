@@ -172,9 +172,10 @@ describe("the acceptance criteria", () => {
     expect(repo.git("log", "--format=%s", `${state.base}..${ref}`)).toBe(
       "pharn-loop: iteration 2 (fix)\npharn-loop: iteration 1 (build)\n",
     );
-    expect(repo.git("log", "-1", "--format=%B", state.branch)).toBe(
-      `pharn-loop: the change of run ${state.id}\n\nPharn-Loop-Run: ${state.id}\n\n`,
-    );
+    // The last trailer is random, so that no turn can know the squash's id beforehand.
+    const [said, nonce = ""] = repo.git("log", "-1", "--format=%B", state.branch).split("Pharn-Loop-Nonce: ");
+    expect(said).toBe(`pharn-loop: the change of run ${state.id}\n\nPharn-Loop-Run: ${state.id}\n`);
+    expect(nonce).toMatch(/^[0-9a-f]{16}\n\n$/);
     // The task is never committed: it lives in the run's state only.
     expect(repo.git("log", "--format=%B", `${state.base}..${ref}`)).not.toContain(TASK);
     expect(ran.stdout).toBe(

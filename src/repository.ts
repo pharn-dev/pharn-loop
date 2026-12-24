@@ -276,6 +276,19 @@ function commonDirOf(gitDir: string, cwd: string, env: NodeJS.ProcessEnv): strin
 }
 
 /**
+ * The directory that a file `commondir` in the git directory `gitDir` names, its symbolic links resolved, or null when no
+ * such file is there, or nothing where it leads. Throws for one that is no regular file, or longer than any path: git may
+ * follow it all the same, so it must not count as none.
+ */
+export function commonDirNamed(gitDir: string): string | null {
+  const at = join(gitDir, "commondir");
+  if (statOf(at) === null) return null;
+  const path = textOf(at)?.replace(/[\r\n]+$/, "");
+  if (path === undefined) throw new Error(`cannot tell which directory ${at} names`);
+  return path === "" ? null : realPlaceAt(gitDir, path);
+}
+
+/**
  * The absolute path of `path`, relative to `base`, spelled as `resolve` spells it. `resolve` drops a `..` with the name
  * before it, though, which names another place when that name is a symbolic link: the path is then the one the system
  * opens, its links resolved. Only for a path something is at: any other is spelled as `resolve` spells it.
