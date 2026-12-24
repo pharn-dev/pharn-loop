@@ -2014,8 +2014,8 @@
   a sparse checkout's definition, and the
   files of checked-out submodules. It leaves out ignored files: a change to one, such as a `.env.test`, goes
   unseen, and the gate command runs again with it. If the driver is killed while an agent turn
-  runs, resume runs nothing: the turn may have committed, so its record takes HEAD and the tree as
-  resume finds them, and the run stops.
+  runs, resume runs nothing: the turn may have committed, so its record takes HEAD as resume finds it,
+  and no tree, and the run stops. The record of a turn the driver could not commit holds no tree either.
 - **The index and the tree are read whatever their size.** git writes its listings of them, and
   `run`'s status of your checkout, to a file in the system's temporary directory, as it does the
   copy of the index the tree id is taken from. The driver reads that file a record at a time and

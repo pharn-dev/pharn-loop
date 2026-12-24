@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
+import { beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { CLAUDE_CODE_MIN_VERSION } from "../../src/agents/claude-code.js";
 import { createAgentPort } from "../../src/agents/index.js";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
@@ -371,12 +371,18 @@ describe("resume at the first command of a round, which removes the reports an e
   );
 });
 
-test("an interrupted turn that wrote no transcript records none", async () => {
+test("an interrupted turn that wrote no transcript records none, and its HEAD but not its tree", async () => {
   const { repo, id } = await startAndKill(3, "before-result");
-  rmSync(fixturePorts(repo).store.transcriptPath(id, 3));
-  const result = await resumeRun(id, fixturePorts(repo));
+  const ports = fixturePorts(repo);
+  rmSync(ports.store.transcriptPath(id, 3));
+  // Reading the tree runs the recorded filters, and one that does not end may be what the driver was stopped in.
+  const tree = vi.fn(ports.tree);
+  const result = await resumeRun(id, { ...ports, tree });
   expect(result.kind).toBe("stopped");
-  expect(readRunState(repo, id).steps.at(-1)).toMatchObject({ seq: 3, interrupted: true, transcript: null });
+  expect(tree).not.toHaveBeenCalled();
+  const { root, steps } = readRunState(repo, id);
+  const commit = ports.head(root);
+  expect(steps.at(-1)).toMatchObject({ seq: 3, interrupted: true, transcript: null, commit, tree: null });
 });
 
 test.each([
