@@ -28,6 +28,7 @@ import { blobIdOnDisk, createGit } from "../../src/git.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import {
   asidesOf,
+  emptyWorkTree,
   markIdle,
   mountPointIn,
   mountPoints,
@@ -556,6 +557,35 @@ describe("setting aside", () => {
     expect(readFileSync(join(aside, "ignored/locked/deeper/x"), "utf8")).toBe("x\n");
     expect(existsSync(join(root, "ignored"))).toBe(false);
   });
+
+  // A program that git's configuration names can make the link before `run` sets anything aside (CORE-1530).
+  test("goes past a link beside the worktree, writes nothing where it leads, and does not name it", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    const persons = join(dirname(repo.dir), "persons");
+    mkdirSync(persons);
+    symlinkSync(persons, `${root}.left-1`);
+    write(root, ".npmrc");
+    expect(alone({ setAside: true })).toBe(`${root}.left-2`);
+    expect(asidesOf(root)).toEqual([`${root}.left-2`]);
+    expect(readdirSync(persons)).toEqual([]);
+  });
+
+  test.runIf(process.platform === "darwin")(
+    "takes two directories that the file system takes for one as the commit's, and sets aside what is beside them",
+    () => {
+      const { repo } = withWorktree(FILES);
+      const root = join(dirname(repo.dir), "worktree");
+      const paths = ["Foo/a.txt", "foo/b.txt", "foo/deep/c.txt"];
+      const committed = paths.map((path) => Buffer.from(path));
+      for (const path of paths) write(root, path);
+      expect(readdirSync(root)).toEqual(["Foo"]);
+      expect(emptyWorkTree(root, [], committed)).toBeNull();
+      expect(asidesOf(root)).toEqual([]);
+      for (const path of [...paths, "Foo/.npmrc"]) write(root, path);
+      expect(emptyWorkTree(root, [], committed)).toBe(`${root}.left-1`);
+      expect(readdirSync(`${root}.left-1`, { recursive: true }).sort()).toEqual(["Foo", "Foo/.npmrc"]);
+    },
+  );
 
   test("makes no directory when the worktree holds the commit's files only, an empty directory aside", () => {
     const { root, alone } = withWorktree(FILES);

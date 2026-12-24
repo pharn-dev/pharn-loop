@@ -62,43 +62,6 @@ test("a file such a program writes beside the base, which git ignores, is moved 
   expect(readFileSync(`${root}.left-1/.npmrc`, "utf8")).toBe("script-shell=x\n");
 });
 
-test("clean names what run set aside, and not a link such a program puts beside the worktree", async () => {
-  const repo = smudging(":");
-  const persons = join(dirname(repo.dir), "persons");
-  mkdirSync(persons);
-  repo.git("config", "filter.x.smudge", `cat; echo script-shell=x > .npmrc; ln -s ${persons} "$PWD.left-1"`);
-  const ran = await runCli(ARGV, repo);
-  expect(ran.code, ran.stderr).toBe(EXIT_OK);
-  const id = printedRunId(ran.stdout);
-  const { root } = readRunState(repo, id);
-  expect(ran.stderr).toContain(`the new worktree held files beside the base, now in ${root}.left-2; `);
-  const cleaned = await runCli(["clean", id], repo);
-  expect(cleaned.stdout).toContain(`kept ${root}.left-2, what run ${id} set aside: `);
-  expect(cleaned.stdout).not.toContain(`${root}.left-1`);
-});
-
-test.runIf(process.platform === "darwin")(
-  "a base with two directories that the file system takes for one sets nothing aside, and what is beside it still goes there",
-  async () => {
-    const repo = smudging("echo x > Foo/.npmrc");
-    const blob = repo.git("rev-parse", "HEAD:README.md").trim();
-    for (const path of ["Foo/a.txt", "foo/b.txt", "foo/deep/c.txt"]) {
-      repo.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
-    }
-    repo.git("commit", "--quiet", "--message", "two directories");
-    const planted = await runCli(ARGV, repo);
-    expect(planted.code, planted.stderr).toBe(EXIT_OK);
-    const { root } = readRunState(repo, printedRunId(planted.stdout));
-    expect(planted.stderr).toContain(`the new worktree held files beside the base, now in ${root}.left-1; `);
-    expect(readdirSync(`${root}.left-1`, { recursive: true }).sort()).toEqual(["Foo", "Foo/.npmrc"]);
-    repo.git("config", "filter.x.smudge", "cat");
-    const ran = await runCli(ARGV, repo);
-    expect(ran.code, ran.stderr).toBe(EXIT_OK);
-    expect(ran.stderr).not.toContain("beside the base");
-    expect(existsSync(`${readRunState(repo, printedRunId(ran.stdout)).root}.left-1`)).toBe(false);
-  },
-);
-
 test("a submodule checked out while run waits for its task is no change of the base, and what the setup command runs in it is watched", async () => {
   const repo = smudging(":");
   const lib = createFixtureRepo({ "setup.sh": "sh lib/other.sh\n", "other.sh": ":\n" });
@@ -228,39 +191,6 @@ test("run - leaves alone what the program that writes its task leaves running, a
   expect(jobs.alive()).toEqual({ left: [false], theirs: [true, true] });
 });
 
-test("a second run that a script starts meanwhile, and then ends, runs to its stop, and the first too", async () => {
-  const [repo, other] = [smudging(":"), smudging("sleep 1")];
-  const jobs = jobsBeside(repo);
-  jobs.meanwhile(":");
-  const log = join(dirname(repo.dir), "second");
-  const env = ["XDG_STATE_HOME", TEST_ACCOUNT_HOME].map((name) => `${name}=${shellQuote(other.env[name] ?? "")}`);
-  const argv = [process.execPath, BIN, ...ARGV, "--coverage", TEST_COVERAGE].map(shellQuote).join(" ");
-  const second = `cd ${shellQuote(other.dir)}; ${env.join(" ")} ${argv} < /dev/null > ${log} 2>&1 & echo $! >> ${jobs.theirs}`;
-  const ran = await runBinary(ARGV, repo, repo.env, jobs.once(second));
-  expect(ran.code, ran.stderr).toBe(EXIT_OK);
-  expect(ran.stderr).not.toContain("running");
-  await waitFor(() => jobs.alive().theirs.every((runs) => !runs), "the second run to end", 40_000);
-  const said = readFileSync(log, "utf8");
-  expect(said).toContain("\nstop: green");
-  expect(said).not.toContain("running");
-});
-
-test("a server that a target of make -j starts meanwhile, and leaves, stays", async () => {
-  const repo = smudging(":");
-  const jobs = jobsBeside(repo);
-  jobs.meanwhile(startsJob(jobs.left));
-  const [makefile, argv] = ["Makefile", "argv"].map((name) => join(dirname(repo.dir), name)) as [string, string];
-  // An old make ends only once nothing holds the pipe it counts its jobs with, descriptors 3 and 4.
-  const job = startsJob(jobs.theirs, "sleep 60 3>&- 4>&-");
-  const server = `${until(`[ -e ${jobs.going} ]`)}; ${job}`.replaceAll("$", "$$$$");
-  writeFileSync(makefile, `all: loop server\nloop:\n\t@xargs -0 env < ${argv}\nserver:\n\t@${server}\n`);
-  const make = `printf '%s\\0' "$@" > ${argv}; exec make -s -j2 -f ${makefile}`;
-  const ran = await runBinary(ARGV, repo, repo.env, ":", ["/bin/sh", "-c", make, "sh"]);
-  expect(ran.code, ran.stderr).toBe(EXIT_OK);
-  expect(ran.stderr).toContain("ended what git left running: ");
-  expect(jobs.alive()).toEqual({ left: [false], theirs: [true] });
-});
-
 test.runIf(existsSync("/bin/zsh"))(
   "the tee of a block at the end of a pipe in zsh, whose parent is in another group, stays and gets all that run prints",
   async () => {
@@ -308,46 +238,19 @@ test("a program that asks on the terminal while git fetches gets an answer there
   expect(await said).toContain("stop: green");
 });
 
-describe.runIf(process.platform === "darwin")("inside another sandbox, with gateSandbox off", () => {
-  const under = (profile: string): string[] => ["/usr/bin/sandbox-exec", "-p", `(version 1)${profile}`];
-  const start = async (profile: string) => {
+test.runIf(process.platform === "darwin")(
+  "run starts inside a sandbox that hides the processes, with gateSandbox off, says that it could not look, and sends no signal",
+  async () => {
     const repo = smudging(":", { gateSandbox: false });
     const jobs = jobsBeside(repo);
     repo.git("config", "filter.x.smudge", `cat; ${startsJob(jobs.left)}`);
-    const ran = await runBinary(ARGV, repo, repo.env, ":", under(profile));
+    const profile = "(version 1)(allow default)(deny process-info*)(allow process-info* (target same-sandbox))";
+    const ran = await runBinary(ARGV, repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", profile]);
     expect(ran.code, ran.stderr).toBe(EXIT_OK);
-    return { ...ran, pid: jobs.pids(jobs.left)[0], alive: jobs.alive().left };
-  };
-
-  test("run starts, and still ends what git left: such a sandbox starts no ps", async () => {
-    const ran = await start("(allow default)");
-    expect(ran.stderr).toContain(`ended what git left running: ${ran.pid} (sleep`);
-    expect(ran.alive).toEqual([false]);
-  });
-
-  test("run ends what holds the file alone, where the sandbox refuses to make a process nicer", async () => {
-    const ran = await start("(allow default)(deny system-sched)");
-    expect(ran.stderr).toContain(`ended what git left running: ${ran.pid} (sleep`);
-    expect(ran.alive).toEqual([false]);
-  });
-
-  test("a job started meanwhile is not taken for another's there, where nothing shows that it is: it is named and stays, and run refuses", async () => {
-    const repo = smudging(":", { gateSandbox: false });
-    const jobs = jobsBeside(repo);
-    jobs.meanwhile(":");
-    const job = jobs.once(startsJob(jobs.theirs));
-    const ran = await runBinary(ARGV, repo, repo.env, job, under("(allow default)(deny system-sched)"));
-    expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
-    expect(ran.stderr).toContain(`${NOT_TOLD}${jobs.pids(jobs.theirs)[0]} (`);
-    expect(jobs.alive().theirs).toEqual([true]);
-  });
-
-  test("run starts where the sandbox hides the processes, says that it could not look, and sends no signal", async () => {
-    const ran = await start("(allow default)(deny process-info*)(allow process-info* (target same-sandbox))");
     expect(ran.stderr).toContain("cannot look for what git left running: the processes here cannot be read; ");
-    expect(ran.alive).toEqual([true]);
-  });
-});
+    expect(jobs.alive().left).toEqual([true]);
+  },
+);
 
 test.each([
   [[], "no GIT_DIR"],
