@@ -209,7 +209,8 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
       `[lfs "customtransfer.evil"]\n\tpath = ${path}\n[lfs "/"]\n\tstandalonetransferagent = evil\n`,
     );
     inLib("add", "a.cfg");
-    inLib("commit", "--quiet", "--message", "a.cfg");
+    // The submodule's clone has no identity of its own.
+    inLib("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message", "a.cfg");
     run.commit();
     rmSync(join(run.root, "lib/a.cfg"));
     inLib("config", "include.path", join(run.root, "lib/a.cfg"));
