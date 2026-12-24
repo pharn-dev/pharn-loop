@@ -1882,9 +1882,10 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
   return (
     `git would record ${list} otherwise than the base holds ${them} once checked out: an attribute, a ` +
-    `filter or a setting converts ${them}, and the base was committed without that. Commit the output of ` +
-    `git add --renormalize . and run again. When that names ${them} again, the filter does not give the same content ` +
-    "back, and a run cannot start from this base"
+    `filter or a setting converts ${them}, and the base was committed without that. Run git add --renormalize :/ in ` +
+    "the checkout, after git sparse-checkout disable if it is a sparse one, commit the result, also where HEAD is " +
+    "detached, as on a release tag, and run again. Where a filter does it and the base has to stay as it is, or run " +
+    "names a file again after that, take the filter out of git's configuration for the run"
   );
 }
 

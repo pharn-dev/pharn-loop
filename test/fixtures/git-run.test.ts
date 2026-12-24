@@ -397,7 +397,7 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
   const NOT_AS_COMMITTED =
     /^git wrote "\S+" otherwise than the commit holds it: .* goes in a \.gitattributes the commit holds: /;
   const RECORDED = /^git would record "a\.t" otherwise than the base holds it once checked out: /;
-  const RENORMALIZE = new RegExp(`${RECORDED.source}.* Commit the output of git add --renormalize \\. and run again`);
+  const RENORMALIZE = new RegExp(`${RECORDED.source}.* Run git add --renormalize :/ in the checkout, .* and run again`);
 
   test.each<[string, RegExp, (base: Base) => void]>([
     [
@@ -491,6 +491,36 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expect(said).toBeNull();
     expect(readFileSync(join(path, "a.t"), "utf8")).toBe("a\n");
     expect(readdirSync(path).sort()).toEqual([".git", "README.md", "a.t"]);
+  });
+
+  test.each<[string, (repo: FixtureRepo) => void]>([
+    ["from a directory below the top", () => {}],
+    ["in a sparse checkout that leaves the file out", (repo) => repo.git("sparse-checkout", "set", "src")],
+    ["in one with patterns of its own", (repo) => repo.git("sparse-checkout", "set", "--no-cone", "/*", "!/docs/")],
+    [
+      "on a release tag",
+      (repo) => {
+        repo.git("tag", "v1");
+        repo.git("checkout", "--quiet", "--detach", "v1");
+      },
+    ],
+  ])("takes the base once what the refusal says is done, %s (CORE-1532)", (_, checkout) => {
+    const base = newBase();
+    const { repo } = base;
+    for (const dir of ["docs", "src"]) mkdirSync(join(repo.dir, dir));
+    base.commit({ "docs/a.t": "a out\n", "src/b.txt": "b\n" });
+    base.commit({ ".gitattributes": "*.t filter=strip\n" });
+    base.set("global", STRIP);
+    checkout(repo);
+    const refused = add(base);
+    expect(refused.said).toMatch(/^git would record "docs\/a\.t" otherwise than the base holds it once checked out: /);
+    expectNothingLeft(base, refused.path);
+    repo.git("sparse-checkout", "disable");
+    repo.git("-C", join(repo.dir, "src"), "add", "--renormalize", ":/");
+    repo.git("commit", "--quiet", "--message", "renormalized");
+    const { said, path } = add(base);
+    expect(said).toBeNull();
+    expect(readFileSync(join(path, "docs/a.t"), "utf8")).toBe("a\n");
   });
 
   test("names a file git would record otherwise though its stat in the worktree's index says it is unchanged", () => {

@@ -1117,8 +1117,10 @@
        base whose two hold the same contents is taken, but a turn that edits that file stops
        `terminal (git-error)`: git records the edit under one of the two names;
     3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a
-       `text` attribute: commit the output of `git add --renormalize .`. A project whose filter does not
-       give the same content back is named again after that, and cannot run. Every file is hashed again for this, also one a round would pass over
+       `text` attribute: run `git add --renormalize :/` anywhere in the checkout, after
+       `git sparse-checkout disable` in a sparse one, and commit the result. That works on a detached HEAD too, as
+       on a release tag: run from that commit. A file a filter still changes after that is named again: take
+       that filter out of git's configuration for the run, which leaves the base as it is. Every file is hashed again for this, also one a round would pass over
        because its stat did not change, so a base that some runs got through is refused now.
 
     This reads every file of the base twice, once per run, and runs the `clean` filter over every file one

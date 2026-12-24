@@ -123,7 +123,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)): a base git's configuration converts and its own
   `.gitattributes` do not, such as through an attribute in `.git/info/attributes` or in your own attributes file. Commit
   the attribute in `.gitattributes`. A base git would record otherwise after a new checkout, such as one with CRLF line
-  ends under a `text` attribute, is refused the same way: commit the output of `git add --renormalize .`.
+  ends under a `text` attribute, is refused the same way: run `git add --renormalize :/`, after
+  `git sparse-checkout disable` in a sparse checkout, and commit the result.
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
 
