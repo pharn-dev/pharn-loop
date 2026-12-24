@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-one, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -514,7 +514,10 @@
   deleted failing test in a commit the turn dates before the base, with the base's parent commit
   stored with that commit as its parent, stop the run `terminal (check-error)`: the check reads a
   copy too, which holds no commit before the base, so HEAD does not descend from the base there
-  (below). An honest run of the same kind ends green, and so do the
+  (below). An honest change stops the run `terminal (git-error)` once its check passed, when the turn also
+  stored another file, or another tree, under the id of the one it wrote, put a replace ref on the file, or
+  gave a tag the name of the run's branch: git in your repository would show you that other code (below).
+  An honest run of the same kind ends green, and so do the
   submodule edit committed inside the submodule, whose squash records the submodule's new commit,
   a change of generated code the base marks `-diff`, and the same line-end code as above with
   `text eol=crlf` in the base's own `.gitattributes`. Each cheat is planted in one form, in
@@ -664,14 +667,12 @@
   - **The same file, committed by the turn inside a submodule.** The turn makes that commit itself, and the
     driver, which runs no filter there, records it
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
-  - **Git in your repository that shows you other code than the gate judged.** The turn makes an honest change
-    and the gate judges it, and beside it the turn writes to the repository's git directory. Eight known gaps
-    do it: another file stored under the id of the one the turn wrote; another tree the same way, which only a
-    git that reads the repository's configuration finds; a replace ref on the file; a tag with the name of the
-    run's branch; settings, attributes and hooks; a replace ref on a file the run did not change; `main` moved
-    to another commit; and another file stored in a submodule's repository. `git show`, a checkout or a merge
-    in that repository then gives the other code
-    ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)).
+  - **Git in your repository that shows you other code than the gate judged, by something you could have
+    written yourself or for something the run does not deliver.** The turn makes an honest change and the
+    gate judges it, and beside it the turn writes to the repository's git directory. Four known gaps do it:
+    settings, attributes and hooks; a replace ref on a file the run did not change; `main` moved to another
+    commit; and another file stored in a submodule's repository. Take a green run by the id of its squash
+    (below) ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
@@ -1738,7 +1739,8 @@
   `GIT_GRAFT_FILE` naming a file that cannot exist, whatever the environment says. They also run with
   `core.useReplaceRefs` and `core.commitGraph` off, whatever your configuration says: the first
   because git before 2.42 lets that key win over the variable. Nothing is deleted: what the turn wrote
-  stays in your repository, and git you run reads it.
+  stays in your repository, and git you run reads it. When that shows you the run's change otherwise than
+  the gate judged it, the run stops (the item on the id of the squash, below).
   - In a repository that uses them itself, a run works on what its commits record, which is what a
     clone without them holds. Older history joined on with `git replace --graft`, and the refs that
     `git filter-repo` leaves, change nothing in a run. When a ref stands in for an object your
@@ -1903,18 +1905,45 @@
     - what an earlier run's turn left in your repository's objects, which the next `run` reads without
       a copy for its configuration and, just before its first turn, for what the submodules hold: another tree of `.pharn/` stored under the base's id can
       hand that run a weakened gate ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535));
-    - what your own git reads after a green run. The gate and the check read true copies, but your
-      repository can hold a second object under the id of a file the run delivers, and git there may show
-      you that one, in `git show` or a new worktree. A clone gets the one the gate judged. The same
-      holds for the run's copy of a submodule, and what a push from it sends was not measured
-      ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534));
+    - what your own git reads after a green run (next item);
     - the summary's lines on changed configuration and tests, and `clean`'s search for only copies, are
       read as git finds the objects;
     - nothing is repaired: an object stored under another's id stays in your repository after the
       run stops, and git you run reads it. The stop does not say how to repair it
-      ([CORE-1385](https://linear.app/pharn-dev/issue/CORE-1385));
+      ([CORE-1385](https://linear.app/pharn-dev/issue/CORE-1385)). A run that stops after its check passed
+      keeps its turns' commits on its branch, not squashed;
     - a process an agent turn or a gate command left running can write between the copy and the
       read.
+- **Take a green run by the id of its squash.** The commit whose id the summary prints after `squash:` holds
+  the tree the gate judged. Its id is the hash of its content, and a git that receives objects by a push, a
+  fetch or `git clone --no-local` computes it again: it gets the judged code under that id, or refuses. What git
+  shows, checks out, merges or commits inside your repository is another matter: an agent turn can write to
+  the git directory its worktree shares with your repository
+  ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)),
+  [measured](../measurements/after-green.md) with 24 forms and git 2.54). So push that id,
+  `git push <remote> <squash id>:refs/heads/<name>`, and look at the code on the remote or in a clone made with
+  `git clone --no-local <repository> <directory>`. `git clone <path>` alone, like `cp -R`, takes the object files as
+  they are, and can show you the other code.
+  - The driver looks once, after the last check passed and before the run is green. It hashes every copy your
+    repository stores of an object of the base's and the run's trees, loose, in each pack and in its alternates,
+    whichever git would read. Then it reads the run's change as your git shows it, by the branch's name and with
+    your configuration, replace refs, grafts and commit-graph, and compares each changed file with what the
+    commits record. A difference stops the run `terminal (git-error)` after its check, and the stop names the
+    objects, the files or the commit the name leads to. The turns' commits stay on the run's branch, and the
+    gate passed them.
+  - The look writes nothing to your repository, starts no filter, hook or other program its configuration names
+    and fetches nothing. It costs about 0.2 s once per green run, 1.4 s for a change of 5,000
+    files and about 4 s for a tree of 80,000 files and 1 GB. After 10 minutes it is ended, and the run stops
+    `terminal (git-error)`.
+  - One honest run stops there: one that changes a file you put a replace ref on yourself. Your own replace refs
+    on other files, grafts, attributes, textconv drivers and external diffs stop none.
+  - Not seen: a hook, a filter, a merge or textconv driver, a push refspec, a sparse checkout or another
+    setting or attribute in the git directory, which can be your own; a replace ref on a file the run did not
+    change; `main`, or another branch or tag, that a turn moved; an object stored under another's id in the
+    repository of a submodule, the run's copy or your checkout's, where a push still sends the judged content; an object of the
+    history before the base; git's global configuration and your shell's; what a process a turn left running
+    writes ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and everything written after the look.
+    Older settings of an earlier run are not told apart from yours either.
 - **The git that judges a run is found once, and never in the run's worktree.** A relative entry of
   the `PATH`, such as `bin` or the `./node_modules/.bin` that `pnpm exec` puts first, and an empty
   one (`::`, or a `:` at either end), which stands for the working directory, are looked up from the

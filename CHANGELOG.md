@@ -129,6 +129,16 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- A run is no longer green when git in your repository would show you other code than the gate judged
+  ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)). An agent turn could make an honest change and, beside it,
+  store other code under the id of a file it delivers, point a replace ref at that file, or give a tag the name of the
+  run's branch. The run was rightly green, but `git show`, a checkout or a merge in that repository gave the other code,
+  and your next push could carry it on. Such a run now stops `terminal (git-error)` after its check, and the stop names
+  the objects, the files or the commit the name leads to. The look writes nothing to your repository. It costs about
+  0.2 s once per green run, 1.4 s for a change of 5,000 files and about 4 s for a tree of 80,000 files and 1 GB
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/after-green.md)). One honest run stops too:
+  one that changes a file you put a replace ref on yourself. Take a green run by the id of its squash:
+  `git push <remote> <squash id>:refs/heads/<name>` ([limits](./docs/LIMITS.md#the-driver-today)).
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit

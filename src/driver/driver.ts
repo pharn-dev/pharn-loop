@@ -101,6 +101,10 @@ import { tailText } from "./tail.js";
 // After a committed test, build or fix turn, the `descends` port says whether the turn's commit descends from the commit
 // the step before it left: one that does not moved HEAD off the run's history, so the run's commits would no longer
 // hold every commit a step judged, and the run stops terminal (git-error) (E19), as it does when git cannot say.
+// Once the last check has passed, and before the run is green, the `readAsShown` port says whether git in the repository
+// shows a person the change as the commit holds it, and whether every copy stored there of an object of the two trees is
+// that object. A turn can plant beside an honest change what has it show other code: such a run stops terminal
+// (git-error), which a resume of a driver killed meanwhile finds too, since the check is still in flight (CORE-1534).
 // After each step it records HEAD and the work tree's tree id, so a resume can
 // tell whether the work tree is still the one the run left, and a turn after which that id is the base's left no
 // change: it is red without the gate. An agent turn has a time limit; the port kills a turn past it and says so: the
@@ -814,9 +818,12 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             unrecordedSubmodules: submodules?.unrecorded ?? [],
             notCheckedOut: submodules?.notCheckedOut ?? [],
           });
+    const shown =
+      after.stop?.stop === "green" && workTree !== null ? await shownOtherwise(ports, state, step, workTree) : null;
     // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
     const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
-    state = { ...after, ...kept, inFlight: null, steps: [...state.steps, record] };
+    const ended = shown === null ? after : stopRun(state, "git-error", shown);
+    state = { ...ended, ...kept, inFlight: null, steps: [...state.steps, record] };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
     // No mark while what may be a person's file has not been set aside yet: a driver killed before the next round would
@@ -922,10 +929,10 @@ async function leaveCommitAlone(
   }
 }
 
-/** The most ids of objects that a stop names; past it, one more entry counts the rest. */
+/** The most ids of objects, or files git shows otherwise, that a stop names; past it, one more entry counts the rest. */
 const MAX_NAMED_OBJECTS = 20;
 
-/** `ids` as a stop names them: the first MAX_NAMED_OBJECTS, then how many more. */
+/** `ids`, or files, as a stop names them: the first MAX_NAMED_OBJECTS, then how many more. */
 function namedObjects(ids: readonly string[]): string {
   const named = ids.slice(0, MAX_NAMED_OBJECTS);
   if (ids.length > MAX_NAMED_OBJECTS) named.push(`and ${ids.length - MAX_NAMED_OBJECTS} more`);
@@ -991,6 +998,40 @@ async function copyTrees(
     return { stop: stepName(step) };
   }
   return wholeCopy(copy, step, "that the driver compares, and a run fetches nothing");
+}
+
+/**
+ * Why a run whose last check, `step`, passed on `workTree` is not green after all, as its stop names it: git in the
+ * repository shows a person other code than the commit holds, or holds a false copy of an object it delivers (CORE-1534).
+ * Null when it does not. When that cannot be read, why is written to the output.
+ */
+async function shownOtherwise(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  workTree: { commit: string; tree: string },
+): Promise<string | null> {
+  const copy = await copyTrees(ports, state, step, workTree, null);
+  if ("stop" in copy) return copy.stop;
+  const { branch, base } = state;
+  try {
+    const shown = await ports.readAsShown({ branch, base, commit: workTree.commit, objects: copy.objects });
+    const { mismatched, name, files } = shown;
+    if (mismatched.length > 0) return `${stepName(step)}: ${lackedBy({ ...copy, mismatched }, "")}`;
+    if (name !== null) {
+      return `${stepName(step)}: git in this repository takes the name ${JSON.stringify(branch)} for the commit ${name}, not for the run's`;
+    }
+    if (files.length === 0) return null;
+    const named = namedObjects(files.map((path) => JSON.stringify(path)));
+    return `${stepName(step)}: git in this repository does not show what the run's commit holds: ${named}`;
+  } catch (error) {
+    ports.output(
+      `pharn-loop: cannot read what git shows of the run's commit after ${stepName(step)}: ${message(error)}\n`,
+    );
+    return stepName(step);
+  } finally {
+    copy.remove();
+  }
 }
 
 /**

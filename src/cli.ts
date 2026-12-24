@@ -51,6 +51,7 @@ import {
   sandboxRefusal,
 } from "./gate/sandbox.js";
 import { shellWord } from "./gate/shell.js";
+import { readAsShown } from "./gate/shown.js";
 import {
   createGateChangesPort,
   gateWatch,
@@ -1897,6 +1898,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
     descends: ({ ancestor, commit }) => git.isAncestor(commonDir, ancestor, commit),
     squash: (request) => git.squash(commonDir, request),
+    readAsShown: (request) => readAsShown(env, commonDir, request),
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),

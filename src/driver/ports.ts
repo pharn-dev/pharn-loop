@@ -68,6 +68,25 @@ export interface AgentPort {
   unsupported: (request: Pick<AgentRequest, "adapter" | "cwd" | "output">) => Promise<string | null>;
 }
 
+export interface ShownRequest {
+  /** The run's branch. */
+  branch: string;
+  base: string;
+  /** The commit the last check judged. */
+  commit: string;
+  objects: string;
+}
+
+/** What a person's git shows otherwise than it is recorded: nothing when all three are empty. */
+export interface Shown {
+  /** The ids of the objects of the two trees that the repository also holds with other content, whichever a git reads. */
+  mismatched: string[];
+  /** The commit the branch's name leads to, when that is not the branch's; null when it is. */
+  name: string | null;
+  /** The changed files whose mode, id or content is another. */
+  files: string[];
+}
+
 /** What a squash needs: the run's branch, its base, the last commit of its iterations and the ref that keeps them. */
 export interface SquashRequest {
   /** The branch as a short name, `pharn-loop/<slug>-<suffix>`. */
@@ -332,6 +351,13 @@ export interface Ports {
    * with the iterations kept under `ref` all the same. It needs the repository only, not the run's worktree.
    */
   squash: (request: SquashRequest) => string;
+  /**
+   * What git in the repository shows a person of the change `base..commit`, where it is not what `objects`, a copy that
+   * `copyTrees` made of both commits, records (CORE-1534). Read once the last check has passed: a turn can write to the
+   * git directory beside an honest change. It writes nothing there, runs no program the repository names and fetches
+   * nothing. Rejects when git cannot read what a person's would.
+   */
+  readAsShown: (request: ShownRequest) => Promise<Shown>;
   /** HEAD of the work tree at `root`. Throws when it cannot be read. */
   head: (root: string) => string;
   /**

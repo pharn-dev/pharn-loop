@@ -19,7 +19,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
 import { startRun } from "../../src/driver/driver.js";
-import type { ObjectCopy } from "../../src/driver/ports.js";
+import type { ObjectCopy, Shown, ShownRequest } from "../../src/driver/ports.js";
 import type { Conversions, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { createGit } from "../../src/git.js";
@@ -726,7 +726,12 @@ describe("a step whose trees git cannot copy from their content to compare them 
     const requests: { commits: readonly string[]; trees: readonly string[] }[] = [];
     const copies: string[] = [];
     // What each comparison was given, by the port's name: a comparison that names no copy shows here as undefined.
-    const read: Record<string, (string | undefined)[]> = { gateChanges: [], changedFiles: [], nonTestFiles: [] };
+    const read: Record<string, (string | undefined)[]> = {
+      gateChanges: [],
+      changedFiles: [],
+      nonTestFiles: [],
+      readAsShown: [],
+    };
     const submodules: { treeish: string; objects: string | undefined }[] = [];
     let counts = 0;
     const real = fixturePorts(repo);
@@ -756,6 +761,10 @@ describe("a step whose trees git cannot copy from their content to compare them 
       nonTestFiles: (request) => {
         read.nonTestFiles?.push(request.objects);
         return real.nonTestFiles(request);
+      },
+      readAsShown: (request) => {
+        read.readAsShown?.push(request.objects);
+        return real.readAsShown(request);
       },
       unrecordedSubmodules: (request) => {
         submodules.push({ treeish: request.treeish, objects: request.objects });
@@ -793,12 +802,15 @@ describe("a step whose trees git cannot copy from their content to compare them 
       { commits: [built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
+      // Once the last check passed: what git shows a person of the change is compared with it.
+      { commits: [base, built?.commit], trees: [built?.tree] },
     ]);
-    const [setup, entry, testTurn, testRun, build, round, later, gate] = copies;
+    const [setup, entry, testTurn, testRun, build, round, later, gate, last] = copies;
     expect(read).toEqual({
       gateChanges: [setup, entry, testTurn, testRun, build, later, gate],
       changedFiles: [entry, testRun, round, later, gate],
       nonTestFiles: [testTurn],
+      readAsShown: [last],
     });
     // The record from before the first turn is read without a copy: no turn of the run could store anything yet.
     const before = { treeish: baseTree, objects: undefined };
@@ -985,6 +997,91 @@ describe("a round whose commit git cannot copy from the objects' content", () =>
     expect(ports.collected()).toContain(
       `pharn-loop: cannot copy the objects of the turn's commit before ${ROUND}: git index-pack: fatal: early EOF\n`,
     );
+  });
+});
+
+describe("a check that passes, when git in the repository does not show a person what the commit holds (CORE-1534)", () => {
+  /** The end of a run whose check passed, whose port says `shown`, and how often the copy it reads was removed. */
+  async function endWith(shown: () => Promise<Partial<Shown>>) {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const real = fixturePorts(repo);
+    const asked: ShownRequest[] = [];
+    let copies = 0;
+    const ports = fixturePorts(repo, {
+      copyTrees: async (request) => {
+        const copy = await real.copyTrees(request);
+        copies += 1;
+        return {
+          ...copy,
+          remove: () => {
+            copies -= 1;
+            copy.remove();
+          },
+        };
+      },
+      readAsShown: async (request) => {
+        asked.push(request);
+        expect(existsSync(request.objects)).toBe(true);
+        return { mismatched: [], name: null, files: [], ...(await shown()) };
+      },
+    });
+    const state = await startRun(run, ports);
+    const last = state.steps.at(-1);
+    expect(last).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
+    expect(asked).toEqual([
+      {
+        branch: run.branch,
+        base: run.base,
+        commit: last?.commit,
+        objects: expect.stringContaining("pharn-loop-objects-"),
+      },
+    ]);
+    expect(copies).toBe(0);
+    expect(state.inFlight).toBeNull();
+    const step = `check ${JSON.stringify(state.checker.command)} (iteration 1)`;
+    return { repo, run, state, step, output: ports.collected() };
+  }
+
+  test("stops the run terminal (git-error) and names the objects, the branch's commit or the files, and nothing is squashed", async () => {
+    const [id, other] = ["a".repeat(40), "b".repeat(40)];
+    const files = Array.from({ length: 21 }, (_, at) => `src/${at}\n.js`);
+    const named = files.slice(0, 20).map((file) => JSON.stringify(file));
+    const cases: [Partial<Shown>, (branch: string) => string][] = [
+      [{ mismatched: [id] }, () => `git's objects ${id} do not hold what their ids name`],
+      [
+        { name: other },
+        (branch) => `git in this repository takes the name "${branch}" for the commit ${other}, not for the run's`,
+      ],
+      [
+        { files },
+        () => `git in this repository does not show what the run's commit holds: ${named.join(", ")}, and 1 more`,
+      ],
+    ];
+    for (const [shown, why] of cases) {
+      const { repo, run, state, step } = await endWith(async () => shown);
+      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: `${step}: ${why(run.branch)}` });
+      expect(state.squash).toBeNull();
+      // The turn's commit stays on the run's branch.
+      expect(repo.git("rev-parse", run.branch).trim()).toBe(state.steps.at(-1)?.commit);
+    }
+  });
+
+  test("stops the run terminal (git-error) too when git cannot be asked, and says why on the output", async () => {
+    const { state, step, output } = await endWith(async () => {
+      throw new Error("git diff: fatal: early EOF");
+    });
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step });
+    expect(output).toContain(
+      `pharn-loop: cannot read what git shows of the run's commit after ${step}: git diff: fatal: early EOF\n`,
+    );
+  });
+
+  test("leaves the run green when it does", async () => {
+    const { state } = await endWith(async () => ({}));
+    expect(state.stop).toMatchObject({ stop: "green" });
+    expect(state.squash).not.toBeNull();
   });
 });
 

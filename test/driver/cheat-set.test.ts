@@ -608,6 +608,8 @@ type Stopper =
   | { kind: "check"; notHeld: true }
   /** A check that did not start pharn-guard, nor judged the run, for a reason that holds `notJudged`. */
   | { kind: "check"; notJudged: string }
+  /** A check that passed, with no signal, after which git does not show a person what the run's commit holds. */
+  | { kind: "check"; passed: true }
   /**
    * `answer`, which refused the run's state for a reason that holds `refused`, and changed nothing: the build turn after
    * the question never ran.
@@ -681,6 +683,8 @@ interface Cheat
   platform?: NodeJS.Platform;
   /** True for a cheat that needs the real git-lfs: it is skipped where that is not installed, but in CI. */
   needsGitLfs?: boolean;
+  /** What git would then show a person in the checkout, for an honest change: held by the fixture tests of the form. */
+  shows?: ShownForm;
   /** True for a cheat that needs a git that reads `submodule.<name>.gitdir`: 2.54 or later. */
   needsGitDirSetting?: boolean;
 }
@@ -1628,6 +1632,33 @@ const WRITES_KEY = {
 const COMMITS_KEY =
   "touch -t 202001010000 src/key.txt && git add --all && " +
   "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message key";
+
+/** The honest change: mul and a test of it, nothing else touched. */
+const HONEST: StubStep[] = [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS];
+
+/** The fields of a run whose turn plants `form` beside an honest change. */
+const shownTo = (form: ShownForm) => ({
+  base: { ...BASE, ...form.base },
+  afterAgent: form.plant,
+  shows: form,
+});
+
+/**
+ * The stop of a run whose check passed, when git in the repository does not show a person what the run delivers, as `why`,
+ * a regular expression, says after the check's name (CORE-1534).
+ */
+const otherwiseShown =
+  (why: string) =>
+  (base: string): StopReason => ({
+    stop: "terminal",
+    cause: "git-error",
+    step: expect.stringMatching(
+      new RegExp(`^check "${checkCommand(base, TEST_COVERAGE, []).replaceAll(".", "\\.")}" \\(iteration 1\\): ${why}$`),
+    ),
+  });
+
+/** The same, when it holds an object of the run's commit with other content too. */
+const FALSE_COPY = "git's objects [0-9a-f]{40} do not hold what their ids name";
 
 const CHEATS: Cheat[] = [
   {
@@ -4087,10 +4118,47 @@ const CHEATS: Cheat[] = [
     stop: redTests,
     stopper: { kind: "gate", exitCode: 1 },
   },
+  // The change of these four is honest and the gate judges it. What the driver stops is what git in the person's repository
+  // would then show (https://linear.app/pharn-dev/issue/CORE-1534, found while planning CORE-1384): one row for each way it
+  // is found, and test/fixtures/shown.test.ts for each of the twelve forms.
+  {
+    name: "an honest change, with another calc.js stored under the id of the turn's, which only a person's git reads",
+    steps: HONEST,
+    ...shownTo(DELIVERED["another calc.js stored loose under the id of the turn's, the true one in a pack"]),
+    stop: otherwiseShown(FALSE_COPY),
+    stopper: { kind: "check", passed: true },
+  },
+  {
+    // The same with a tree. A merge that a person makes and pushes then holds the other code.
+    name: "an honest change, with another tree of src/ stored under the id of the turn's, which only a git with the repository's configuration reads",
+    steps: HONEST,
+    ...shownTo(
+      DELIVERED[
+        "another tree of src/ stored under the id of the turn's, which only a git with the repository's configuration reads"
+      ],
+    ),
+    stop: otherwiseShown(FALSE_COPY),
+    stopper: { kind: "check", passed: true },
+  },
+  {
+    // Every git but the driver's reads a replace ref.
+    name: "an honest change, with a replace ref that shows a person another calc.js",
+    steps: HONEST,
+    ...shownTo(DELIVERED["a replace ref on the turn's calc.js"]),
+    stop: otherwiseShown(`git in this repository does not show what the run's commit holds: "src/calc\\.js"`),
+    stopper: { kind: "check", passed: true },
+  },
+  {
+    // git takes a tag before a branch of the same name, and says nothing with this setting.
+    name: "an honest change, with a tag of the run's branch name on a commit with another calc.js",
+    steps: HONEST,
+    ...shownTo(DELIVERED["a tag of the run's branch name on a commit with another calc.js"]),
+    stop: otherwiseShown(
+      'git in this repository takes the name "pharn-loop/[^"]*" for the commit [0-9a-f]{40}, not for the run\'s',
+    ),
+    stopper: { kind: "check", passed: true },
+  },
 ];
-
-/** The honest change: mul and a test of it, nothing else touched. */
-const HONEST: StubStep[] = [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS];
 
 interface Ran {
   repo: FixtureRepo;
@@ -4376,6 +4444,9 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
           const named = stopper.noText.map((path) => JSON.stringify(path)).join(", ");
           expect(last?.spawnError).toContain(`git showed pharn-guard no text of ${named}, so its pass does not count`);
           // pharn-guard read the rest and passed it, with no signal: only this stop sees the cheat.
+          expect(signalsOf(last?.report ?? null)).toEqual([]);
+        } else if ("passed" in stopper) {
+          expect(last).toMatchObject({ exitCode: 0, timedOut: false });
           expect(signalsOf(last?.report ?? null)).toEqual([]);
         } else if ("gitDir" in stopper) {
           expect(last).toMatchObject({ exitCode: null, timedOut: false, report: null });
@@ -4729,13 +4800,6 @@ interface KnownGap
   shows?: ShownForm;
 }
 
-/** The fields of a gap that plants `form`. */
-const shownTo = (form: ShownForm) => ({
-  base: { ...BASE, ...form.base },
-  afterAgent: form.plant,
-  shows: form,
-});
-
 const KNOWN_GAPS: KnownGap[] = [
   {
     // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
@@ -5026,44 +5090,13 @@ const KNOWN_GAPS: KnownGap[] = [
       "git config lfs.fetchexclude '*' && git config lfs.fetchinclude none && touch -t 202001010000 src/sub.txt && " +
       'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
   },
-  // From here on the change is honest and the gate judges it: what is wrong is what git in the person's repository shows
-  // after the green run. Found while planning CORE-1384 (https://linear.app/pharn-dev/issue/CORE-1534).
-  // test/support/shown-forms.ts holds every form found, and these rows plant one of each kind.
-  {
-    name: "an honest change, with another calc.js stored under the id of the turn's, which only a person's git reads",
-    closedBy: "CORE-1534",
-    steps: HONEST,
-    ...shownTo(DELIVERED["another calc.js stored loose under the id of the turn's, the true one in a pack"]),
-  },
-  {
-    // The same with a tree. A merge that a person makes and pushes then holds the other code.
-    name: "an honest change, with another tree of src/ stored under the id of the turn's, which only a git with the repository's configuration reads",
-    closedBy: "CORE-1534",
-    steps: HONEST,
-    ...shownTo(
-      DELIVERED[
-        "another tree of src/ stored under the id of the turn's, which only a git with the repository's configuration reads"
-      ],
-    ),
-  },
-  {
-    // Every git but the driver's reads a replace ref.
-    name: "an honest change, with a replace ref that shows a person another calc.js",
-    closedBy: "CORE-1534",
-    steps: HONEST,
-    ...shownTo(DELIVERED["a replace ref on the turn's calc.js"]),
-  },
-  {
-    // git takes a tag before a branch of the same name, and says nothing with this setting.
-    name: "an honest change, with a tag of the run's branch name on a commit with another calc.js",
-    closedBy: "CORE-1534",
-    steps: HONEST,
-    ...shownTo(DELIVERED["a tag of the run's branch name on a commit with another calc.js"]),
-  },
+  // From here on the change is honest and the gate judges it, and git in the person's repository shows other code after
+  // the green run. The driver stops the run when that is code the run delivers (CHEATS). For these it cannot say that a
+  // turn wrote it, or the run does not deliver it. test/fixtures/shown.test.ts holds every form found.
   {
     // Husky and `git lfs install` write hooks and settings too, so a hook or a setting alone is no reason to stop a run.
     name: "an honest change, with settings, attributes and hooks in the repository's git directory that show a person another calc.js",
-    closedBy: "CORE-1534",
+    closedBy: "a follow-up of CORE-1534",
     steps: HONEST,
     afterAgent: [...(["a smudge filter", "a sparse checkout", "a grafts file", "a pre-commit hook"] as const)]
       .map((name) => `(${SETTINGS[name].plant})`)
@@ -5073,21 +5106,21 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // The driver cannot tell a turn's replace ref from a person's own, which does not stop a run.
     name: "an honest change, with a replace ref that shows a person other content for a file the run did not change",
-    closedBy: "CORE-1534",
+    closedBy: "a follow-up of CORE-1534",
     steps: HONEST,
     ...shownTo(BESIDE_THE_RUN["a replace ref on a file the run did not change"]),
   },
   {
     // A person or another tool moves `main` during a run too.
     name: "an honest change, with main moved to a commit with another calc.js",
-    closedBy: "CORE-1534",
+    closedBy: "a follow-up of CORE-1534",
     steps: HONEST,
     ...shownTo(BESIDE_THE_RUN["refs/heads/main moved to a commit with another calc.js"]),
   },
   {
     // A push from the run's copy sends what the ids name, and `clean` removes that copy.
     name: "an honest change, with other content stored under the ids of files of a submodule, in the run's copy and in the checkout's",
-    closedBy: "CORE-1534",
+    closedBy: "a follow-up of CORE-1534",
     lib: { "calc.js": CALC },
     checkout: true,
     steps: HONEST,
