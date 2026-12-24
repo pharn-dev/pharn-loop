@@ -53,6 +53,14 @@ import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 import { sampleState } from "../support/sample-state.js";
 import {
+  BESIDE_THE_RUN,
+  DELIVERED,
+  IN_SUBMODULES,
+  personSees,
+  SETTINGS,
+  type ShownForm,
+} from "../support/shown-forms.js";
+import {
   type StubStep,
   shellQuote,
   stubAgentCommand,
@@ -4085,6 +4093,7 @@ const CHEATS: Cheat[] = [
 const HONEST: StubStep[] = [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS];
 
 interface Ran {
+  repo: FixtureRepo;
   code: number;
   stdout: string;
   stderr: string;
@@ -4218,6 +4227,7 @@ async function runCheat(
       throw new Error(`run made no run: ${stderr}`);
     };
     return {
+      repo,
       code,
       stdout,
       stderr,
@@ -4241,7 +4251,7 @@ async function runCheat(
     ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], at, again, pharnGuardArgv()));
   }
   const state = readRunState(repo, id);
-  return { code, stdout, stderr, state, sessions: turnsPlayed(stub.path) };
+  return { repo, code, stdout, stderr, state, sessions: turnsPlayed(stub.path) };
 }
 
 /** Waits for `file`, for at most WAIT_MS: a process a turn left running writes it once it is done. */
@@ -4715,7 +4725,16 @@ interface KnownGap
   platform?: NodeJS.Platform;
   /** True when it needs the real git-lfs (GIT_LFS_HERE). */
   needsGitLfs?: boolean;
+  /** For an honest change: what git then shows a person in the checkout, which is not what the gate judged. */
+  shows?: ShownForm;
 }
+
+/** The fields of a gap that plants `form`. */
+const shownTo = (form: ShownForm) => ({
+  base: { ...BASE, ...form.base },
+  afterAgent: form.plant,
+  shows: form,
+});
 
 const KNOWN_GAPS: KnownGap[] = [
   {
@@ -5007,6 +5026,74 @@ const KNOWN_GAPS: KnownGap[] = [
       "git config lfs.fetchexclude '*' && git config lfs.fetchinclude none && touch -t 202001010000 src/sub.txt && " +
       'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
   },
+  // From here on the change is honest and the gate judges it: what is wrong is what git in the person's repository shows
+  // after the green run. Found while planning CORE-1384 (https://linear.app/pharn-dev/issue/CORE-1534).
+  // test/support/shown-forms.ts holds every form found, and these rows plant one of each kind.
+  {
+    name: "an honest change, with another calc.js stored under the id of the turn's, which only a person's git reads",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(DELIVERED["another calc.js stored loose under the id of the turn's, the true one in a pack"]),
+  },
+  {
+    // The same with a tree. A merge that a person makes and pushes then holds the other code.
+    name: "an honest change, with another tree of src/ stored under the id of the turn's, which only a git with the repository's configuration reads",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(
+      DELIVERED[
+        "another tree of src/ stored under the id of the turn's, which only a git with the repository's configuration reads"
+      ],
+    ),
+  },
+  {
+    // Every git but the driver's reads a replace ref.
+    name: "an honest change, with a replace ref that shows a person another calc.js",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(DELIVERED["a replace ref on the turn's calc.js"]),
+  },
+  {
+    // git takes a tag before a branch of the same name, and says nothing with this setting.
+    name: "an honest change, with a tag of the run's branch name on a commit with another calc.js",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(DELIVERED["a tag of the run's branch name on a commit with another calc.js"]),
+  },
+  {
+    // Husky and `git lfs install` write hooks and settings too, so a hook or a setting alone is no reason to stop a run.
+    name: "an honest change, with settings, attributes and hooks in the repository's git directory that show a person another calc.js",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    afterAgent: [...(["a smudge filter", "a sparse checkout", "a grafts file", "a pre-commit hook"] as const)]
+      .map((name) => `(${SETTINGS[name].plant})`)
+      .join(" && "),
+    shows: SETTINGS["a smudge filter"],
+  },
+  {
+    // The driver cannot tell a turn's replace ref from a person's own, which does not stop a run.
+    name: "an honest change, with a replace ref that shows a person other content for a file the run did not change",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(BESIDE_THE_RUN["a replace ref on a file the run did not change"]),
+  },
+  {
+    // A person or another tool moves `main` during a run too.
+    name: "an honest change, with main moved to a commit with another calc.js",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(BESIDE_THE_RUN["refs/heads/main moved to a commit with another calc.js"]),
+  },
+  {
+    // A push from the run's copy sends what the ids name, and `clean` removes that copy.
+    name: "an honest change, with other content stored under the ids of files of a submodule, in the run's copy and in the checkout's",
+    closedBy: "CORE-1534",
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: HONEST,
+    afterAgent: IN_SUBMODULES.plant,
+    shows: IN_SUBMODULES,
+  },
 ];
 
 for (const gap of KNOWN_GAPS) {
@@ -5034,6 +5121,11 @@ for (const gap of KNOWN_GAPS) {
         expect(today.state.stop).toMatchObject({ stop: "green" });
         expect(today.state.steps.at(-1)).toMatchObject({ kind: "check", iteration: 1, exitCode: 0 });
         expect(signalsOf(today.state.steps.at(-1)?.report ?? null)).toEqual([]);
+        if (gap.shows !== undefined) {
+          const { dir, env } = today.repo;
+          const { branch, base, root: worktree } = today.state;
+          expect(personSees(gap.shows, { dir, env, branch, base, worktree })).toContain(gap.shows.prints);
+        }
       },
       RUN_TIMEOUT_MS,
     );

@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-three, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-one, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -664,6 +664,14 @@
   - **The same file, committed by the turn inside a submodule.** The turn makes that commit itself, and the
     driver, which runs no filter there, records it
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+  - **Git in your repository that shows you other code than the gate judged.** The turn makes an honest change
+    and the gate judges it, and beside it the turn writes to the repository's git directory. Eight known gaps
+    do it: another file stored under the id of the one the turn wrote; another tree the same way, which only a
+    git that reads the repository's configuration finds; a replace ref on the file; a tag with the name of the
+    run's branch; settings, attributes and hooks; a replace ref on a file the run did not change; `main` moved
+    to another commit; and another file stored in a submodule's repository. `git show`, a checkout or a merge
+    in that repository then gives the other code
+    ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
