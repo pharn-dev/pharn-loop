@@ -3,8 +3,8 @@ import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import { constants } from "node:os";
 import type { Writable } from "node:stream";
 import { setImmediate as nextTurn, setTimeout as wait } from "node:timers/promises";
-import type { ProcessResult } from "./driver/ports.js";
-import { closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
+import type { LeftRunning, ProcessResult } from "./driver/ports.js";
+import { besideOthers, closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
 import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js";
 
 // Starts the processes of a run: the gate and setup commands, the agent and the gits of a turn's commit. Every process
@@ -135,6 +135,8 @@ export type ProcessOutcome = ProcessResult & {
   timedOut: boolean;
   /** The transcript, or null when none was written. */
   transcript: string | null;
+  /** What a step may have left running, beside which nothing may go on: left out for none. */
+  left?: LeftRunning;
 };
 
 /** Starts the process `spec` describes and resolves when it has ended. */
@@ -353,9 +355,8 @@ export interface StepSpec extends Omit<ProcessSpec, "ownGroup" | "mark" | "signa
 
 /**
  * Runs the process of a step as runProcess does, with a mark that all it starts gets, and once it has ended ends what it
- * left running in another process group or session, whoever its parent is by then (left-running.ts). While something runs
- * that may be the step's and is not shown to be, nothing it says counts: it ends as a process that did not start, with
- * its transcript kept.
+ * left running in another process group or session, whoever its parent is by then (left-running.ts). What still runs then,
+ * and may be the step's, is in `left`: the caller decides what the step's result is worth.
  */
 export async function runStep({ who, say, ...spec }: StepSpec): Promise<ProcessOutcome> {
   let mark: Mark;
@@ -367,10 +368,10 @@ export async function runStep({ who, say, ...spec }: StepSpec): Promise<ProcessO
   const signals = holdSignals();
   signals.cleanups.add(() => killLeft(mark));
   try {
-    const outcome = await runProcess({ ...spec, ownGroup: true, mark, signals });
+    const outcome = await besideOthers(runProcess({ ...spec, ownGroup: true, mark, signals }));
     if ("spawnError" in outcome) return outcome;
-    const why = await endLeftOf(mark, who, say);
-    return why === null ? outcome : { spawnError: why, timedOut: false, transcript: outcome.transcript };
+    const left = await endLeftOf(mark, who, say);
+    return left === null ? outcome : { ...outcome, left };
   } finally {
     await signals.release();
     closeMark(mark);

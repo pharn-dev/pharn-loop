@@ -1,3 +1,5 @@
+import type { Phase } from "./state.js";
+
 // The two closed lists of the driver: how a run can stop, and why. A task that adds a stop or a cause adds it here, and
 // the state validator refuses any value that is not in them.
 
@@ -37,6 +39,15 @@ export const CAUSES = {
 } as const satisfies Record<string, Stop>;
 export type Cause = keyof typeof CAUSES;
 
+/** A process that a step may have left running, as the person who ends it finds it. */
+export interface LeftProcess {
+  pid: number;
+  /** When it started, as the system says it: empty when that cannot be read. */
+  start: string;
+  /** Its command line, cut, with no control character: empty when that cannot be read. */
+  command: string;
+}
+
 /** The stop of a run: what ended it, why, and at which step. */
 export interface StopReason {
   stop: Stop;
@@ -44,6 +55,16 @@ export interface StopReason {
   step: string;
   /** In one line, why the driver could not do or read something, as the port said it: shown, never read. Left out for none. */
   why?: string;
+  /**
+   * What the step may have left running, which stopped the run or ran when it stopped: shown, for a person to end. Left
+   * out for none (CORE-1533).
+   */
+  left?: LeftProcess[];
+  /**
+   * Where a resume goes on once none of that runs any more: the phase after the agent turn that left it, whose work is
+   * committed. Left out for a step whose result is lost.
+   */
+  goesOn?: Phase;
 }
 
 const STOP_SET: ReadonlySet<string> = new Set(STOPS);

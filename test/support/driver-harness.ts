@@ -30,7 +30,7 @@ import { otherGitDir, readAsShown, replacedObjects } from "../../src/gate/shown.
 import { createGateChangesPort, gateWatch, ignoredGateFiles } from "../../src/gate/watch.js";
 import { fileStats, writtenFiles } from "../../src/gate/writes.js";
 import { createGit, judgingGit } from "../../src/git.js";
-import { leftSince } from "../../src/left-running.js";
+import { leftSince, stepMark } from "../../src/left-running.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import { sealsDir } from "../../src/run-seal.js";
 import { isTestFile } from "../../src/test-files.js";
@@ -264,6 +264,7 @@ export function fixturePorts(
     processStart,
     endGroup,
     leftSince,
+    stepMark,
     selfPid: process.pid,
     output: (chunk) => {
       collected += chunk;

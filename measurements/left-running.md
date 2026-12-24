@@ -22,13 +22,19 @@ the turn. The answer was the same for both.
 | answers, and runs nothing | nothing | counts |
 | writes a file | nothing | counts |
 | leaves a job in the background of its shell (`nohup sleep 300 &`) | nothing: the agent ends it | counts |
-| starts a process in a session of its own from node | that process | does not count: it is named, and the run stops |
+| starts a process in a session of its own from node | that process | the run stops and names it, and a resume goes on from the turn once it has ended |
 
 So an ordinary turn stops no run, and the last row is what the rule is for. On Linux that process has the step's limit on
 file locks and is ended (`test/fixtures/step-left-running.test.ts`), so the result counts there.
 
 Not measured: a real model, an MCP server, a hook or a plugin, a long session, the two agents on Linux, and any agent
 behind a command template.
+
+## How long a process gets to end by itself
+
+git starts `git gc` in the background after a commit that leaves many loose objects. One such, `git gc --auto` in a
+repository of 8,000 loose objects and 220 MB, half of it random, took 25 s at a load of 10 with git 2.54.0. So what is not
+told gets a minute, and not the 15 s it had at first.
 
 ## What the look costs a step
 
@@ -43,4 +49,4 @@ machine (a load of 19 to 45) and about 700 processes. The middle one, the fastes
 
 Most of it is one `ps` of all processes, 22 ms by itself. The first step of a driver took 103 to 120 ms, since it also
 starts the process that shows the driver's mark. A step that leaves something takes longer: about 0.1 s when it ends at
-once, and 15 s when it is not told and stays. Not measured on Linux, where the driver reads `/proc` and starts no `ps`.
+once, and a minute when it is not told and stays. Not measured on Linux, where the driver reads `/proc` and starts no `ps`.

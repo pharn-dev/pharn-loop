@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 29;
+export const STATE_VERSION = 30;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -498,6 +498,11 @@ export interface RunState {
   cap: number;
   phase: Phase;
   iteration: number;
+  /**
+   * What the driver marks its steps with (left-running.ts), or the first of it: a resume looks for what the step in flight
+   * left by this, and not by what its own steps get (CORE-1533). The driver never reads it.
+   */
+  stepMark: number;
   /** The gate command the current entry or gate round runs next. */
   gateIndex: number;
   /** The current round's finished gate commands. */
@@ -738,6 +743,9 @@ export function validateState(value: unknown): RunState {
   if (!oneOf(PHASES, state.phase)) throw new StateError("phase is not a known phase");
   count(state.iteration, "iteration", 0);
   count(state.gateIndex, "gateIndex", 0);
+  if (typeof state.stepMark !== "number" || !Number.isSafeInteger(state.stepMark)) {
+    throw new StateError("stepMark is not a whole number");
+  }
   if (!Array.isArray(state.round)) throw new StateError("round is not a list");
   for (const [index, entry] of state.round.entries()) roundEntry(entry, `round[${index}]`);
   count(state.driverPid, "driverPid", 1);
@@ -787,6 +795,12 @@ export function validateState(value: unknown): RunState {
     const changes = last?.gateChanges;
     if (!kinds.has(last?.kind as string) || !Array.isArray(changes) || changes.length === 0) {
       throw new StateError(`the run stopped ${cause}, and its last step is not ${what} that changed the gate`);
+    }
+  }
+  if ((state.stop as StopReason | null)?.goesOn !== undefined) {
+    const last = (state.steps as Record<string, unknown>[]).at(-1);
+    if (!isAgentTurn(last?.kind as StepKind) || last?.tree === null || state.inFlight !== null) {
+      throw new StateError("stop.goesOn is set, and the last step is not an agent turn whose work was committed");
     }
   }
   for (const [cause, kinds, what] of CHANGED_FILES_STOPS) {
@@ -1066,7 +1080,26 @@ function stop(value: unknown): void {
   }
   text(reason.step, "stop.step");
   if (reason.why !== undefined) text(reason.why, "stop.why");
+  if (reason.left !== undefined) {
+    if (!Array.isArray(reason.left) || reason.left.length === 0)
+      throw new StateError("stop.left is not a list of processes");
+    for (const [index, value] of reason.left.entries()) {
+      const process = record(value, `stop.left[${index}]`);
+      count(process.pid, `stop.left[${index}].pid`, 1);
+      for (const field of ["start", "command"]) {
+        if (typeof process[field] !== "string") throw new StateError(`stop.left[${index}].${field} is not a text`);
+      }
+    }
+  }
+  if (reason.goesOn !== undefined) {
+    if (reason.cause !== "agent-failed" || !oneOf(AFTER_A_TURN, reason.goesOn)) {
+      throw new StateError("stop.goesOn is not a phase that an agent turn a run stopped after leads to");
+    }
+  }
 }
+
+/** The phases that can follow an agent turn. */
+const AFTER_A_TURN = ["test-run", "build", "setup", "gate", "fix"] as const satisfies readonly Phase[];
 
 /** True for an absolute path with no NUL: a file a process can be started from. */
 function absoluteWithoutNul(value: unknown): boolean {

@@ -53,6 +53,15 @@ export function parseStat(text: string): ProcessEntry | null {
   return entryOf(text.slice(0, text.indexOf(" ")), fields[1], fields[2], fields[19]);
 }
 
+/**
+ * True when a `/proc/<pid>/stat` is of a process that has ended: a zombie, or one that is going. A process whose first
+ * thread has ended while others run has that state too, and shows how many there still are in field 20 (CORE-1533).
+ */
+export function hasEnded(text: string): boolean {
+  const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+  return fields[0] === "X" || (fields[0] === "Z" && !(Number(fields[17]) > 1));
+}
+
 export function psTable(): ProcessEntry[] {
   const ps = spawnSync(PS, ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "lstart="], {
     encoding: "utf8",

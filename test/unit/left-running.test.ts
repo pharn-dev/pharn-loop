@@ -1,7 +1,21 @@
 // Which processes a step left running, by the mark each has, and how the system's text about them is read (CORE-1530,
 // CORE-1533).
 import { describe, expect, test } from "vitest";
-import { fewOf, leftOf, lockLimit, type Member, parseJobs, parseList, parseLsof } from "../../src/left-running.js";
+import {
+  fewOf,
+  firstNumber,
+  leftOf,
+  lockLimit,
+  type Marking,
+  type Member,
+  parseJobs,
+  parseList,
+  parseLsof,
+  type Seen,
+  shownByOthers,
+  told,
+} from "../../src/left-running.js";
+import { hasEnded } from "../../src/process-table.js";
 
 const one = (
   pid: number,
@@ -15,7 +29,6 @@ const one = (
   parent,
   whose,
   adopted,
-  program: "sh",
 });
 
 describe("leftOf", () => {
@@ -82,19 +95,152 @@ describe("leftOf, where another process than process 1 can take one in", () => {
 });
 
 describe("parseList", () => {
-  test("reads each process that runs, by its id and its start, with the spaces in the name of its program", () => {
-    const text =
-      "    1     0     1     0  0 Ss   Sat Dec 12 08:11:12 2026     launchd         \n" +
-      "  865     1   865   501 17 SN   Sat Dec  5 08:11:42 2026     Google Chrome He\n" +
-      "  866   865   865   501 -5 Z    Sat Dec 12 08:11:43 2026     (ended)\n" +
-      "\n";
-    expect(parseList(text)).toEqual([
-      { pid: 1, name: "1 Sat Dec 12 08:11:12 2026", parent: 0, group: 1, uid: 0, value: 0, program: "launchd" },
-      {
-        ...{ pid: 865, name: "865 Sat Dec  5 08:11:42 2026", parent: 1, group: 865, uid: 501, value: 17 },
-        program: "Google Chrome He",
-      },
+  const LINE = "  865     1   865   501 17 SN   Sat Dec  5 08:11:42 2026";
+
+  test("reads each process that runs, by its id and its start", () => {
+    const text = [
+      "    1     0     1     0  0 Ss   Sat Dec 12 08:11:12 2026    ",
+      LINE,
+      "  866   865   865   501 -5 Z    Sat Dec 12 08:11:43 2026",
+      "",
+    ];
+    expect(parseList(text.join("\n"))).toEqual([
+      { pid: 1, name: "1 Sat Dec 12 08:11:12 2026", parent: 0, group: 1, uid: 0, value: 0 },
+      { pid: 865, name: "865 Sat Dec  5 08:11:42 2026", parent: 1, group: 865, uid: 501, value: 17 },
     ]);
+  });
+
+  test.each([
+    ["one that lacks a field", "  866   865   501 17 SN   Sat Dec 12 08:11:43 2026"],
+    ["one with more after the start, as the name of a program", `${LINE} a\rb`],
+    ["one that U+2028 cuts in two", "  866   865   865   501 17 \u2028SN x Sat Dec 12 08:11:43 2026"],
+    ["what ps says when it is refused", "ps: operation not permitted"],
+  ])("gives nothing at all, and not the others alone, for a line that is not as it should be: %s", (_, line) => {
+    expect(parseList(`${LINE}\n${line}\n${LINE}\n`)).toBeNull();
+  });
+});
+
+/** A process as a driver sees it. 11 is the driver of the test, this process, 12 the one that shows its mark, 6. */
+const seen = (pid: number, value: number, more: Partial<Seen> = {}): Seen => ({
+  ...{ pid, name: `${pid} then`, parent: 1, group: pid, value, lasting: value >= 6, owned: true },
+  ...more,
+});
+const DRIVER = process.pid;
+const markingWith = (commands: Record<number, string>, jobs: number[] = []): Marking => ({
+  step: () => ({ prefix: [], proven: () => new Set() }),
+  list: () => [],
+  alike: (value, other) => value === other,
+  mayHave: (value, mark) => value >= mark,
+  ...{ value: 6, unmarked: null, shows: 2 },
+  commands: (pids) => new Map(pids.map((pid) => [pid, { command: commands[pid] ?? "sleep 60", start: "then" }])),
+  jobs: () => new Set(jobs),
+});
+const DRIVERS = [seen(DRIVER, 0, { group: DRIVER }), seen(2, 6, { parent: DRIVER, group: DRIVER })];
+const SHOWS = "/bin/sh -c read pharn-loop-mark";
+
+describe("shownByOthers", () => {
+  // 50 is another driver, and 51 the process it keeps.
+  const other = seen(50, 0);
+  const shown = (kept: Partial<Seen>, command = `${SHOWS} 9`, parent = other) =>
+    shownByOthers(markingWith({ 51: command }), [...DRIVERS, parent, seen(51, 9, { parent: 50, group: 50, ...kept })]);
+
+  test("reads the value of another driver's steps from the command line of the process it keeps", () => {
+    expect(shown({})).toEqual([9]);
+    // Whatever nice value a step gave that one since: it is not what the driver gives its steps.
+    expect(shown({ value: 15 })).toEqual([9]);
+  });
+
+  test.each<[string, Partial<Seen>, (string | undefined)?, Seen?]>([
+    ["is in another process group than its parent, as what a step starts and another process takes in", { group: 51 }],
+    [
+      "has process 1 for its parent, in whose group it is",
+      { parent: 1, group: 1 },
+      undefined,
+      seen(1, 0, { group: 1 }),
+    ],
+    ["has a parent with a mark, as what a step starts", {}, undefined, seen(50, 6)],
+    ["has a parent that is not there", { parent: 99, group: 99 }],
+    ["says no value", {}, SHOWS],
+    ["says more after it", {}, `${SHOWS} 9 x`],
+    ["says the value of this driver's own steps", {}, `${SHOWS} 6`],
+  ])("takes nothing from a process that %s", (_, kept, command, parent) => {
+    expect(shown(kept, command, parent)).toEqual([]);
+  });
+
+  test("takes nothing from the driver's own", () => {
+    const own = markingWith({ 2: `${SHOWS} 15` });
+    expect(shownByOthers(own, [DRIVERS[0] as Seen, seen(2, 15, { parent: DRIVER, group: DRIVER })])).toEqual([]);
+  });
+});
+
+describe("told", () => {
+  const whose = (marking: Marking, one: Seen, ...more: Seen[]) =>
+    told(marking, [...DRIVERS, ...more, one], new Set(), new Set()).find(({ pid }) => pid === one.pid)?.whose;
+
+  test("does not tell one as nice as a step whose parent has ended, and takes one that is less nice for another's", () => {
+    expect(whose(markingWith({}), seen(60, 6))).toBe("not told");
+    expect(whose(markingWith({}), seen(61, 5))).toBe("another's");
+  });
+
+  test("takes a job of the system's service for another's", () => {
+    expect(whose(markingWith({}, [62]), seen(62, 17))).toBe("another's");
+    expect(whose(markingWith({}, [1]), seen(63, 17))).toBe("not told");
+  });
+
+  test("takes one with the value of another driver's steps for another's, also once that driver has ended", () => {
+    const marking = markingWith({ 51: `${SHOWS} 9` });
+    const others = [seen(50, 0), seen(51, 9, { parent: 50, group: 50 })];
+    expect(whose(marking, seen(64, 9), ...others)).toBe("another's");
+    expect(whose(marking, seen(64, 9))).toBe("another's");
+    // Another process that takes that value later is not told.
+    expect(whose(marking, seen(65, 9))).toBe("not told");
+  });
+});
+
+describe("firstNumber", () => {
+  const STEPS = 2 ** 20;
+  /** The lowest and the highest it can give for a driver whose own limit is `own`. */
+  const range = (own: number) => [firstNumber(own, (from) => from), firstNumber(own, (_, to) => to - 1)];
+
+  test.each([0, 1, 2, 2 ** 40, 2 ** 41 - 1, Number.NaN])("has no room below a limit of %d", (own) => {
+    expect(firstNumber(own)).toBeNull();
+  });
+
+  test.each([
+    ["none", Number.POSITIVE_INFINITY],
+    ["the highest a shell sets", 2 ** 63],
+    ["the lowest with room", 2 ** 41],
+    ["that of a step of another driver, no multiple of the number of steps", 2 ** 47 + 12_345],
+    ["one more than such a multiple", STEPS * 2 ** 22 + 1],
+  ])("gives whole numbers with room for each step below the driver's own limit: %s", (_, own) => {
+    for (const first of [...range(own), firstNumber(own)]) {
+      expect(Number.isSafeInteger(first)).toBe(true);
+      expect(first).toBeGreaterThanOrEqual(2 ** 40);
+      expect((first ?? 0) + STEPS).toBeLessThanOrEqual(own);
+      expect((first ?? 0) % STEPS).toBe(0);
+    }
+  });
+
+  test("finds room for five drivers, each inside a step of the one before", () => {
+    let own = Number.POSITIVE_INFINITY;
+    for (let depth = 0; depth < 5; depth += 1) own = (firstNumber(own, (from) => from) ?? 0) + 1;
+    expect(own).toBeGreaterThan(2 ** 40);
+  });
+});
+
+describe("hasEnded", () => {
+  const stat = (state: string, threads: number): string =>
+    `7 (a) b) ${state} 1 7 7 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 ${threads} 0 123 0 0`;
+
+  test.each<[string, number, boolean]>([
+    ["S", 1, false],
+    ["Z", 0, true],
+    ["Z", 1, true],
+    ["X", 3, true],
+    // Its first thread has ended, and others go on.
+    ["Z", 2, false],
+  ])("state %s with %d threads: %s", (state, threads, ended) => {
+    expect(hasEnded(stat(state, threads))).toBe(ended);
   });
 });
 

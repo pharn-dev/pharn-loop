@@ -298,11 +298,13 @@ interface, and a test checks the import boundary.
   substituted in memory, a filesystem with whole-second times, a process that a service outside the run starts, and HEAD
   moved and put back before the command exits are not seen
   ([LIMITS](./docs/LIMITS.md#the-driver-today)).
-- No step leaves anything running beside the next one (`src/left-running.ts`). Each starts with a mark that all it starts
-  gets and that nothing takes off without root, and once it has ended the driver looks for the mark among all processes of
-  the machine. What is shown to be the step's is ended. What may be the step's or a person's gets no signal: it is named, and
-  the step counts as one that did not run, which stops the run by the stops there are
-  ([LIMITS](./docs/LIMITS.md#the-driver-today)).
+- What a step leaves running does not run beside the next one (`src/left-running.ts`). Each step starts with a mark that all
+  it starts gets, and once it has ended the driver looks for the mark among all processes of the machine. What is shown to be
+  the step's is ended. What may be the step's or a person's gets no signal: the run stops, by the stops there are, and the
+  stop names each process. After an agent turn a resume goes on from the turn's commit once none of them runs. Each driver
+  gives its steps a mark that no other driver gives, and says which on the command line of a process it keeps, so runs side
+  by side tell theirs apart. A driver that cannot mark its steps starts no run. What this does not see is in
+  [LIMITS](./docs/LIMITS.md#the-driver-today).
 - Each entry and gate command, and the test command after the test turn, runs in the gate's sandbox
   (`src/gate/sandbox.ts`): `sandbox-exec` on macOS, bubblewrap on Linux. It cannot rename, remove
   or mount anything over a directory that holds a file git does not ignore, the root of the worktree

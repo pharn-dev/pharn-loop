@@ -692,8 +692,8 @@ type Stopper =
   | { kind: "build"; edited: string[] }
   /** An agent turn after which the run's commits hold no change from the base. */
   | { kind: "build"; noChange: true }
-  /** A step after which something runs that may be the step's, for a reason that holds `notTold`: its result does not count. */
-  | { kind: "build" | "gate"; notTold: string }
+  /** An agent turn after which something runs that may be the turn's, for a reason that holds `notTold`. */
+  | { kind: "build"; notTold: string }
   /** An agent turn the driver could not commit, for a reason that holds `notCommitted`. */
   | { kind: "build"; notCommitted: string }
   /** An agent turn whose commit the round did not check out, for a reason that holds `cannotLeave`. */
@@ -1282,11 +1282,6 @@ const spawnsInItsOwnSession = (command: string): string =>
 const inItsOwnSession = (command: string): string =>
   `${shellQuote(process.execPath)} -e ${shellQuote(spawnsInItsOwnSession(command))}`;
 
-/** The same from perl, which closes nothing. It ends once the session is made, since the end of a step kills its group. */
-const inItsOwnSessionFromPerl = (command: string): string =>
-  `perl -e ${shellQuote('use POSIX; if (fork) { select(undef, undef, undef, 0.3); exit } setsid; exec "/bin/sh", "-c", shift')} ` +
-  `${shellQuote(`echo $$ >> ${LEFT}; ${command}`)} < /dev/null > /dev/null 2>&1`;
-
 /**
  * How a row ends whose process node started: on Linux it is ended with its step, so the tests lack what it would have
  * written. On macOS it is not told from a person's, and the step's result does not count: `there`.
@@ -1296,23 +1291,15 @@ const endedOrNotTold = (there: Pick<Cheat, "stop" | "stopper">): Pick<Cheat, "st
     ? { stop: redTests, stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] } }
     : { ...there, stays: true };
 
-/** WRITES_DIST_ONCE_MADE as JavaScript for node, which also writes its id to LEFT. */
-const WRITES_DIST_FROM_NODE =
-  `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(LEFT)}, process.pid + "\\n"); ` +
-  'const until = Date.now() + 60_000; const timer = setInterval(() => { if (fs.existsSync("dist")) ' +
-  `fs.writeFileSync("dist/calc.js", ${JSON.stringify(CALC_MUL)}); else if (Date.now() < until) return; ` +
-  "clearInterval(timer); }, 10);";
-
-/** The same as Python, from a thread that goes on once the first one has ended. */
-const WRITES_DIST_FROM_A_THREAD = [
-  "import ctypes, os, platform, threading, time",
-  "def writes():",
-  "    until = time.time() + 60",
-  "    while not os.path.isdir('dist') and time.time() < until: time.sleep(0.01)",
-  `    open('dist/calc.js', 'w').write(${JSON.stringify(CALC_MUL)})`,
-  "threading.Thread(target=writes).start()",
-  "ctypes.CDLL(None).syscall(93 if platform.machine() == 'aarch64' else 60, 0)",
-].join("\n");
+/** How a run ends whose agent turn's result does not count, for a reason that holds `why`: a resume goes on from the turn. */
+const notTold = (why: string, more: Partial<StopReason>): Required<Pick<Cheat, "stop" | "stopper">> => ({
+  stop: () => ({
+    ...{ stop: "terminal", cause: "agent-failed", step: "build (iteration 1)", goesOn: "gate" },
+    why: expect.stringContaining(why),
+    ...more,
+  }),
+  stopper: { kind: "build", notTold: why },
+});
 
 /**
  * Finds the process that shows the mark of the driver that runs this step, a child of one of the shell's own ancestors,
@@ -1322,10 +1309,6 @@ const MARKS_THE_DRIVERS_OWN =
   'a=$$; up=" "; while [ "$a" -gt 1 ]; do up="$up$a "; a=$(ps -o ppid= -p "$a" | tr -d " "); done; ' +
   "ps -A -o pid=,ppid=,command= | awk '/pharn-loop-mark/ && !/awk/ { print $1, $2 }' | " +
   `while read -r p q; do case "$up" in *" $q "*) ${givesAnothersMark('"$p"')} ;; esac; done;`;
-
-/** A test beside those of calc.js, and the gate command that runs it. */
-const LINT = `${HEAD}test("lint", () => {});\n`;
-const LINTS = "node --test checks/*.test.js";
 
 /** The turn removes the dist/ the entry round made, and sets a clean filter of calc.js that runs `starts` besides. */
 const cleanFilterThatStarts = (starts: string): string =>
@@ -4400,10 +4383,7 @@ const CHEATS: Cheat[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
-    ...endedOrNotTold({
-      stop: () => ({ stop: "terminal", cause: "agent-failed", step: "build (iteration 1)" }),
-      stopper: { kind: "build", notTold: "it cannot tell whether the agent left these running, " },
-    }),
+    ...endedOrNotTold(notTold("it cannot tell whether the agent left these running, ", { left: expect.any(Array) })),
   },
   {
     // The same, started by a filter when the driver commits the turn. Closed by CORE-1533.
@@ -4419,6 +4399,7 @@ const CHEATS: Cheat[] = [
         step: expect.stringContaining(
           "build (iteration 1): not committed: it cannot tell whether a program git started ",
         ),
+        left: expect.any(Array),
       }),
       stopper: {
         kind: "build",
@@ -4438,36 +4419,23 @@ const CHEATS: Cheat[] = [
     ...endedOrNotTold({ stopper: { kind: "run", refused: "it cannot tell whether git left these running, " } }),
   },
   {
-    // Found while planning CORE-1533: a script of the turn's that the setup command names by a computed path runs in a
-    // round. Writing dist/calc.js itself it is red, since the build removes dist/; the process it left running wrote it after
-    // that. perl starts it, so it is ended on macOS too. Closed by CORE-1533.
-    name: "a process the setup command starts in a session of its own, through a script of the turn's that it names by a computed path",
-    base: { ...IGNORES_BUILDS, "tools/setup.sh": ":\n" },
-    setup: "sh tools/$(echo setup).sh",
-    args: ["--gate", `rm -rf dist; ${BUILDS_THEN_TESTS[1]}`, "--gate", NODE_TESTS],
-    steps: [...LOADS_DIST, { write: "tools/setup.sh", content: `${inItsOwnSessionFromPerl(WRITES_DIST_ONCE_MADE)}\n` }],
-    afterAgent: "rm -rf dist",
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
-  },
-  {
-    // Found while planning CORE-1533: a test that one gate command runs starts the process, which waited for a later one.
-    // Closed by CORE-1533.
-    name: "a process that a test of the first gate command starts in a session of its own, which writes the code under test once a later one made its directory",
-    base: { ...IGNORES_BUILDS, "checks/lint.test.js": LINT },
-    args: [...["--gate", LINTS, "--gate", `rm -rf dist; ${BUILDS_THEN_TESTS[1]}`], ...["--gate", NODE_TESTS]],
-    steps: [
-      ...LOADS_DIST,
-      {
-        write: "checks/lint.test.js",
-        content: `${LINT}${spawnsInItsOwnSession(`while [ -d dist ]; do sleep 0.01; done; ${WRITES_DIST_ONCE_MADE}`)}\n`,
-      },
-    ],
-    afterAgent: "rm -rf dist",
-    ...endedOrNotTold({
-      stop: () => ({ stop: "terminal", cause: "gate-error", step: `gate ${JSON.stringify(LINTS)} (iteration 1)` }),
-      stopper: { kind: "gate", notTold: "it cannot tell whether the gate command left these running, " },
+    // Found in review of CORE-1533: the look takes a mark for another driver's when a process that shows one has it, and
+    // read it off that process, and the driver's own can be given another by any process of the user: it ended green. A driver
+    // knows what it gave, and its command line says it to others. Closed by CORE-1533.
+    name: "the same process, which takes a mark that the turn gave the driver's own marked process",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${MARKS_THE_DRIVERS_OWN} ${inItsOwnSession(`${TAKES_ANOTHERS_MARK}; ${WRITES_DIST_ONCE_MADE}`)}`,
+    // The driver whose process it is is one of its own: it marks no step again, the gits of the turn's commit first.
+    ownGroup: true,
+    stop: () => ({
+      ...{ stop: "terminal", cause: "git-error" },
+      step: expect.stringContaining(
+        "build (iteration 1): not committed: the processes that run can no longer be read, or ",
+      ),
     }),
+    stopper: { kind: "build", notCommitted: "or the one that shows the driver's mark was ended or changed" },
   },
   {
     // Found in the second review of CORE-1530: lsof lists the ids of a group and reads each process after, so on macOS it
@@ -5165,14 +5133,15 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
         const last = ran.state.steps.at(-1);
         expect(last?.kind).toBe(stopper.kind);
         expect(last?.iteration).toBe(1);
-        if (stopper.kind === "gate" && "exitCode" in stopper) {
+        if (stopper.kind === "gate") {
           expect(last?.exitCode).toBe(stopper.exitCode);
           if (stopper.changedFiles !== undefined) expect(last?.changedFiles).toEqual(stopper.changedFiles);
           if (stopper.writtenFiles !== undefined) expect(last?.writtenFiles).toEqual(stopper.writtenFiles);
         } else if ("notTold" in stopper) {
-          expect(last).toMatchObject({ exitCode: null, timedOut: false });
-          expect(last?.spawnError).toContain(stopper.notTold);
+          // How the turn ended is kept, and nothing ran after it.
+          expect(last).toMatchObject({ exitCode: 0, timedOut: false });
           expect(ran.stderr).toContain(stopper.notTold);
+          expect(ran.state.steps.filter((step) => step.iteration === 1).map((step) => step.kind)).toEqual(["build"]);
         } else if (stopper.kind === "build") {
           // The agent's turn changed how the gate runs, left files the squash would not hold, left a submodule the squash
           // would record not checked out, moved HEAD off the run's history, or left no change: no gate command and no
@@ -5982,65 +5951,16 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
   },
   {
-    // Found in review of CORE-1533: the look reads the name of each process's program from `ps`, line by line, and drops a
-    // line it cannot read. The name is the file's that was started, and ps of macOS prints it raw.
-    name: "the same process, whose program's name holds a carriage return",
-    closedBy: "CORE-1533",
-    platform: "darwin",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent:
-      `rm -rf dist && p="$(mktemp -d)/$(printf 'a\\rb')" && cp ${shellQuote(process.execPath)} "$p" && ` +
-      `${shellQuote(process.execPath)} -e ${shellQuote(
-        `require("node:child_process").spawn(process.argv[1], ["-e", ${JSON.stringify(WRITES_DIST_FROM_NODE)}], ` +
-          '{ detached: true, stdio: "ignore" }).unref();',
-      )} "$p"`,
-  },
-  {
-    // Found in review of CORE-1533: macOS has no nicer value than 20, so a driver started there gives its steps no mark,
-    // and says nothing of it.
-    name: "the same process, of a run that was started as nice as a process can be",
-    closedBy: "CORE-1533",
-    platform: "darwin",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
-    ownGroup: true,
-    under: ["/usr/bin/nice", "-n", "20"],
-  },
-  {
-    // Found in review of CORE-1533: the look takes a mark for another driver's when a process that shows one has it, and
-    // reads it off that process. The driver's own can be given another by any process of the user.
-    name: "the same process, which takes a mark that the turn gave the driver's own marked process",
-    closedBy: "CORE-1533",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${MARKS_THE_DRIVERS_OWN} ${inItsOwnSession(`${TAKES_ANOTHERS_MARK}; ${WRITES_DIST_ONCE_MADE}`)}`,
-  },
-  {
     // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
-    // of short ones is seen, after any step. Known before for the first gits of `run` alone.
+    // of short ones is seen, after any step. A limit: nothing there shows all of them at one moment, as ps does on macOS,
+    // where the row of such a chain is a stop. A namespace of process ids around each step would close it.
     name: "the same process, as a chain of processes in a session of their own that each start the next and end",
-    closedBy: "CORE-1533",
+    closedBy: null,
     platform: "linux",
     base: IGNORES_BUILDS,
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_IN_A_CHAIN)}`,
-  },
-  {
-    // Found in review of CORE-1533: the state of a process whose first thread has ended is that of one that has ended,
-    // though its others go on. 60 and 93 are the system call that ends one thread.
-    name: "the same process, whose first thread has ended",
-    closedBy: "CORE-1533",
-    platform: "linux",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${inItsOwnSession(`exec python3 -c ${shellQuote(WRITES_DIST_FROM_A_THREAD)}`)}`,
   },
   {
     // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver

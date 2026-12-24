@@ -111,8 +111,7 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
       } finally {
         closeSync(stdin);
       }
-      // The transcript of a turn that ran, and whose result does not count, is kept.
-      if ("spawnError" in outcome) return { ...failed(outcome.spawnError), transcriptPath: outcome.transcript };
+      if ("spawnError" in outcome) return failed(outcome.spawnError);
       const { finalMessage, usage } = reader === null ? NOTHING_READ : reader.result();
       return {
         exitCode: outcome.exitCode,
@@ -122,6 +121,8 @@ export function createAgentPort(env: NodeJS.ProcessEnv): AgentPort {
         untestable: untestableOf(finalMessage, replySchema),
         usage,
         transcriptPath: outcome.transcript,
+        // The turn is paid for: how it ended is kept, for a run that goes on once none of it runs any more.
+        ...(outcome.left !== undefined && { left: outcome.left }),
       };
     },
   };
@@ -174,6 +175,8 @@ async function readVersion(
     maxLineChars: VERSION_LINE_CHARS,
     timeoutMs: VERSION_TIMEOUT_MS,
   });
+  const { left } = outcome;
+  if (left !== undefined) return { outcome: { spawnError: left.why, timedOut: false, transcript: null }, lines };
   return { outcome, lines };
 }
 

@@ -8,7 +8,8 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 29 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+- The run state is version 30 ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533),
+  [CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
   [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
@@ -133,6 +134,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   the driver cannot tell it from a process of yours, as most of what node or Python started so on macOS, it is named and the
   run stops. That holds at entry too. Start such a service before the run, or start it in the gate command that needs it and
   stop it there. No option allows one. On macOS a step now runs at a nice value 6 or more above the driver's.
+- `run`, `resume` and `answer` refuse where the driver cannot mark its steps ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)): on macOS at nice 20, or in a sandbox
+  that refuses to make a process nicer, and on Linux with a limit on file locks below 2^41. Start it at nice 19 or lower.
 
 ### Changed
 
@@ -162,12 +165,16 @@ All notable changes to pharn-loop are recorded here. The format follows
   `dist/`, write the code under test there, where no commit holds it, and the run ended green. Each step now starts with a
   mark that all it starts gets, a raised nice value and an open file on macOS and a limit on file locks on Linux, and once it
   has ended the driver looks at every process of the machine. What is shown to be the step's is ended and named. What may be
-  yours gets no signal: it is named, and when it still runs after 15 seconds the run stops `terminal (agent-failed)`,
-  `(gate-error)`, `(check-error)` or `(git-error)`, or `blocked-at-entry (setup-failed)`. `resume` refuses beside what the
-  step in flight of a killed driver may have left. A step takes about 40 ms longer on macOS
+  yours gets no signal: when it still runs after a minute the run stops `terminal (agent-failed)`, `(gate-error)`,
+  `(check-error)` or `(git-error)`, or `blocked-at-entry (setup-failed)`, and the output and `status` name each process and
+  what to do. An ordinary turn of Claude Code or Codex leaves nothing. A process that node or Python starts in a session of
+  its own during a turn is ended on Linux, and on macOS stops the run: `pharn-loop resume <id>` then goes on from the turn's
+  commit, once that process has ended. MCP servers, hooks and plugins of the agents were not measured. Runs side by side do
+  not stop each other. A step takes about 25 to 40 ms longer on macOS
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/left-running.md)). Not covered
-  ([limits](./docs/LIMITS.md#the-driver-today)): a process that a service outside the run starts, root, and one that a first
-  `run` named and refused and that still runs at the second.
+  ([limits](./docs/LIMITS.md#the-driver-today)): a process that a service outside the run starts, root, on Linux a chain of
+  processes that each start the next and end at once, and one that a first `run` named and refused and that still runs at the
+  second.
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
   `.gitattributes` it commits or one git ignores ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)):
   pharn-guard 0.17.0 is red for a Markdown or agent instruction file whose text git does not show.

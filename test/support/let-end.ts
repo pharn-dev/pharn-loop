@@ -1,10 +1,9 @@
 import { spawn } from "node:child_process";
-import { getPriority } from "node:os";
 import { onTestFinished } from "vitest";
 import { LET_END } from "../../src/left-running.js";
 
 // A step's result does not count while a process runs that may be its own and is not shown to be (src/left-running.ts). A
-// step of another test file, running at the same time, sees the processes a test leaves so, and gives each fifteen seconds
+// step of another test file, running at the same time, sees the processes a test leaves so, and gives each a minute
 // to end by itself. So a test that leaves one gives it half a second, kills it, and is done long before that.
 
 /** For the test that calls it: what is not told gets half a second to end by itself. */
@@ -23,7 +22,7 @@ export const endsSoon = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
 });
 
 /** What the steps of `otherDriver` have: a nice value on macOS, a limit on file locks on Linux. */
-const OTHERS = process.platform === "linux" ? 2 ** 40 + 5 : Math.min(getPriority() + 14, 19);
+const OTHERS = process.platform === "linux" ? 2 ** 40 + 5 : 19;
 
 /** A shell command after which its shell, and what that starts, has it too. */
 export const TAKES_ANOTHERS_MARK =
@@ -32,14 +31,14 @@ export const TAKES_ANOTHERS_MARK =
     : `renice ${OTHERS} -p $$ > /dev/null`;
 
 /** A shell command that gives it to the process whose id the shell word `pid` holds. */
-export const givesAnothersMark = (pid: string): string =>
+export const givesAnothersMark = (pid: string, mark: number | string = OTHERS): string =>
   process.platform === "linux"
-    ? `prlimit --pid ${pid} --locks=${OTHERS}:${OTHERS}`
-    : `renice ${OTHERS} -p ${pid} > /dev/null`;
+    ? `prlimit --pid ${pid} --locks=${mark}:${mark}`
+    : `renice ${mark} -p ${pid} > /dev/null`;
 
 /** Plays another driver that runs meanwhile: the process it keeps with the mark of its steps, by its id. */
 export function otherDriver(): number | undefined {
-  const shows = `${TAKES_ANOTHERS_MARK}; exec /bin/sh -c 'read -r _' pharn-loop-mark`;
+  const shows = `${TAKES_ANOTHERS_MARK}; exec /bin/sh -c 'read -r _' pharn-loop-mark ${OTHERS}`;
   const child = spawn("/bin/sh", ["-c", shows], { stdio: ["pipe", "ignore", "ignore"] });
   // It ends with the test's process at the latest, once its input does.
   child.unref();

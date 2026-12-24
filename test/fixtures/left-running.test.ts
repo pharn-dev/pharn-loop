@@ -8,7 +8,16 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
-import { closeMark, endLeft, type Left, lockLimit, type Mark, type Member, newMark } from "../../src/left-running.js";
+import {
+  closeMark,
+  endLeft,
+  LET_END,
+  type Left,
+  lockLimit,
+  type Mark,
+  type Member,
+  newMark,
+} from "../../src/left-running.js";
 import { driverRepo, runCli, WRITES_COVERAGE, WRITES_FEATURE } from "../support/driver-harness.js";
 import { letEndSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
@@ -159,6 +168,7 @@ test("what a git leaves without the proof is named, and gets no signal", () => {
   expect(left).toEqual({
     ended: [],
     notTold: [expect.stringMatching(new RegExp(`^${pids[0]} \\(sleep 60, started `))],
+    still: [{ pid: pids[0], start: expect.any(String), command: "sleep 60" }],
   });
 });
 
@@ -252,10 +262,11 @@ describe.runIf(process.platform === "darwin")("on macOS", () => {
       try { left = await endLeft(mark); } finally { writeFileSync(${JSON.stringify(stop)}, ""); }
       console.log(JSON.stringify(left));
     `) as Left;
-    expect(left).toEqual({ ended: expect.any(Array), notTold: expect.any(Array) });
+    expect(left).toEqual({ ended: expect.any(Array), notTold: expect.any(Array), still: expect.any(Array) });
     // One at a time, or two where the look falls between the start of the next and the end.
     expect(left.notTold.length).toBeGreaterThan(0);
-    expect(left.notTold.every((text) => /^\d+ \(perl/.test(text))).toBe(true);
+    // Each is gone when ps is asked for its command line, but where the look falls right.
+    expect(left.notTold.every((text) => /^\d+ \((perl|it cannot be read\))/.test(text))).toBe(true);
   });
 
   const under = (profile: string): string[] => ["/usr/bin/sandbox-exec", "-p", `(version 1)${profile}`];
@@ -275,6 +286,7 @@ describe.runIf(process.platform === "darwin")("on macOS", () => {
     expect(left).toEqual({
       ended: [expect.stringMatching(new RegExp(`^${pids[0]} \\(sleep`))],
       notTold: [expect.stringMatching(new RegExp(`^${pids[1]} \\(sleep`))],
+      still: [expect.objectContaining({ pid: pids[1] })],
     });
     expect(alive).toEqual([false, true]);
   });
@@ -285,7 +297,6 @@ const groupOf = (members: () => Member[] | null): Mark => ({ prefix: [], file: -
 
 const memberOf = ({ pid }: { pid: number }, whose: Member["whose"]): Member => ({
   ...{ pid, name: String(pid), parent: 1, whose, adopted: true },
-  program: "a program",
 });
 
 test("endLeft sends a signal to what is git's alone: SIGTERM, then SIGKILL to what goes on", async () => {
@@ -308,6 +319,7 @@ test("endLeft sends a signal to what is git's alone: SIGTERM, then SIGKILL to wh
   expect(left).toEqual({
     ended: [expect.stringMatching(`^${git.pid} \\(sleep 60, `), expect.stringMatching(`^${stubborn.pid} \\(`)],
     notTold: [expect.stringMatching(`^${untold.pid} \\(sleep 60, `)],
+    still: [expect.objectContaining({ pid: untold.pid })],
   });
   expect([...signals]).toEqual([
     [git.pid, "SIGTERM"],
@@ -381,14 +393,46 @@ test("endLeft throws when what git left goes on after SIGKILL, or is another pro
   expect(signals.every((sent) => sent.endsWith(" SIGTERM"))).toBe(true);
 });
 
-test("endLeft cuts a long command line, and names a process it cannot read by its program", async () => {
+test("endLeft ends the others when the system refuses a signal to one, and names that one", async () => {
+  const [refused, other] = [await starts(WAITS, undefined, true), await starts(WAITS, undefined, true)];
+  const kill = process.kill.bind(process);
+  // As the system answers for a process of root's.
+  const stand = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid === refused.pid) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    return kill(pid, signal);
+  });
+  onTestFinished(() => stand.mockRestore());
+  const all = [memberOf(refused, "the step's"), memberOf(other, "the step's")];
+  const left = await endLeft(groupOf(() => all.filter((one) => one.pid === refused.pid || other.signalCode === null)));
+  expect(left).toEqual({
+    ended: [expect.stringMatching(`^${other.pid} \\(sleep 60, `)],
+    notTold: [],
+    denied: [expect.stringMatching(`^${refused.pid} \\(sleep 60, `)],
+    still: [{ pid: refused.pid, start: expect.any(String), command: "sleep 60" }],
+  });
+  await waitFor(() => other.signalCode === "SIGTERM", "the other to be ended");
+});
+
+test("one that is not told at one look alone does not count", async () => {
+  const { ms } = LET_END;
+  LET_END.ms = -1;
+  onTestFinished(() => {
+    LET_END.ms = ms;
+  });
+  const one = await starts(WAITS, undefined, true);
+  let looks = 0;
+  const left = await endLeft(groupOf(() => (looks++ === 0 ? [memberOf(one, "not told")] : [])));
+  expect(left).toEqual({ ended: [], notTold: [] });
+});
+
+test("endLeft cuts a long command line, and names a process it cannot read by its id", async () => {
   letEndSoon();
   const long = await starts(`echo; exec sleep 60 ${"0 ".repeat(200)}`, undefined, true);
   const gone = spawnSync("/bin/sh", ["-c", ":"]);
   const left = await endLeft(groupOf(() => [memberOf(long, "not told"), memberOf(gone, "not told")]));
   expect(left?.notTold).toEqual([
     expect.stringMatching(new RegExp(`^${long.pid} \\(sleep 60 [0 ]{111}, started [^)]+\\)$`)),
-    `${gone.pid} (a program)`,
+    `${gone.pid} (it cannot be read)`,
   ]);
 });
 

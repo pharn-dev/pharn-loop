@@ -1,11 +1,18 @@
 import type { Store } from "./run-store.js";
 import type { Conversions, GateSandbox, GateWatch, PersonFix, TestCounts, Usage } from "./state.js";
+import type { LeftProcess } from "./stops.js";
 
 // What the driver calls to act on the world. The driver core starts no process, names no agent and reads no
 // environment: the command line builds these ports and hands them in, and tests can wrap them.
 
 /** How a process ended: its exit code, or why it could not be spawned. */
 export type ProcessResult = { exitCode: number } | { spawnError: string };
+
+/** What a step may have left running, and why the run cannot go on beside it, in one line. */
+export interface LeftRunning {
+  why: string;
+  processes: LeftProcess[];
+}
 
 export interface ProcessRequest {
   command: string;
@@ -55,6 +62,8 @@ export type AgentResult = ProcessResult & {
   usage: Usage;
   /** The transcript, or null when none was written. */
   transcriptPath: string | null;
+  /** What the turn may have left running: the turn ended as this says, and the run does not go on. Left out for none. */
+  left?: LeftRunning;
 };
 
 /** Starts one agent turn and returns its result. */
@@ -159,6 +168,8 @@ export interface GateRequest extends ProcessRequest {
 export type CommandResult = ProcessResult & {
   /** True when the command was killed at its time limit. */
   timedOut: boolean;
+  /** What the command may have left running: it then ends as one that did not start. Left out for none. */
+  left?: LeftRunning;
 };
 
 /**
@@ -556,11 +567,12 @@ export interface Ports {
    */
   endGroup: (pid: number, start: string | null) => void;
   /**
-   * Why the driver cannot go on after `step`, in flight since `since` when its driver was killed, or null when it can:
-   * something that started since then still runs, in whatever process group or session, that the step may have left. None
-   * of it gets a signal.
+   * What `step`, which started at `since` under a driver that is gone, may have left running, in whatever process group or
+   * session: null when there is nothing. `mark` is the `stepMark` of that driver. None of it gets a signal.
    */
-  leftSince: (request: { since: string; step: string }) => Promise<string | null>;
+  leftSince: (request: { since: string; step: string; mark: number }) => Promise<LeftRunning | null>;
+  /** What this driver marks its steps with, for the run's state: the driver never reads it, and hands it to `leftSince`. */
+  stepMark: () => Promise<number>;
   /** The driver's own process id, recorded so that a resume can tell whether the driver still runs. */
   selfPid: number;
   /** Where the output of agent turns, gate commands and the check goes. */

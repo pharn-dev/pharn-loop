@@ -6,7 +6,7 @@ import { createTail } from "./driver/tail.js";
 import { sandboxed, sandboxName } from "./gate/sandbox.js";
 import { setupCommandEnv } from "./git.js";
 import { runStep } from "./process.js";
-import { PS, processTable } from "./process-table.js";
+import { hasEnded, PS, processTable } from "./process-table.js";
 
 // The gate commands and the setup command: each a command line from `--gate`, discovered from package.json, or from
 // `--setup`, run with `sh -c` and no standard input, and reported by its exit code and, for a gate command, the end of
@@ -61,6 +61,9 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
         } finally {
           wrapped.remove();
         }
+        // The next command would run beside it, so this one's result does not count.
+        const { left } = outcome;
+        if (left !== undefined) return { spawnError: left.why, timedOut: false, tail: "", left };
         // A sandbox that never started the command, such as a profile sandbox-exec cannot compile or a bind bubblewrap
         // cannot make, exits with a code of its own, never 0: the command did not run, so the run stops on a command that
         // could not start, not on a red one. What the sandbox said is in the output already. One past its time limit is
@@ -124,8 +127,7 @@ function processInfo(pid: number): ProcessInfo | null {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     const ticks = fields[19];
-    if (ticks !== undefined && ticks !== "")
-      return { start: `ticks ${ticks}`, ended: fields[0] === "Z" || fields[0] === "X" };
+    if (ticks !== undefined && ticks !== "") return { start: `ticks ${ticks}`, ended: hasEnded(stat) };
   } catch {
     // No /proc: macOS, or the process is gone.
   }

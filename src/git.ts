@@ -54,13 +54,13 @@ import {
   transportSettings,
 } from "./conversions.js";
 import { CHECK_TIMEOUT_MS } from "./driver/gate-timeout.js";
-import type { SquashRequest } from "./driver/ports.js";
+import type { LeftRunning, SquashRequest } from "./driver/ports.js";
 import { isRunId } from "./driver/run-id.js";
 import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
-import { closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
+import { besideOthers, closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
@@ -992,6 +992,13 @@ interface StagedFile {
 /** The record `git update-index --index-info` takes for a file, by its path as pathText gives it. */
 function indexRecord(path: string, mode: string, id: string): Buffer {
   return Buffer.concat([Buffer.from(`${mode} ${id}\t`), pathBytes(path)]);
+}
+
+/** A turn is not committed while a program that git started for its commit may still run: `left` says which. */
+class LeftRunningError extends Error {
+  constructor(readonly left: LeftRunning) {
+    super(left.why, { cause: left.why });
+  }
 }
 
 /** The most of a git's standard error that the error of a failed one holds, in bytes: its end. */
@@ -3851,11 +3858,11 @@ export function createGit(
       const run: RunStaging = (call, from = quiet) =>
         runGit(cwd, call, { env: from, deadline, limitMs, signals, mark });
       try {
-        let notTold: string | null;
+        let left: LeftRunning | null;
         let last: string;
         try {
           const listing = programListing(cwd, quiet);
-          const settled = await stageTurn(cwd, before, quiet, cleaningFilters(listing), run);
+          const settled = await besideOthers(stageTurn(cwd, before, quiet, cleaningFilters(listing), run));
           const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
           const theirs = [...cleanPrograms(listing)].filter(
             ([name, program]) => !recorded.has(name) && (programs === undefined || programs.get(name) === program),
@@ -3868,10 +3875,10 @@ export function createGit(
             filterKey(key) !== null && !Object.hasOwn(filters, key);
           if (!settled && configRecords(last).some(leftOff)) await settleIndex(cwd, run);
         } finally {
-          notTold = await endLeftOf(mark, "a program git started for the turn's commit", say);
+          left = await endLeftOf(mark, "a program git started for the turn's commit", say);
         }
         // Before the commit, so that HEAD stays where it was.
-        if (notTold !== null) throw new Error(notTold, { cause: notTold });
+        if (left !== null) throw new LeftRunningError(left);
         // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
         // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
         // that was put back once more, to compare it.
