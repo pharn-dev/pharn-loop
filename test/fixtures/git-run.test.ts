@@ -20,13 +20,13 @@ import {
 import { devNull, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
 import { createGit, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
-import { fakeLfsSettings } from "../support/fake-filters.js";
+import { fakeCrypt, fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
@@ -1208,6 +1208,195 @@ describe("commitAll", () => {
         expect(inPath("show", "HEAD:base.key")).toBe(`${clean}more\n`);
       },
     );
+
+    /** A worktree whose turn left `file`, `content` in the base, as it was, with another time so that git reads it again. */
+    const leftAlone = (files: Record<string, string>, file: string, attributes?: string) => {
+      const repo = createFixtureRepo(files);
+      onTestFinished(repo.cleanup);
+      const git = createGit(repo.env);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      const base = git.head(repo.dir);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      repo.git("config", "filter.strip.clean", "sed /output/d");
+      if (attributes !== undefined) {
+        mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+        writeFileSync(join(repo.dir, ".git/info/attributes"), attributes);
+      }
+      utimesSync(join(path, file), 1_577_880_000, 1_577_880_000);
+      const inPath = (...args: string[]): string => repo.git("-C", path, ...args);
+      return { repo, git, base, path, inPath };
+    };
+    const STRIPPED = "*.t filter=strip\n";
+
+    test.each<[string, string, string | undefined, string]>([
+      ["it adds a line to .gitattributes", "*.txt text\n", STRIPPED, "a\n"],
+      ["it changes the filter a line of .gitattributes names", "*.t filter=other\n", STRIPPED, "a\n"],
+      ["it adds a line for other files", STRIPPED, `${STRIPPED}*.txt text\n`, "a output\na\n"],
+      ["it leaves .gitattributes alone", STRIPPED, undefined, "a output\na\n"],
+    ])(
+      "a file the turn left alone is committed cleaned when the turn puts it under the filter, and else as it was: %s (CORE-1532)",
+      async (_, was, now, holds) => {
+        const files = { ".gitattributes": was, "a.t": "a output\na\n" };
+        const { git, base, path, inPath } = leftAlone(files, "a.t");
+        if (now !== undefined) writeFileSync(join(path, ".gitattributes"), now);
+
+        await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+        expect(inPath("show", "HEAD:a.t")).toBe(holds);
+        expect(git.tree(path)).toBe(inPath("rev-parse", "HEAD^{tree}").trim());
+      },
+    );
+
+    test.each<[string, Record<string, string>, string]>([
+      ["set the filter up", {}, "a\n"],
+      ["gave the filter another program", { "filter.strip.clean": "cat" }, "a\n"],
+      ["made a filter required that was there", { "filter.strip.clean": "sed /output/d" }, "a output\na\n"],
+    ])(
+      "commits a file the turn left alone cleaned when the turn %s, by the programs there were before it (CORE-1532)",
+      async (_, before, holds) => {
+        const files = { ".gitattributes": STRIPPED, "a.t": "a output\na\n" };
+        const { repo, git, base, path, inPath } = leftAlone(files, "a.t");
+        repo.git("config", "filter.strip.required", "true");
+        const programs = new Map(Object.entries(before).map(([key, value]) => [key.split(".")[1] ?? "", value]));
+
+        await git.commitAll(path, "turn", undefined, base, undefined, programs);
+
+        expect(inPath("show", "HEAD:a.t")).toBe(holds);
+      },
+    );
+
+    test("commits the LF line ends a turn asks for with text=auto and git add --renormalize, also of a file a filter covers (CORE-1532)", async () => {
+      const files = { ".gitattributes": STRIPPED, "a.t": "a\r\nb\r\n", "b.txt": "b\r\nb\r\n" };
+      const { git, base, path, inPath } = leftAlone(files, "a.t");
+      writeFileSync(join(path, ".gitattributes"), `* text=auto\n${STRIPPED}`);
+      inPath("add", "--renormalize", ".");
+
+      await git.commitAll(path, "turn", undefined, base);
+
+      expect(inPath("show", "HEAD:a.t")).toBe("a\nb\n");
+      expect(inPath("show", "HEAD:b.txt")).toBe("b\nb\n");
+    });
+
+    test("commits the tree that the step then records when the turn deletes a .gitattributes, with a filter of .git/info/attributes (CORE-1532)", async () => {
+      const files = { ".gitattributes": "*.t text eol=crlf\n", "a.t": "a\noutput\n" };
+      const { git, base, path, inPath } = leftAlone(files, "a.t", STRIPPED);
+      rmSync(join(path, ".gitattributes"));
+
+      await git.commitAll(path, "turn", undefined, base);
+
+      expect(git.tree(path)).toBe(inPath("rev-parse", "HEAD^{tree}").trim());
+    });
+
+    /** A worktree whose base keeps secret.txt under git-crypt, set up since by its stand-in, which no run recorded. */
+    const withCrypt = (secret: string) => {
+      const repo = createFixtureRepo({ ".gitattributes": "secret.txt filter=git-crypt\n", "secret.txt": secret });
+      onTestFinished(repo.cleanup);
+      const git = createGit(repo.env);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      installFakeCrypt(repo, { "other.txt": "other\n" });
+      repo.git("config", "--remove-section", "filter.git-crypt");
+      const base = git.head(repo.dir);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      const program = `"${fakeCrypt(repo)}"`;
+      repo.git("config", "filter.git-crypt.clean", `${program} clean`);
+      repo.git("config", "filter.git-crypt.smudge", `${program} smudge`);
+      return { repo, git, base, path, inPath: (...args: string[]): string => repo.git("-C", path, ...args) };
+    };
+
+    test("never puts a file back in plaintext that git-crypt covers, whoever set it up, and does not encrypt one twice (CORE-1532)", async () => {
+      const { repo, git, base, path, inPath } = withCrypt("hunter two\n");
+      const touch = (): void => utimesSync(join(path, "secret.txt"), 1_577_880_000, 1_577_880_000);
+      touch();
+
+      await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+      const encrypted = inPath("rev-parse", "HEAD:secret.txt");
+      expect(inPath("show", "HEAD:secret.txt")).toMatch(/^\0GITCRYPT\0/);
+      // As the round checks it out, with no filter: encrypted on disk.
+      const first = git.head(path);
+      writeFileSync(
+        join(path, "secret.txt"),
+        execFileSync("git", ["cat-file", "blob", encrypted.trim()], { cwd: path, env: repo.env }),
+      );
+      touch();
+      await git.commitAll(path, "turn", undefined, first, undefined, git.cleanPrograms(path));
+      expect(inPath("rev-parse", "HEAD:secret.txt")).toBe(encrypted);
+    });
+
+    test("stores what a turn wrote into a file under git-crypt only encrypted: its plaintext is no object of the repository (CORE-1532)", async () => {
+      const { repo, git, base, path, inPath } = withCrypt("hunter two\n");
+      const secret = "the turn's own secret\n";
+      writeFileSync(join(path, "secret.txt"), secret);
+      const id = execFileSync("git", ["hash-object", "--stdin"], {
+        cwd: repo.dir,
+        env: repo.env,
+        input: secret,
+        encoding: "utf8",
+      });
+
+      await git.commitAll(path, "turn", undefined, base, undefined, git.cleanPrograms(path));
+
+      expect(inPath("show", "HEAD:secret.txt")).toMatch(/^\0GITCRYPT\0/);
+      const objects = repo.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split("\n");
+      expect(objects).toContain(inPath("rev-parse", "HEAD:secret.txt").trim());
+      expect(objects).not.toContain(id.trim());
+    });
+
+    test("finds what the turn left alone in a repository whose path holds a colon and a quote (CORE-1532)", async () => {
+      const { repo, inPath, path, git } = leftAlone({ ".gitattributes": STRIPPED, "a.t": "a output\na\n" }, "a.t");
+      const odd = join(repo.stateHome, 'o:d"d');
+      repo.git("clone", "--quiet", repo.dir, odd);
+      const at = (...args: string[]): string => repo.git("-C", odd, "-c", "core.quotePath=false", ...args);
+      for (const key of ["user.name", "user.email"]) at("config", key, repo.git("config", key).trim());
+      at("config", "filter.strip.clean", "sed /output/d");
+      utimesSync(join(odd, "a.t"), 1_577_880_000, 1_577_880_000);
+
+      await git.commitAll(odd, "turn");
+
+      expect(at("show", "HEAD:a.t")).toBe(inPath("show", "HEAD:a.t"));
+      expect(existsSync(path)).toBe(true);
+    });
+
+    test("starts a filter once for a file it puts back, as for any other (CORE-1532)", async () => {
+      const { repo, git, base, path, inPath } = leftAlone(
+        { ".gitattributes": STRIPPED, "a.t": "a output\n", "b.txt": "b\n" },
+        "a.t",
+      );
+      const log = join(repo.stateHome, "starts");
+      repo.git("config", "filter.strip.clean", `echo >> ${shellQuote(log)}; sed /output/d`);
+      repo.git("config", "filter.strip.required", "true");
+      writeFileSync(join(path, "b.txt"), "c\n");
+
+      await git.commitAll(path, "turn", undefined, base);
+
+      expect(inPath("diff", "--name-only", base, "HEAD")).toBe("b.txt\n");
+      expect(readFileSync(log, "utf8")).toBe("\n");
+    });
+
+    test("the read of what the turn left alone is under the commit's limit, and leaves nothing behind when it is killed (CORE-1532)", async () => {
+      const { repo, base, path } = leftAlone({ ".gitattributes": STRIPPED, "a.t": "a output\n" }, "a.t");
+      const temporary = join(repo.stateHome, "tmp");
+      const bin = join(repo.stateHome, "bin");
+      for (const dir of [temporary, bin]) mkdirSync(dir);
+      const pid = join(bin, "pid");
+      const real = shellQuote(gitProgram(repo.env));
+      // The git that reads the files into an index of the driver's own hangs: no filter runs there that could.
+      const script =
+        `#!/bin/sh\ncase "$GIT_INDEX_FILE:$*" in *pharn-loop-index-*:*"update-index -z --stdin") ` +
+        `echo $$ > ${shellQuote(pid)}; exec sleep 600;; esac\nexec ${real} "$@"\n`;
+      writeFileSync(join(bin, "git"), script, { mode: 0o755 });
+      vi.stubEnv("TMPDIR", temporary);
+      onTestFinished(() => void vi.unstubAllEnvs());
+      const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
+
+      await expect(git.commitAll(path, "turn", undefined, base, 3_000)).rejects.toMatchObject({
+        cause: "the commit was killed at its limit of 3s",
+      });
+
+      expect(isAlive(Number(readFileSync(pid, "utf8")))).toBe(false);
+      expect(git.head(path)).toBe(base);
+      expect(readdirSync(temporary)).toEqual([]);
+    });
 
     test("cleans no file a second time that the turn before wrote and this one leaves alone (CORE-1532)", async () => {
       const { git, base, path, inPath } = withFilter("cat; echo cleaned");

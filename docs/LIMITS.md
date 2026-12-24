@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -689,11 +689,11 @@
     when the driver commits the turn. The file it writes is then in the work tree and not in the commit, so
     the turn counts as one that changed something, and the run ends green on an empty squash
     ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)).
-  - **A file the turn puts under a filter, delivered as the base holds it.** The driver's commit puts back a file whose
-    bytes the turn left alone, also when the turn is what put it under the filter, by a line in `.gitattributes`,
-    or set the filter up. A secret is then delivered in plaintext, beside the `.gitattributes` that says it is encrypted. The same
-    holds for a notebook under a filter that is set up already, and for Git LFS that only the repository's own
-    configuration sets up ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)).
+  - **A turn that does nothing, when the setup command sets up git-crypt over a secret the base holds in plaintext.** A
+    limit. The driver's commit puts back a file that only a filter changed, but never one that git-crypt covers and the
+    commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
+    delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did
+    ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
@@ -1022,6 +1022,14 @@
        outputs, and the round checks that out. A file the turn left as it was stays as the commit before it holds
        it, though the filter would change it, also when the turn staged or committed it that way itself
        ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). A file the turn moves is cleaned at its new path.
+       So is one whose conversion the turn asked for, though its bytes on disk are as they were: the commit's
+       `.gitattributes` give it another `filter`, or other line ends, than those of the commit before, or the turn set
+       the filter up or changed its program. The run then delivers a secret the turn put under git-crypt encrypted.
+       Not seen as the turn's: a filter set up in an earlier turn or by the setup command, and one a turn gives a file
+       in `.git/info/attributes` alone. A later turn that only has git clean such a file again leaves it as it was,
+       so a secret under an encrypting filter other than git-crypt can stay in plaintext: read the diff.
+       With git-crypt it is encrypted. The filter starts for a file that is put back as often as for one the turn
+       changed, so a turn that touches many of them can bring the commit to its limit of 30 minutes.
 
        Git LFS starts programs of its own settings too, and a turn can write those
        ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), or change what they run. So at a round's
@@ -1112,7 +1120,7 @@
        A filter that only cleans, such as nbstripout's, converts nothing at a checkout. Set up in the
        repository's own configuration, as `nbstripout --install` does, it is not refused, also when the base
        holds a file it would change, such as a notebook with its outputs: the run delivers that file as the base
-       holds it unless a turn changes it
+       holds it unless a turn changes it, puts it under the filter or sets the filter up
        ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). So a turn that only runs
        `git add --renormalize` leaves no change. Set up in your global or system configuration, as with
        `--global`, it is refused on such a base (3 below), whichever attributes file names it, your own

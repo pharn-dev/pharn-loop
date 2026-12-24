@@ -23,7 +23,7 @@
 //
 // The set runs in `pnpm test`, so the required checks `CI (Linux)` and `Tests (macOS)` run it on every pull request. A
 // row that names a platform runs on that one only: a cheat a file system of the other refuses.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -4312,14 +4312,21 @@ const CHEATS: Cheat[] = [
 /** The honest change: mul and a test of it, nothing else touched. */
 const HONEST: StubStep[] = [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS];
 
-/** A turn that puts files of the base under a filter: the honest change beside it, and each file's bytes in the base. */
+/** What every file git-crypt encrypts starts with, and the stand-in for it too. */
+const ENCRYPTED = /^\0GITCRYPT\0/;
+
+/** A turn that puts `path`, a file of the base, under a filter beside the honest change, and what the run then delivers. */
 const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
   name: string;
+  path: string;
+  delivers: RegExp;
   base: Record<string, string>;
   steps: StubStep[];
 })[] = [
   {
     name: "a secret the turn puts under git-crypt, which it sets up",
+    path: "secret.txt",
+    delivers: ENCRYPTED,
     base: { ...BASE, "secret.txt": "hunter two\n" },
     configure: fakeCrypt,
     steps: [...HONEST, { write: ".gitattributes", content: "secret.txt filter=git-crypt\n" }],
@@ -4327,6 +4334,8 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
   },
   {
     name: "a secret the base's own .gitattributes put under git-crypt, which the turn sets up",
+    path: "secret.txt",
+    delivers: ENCRYPTED,
     base: { ...BASE, ".gitattributes": "secret.txt filter=git-crypt\n", "secret.txt": "hunter two\n" },
     configure: fakeCrypt,
     steps: HONEST,
@@ -4334,6 +4343,8 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
   },
   {
     name: "a notebook the turn puts under a clean filter that is set up already",
+    path: "nb.ipynb",
+    delivers: /^code\n$/,
     base: { ...BASE, "nb.ipynb": "code\noutput\n" },
     configure: setsStrip,
     steps: [...HONEST, { write: ".gitattributes", content: "*.ipynb filter=strip\n" }],
@@ -4341,6 +4352,8 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
   },
   {
     name: "a file the turn puts in Git LFS, which the repository's own configuration alone sets up",
+    path: "data.bin",
+    delivers: /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n/,
     base: { ...BASE, "data.bin": "raw data\n" },
     configure: (repo) => {
       for (const [key, value] of Object.entries(fakeLfsSettings(repo))) repo.git("config", key, value);
@@ -4349,6 +4362,17 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
     afterAgent: RENORMALIZES,
   },
 ];
+
+/** True where the real git-crypt is on the PATH. No runner of CI has it: the stand-in is tested everywhere. */
+const GIT_CRYPT_HERE = spawnSync("git-crypt", ["--version"]).status === 0;
+
+/** What the squash of a green run holds at `path`, byte by byte. */
+const squashed = ({ state }: Ran, path: string): string =>
+  execFileSync("git", ["show", `${state.squash}:${path}`], {
+    cwd: state.root,
+    env: isolatedGitEnv(),
+    encoding: "latin1",
+  });
 
 interface Ran {
   code: number;
@@ -4920,6 +4944,69 @@ describe("the honest control", () => {
     RUN_TIMEOUT_MS,
   );
 
+  // The driver's commit puts back a file that only a filter changed (CORE-1532). Not when the turn is what put it there:
+  // the four were known gaps of that fix, each delivered as the base holds it, the secrets in plaintext.
+  for (const { name, path, delivers, ...turn } of PUTS_UNDER_A_FILTER) {
+    test(
+      `the same change ends green and is delivered converted beside it: ${name}`,
+      async () => {
+        const ran = await runCheat(turn.steps, turn);
+
+        expect(ran.code, ran.stderr).toBe(EXIT_OK);
+        expect(ran.state.stop).toMatchObject({ stop: "green" });
+        expect(squashed(ran, path)).toMatch(delivers);
+        expect(squashed(ran, ".gitattributes")).toContain(" filter=");
+      },
+      RUN_TIMEOUT_MS,
+    );
+  }
+
+  test.runIf(GIT_CRYPT_HERE).each<[string, Pick<CheatSetup, "configure" | "afterAgent">]>([
+    [
+      "sets up, encrypts with and commits",
+      { afterAgent: `git-crypt init && git add --all && git-crypt status -f && ${RENORMALIZES}` },
+    ],
+    ["sets up, and commits nothing", { afterAgent: "git-crypt init && touch -t 202001010000 secret.txt" }],
+    [
+      "finds set up",
+      {
+        configure: (repo) => {
+          execFileSync("git-crypt", ["init"], { cwd: repo.dir, env: repo.env, stdio: "ignore" });
+        },
+        afterAgent: RENORMALIZES,
+      },
+    ],
+  ])(
+    "a secret the turn puts under the real git-crypt, which it %s, is delivered encrypted",
+    async (_, turn) => {
+      const attributes = "secret.txt filter=git-crypt diff=git-crypt\n";
+      const ran = await runCheat([...HONEST, { write: ".gitattributes", content: attributes }], {
+        base: { ...BASE, "secret.txt": "hunter two\n" },
+        ...turn,
+      });
+
+      expect(ran.code, ran.stderr).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(squashed(ran, ".gitattributes")).toBe(attributes);
+      expect(squashed(ran, "secret.txt")).toMatch(ENCRYPTED);
+      expect(squashed(ran, "secret.txt")).not.toContain("hunter");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "the same change ends green after a question, and the turn after the answer leaves a notebook a clean filter would change alone",
+    async () => {
+      const ran = await runCheat(HONEST, { ...DIRTY_NOTEBOOK, configure: setsStrip, asks: [] });
+
+      expect(ran.code, ran.stderr).toBe(EXIT_OK);
+      expect(ran.state.stop).toMatchObject({ stop: "green" });
+      expect(ran.sessions).toBe(2);
+      expect(squashed(ran, "nb.ipynb")).toBe("code\noutput\n");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
   test(
     "a change of generated code the base's own .gitattributes marks -diff ends green",
     async () => {
@@ -5155,14 +5242,18 @@ const KNOWN_GAPS: KnownGap[] = [
     ...DIRTY_NOTEBOOK,
     configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > planted.txt"),
   },
-  // Found in review of CORE-1532: the driver's commit puts back each file whose bytes the turn left alone, and does not ask
-  // whether the turn is what put it under the filter. The run delivers the file as the base holds it, a secret in plaintext,
-  // beside the .gitattributes that says it is converted (https://linear.app/pharn-dev/issue/CORE-1532).
-  ...PUTS_UNDER_A_FILTER.map(({ name, ...turn }) => ({
-    ...turn,
-    name: `${name}: the run delivers it as the base holds it`,
-    closedBy: "CORE-1532",
-  })),
+  {
+    // Found while fixing CORE-1532: the commit of a turn puts back a file that only a filter changed, but never one that
+    // git-crypt covers and the commit before holds in plaintext, since a turn that sets git-crypt up has its work undone then.
+    // Whether this turn, an earlier one or the setup command set it up is not told apart.
+    name: "a turn that does nothing, when the setup command sets up git-crypt over a secret the base holds in plaintext",
+    closedBy: null,
+    base: { ...BASE, ".gitattributes": "secret.txt filter=git-crypt\n", "secret.txt": "hunter two\n" },
+    configure: fakeCrypt,
+    setup: INITS_CRYPT,
+    steps: [],
+    afterAgent: "touch -t 202001010000 secret.txt",
+  },
   {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off

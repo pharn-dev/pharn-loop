@@ -830,6 +830,52 @@ describe("a project whose checkout git converts through its configuration (CORE-
   });
 });
 
+describe("a file of the base that a clean filter would change and no turn did (CORE-1532)", () => {
+  const OUTPUTS = "code\noutput\n";
+  /** The same bytes, with a time git has not seen. */
+  const LEAVES_ALONE: StubStep = { write: "a.ipynb", content: OUTPUTS };
+
+  test.each<[string, (repo: FixtureRepo) => void, string]>([
+    ["leaves the file alone, whose filter was there before the run", () => {}, OUTPUTS],
+    [
+      "converts the file, whose filter that turn sets up",
+      (repo) => repo.git("config", "--remove-section", "filter.strip"),
+      "code\n",
+    ],
+  ])("a turn of a resumed run %s", async (_, configure, delivered) => {
+    const repo = driverRepo({ ...FILES, ".gitattributes": "*.ipynb filter=strip\n", "a.ipynb": OUTPUTS });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "filter.strip.clean", "sed /output/d");
+    configure(repo);
+    const stub = writeScenario({
+      turns: [{ steps: [{ write: "code.txt", content: "bad\n" }, LEAVES_ALONE] }, { steps: [CHANGE, LEAVES_ALONE] }],
+    });
+    onTestFinished(stub.cleanup);
+    const sets = `if grep -q changed code.txt; then git config filter.strip.clean "sed /output/d"; fi`;
+    const options = fixtureRun(repo, {
+      gates: ["! grep -q bad code.txt"],
+      agent: `${stubAgentCommand(stub.path)} && ${sets}`,
+      testFirst: "never",
+    });
+    const built = fixturePorts(repo);
+    // The driver dies as it starts the first gate command after the turn.
+    const gate: Ports["gate"] = {
+      run: async (request) => {
+        if (readRunState(repo, options.id).steps.some(({ kind }) => kind === "build")) throw new Error("killed");
+        return built.gate.run(request);
+      },
+    };
+    await expect(startRun(options, { ...built, gate })).rejects.toThrow("killed");
+
+    const resumed = await resumeRun(options.id, fixturePorts(repo));
+
+    expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
+    if (resumed.kind !== "stopped") throw new Error(resumed.kind);
+    expect(resumed.state.steps.filter(({ kind }) => kind === "fix")).toHaveLength(1);
+    expect(repo.git("show", `${resumed.state.squash}:a.ipynb`)).toBe(delivered);
+  });
+});
+
 describe("a filter that only cleans, as nbstripout's, over a file a turn writes just before it ends (CORE-1393)", () => {
   const STRIP = {
     "filter.strip.clean": "sed /output/d",
