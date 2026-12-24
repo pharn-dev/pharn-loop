@@ -712,6 +712,22 @@ describe("resume refuses", () => {
     expect(readFileSync(statePath(repo, id), "utf8")).toBe("{");
   });
 
+  // Version 28 has no new field: a record of version 27 names no submodule where git tracks other files than its commit
+  // holds, so every later round of a run whose setup command stages one there would be red (CORE-1383).
+  test("a run an earlier build started, whose state is version 27, and changes nothing", async () => {
+    const { repo, id } = await startAndKill(3, "before-step");
+    writeRunState(repo, { ...readRunState(repo, id), version: 27 } as unknown as RunState);
+    const before = readFileSync(statePath(repo, id), "utf8");
+    const reason = "cannot read its state: version is 27, not 28";
+    expect(await resumeRun(id, fixturePorts(repo))).toEqual({ kind: "refused", reason });
+    expect(await runCli(["resume", id], repo)).toEqual({
+      code: EXIT_STOPPED,
+      stdout: "",
+      stderr: `pharn-loop: cannot resume run ${id}: ${reason}\n`,
+    });
+    expect(readFileSync(statePath(repo, id), "utf8")).toBe(before);
+  });
+
   test("a work tree whose files changed since the last recorded step, and changes nothing", async () => {
     // Killed before the gate after the build turn: the build turn wrote the bug into code.txt, and it was committed.
     const { repo, id } = await startAndKill(4, "before-step");

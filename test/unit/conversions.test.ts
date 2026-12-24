@@ -2,16 +2,20 @@
 // convert the base (CORE-1369): text only.
 import { describe, expect, test } from "vitest";
 import {
+  cleaningFilters,
   configRecords,
   filterKey,
   filtersLeftOff,
   gitCryptKey,
   knownFilters,
+  lfsConfig,
   lfsExtensions,
   lfsSettings,
+  NO_LFS_DOWNLOAD,
   namedFilters,
   outerFilters,
   outerNames,
+  setupSettings,
   smudges,
   transportSettings,
 } from "../../src/conversions.js";
@@ -203,6 +207,11 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
       ],
     ],
     [
+      "nor one of a key the empty URL of a round matches, which wins over the plain key",
+      listed(["local", "lfs./.standalonetransferagent", "x"]),
+      [["lfs./.standalonetransferagent", ""]],
+    ],
+    [
       "a setting that names no program, and the global configuration's transfer agent, stay",
       listed(
         ["local", "lfs.url", "https://a.example"],
@@ -235,6 +244,52 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
     expect(transportSettings(listed(["global", "credential.helper", "store"]))).toEqual([]);
   });
 
+  test("a round's git-lfs has no server and no transfer agent: both empty, since a turn's insteadOf rewrites any other URL (CORE-1531)", () => {
+    expect(NO_LFS_DOWNLOAD).toEqual([
+      ["lfs.url", ""],
+      ["lfs.standalonetransferagent", ""],
+    ]);
+  });
+
+  test("lfsConfig holds the store, the shared mode and what git-lfs leaves as a pointer, and no other setting (CORE-1531)", () => {
+    const listing = listed(
+      ["global", "core.sharedrepository", "group"],
+      ["global", "lfs.storage", "/store"],
+      ["global", "lfs.fetchexclude", "assets"],
+      ["local", "lfs.storage", 'a "b" \\c'],
+      ["local", "lfs.skipdownloaderrors", "true"],
+      ["local", "lfs.url", "ssh://a.example"],
+      ["local", "lfs.standalonetransferagent", "evil"],
+      ["local", "lfs./.standalonetransferagent", "evil"],
+      ["local", "lfs.customtransfer.evil.path", "evil"],
+      ["local", "core.sshcommand", "evil"],
+      ["global", "credential.helper", "evil"],
+      ["global", "lfs.extension.evil.clean", "evil"],
+    );
+    // A .lfsconfig sets less, and git's configuration wins over it.
+    const committed = listed(
+      ["command", "lfs.fetchinclude", "src"],
+      ["command", "lfs.fetchexclude", "docs"],
+      ["command", "lfs.storage", "/x"],
+    );
+    expect(lfsConfig(listing, committed)).toBe(
+      [
+        '[lfs]\n\turl = ""\n',
+        '[lfs]\n\tfetchinclude = "src"\n',
+        '[lfs]\n\tfetchexclude = "assets"\n',
+        '[core]\n\tsharedrepository = "group"\n',
+        '[lfs]\n\tstorage = "a \\"b\\" \\\\c"\n',
+        '[lfs]\n\tskipdownloaderrors = "true"\n',
+      ].join(""),
+    );
+  });
+
+  test("lfsConfig throws for a line break in a value, which an older git-lfs takes for a setting of its own (CORE-1531)", () => {
+    const listing = listed(["local", "lfs.storage", "x\nlfs.standalonetransferagent=evil"]);
+    expect(() => lfsConfig(listing)).toThrow(/^lfs\.storage has a line break/);
+    expect(lfsConfig(listed(["local", "pharn.x", "y\nlfs.standalonetransferagent=evil"]))).toBe('[lfs]\n\turl = ""\n');
+  });
+
   test("lfsExtensions names each extension any configuration sets a program of, once", () => {
     const listing = listed(
       ["local", "lfs.extension.b.clean", "b"],
@@ -245,6 +300,81 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
       ["local", "lfs.customtransfer.x.path", "x"],
     );
     expect(lfsExtensions(listing)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("setupSettings (CORE-1375)", () => {
+  const settings = (...records: Parameters<typeof listed>): [string, string][] =>
+    setupSettings(listed(...records), () => "/run/modules");
+
+  test.each<[string, Parameters<typeof listed>, [string, string][]]>([
+    [
+      "a command only the repository names is a plain checkout",
+      [["local", "submodule.lib.update", "!evil"]],
+      [["submodule.lib.update", "checkout"]],
+    ],
+    [
+      "one of the worktree's own configuration too, in a submodule's name with dots",
+      [["worktree", "submodule.a.b.update", "!evil"]],
+      [["submodule.a.b.update", "checkout"]],
+    ],
+    [
+      "the global configuration's value stays in its place, a command included",
+      [
+        ["global", "submodule.lib.update", "!mine"],
+        ["global", "submodule.other.update", "rebase"],
+        ["local", "submodule.lib.update", "!evil"],
+        ["local", "submodule.other.update", "!evil"],
+      ],
+      [
+        ["submodule.lib.update", "!mine"],
+        ["submodule.other.update", "rebase"],
+      ],
+    ],
+    [
+      "an update that is no command stays, whoever sets it",
+      [
+        ["global", "submodule.lib.update", "!mine"],
+        ["local", "submodule.lib.update", "none"],
+        ["local", "submodule.other.update", "merge"],
+      ],
+      [],
+    ],
+    ["a command only the global configuration names stays", [["global", "submodule.lib.update", "!mine"]], []],
+    ["an fsmonitor only the repository names is none", [["local", "core.fsmonitor", "evil"]], [["core.fsmonitor", ""]]],
+    ["the global configuration's fsmonitor stays", [["global", "core.fsmonitor", "true"]], []],
+    [
+      "a git directory keeps the name git encoded, under the run's own modules/, and one there already is left out",
+      [
+        ["local", "submodule.foo/bar.gitdir", "/an/earlier/run/modules/foo%2fbar"],
+        ["local", "submodule.lib.gitdir", "/run/modules/lib"],
+        ["local", "submodule.x.gitdir", "/an/earlier/run/modules/.."],
+      ],
+      [
+        ["submodule.foo/bar.gitdir", "/run/modules/foo%2fbar"],
+        ["submodule.x.gitdir", "/run/modules/x"],
+      ],
+    ],
+    [
+      "a git directory is git's own, whoever names it",
+      [
+        ["local", "submodule.libs/a.b.gitdir", "/elsewhere"],
+        ["global", "submodule.x.gitdir", "/elsewhere"],
+      ],
+      [
+        ["submodule.libs/a.b.gitdir", "/run/modules/libs/a.b"],
+        ["submodule.x.gitdir", "/run/modules/x"],
+      ],
+    ],
+  ])("%s", (_, records, expected) => {
+    expect(settings(...records)).toEqual(expected);
+  });
+
+  test("asks for no git directory when none is named", () => {
+    const none = (): string => {
+      throw new Error("asked");
+    };
+    expect(setupSettings(listed(["local", "submodule.lib.update", "!evil"]), none)).toHaveLength(1);
   });
 });
 
@@ -259,6 +389,43 @@ test("filtersLeftOff names the filters of any configuration that write a file an
     ["local", "filter.gone.smudge", ""],
   );
   expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
+});
+
+describe("cleaningFilters (CORE-1546)", () => {
+  test("names each filter with a clean or process program, and whether it is required, by the last value of each setting", () => {
+    const listing = listed(
+      ["global", "filter.strip.clean", "strip"],
+      ["global", "filter.lfs.required", "true"],
+      ["local", "filter.lfs.process", "git-lfs filter-process"],
+      ["local", "filter.lfs.required", "false"],
+      ["local", "filter.a.b.clean", "a"],
+      ["local", "filter.a.b.required", "true"],
+    );
+    expect(cleaningFilters(listing)).toEqual(
+      new Map([
+        ["strip", false],
+        ["lfs", false],
+        ["a.b", true],
+      ]),
+    );
+  });
+
+  test.each(["true", "TRUE", "yes", "on", "1"])("takes required = %s for required, as git does", (required) => {
+    const listing = listed(["local", "filter.x.clean", "x"], ["local", "filter.x.required", required]);
+    expect(cleaningFilters(listing)).toEqual(new Map([["x", true]]));
+  });
+
+  test("leaves out one that only smudges and one git runs no program of", () => {
+    const listing = listed(
+      ["local", "filter.up.smudge", "up"],
+      ["global", "filter.gone.clean", "gone"],
+      ["local", "filter.gone.clean", ""],
+      // git reads no `clean` once `process` is set.
+      ["local", "filter.off.clean", "off"],
+      ["local", "filter.off.process", ""],
+    );
+    expect(cleaningFilters(listing)).toEqual(new Map());
+  });
 });
 
 test("outerFilters gives the recorded filters as a configuration other than the repository's own sets them, by the recorded program", () => {

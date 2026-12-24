@@ -324,6 +324,26 @@ test("copies a tree it is given, with every tree and blob in it", async () => {
   );
 });
 
+test("without the files' contents, copies the commits and the trees alone, and names a tree stored under another's id", async () => {
+  const repo = fixture();
+  const [head, tree, src, blob] = ["HEAD", "HEAD^{tree}", "HEAD:src", "HEAD:src/a.js"].map((name) =>
+    git(repo, repo.dir, "rev-parse", name),
+  ) as [string, string, string, string];
+  const trees = async () => {
+    const copy = await copyRepositoryObjects(repo.env, join(repo.dir, ".git"), [head], [tree], undefined, false);
+    onTestFinished(copy.remove);
+    return copy;
+  };
+  // A blob the repository lacks, or holds with other content, is not the copy's to name.
+  forge(repo, blob, "forged\n");
+  const copy = await trees();
+  expect(copy).toMatchObject({ mismatched: [], missing: [] });
+  expect(inCopy(repo, copy, src)).not.toBeNull();
+  expect(inCopy(repo, copy, blob)).toBeNull();
+  forge(repo, src, Buffer.alloc(0), "tree");
+  expect((await trees()).mismatched).toEqual([src]);
+});
+
 test("throws with git's message for a commit the repository does not hold, and leaves nothing behind", async () => {
   const repo = fixture();
   const temp = join(repo.stateHome, "temp");

@@ -706,7 +706,9 @@ describe("createGateChangesPort", () => {
       },
       ignoredPaths: () => [],
       gitlinks: () => [],
+      holdTrees: () => {},
       tree: () => "t",
+      treeId: () => "t",
     });
     const changes = port({
       root: "/w",
@@ -731,7 +733,9 @@ describe("createGateChangesPort", () => {
       changedPaths: () => [],
       ignoredPaths: () => [],
       gitlinks: () => [],
+      holdTrees: () => {},
       tree: () => "t",
+      treeId: () => "t",
     });
     expect(() =>
       port({

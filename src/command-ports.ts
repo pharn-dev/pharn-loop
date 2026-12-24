@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
 import { sandboxed, sandboxName } from "./gate/sandbox.js";
+import { setupCommandEnv } from "./git.js";
 import { runProcess } from "./process.js";
 import { PS, processTable } from "./process-table.js";
 
@@ -25,6 +26,13 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
         // A gate command of a run whose sandbox is on runs in it (src/gate/sandbox.ts): one that cannot be set up does
         // not start.
         const shell: [string, ...string[]] = ["sh", "-c", request.command];
+        let own = env;
+        try {
+          if (request.setup === true) own = setupCommandEnv(request.cwd, env);
+        } catch (error) {
+          const why = `git's configuration cannot be read for the setup command: ${(error as Error).message}`;
+          return { spawnError: why, timedOut: false, tail: "" };
+        }
         const sandbox = request.sandbox ?? null;
         const wrapped =
           sandbox === null
@@ -37,7 +45,7 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
           outcome = await runProcess({
             argv: wrapped.argv,
             cwd: request.cwd,
-            env: withPath(env, request.cwd, request.path),
+            env: withPath(own, request.cwd, request.path),
             stdin: "ignore",
             output: (chunk) => {
               tail.push(chunk);

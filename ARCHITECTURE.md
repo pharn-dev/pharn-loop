@@ -60,20 +60,23 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 2. **Build.** The driver starts the agent with one prompt: the task, its acceptance criteria, the
    gate commands, and the limits (iteration k of N, the time limit). The agent's work is committed.
    The filters of git's configuration run at that commit, and what one leaves running is killed once git
-   ends.
+   ends. A filter that fails on a file the run changed stops the run, whether it is `required` or not.
 3. **Gate.** A round starts as the entry round did, from a commit and nothing else: the driver removes
    every other file from the worktree, those git ignores included, checks out every file of the
    turn's commit, whatever sparse checkout is set, and runs the setup command again. It first checks
    that the directory is the run's own worktree, as `clean` does. The checkout runs no filter but Git LFS and
-   git-crypt, as the run recorded them before its first step, whatever configuration defines another, has
-   Git LFS start no extension, nor another program that only the repository's own configuration names, and
+   git-crypt, as the run recorded them before its first step, whatever configuration defines another, gives
+   Git LFS its settings in a file of the driver's, so that it starts no extension and downloads nothing
+   (`run`'s own checkout downloaded the base's objects), and
    writes line ends as a clone does. A submodule the run
    moved or added stays checked out, at its recorded commit. Then it reads every file of the commit back, and checks that git would record
    the commit's tree there: a file git wrote otherwise than the commit holds it, through an
    attribute, a setting or a filter no committed `.gitattributes` holds, one git-crypt
    encrypts that the run changed and does not hold encrypted with the key it started with, or one
    something else changed, stops the run `terminal (git-error)` before the setup command. The files of a
-   submodule left checked out are read back the same way. So green
+   submodule left checked out are read back the same way. Last, the driver makes each submodule's git
+   directory in the worktree again as git clones it, with its commits, so that the setup command's
+   `git submodule update` starts no hook, filter or setting an agent turn wrote there. So green
    is about the commit the run delivers. A setup command that fails there, leaves files the commit does not hold, or leaves one it holds off the disk, marked
    skip-worktree, makes the round red: it passed on the base. So does one that leaves a checked-out submodule with a
    file otherwise than the commit recorded for it holds it, and than just before the first agent turn, and one after
@@ -101,7 +104,8 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    putting its bytes back before it exits, or leaves HEAD moved when it exits, stops the run right
    after it, whatever its exit code, unless it could not start or changed the gate's definition,
    which stop the run first: the gate judges the files the turn committed, which the squash
-   delivers. Before
+   delivers. What a step left is compared on a copy of the commits and trees that git wrote from their
+   content, and one stored under another's id stops the run after the step. Before
    pharn-guard starts, the driver holds the round's coverage report against the one the base round
    wrote at entry, which it keeps: a report that still holds the base's records for a source file
    the run changed, where the change added or moved a line a coverage tool records, was copied, not
@@ -113,9 +117,9 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    the repository's own git directory, the one the command line found before any agent turn, and
    holds no configuration, attributes or index that an agent turn could have written. It reads
    those objects through a copy that `git index-pack` wrote from their content, and so does each
-   round's checkout of the turn's commit: an object stored under another object's id stops the run
-   instead of being read, and nothing is fetched for an object the repository lacks. No git call of
-   the driver fetches once `run` has made the worktree.
+   round's checkout of the turn's commit, and of the commit of a submodule the run moved: an object
+   stored under another object's id stops the run instead of being read, and nothing is fetched for an
+   object the repository lacks. No git call of the driver fetches once `run` has made the worktree.
 4. **Fix.** After a red gate the agent gets the same prompt with its own iteration number, and of
    the gate's result only what is red: the failing command, the end of its output and the gate's fix
    objects. Every turn is committed.

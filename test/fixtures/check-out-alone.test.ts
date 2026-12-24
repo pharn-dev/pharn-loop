@@ -18,7 +18,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
@@ -97,6 +97,13 @@ const FILES = { ".gitignore": "ignored/\n*.local\nnode_modules\n", "src/a.txt": 
 const ALLOW = ["-c", "protocol.file.allow=always"];
 /** An identity for a commit in a repository the fixture did not make, which has none of its own. */
 const AS = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+
+test("a checkout that fails for another reason says nothing of Git LFS, though the run recorded it (CORE-1531)", () => {
+  const { repo, common, alone } = withWorktree(FILES, { "filter.lfs.smudge": "cat", "filter.lfs.clean": "cat" });
+  const id = repo.git("rev-parse", "HEAD:src/a.txt").trim();
+  rmSync(join(common, "objects", id.slice(0, 2), id.slice(2)));
+  expect(alone).toThrow(/^(?!.*Git LFS).*reset --hard.* failed: /s);
+});
 
 test("leaves the commit and nothing else: ignored, untracked, nested repositories and what git never lists go", () => {
   const { repo, root, alone } = withWorktree(FILES);
@@ -492,6 +499,15 @@ describe("nothing outside the run's worktree is removed", () => {
 });
 
 describe("setting aside", () => {
+  // `makeAside` counts from 1, so a turn knows the name: a file git's configuration includes there is read by the checkout.
+  test("starts no filter that a file it moves aside sets, which an include.path names where it goes", () => {
+    const { repo, root, alone } = withWorktree({ ...FILES, ".gitattributes": "src/a.txt filter=x\n" });
+    write(root, "ignored/a.cfg", `[filter "x"]\n\tsmudge = touch '${root}.ran' && cat\n`);
+    repo.git("config", "include.path", `${root}.left-1/ignored/a.cfg`);
+    expect(alone({ setAside: true })).toBe(`${root}.left-1`);
+    expect(existsSync(`${root}.ran`)).toBe(false);
+  });
+
   test("moves what it would remove to the next free directory beside the worktree, each at its path", () => {
     const { repo, root, alone } = withWorktree(FILES);
     write(root, "keep/conf.local", "conf\n");
@@ -756,6 +772,305 @@ describe("a submodule", () => {
     expect(lib.git("status", "--porcelain")).toBe("MM lib.js\n");
   });
 
+  /** The git directory of the worktree itself, and that of the submodule checked out at `path` in it. */
+  const gitDirOf = ({ repo, root }: Worktree, path = "."): string =>
+    repo.git("-C", join(root, path), "rev-parse", "--absolute-git-dir").trim();
+
+  /** Writes a post-checkout hook, attributes and a filter in the git directory `gitDir`, as a turn can. */
+  function plantPrograms(repo: FixtureRepo, gitDir: string): void {
+    write(gitDir, "hooks/post-checkout", "#!/bin/sh\ntouch ran\n");
+    chmodSync(join(gitDir, "hooks/post-checkout"), 0o755);
+    write(gitDir, "info/attributes", "other.js filter=x\n");
+    repo.git("config", "--file", join(gitDir, "config"), "filter.x.smudge", "touch ran; cat");
+  }
+
+  /** Expects none of what plantPrograms wrote in `gitDir`, which is a repository still. */
+  function expectNoPrograms(repo: FixtureRepo, gitDir: string): void {
+    expect(existsSync(join(gitDir, "hooks/post-checkout"))).toBe(false);
+    expect(existsSync(join(gitDir, "info/attributes"))).toBe(false);
+    expect(readFileSync(join(gitDir, "config"), "utf8")).not.toContain("filter");
+    expect(repo.git(`--git-dir=${gitDir}`, "cat-file", "-t", "HEAD")).toBe("commit\n");
+  }
+
+  test("at the commit recorded before has its git directory made again as git clones it (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    const gitDir = gitDirOf(worktree, "lib");
+    plantPrograms(repo, gitDir);
+    alone({ before });
+    expectNoPrograms(repo, gitDir);
+    // Nothing is cloned again: git finds the commit there.
+    repo.git("-C", root, "submodule", "update", "--quiet");
+    expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("1\n");
+    expect(existsSync(join(root, "lib/ran"))).toBe(false);
+  });
+
+  test("the run moved has its git directory made again too, and git finds it clean, also after a git killed there and with a split index (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before, git } = worktree;
+    moveLib(worktree);
+    const gitDir = gitDirOf(worktree, "lib");
+    plantPrograms(repo, gitDir);
+    repo.git("-C", join(root, "lib"), "config", "core.splitIndex", "true");
+    writeFileSync(join(gitDir, "index.lock"), "");
+    // Done again, as when the driver is killed and the run goes on: also with only part of it made.
+    for (let time = 0; time < 2; time += 1) {
+      alone({ before });
+      expectNoPrograms(repo, gitDir);
+      expect(repo.git("-C", join(root, "lib"), "status", "--porcelain")).toBe("");
+      expect(repo.git("-C", root, "status", "--porcelain")).toBe("");
+      expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
+      for (const name of ["index", "hooks", "info"]) rmSync(join(gitDir, name), { recursive: true });
+      writeFileSync(join(gitDir, "config.pharn-loop"), "[");
+      plantPrograms(repo, gitDir);
+      // What a resume asks of the work tree first.
+      expect(git.holdsOnly(root, git.head(root))).toBe(true);
+    }
+  });
+
+  test("the run added with its git directory in the work tree has that one made again, with its own submodule's (CORE-1375)", () => {
+    const worktree = withWorktree(FILES);
+    const { repo, root, alone, git } = worktree;
+    const vendor = createFixtureRepo({ "v.js": "v\n" });
+    onTestFinished(vendor.cleanup);
+    const before = git.head(root);
+    const nested = join(root, "nested");
+    repo.git("init", "--quiet", nested);
+    repo.git("-C", nested, ...ALLOW, "submodule", "add", "--quiet", vendor.dir, "vendor");
+    repo.git("-C", nested, ...AS, "commit", "--quiet", "--message", "vendor");
+    repo.git("-C", root, "add", "nested");
+    repo.git("-C", root, "commit", "--quiet", "--message", "nested");
+    const gitDirs = [join(nested, ".git"), join(nested, ".git/modules/vendor")];
+    for (const gitDir of gitDirs) plantPrograms(repo, gitDir);
+    alone({ before });
+    for (const gitDir of gitDirs) expectNoPrograms(repo, gitDir);
+    for (const at of [nested, join(nested, "vendor")]) expect(repo.git("-C", at, "status", "--porcelain"), at).toBe("");
+    expect(git.notCheckedOut(root, "HEAD", {})).toEqual({});
+  });
+
+  test("whose git directory holds a directory nobody may write has that removed too (CORE-1375)", () => {
+    const worktree = withLib();
+    const gitDir = gitDirOf(worktree, "lib");
+    const kept = join(gitDir, "annex/objects/KEY");
+    write(kept, "file");
+    chmodSync(kept, 0o555);
+    // So that the fixture can be removed when the test fails.
+    onTestFinished(() => {
+      if (existsSync(kept)) chmodSync(kept, 0o755);
+    });
+    worktree.alone({ before: worktree.before });
+    expect(existsSync(join(gitDir, "annex"))).toBe(false);
+  });
+
+  test("whose HEAD is a symbolic link, as git writes it with core.preferSymlinkRefs, keeps a commit made only there (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, root, alone, before } = worktree;
+    const gitDir = gitDirOf(worktree, "lib");
+    const lib = join(root, "lib");
+    repo.git("-C", lib, "checkout", "--quiet", "-B", "work");
+    repo.git("-C", lib, ...AS, "commit", "--quiet", "--allow-empty", "--message", "only here");
+    const only = repo.git("-C", lib, "rev-parse", "HEAD").trim();
+    rmSync(join(gitDir, "HEAD"));
+    symlinkSync("refs/heads/work", join(gitDir, "HEAD"));
+    expect(repo.git("-C", lib, "rev-parse", "HEAD").trim()).toBe(only);
+    alone({ before });
+    expect(repo.git(`--git-dir=${gitDir}`, "cat-file", "-t", only).trim()).toBe("commit");
+    expect(repo.git(`--git-dir=${gitDir}`, "rev-parse", "refs/heads/work").trim()).toBe(only);
+  });
+
+  // git names a hook in its configuration from 2.54: an older one runs none.
+  test("has its git directory made again with no hook of a person's own configuration run (CORE-1375)", () => {
+    const worktree = withLib();
+    const { repo, alone, before } = worktree;
+    const ran = join(dirname(repo.dir), "ran");
+    const global = join(dirname(repo.dir), "gitconfig");
+    repo.git("config", "--file", global, "hook.x.event", "reference-transaction");
+    repo.git("config", "--file", global, "hook.x.command", `touch ${JSON.stringify(ran)}`);
+    repo.env.GIT_CONFIG_GLOBAL = global;
+    createGit(repo.env).checkOutAlone(worktree.common, worktree.root, { keep: [], before, setAside: false });
+    expect(existsSync(ran)).toBe(false);
+    alone({ before });
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test.runIf(process.platform === "darwin")(
+    "is refused before anything is removed when another file system is mounted at modules/ itself (CORE-1375)",
+    () => {
+      const worktree = withLib();
+      const modules = join(gitDirOf(worktree), "modules");
+      const image = join(dirname(worktree.repo.dir), "volume.dmg");
+      execFileSync("hdiutil", ["create", "-quiet", "-size", "4m", "-fs", "HFS+", "-volname", "persons", image]);
+      rmSync(modules, { recursive: true });
+      mkdirSync(modules);
+      execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", modules, image]);
+      try {
+        write(modules, "persons.txt");
+        write(worktree.root, "b.local");
+        // lib's git directory is gone, so lib is not checked out any more.
+        rmSync(join(worktree.root, "lib"), { recursive: true });
+        let refused = "";
+        try {
+          worktree.alone({ before: worktree.before });
+        } catch (error) {
+          refused = (error as Error).message;
+        }
+        // The files first: they are what a round removed.
+        expect(existsSync(join(modules, "persons.txt"))).toBe(true);
+        expect(existsSync(join(worktree.root, "b.local"))).toBe(true);
+        expect(refused).toContain("another file system is mounted in");
+      } finally {
+        execFileSync("hdiutil", ["detach", "-quiet", modules]);
+      }
+    },
+  );
+
+  describe("no git directory but the run's own is written, and nothing out of it is removed (CORE-1375)", () => {
+    /** A repository of a person's beside the fixture's, with programs of theirs in it. */
+    function personsRepository({ repo, lib }: { repo: FixtureRepo; lib: FixtureRepo }): string {
+      const at = join(dirname(repo.dir), "persons");
+      repo.git(...ALLOW, "clone", "--quiet", "--bare", lib.dir, at);
+      plantPrograms(repo, at);
+      return at;
+    }
+
+    test.each<[string, (gitDir: string, persons: string) => void]>([
+      [
+        "a symbolic link in the place of modules/",
+        (gitDir, persons) => {
+          rmSync(join(gitDir, "modules"), { recursive: true });
+          symlinkSync(dirname(persons), join(gitDir, "modules"));
+        },
+      ],
+      [
+        "a symbolic link in the place of a submodule's git directory",
+        (gitDir, persons) => {
+          rmSync(join(gitDir, "modules/lib"), { recursive: true });
+          symlinkSync(persons, join(gitDir, "modules/lib"));
+        },
+      ],
+      [
+        "a symbolic link with a .. in it, below modules/",
+        (gitDir, persons) => {
+          mkdirSync(join(gitDir, "modules/deep"));
+          symlinkSync(relative(join(gitDir, "modules/deep"), persons), join(gitDir, "modules/deep/other"));
+        },
+      ],
+      [
+        "symbolic links in the place of what a submodule's git directory holds",
+        (gitDir, persons) => {
+          for (const name of ["hooks", "info", "refs", "modules", "config", "HEAD"]) {
+            rmSync(join(gitDir, "modules/lib", name), { recursive: true, force: true });
+            symlinkSync(join(persons, name), join(gitDir, "modules/lib", name));
+          }
+        },
+      ],
+      [
+        "a .git file in modules/ that names it",
+        (gitDir, persons) => {
+          write(gitDir, "modules/other/.git", `gitdir: ${persons}\n`);
+        },
+      ],
+      [
+        "a commondir of a submodule's git directory that names it",
+        (gitDir, persons) => {
+          writeFileSync(join(gitDir, "modules/lib/commondir"), `${persons}\n`);
+        },
+      ],
+      [
+        "a core.worktree of a submodule's git directory that names it",
+        (gitDir, persons) => {
+          const file = join(gitDir, "modules/lib/config");
+          execFileSync("git", ["config", "--file", file, "core.worktree", persons]);
+        },
+      ],
+    ])("%s", (_how, plant) => {
+      const worktree = withLib();
+      const { alone, before } = worktree;
+      const persons = personsRepository(worktree);
+      // What the link in modules/' place would lead to has more in it than the repository: the fixture's own.
+      const own = join(dirname(persons), "repo-beside");
+      write(own, "hooks/post-checkout");
+      const held = [listing(persons), listing(own)];
+      plant(gitDirOf(worktree), persons);
+      alone({ before });
+      expect([listing(persons), listing(own)]).toEqual(held);
+    });
+
+    test("the .git of a moved submodule, a file or a link that names it", () => {
+      for (const link of [false, true]) {
+        const worktree = withLib();
+        const { root, alone, before, git, repo } = worktree;
+        moveLib(worktree);
+        const at = join(dirname(repo.dir), "elsewhere");
+        cpSync(gitDirOf(worktree, "lib"), at, { recursive: true });
+        repo.git("config", "--file", join(at, "config"), "core.worktree", join(root, "lib"));
+        plantPrograms(repo, at);
+        rmSync(join(root, "lib/.git"));
+        if (link) symlinkSync(at, join(root, "lib/.git"));
+        else writeFileSync(join(root, "lib/.git"), `gitdir: ${at}\n`);
+        const held = listing(at);
+        alone({ before });
+        expect(readFileSync(join(root, "lib/lib.js"), "utf8")).toBe("2\n");
+        expect(listing(at)).toEqual(held);
+        expect(git.notCheckedOut(root, "HEAD", {})).toEqual({
+          lib: `${repo.git("-C", root, "rev-parse", "HEAD:lib").trim()} elsewhere`,
+        });
+      }
+    });
+
+    test.each<[string, RegExp, (worktree: Worktree) => void]>([
+      [
+        "a commondir of the worktree's git directory that names another",
+        /its commondir was changed/,
+        (worktree) => {
+          const away = join(dirname(worktree.repo.dir), "own");
+          cpSync(worktree.common, away, { recursive: true });
+          writeFileSync(join(gitDirOf(worktree), "commondir"), `${away}\n`);
+        },
+      ],
+      [
+        "a symbolic link in the place of .git/worktrees, from which commondir leads elsewhere",
+        /its commondir was changed/,
+        (worktree) => {
+          const away = join(dirname(worktree.repo.dir), "own");
+          cpSync(worktree.common, away, { recursive: true });
+          rmSync(join(away, "worktrees"), { recursive: true });
+          renameSync(join(worktree.common, "worktrees"), join(away, "worktrees"));
+          symlinkSync(join(away, "worktrees"), join(worktree.common, "worktrees"));
+        },
+      ],
+      [
+        "a symbolic link in the place of .git/worktrees, with a commondir that names the repository's by its path",
+        /worktrees is a symbolic link/,
+        (worktree) => {
+          const away = join(dirname(worktree.repo.dir), "moved");
+          writeFileSync(join(gitDirOf(worktree), "commondir"), `${realpathSync(worktree.common)}\n`);
+          renameSync(join(worktree.common, "worktrees"), away);
+          symlinkSync(away, join(worktree.common, "worktrees"));
+        },
+      ],
+      [
+        "a symbolic link in the place of the worktree's git directory",
+        /is a symbolic link/,
+        (worktree) => {
+          const gitDir = gitDirOf(worktree);
+          const away = join(dirname(worktree.repo.dir), "moved");
+          renameSync(gitDir, away);
+          writeFileSync(join(away, "commondir"), `${realpathSync(worktree.common)}\n`);
+          symlinkSync(away, gitDir);
+        },
+      ],
+    ])("%s is refused before anything is removed", (_how, why, plant) => {
+      const worktree = withLib();
+      write(worktree.root, "b.local");
+      plantPrograms(worktree.repo, gitDirOf(worktree, "lib"));
+      plant(worktree);
+      const held = listing(dirname(worktree.repo.dir));
+      expect(() => worktree.alone({ before: worktree.before })).toThrow(why);
+      expect(listing(dirname(worktree.repo.dir))).toEqual(held);
+    });
+  });
+
   test("the tree id follows the files in the directory of one that is not checked out", () => {
     const lib = createFixtureRepo({ "lib.js": "1\n" });
     onTestFinished(lib.cleanup);
@@ -858,7 +1173,9 @@ describe("what git writes when it checks the commit out (CORE-1345)", () => {
     // The required macOS job cannot take the other branch unseen.
     if (process.platform === "darwin") expect(folds).toBe(true);
     if (folds) {
-      expect(thrown(() => alone())).toMatch(/^git wrote "src\/Impl\.js" otherwise than the commit holds it: /);
+      expect(thrown(() => alone())).toMatch(
+        /^git wrote "src\/Impl\.js" otherwise than the commit holds it: .*"src\/Impl\.js" and "src\/impl\.js" for one path/,
+      );
     } else {
       expect(alone()).toBeNull();
       expect(readFileSync(join(root, "src/Impl.js"), "utf8")).toBe(BROKEN.replaceAll("\n", "\r\n"));
@@ -1269,5 +1586,210 @@ describe("blobIdOnDisk", () => {
     const fifo = join(repo.dir, "fifo");
     execFileSync("mkfifo", [fifo]);
     expect(blobIdOnDisk(Buffer.from(fifo), "100644", 40)).toBe("");
+  });
+});
+
+describe("two paths of the commit that the file system takes for one (CORE-1372)", () => {
+  /** Commits each of `entries`, its path and content, in the repository at `dir`, from the index alone. */
+  function commitFromIndex(repo: FixtureRepo, dir: string, entries: readonly (readonly [string, string])[]): void {
+    const call = { cwd: dir, env: repo.env, encoding: "utf8" } as const;
+    const listed = entries.map(([path, input]) => {
+      const blob = execFileSync("git", ["hash-object", "-w", "--no-filters", "--stdin"], { ...call, input }).trim();
+      return `100644 ${blob}\t${path}\n`;
+    });
+    // From standard input: on macOS git takes a path given as an argument in another Unicode form.
+    execFileSync("git", ["update-index", "--add", "--index-info"], { ...call, input: listed.join("") });
+    execFileSync("git", [...AS, "commit", "--quiet", "--message", "a pair"], call);
+  }
+
+  /** True when the file system of the fixture finds a file made as `made` by the name `found`. */
+  function takesForOne(repo: FixtureRepo, made: string, found: string): boolean {
+    const dir = join(dirname(repo.dir), "names");
+    mkdirSync(dir);
+    writeFileSync(join(dir, made), "");
+    const one = existsSync(join(dir, found));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(one).toBe(true);
+    return one;
+  }
+
+  test.each<{ how: string; names: [string, string]; entries: [string, string][]; says: string }>([
+    {
+      how: "files that differ only in letter case",
+      names: ["Impl.js", "impl.js"],
+      entries: [
+        ["src/Impl.js", "first\n"],
+        ["src/impl.js", "last\n"],
+      ],
+      says:
+        'git wrote "src/Impl.js" otherwise than the commit holds it: the file system takes "src/Impl.js" and ' +
+        '"src/impl.js" for one path, and holds only one of the two. Rename one, ',
+    },
+    {
+      how: "files of the same name in directories that differ only in letter case",
+      names: ["Lib", "lib"],
+      entries: [
+        ["Lib/impl.js", "first\n"],
+        ["lib/impl.js", "last\n"],
+      ],
+      says:
+        'git wrote "Lib/impl.js" otherwise than the commit holds it: the file system takes "Lib/impl.js" and ' +
+        '"lib/impl.js" for one path, ',
+    },
+    {
+      how: "files that differ only in Unicode form",
+      names: ["cafe\u0301.js", "caf\u00e9.js"],
+      entries: [
+        ["cafe\u0301.js", "first\n"],
+        ["caf\u00e9.js", "last\n"],
+      ],
+      says:
+        // The two look the same as they are.
+        'git wrote "cafe\u0301.js" otherwise than the commit holds it: the file system takes "cafe\\u0301.js" and ' +
+        '"caf\\u00e9.js" for one path, ',
+    },
+    {
+      how: "a file and a directory, the directory checked out first",
+      names: ["Build", "build"],
+      entries: [
+        ["src/Build/x.js", "first\n"],
+        ["src/build", "last\n"],
+      ],
+      says:
+        'git wrote "src/Build/x.js" otherwise than the commit holds it: the file system takes "src/Build" and ' +
+        '"src/build" for one path, ',
+    },
+    {
+      how: "a file and a directory, the file checked out first",
+      names: ["BUILD", "build"],
+      entries: [
+        ["BUILD", "first\n"],
+        ["build/x.js", "last\n"],
+      ],
+      says: 'git wrote "BUILD" otherwise than the commit holds it: the file system takes "BUILD" and "build" for one path, ',
+    },
+    {
+      how: "three files that differ only in letter case",
+      names: ["IMPL.js", "impl.js"],
+      entries: [
+        ["IMPL.js", "first\n"],
+        ["Impl.js", "second\n"],
+        ["impl.js", "last\n"],
+      ],
+      says:
+        'git wrote "IMPL.js", "Impl.js" otherwise than the commit holds them: the file system takes two paths of the ' +
+        'commit for one, such as "IMPL.js" and "impl.js", ',
+    },
+  ])("throws where it does, naming both, and leaves each with its own contents where it does not: $how", (row) => {
+    const { repo, root, alone } = withWorktree(FILES);
+    commitFromIndex(repo, root, row.entries);
+    if (takesForOne(repo, ...row.names)) {
+      expect(() => alone()).toThrow(row.says);
+    } else {
+      expect(alone()).toBeNull();
+      for (const [path, content] of row.entries) expect(readFileSync(join(root, path), "utf8")).toBe(content);
+    }
+  });
+
+  test("takes two paths with the same contents wherever it runs", () => {
+    const { repo, root, alone } = withWorktree(FILES);
+    commitFromIndex(repo, root, [
+      ["Impl.js", "same\n"],
+      ["impl.js", "same\n"],
+    ]);
+    expect(alone()).toBeNull();
+    for (const path of ["Impl.js", "impl.js"]) expect(readFileSync(join(root, path), "utf8")).toBe("same\n");
+  });
+
+  test("names both by their path from the root in a submodule the run moved", () => {
+    const lib = createFixtureRepo({ "lib.js": "1\n" });
+    onTestFinished(lib.cleanup);
+    const { repo, root, alone, git } = withWorktree(FILES);
+    repo.git("-C", root, ...ALLOW, "submodule", "add", "--quiet", lib.dir, "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib at one");
+    const before = git.head(root);
+    commitFromIndex(repo, join(root, "lib"), [
+      ["README", "first\n"],
+      ["readme", "last\n"],
+    ]);
+    repo.git("-C", root, "add", "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib with a pair");
+    if (takesForOne(repo, "README", "readme")) {
+      expect(() => alone({ before })).toThrow(
+        'git wrote "lib/README" otherwise than the commit holds it: the file system takes "lib/README" and ' +
+          '"lib/readme" for one path, ',
+      );
+    } else {
+      expect(alone({ before })).toBeNull();
+      expect(readFileSync(join(root, "lib/README"), "utf8")).toBe("first\n");
+    }
+  });
+
+  test("throws on a file and a directory in a submodule the run moved, one of which is not there", () => {
+    const lib = createFixtureRepo({ "lib.js": "1\n" });
+    onTestFinished(lib.cleanup);
+    const { repo, root, alone, git } = withWorktree(FILES);
+    repo.git("-C", root, ...ALLOW, "submodule", "add", "--quiet", lib.dir, "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib at one");
+    const before = git.head(root);
+    commitFromIndex(repo, join(root, "lib"), [
+      ["Build/x.js", "first\n"],
+      ["build", "last\n"],
+    ]);
+    repo.git("-C", root, "add", "lib");
+    repo.git("-C", root, "commit", "--quiet", "--message", "lib with a pair");
+    if (takesForOne(repo, "Build", "build")) {
+      expect(() => alone({ before })).toThrow(
+        'git wrote "lib/Build/x.js" otherwise than the commit holds it: the file system takes "lib/Build" and ' +
+          '"lib/build" for one path, ',
+      );
+    } else expect(alone({ before })).toBeNull();
+  });
+
+  /**
+   * `checkOutAlone` with a git that makes one file of src/one.js and src/two.js, which holds the second, once its
+   * checkout wrote them: what a file system that takes two paths for one leaves, on every file system.
+   */
+  function aloneOnOneFile({ repo, root, common }: Worktree): () => string | null {
+    const bin = join(dirname(repo.dir), "bin");
+    mkdirSync(bin);
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\ncase " $* " in *" reset --hard "*) "${real}" "$@" || exit $?; ` +
+        `ln -f '${root}/src/two.js' '${root}/src/one.js'; exit 0 ;; esac\nexec "${real}" "$@"\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const git = createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` });
+    const request = { keep: [], before: "HEAD", setAside: false, conversions: NO_CONVERSIONS };
+    return () => git.checkOutAlone(common, root, request);
+  }
+  const PAIR = [
+    ["src/one.js", "first\n"],
+    ["src/two.js", "last\n"],
+  ] as const;
+  const ONE_FILE =
+    'git wrote "src/one.js" otherwise than the commit holds it: the file system takes "src/one.js" and "src/two.js" for ' +
+    "one path, and holds only one of the two. Rename one, or run on a file system that tells them apart, as Linux's do";
+
+  test.each<[string, Record<string, string>]>([
+    ["no attribute", {}],
+    ["text eol=crlf in the commit's own .gitattributes", { ".gitattributes": "*.js text eol=crlf\n" }],
+  ])("throws, naming both, on one file under two paths: %s", (_, files) => {
+    const worktree = withWorktree({ ...FILES, ...files });
+    commitFromIndex(worktree.repo, worktree.root, PAIR);
+    expect(aloneOnOneFile(worktree)).toThrow(new Error(ONE_FILE));
+  });
+
+  test("names a file that an attribute of the git directory converts apart from the two", () => {
+    const worktree = withWorktree({ ...FILES, "id.txt": "$Id$\n" });
+    commitFromIndex(worktree.repo, worktree.root, PAIR);
+    mkdirSync(join(worktree.common, "info"), { recursive: true });
+    writeFileSync(join(worktree.common, "info", "attributes"), "id.txt ident\n");
+    const alone = aloneOnOneFile(worktree);
+    expect(alone).toThrow(
+      /^git wrote "id\.txt" otherwise than the commit holds it: a filter, an attribute or a setting /,
+    );
+    expect(alone).toThrow(`goes in a .gitattributes the commit holds; ${ONE_FILE}`);
   });
 });

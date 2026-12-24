@@ -409,7 +409,7 @@ export function submodulePathspecs(patterns: readonly string[], prefix: string):
  * the ignored gate files against that record, in this order. Throws when git cannot read it.
  */
 export function createGateChangesPort(
-  git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths" | "gitlinks" | "tree">,
+  git: Pick<Git, "showFile" | "changedPaths" | "ignoredPaths" | "gitlinks" | "holdTrees" | "tree" | "treeId">,
 ): Ports["gateChanges"] {
   /**
    * The gate files that changed inside the submodules checked out in the repository at `dir`, whose tree is `tree` as
@@ -424,12 +424,15 @@ export function createGateChangesPort(
     files: readonly string[],
     scripts: readonly string[],
     conversions: Conversions,
+    objects?: string,
   ): string[] => {
     const [id = tree, checkedOut] = tree.split("+");
     if (checkedOut === undefined) return [];
-    const before = new Map((base === null ? [] : git.gitlinks(dir, base)).map(({ path, commit }) => [path, commit]));
+    const before = new Map(
+      (base === null ? [] : git.gitlinks(dir, base, objects)).map(({ path, commit }) => [path, commit]),
+    );
     const changes: string[] = [];
-    for (const { path } of git.gitlinks(dir, id)) {
+    for (const { path } of git.gitlinks(dir, id, objects)) {
       if (!existsSync(pathBytes(join(dir, path, ".git")))) continue;
       const subdir = startablePath(join(dir, path));
       const full = `${prefix}${path}`;
@@ -437,12 +440,18 @@ export function createGateChangesPort(
       // The submodule's work tree as it is, edits not committed in it included; its own submodules follow a "+".
       // Read with the filters the run recorded that hold there, as the driver reads it.
       const subtree = git.tree(subdir, conversions, true);
+      const [held = subtree, nested] = subtree.split("+");
+      // Nothing changed in one at the base's tree, unless it has submodules of its own: git hashes the commit it reads
+      // that tree from.
+      if (from !== null && git.treeId(subdir, from) === held && nested === undefined) continue;
+      // Its trees are read from the copy too, which its repository's are put in first (CORE-1383).
+      git.holdTrees(subdir, objects, from === null ? [held] : [from, held]);
       const specs = submodulePathspecs(files, full);
-      const changed = git.changedPaths(subdir, from, subtree.split("+")[0] ?? subtree, specs);
+      const changed = git.changedPaths(subdir, from, held, specs, objects);
       changes.push(...changed.map((file) => `file ${JSON.stringify(`${full}/${file}`)}`));
       // A submodule's package.json, its own root's included, is one an install of the superproject can run.
-      changes.push(...installScripts(subdir, from, subtree.split("+")[0] ?? subtree, scripts, `${full}/`));
-      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts, conversions));
+      changes.push(...installScripts(subdir, from, held, scripts, `${full}/`, objects));
+      changes.push(...inSubmodules(subdir, `${full}/`, from, subtree, files, scripts, conversions, objects));
     }
     return changes;
   };
@@ -459,15 +468,16 @@ export function createGateChangesPort(
     id: string,
     scripts: readonly string[],
     prefix: string,
+    objects?: string,
   ): string[] {
     const lifecycle = scripts.filter((name) => INSTALL_LIFECYCLE.has(name));
     if (lifecycle.length === 0) return [];
     return git
-      .changedPaths(dir, base, id, [MANIFESTS])
+      .changedPaths(dir, base, id, [MANIFESTS], objects)
       .filter((path) => `${prefix}${path}` !== "package.json")
       .flatMap((path) => {
-        const before = base === null ? null : git.showFile(dir, base, path);
-        const after = git.showFile(dir, id, path);
+        const before = base === null ? null : git.showFile(dir, base, path, objects);
+        const after = git.showFile(dir, id, path, objects);
         const file = JSON.stringify(`${prefix}${path}`);
         return [
           ...manifestChanges(before, after, lifecycle, [], file),
@@ -475,20 +485,22 @@ export function createGateChangesPort(
         ];
       });
   }
-  return ({ root, base, tree, watch, ignored, conversions }) => {
+  return ({ root, base, tree, watch, ignored, conversions, objects }) => {
     // A tree id with a "+" carries the hash of checked-out submodules' work trees: git reads the part before it, and
     // each submodule's own work tree is compared on its own.
     const [id = tree] = tree.split("+");
     return [
       ...manifestChanges(
-        git.showFile(root, base, "package.json"),
-        git.showFile(root, id, "package.json"),
+        git.showFile(root, base, "package.json", objects),
+        git.showFile(root, id, "package.json", objects),
         watch.scripts,
         watch.keys,
       ),
-      ...installScripts(root, base, id, watch.scripts, ""),
-      ...git.changedPaths(root, base, id, gateFilePathspecs(watch.files)).map((path) => `file ${JSON.stringify(path)}`),
-      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions),
+      ...installScripts(root, base, id, watch.scripts, "", objects),
+      ...git
+        .changedPaths(root, base, id, gateFilePathspecs(watch.files), objects)
+        .map((path) => `file ${JSON.stringify(path)}`),
+      ...inSubmodules(root, "", base, tree, watch.files, watch.scripts, conversions, objects),
       ...(ignored === null ? [] : ignoredChanges(ignored, ignoredGateFiles(git, root, watch))),
     ];
   };

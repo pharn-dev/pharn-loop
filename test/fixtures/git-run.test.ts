@@ -2,8 +2,10 @@
 // what `clean` removes. None of them pushes, runs a hook or signs.
 import { execFileSync, spawn } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -16,14 +18,17 @@ import {
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
+import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
-import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { createGit, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { fakeLfsSettings } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
+import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
 const REF = "refs/pharn-loop/runs/20261211T103500123Z-a1b2c3/iterations";
@@ -487,6 +492,56 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expectNothingLeft(base, path);
   });
 
+  /** Commits each of `entries`, its path and content, to the base from the index alone. */
+  function commitFromIndex({ repo }: Base, entries: Record<string, string>): void {
+    const call = { cwd: repo.dir, env: repo.env, encoding: "utf8" } as const;
+    for (const [path, input] of Object.entries(entries)) {
+      const blob = execFileSync("git", ["hash-object", "-w", "--no-filters", "--stdin"], { ...call, input }).trim();
+      repo.git("update-index", "--add", "--cacheinfo", `100644,${blob},${path}`);
+    }
+    repo.git("commit", "--quiet", "--message", "a pair");
+  }
+
+  test("refuses two paths the file system takes for one, naming both and no attribute, and takes them where it does not (CORE-1372)", () => {
+    const base = newBase();
+    commitFromIndex(base, { "Impl.js": "first\n", "impl.js": "last\n" });
+    writeFileSync(join(base.repo.stateHome, "Folds"), "");
+    const folds = existsSync(join(base.repo.stateHome, "folds"));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(folds).toBe(true);
+    const { said, path } = add(base);
+    if (folds) {
+      expect(said).toBe(
+        'git wrote "Impl.js" otherwise than the commit holds it: the file system takes "Impl.js" and "impl.js" for one ' +
+          "path, and holds only one of the two. Rename one, or run on a file system that tells them apart, as Linux's do",
+      );
+      expectNothingLeft(base, path);
+    } else {
+      expect(said).toBeNull();
+      expect(readFileSync(join(path, "Impl.js"), "utf8")).toBe("first\n");
+      expect(readFileSync(join(path, "impl.js"), "utf8")).toBe("last\n");
+    }
+  });
+
+  test("names both, not the filter, when a filter that no round runs leaves each as it is (CORE-1372)", () => {
+    const base = newBase();
+    base.set("global", { "filter.fmt.clean": "cat", "filter.fmt.smudge": "cat" });
+    base.commit({ ".gitattributes": "*.js filter=fmt\n" });
+    commitFromIndex(base, { "Impl.js": "first\n", "impl.js": "last\n" });
+    const { said } = add(base);
+    if (process.platform === "darwin")
+      expect(said).toContain('the file system takes "Impl.js" and "impl.js" for one path');
+    else expect(said).toBeNull();
+  });
+
+  test("takes two paths that differ only in letter case with the same contents, wherever it runs (CORE-1372)", () => {
+    const base = newBase();
+    commitFromIndex(base, { "Impl.js": "same\n", "impl.js": "same\n" });
+    const { said, path } = add(base);
+    expect(said).toBeNull();
+    for (const name of ["Impl.js", "impl.js"]) expect(readFileSync(join(path, name), "utf8")).toBe("same\n");
+  });
+
   test("reads the worktree, not the checkout that GIT_DIR and GIT_WORK_TREE name", () => {
     const base = newBase();
     base.commit({ "a.txt": "a\r\nb\r\n" });
@@ -626,6 +681,50 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
   });
 });
 
+describe("two names that differ only in letter case, under core.ignoreCase=true (CORE-1372)", () => {
+  /** A run's worktree whose repository sets core.ignoreCase and whose base holds src/impl.js and src/Dir/a.js. */
+  function ignoringCase(): Setup & { apart: boolean; paths: () => string[] } {
+    const repo = createFixtureRepo({ "src/impl.js": "base\n", "src/Dir/a.js": "a\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "core.ignoreCase", "true");
+    const git = createGit(repo.env);
+    const base = git.head(repo.dir);
+    const within = join(repo.stateHome, "worktrees");
+    const path = join(within, RUN);
+    git.addWorktree(repo.dir, path, BRANCH, base);
+    const apart = !existsSync(join(path, "SRC"));
+    // The required macOS job cannot take the other branch unseen.
+    if (process.platform === "darwin") expect(apart).toBe(false);
+    const paths = (): string[] => repo.git("-C", path, "ls-tree", "-r", "--name-only", "HEAD").trim().split("\n");
+    return { repo, git, base, within, path, apart, paths };
+  }
+
+  test("a file beside a tracked one is in the work tree's id, and in the commit where they are two", () => {
+    const { git, path, apart, paths } = ignoringCase();
+    const was = git.tree(path);
+    writeFileSync(join(path, "src/Impl.js"), "new\n");
+    expect(git.tree(path)).not.toBe(was);
+    git.commitAll(path, "turn");
+    expect(paths()).toEqual(["src/Dir/a.js", ...(apart ? ["src/Impl.js"] : []), "src/impl.js"]);
+  });
+
+  test("a .GIT that a turn links to .git does not pass for a file system that takes the two for one", () => {
+    const { git, path, apart } = ignoringCase();
+    if (!apart) return expect(existsSync(join(path, ".GIT"))).toBe(true);
+    linkSync(join(path, ".git"), join(path, ".GIT"));
+    // git takes no such path into an index, which it says only when it does not take it for .git.
+    expect(() => git.tree(path)).toThrow("invalid path '.GIT'");
+  });
+
+  test("a renamed file and a renamed directory keep their files, under the new names where they are two", () => {
+    const { git, path, apart, paths } = ignoringCase();
+    renameSync(join(path, "src/impl.js"), join(path, "src/Impl.js"));
+    renameSync(join(path, "src/Dir"), join(path, "src/dir"));
+    git.commitAll(path, "turn");
+    expect(paths()).toEqual(apart ? ["src/Impl.js", "src/dir/a.js"] : ["src/Dir/a.js", "src/impl.js"]);
+  });
+});
+
 describe("commitAll", () => {
   test("kills what a filter leaves running in the background, and nothing else of the driver's own process group", async () => {
     const { git, path, repo } = withWorktree();
@@ -761,6 +860,182 @@ describe("commitAll", () => {
     git.commitAll(path, "pharn-loop: iteration 1 (build)");
     expect(existsSync(mark)).toBe(false);
     expect(repo.git("-C", path, "log", "-1", "--format=%G?").trim()).toBe("N");
+  });
+
+  describe("a clean filter (CORE-1546)", () => {
+    const UPPER = "tr a-z A-Z";
+    /** A long-running filter that answers that it cannot, for each file. */
+    const FAILS = [process.execPath, fileURLToPath(new URL("../support/process-filter.mjs", import.meta.url)), "fails"]
+      .map(shellQuote)
+      .join(" ");
+    /** A run's worktree whose base gives `*.key` the filter `x`, which cleans with `clean`, beside a file it covers. */
+    const withFilter = (clean: string) => {
+      const repo = createFixtureRepo({ ".gitattributes": "*.key filter=x\n", ".gitignore": "*.key\n", "a.txt": "a\n" });
+      onTestFinished(repo.cleanup);
+      writeFileSync(join(repo.dir, "base.key"), "BASE\n");
+      repo.git("add", "--force", "base.key");
+      repo.git("commit", "--quiet", "--message", "a file the filter covers");
+      const git = createGit(repo.env);
+      const base = git.head(repo.dir);
+      const path = join(repo.stateHome, "worktrees", RUN);
+      git.addWorktree(repo.dir, path, BRANCH, base);
+      repo.git("config", "filter.x.clean", clean);
+      const inPath = (...args: string[]): string =>
+        repo.git("-C", path, "-c", "user.name=agent", "-c", "user.email=agent@example.invalid", ...args);
+      /** Stages a file as the turn does while the filter fails, with a time git trusts the index for. */
+      const stageRaw = (file: string, content: string): void => {
+        writeFileSync(join(path, file), content);
+        utimesSync(join(path, file), 1_577_880_000, 1_577_880_000);
+        inPath("-c", "filter.x.clean=exit 1", "-c", "filter.x.required=false", "add", "--force", file);
+        expect(inPath("show", `:${file}`)).toBe(content);
+      };
+      return { repo, git, base, path, inPath, stageRaw };
+    };
+
+    test.each<[string, RegExp, (repo: FixtureRepo) => void]>([
+      [
+        "a command that exits 1",
+        /external filter 'cat; exit 1' failed 1/,
+        (repo) => repo.git("config", "filter.x.clean", "cat; exit 1"),
+      ],
+      [
+        "a program that is not there",
+        /external filter 'no-such-program-here'/,
+        (repo) => repo.git("config", "filter.x.clean", "no-such-program-here"),
+      ],
+      [
+        "a process that answers that it cannot",
+        // git says no more of an answer. It does of a process that does not start.
+        /--stdin failed: fatal: base\.key: clean filter 'x' failed$/,
+        (repo) => repo.git("config", "filter.x.process", FAILS),
+      ],
+    ])("that fails on a file the turn changed commits nothing: %s", (_, said, configure) => {
+      const { repo, git, base, path } = withFilter(UPPER);
+      configure(repo);
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      let thrown: unknown;
+      try {
+        git.commitAll(path, "turn");
+      } catch (error) {
+        thrown = error;
+      }
+      expect(String(thrown)).toMatch(said);
+      expect(thrown).toMatchObject({ cause: "base.key: clean filter 'x' failed" });
+      expect(git.head(path)).toBe(base);
+    });
+
+    test("cleans again a file the turn staged, or committed, as it was on disk", () => {
+      const { git, base, path, inPath, stageRaw } = withFilter(UPPER);
+      stageRaw("committed.key", "secret\n");
+      inPath("commit", "--quiet", "--message", "the turn's own");
+      stageRaw("base.key", "secret too\n");
+
+      git.commitAll(path, "turn", undefined, base);
+
+      expect(inPath("show", "HEAD:committed.key")).toBe("SECRET\n");
+      // The turn's own commit is the run's history, and holds what the turn put in it.
+      expect(inPath("show", "HEAD^:committed.key")).toBe("secret\n");
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET TOO\n");
+      expect(inPath("status", "--porcelain")).toBe("");
+    });
+
+    const REQUIRED = { "filter.x.clean": UPPER, "filter.x.required": "true" };
+    test.each<[string, Record<string, string>, Conversions?]>([
+      ["core.ignoreStat, with which git reads no file again", { "core.ignoreStat": "true" }],
+      ["a required filter, turned off for that git add alone", REQUIRED],
+      ["one the run recorded, as Git LFS's", REQUIRED, { filters: REQUIRED, files: {}, keys: {} }],
+    ])("cleans again a file the turn staged as it was on disk: %s", (_, settings, conversions) => {
+      const { repo, git, path, inPath, stageRaw } = withFilter(UPPER);
+      for (const [key, value] of Object.entries(settings)) repo.git("config", key, value);
+      stageRaw("base.key", "secret\n");
+
+      git.commitAll(path, "turn", conversions);
+
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
+    });
+
+    test("commits nothing when it cannot look at a file it has to clean again", () => {
+      const { git, base, path, stageRaw } = withFilter(UPPER);
+      const keys = join(path, "keys");
+      mkdirSync(keys);
+      onTestFinished(() => chmodSync(keys, 0o700));
+      stageRaw("keys/a.key", "secret\n");
+      chmodSync(keys, 0o600);
+
+      expect(() => git.commitAll(path, "turn")).toThrow(/^EACCES.*keys\/a\.key/);
+      expect(git.head(path)).toBe(base);
+    });
+
+    test("commits nothing when the name of a changed file's filter is not UTF-8, so that git cannot be told to require it", () => {
+      const { repo, git, base, path } = withFilter(UPPER);
+      writeFileSync(join(path, ".gitattributes"), Buffer.from("*.key filter=caf\xe9\n", "latin1"));
+      appendFileSync(join(repo.dir, ".git/config"), Buffer.from('[filter "caf\xe9"]\n\tclean = exit 1\n', "latin1"));
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      expect(() => git.commitAll(path, "turn")).toThrow("base.key: its filter's name is not UTF-8");
+      expect(git.head(path)).toBe(base);
+    });
+
+    test("names the file when git fails before it has read every path it is given", () => {
+      const { repo, git, path } = withFilter(UPPER);
+      repo.git("config", "filter.x.process", FAILS);
+      // More than a pipe holds: 300 paths of 600 bytes.
+      const deep = join(...["a", "b", "c"].map((name) => name.repeat(200)));
+      mkdirSync(join(path, deep), { recursive: true });
+      writeFileSync(join(path, ".gitignore"), "");
+      for (let at = 0; at < 300; at += 1) writeFileSync(join(path, deep, `${at}.key`), "secret\n");
+
+      expect(() => git.commitAll(path, "turn")).toThrow(/\.key: clean filter 'x' failed$/);
+    });
+
+    test("that fails on a file the turn wrote again as it was stops nothing, once it works on what the turn changed", () => {
+      const { repo, path, inPath, stageRaw } = withFilter(
+        'text=$(cat); [ "$text" != BASE ] && echo "$text" | tr a-z A-Z',
+      );
+      stageRaw("new.key", "secret\n");
+      writeFileSync(join(path, "base.key"), "BASE\n");
+      utimesSync(join(path, "base.key"), 1_609_502_400, 1_609_502_400);
+      // git reads a file again when the index is not of a later second. Here that is so whatever the clock says: this git
+      // dates the index before base.key once it has staged new.key without its stat.
+      const index = inPath("rev-parse", "--git-path", "index").trim();
+      const bin = join(repo.stateHome, "bin");
+      mkdirSync(bin);
+      const real = shellQuote(gitProgram(repo.env));
+      const script =
+        `#!/bin/sh\ncase "$*" in *" --index-info") ${real} "$@" && : > ${shellQuote(join(bin, "dated"))} && ` +
+        `exec touch -t 202001010000 ${shellQuote(index)};; esac\nexec ${real} "$@"\n`;
+      writeFileSync(join(bin, "git"), script, { mode: 0o755 });
+
+      createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }).commitAll(path, "turn");
+
+      expect(existsSync(join(bin, "dated"))).toBe(true);
+      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("new.key\n");
+      expect(inPath("show", "HEAD:new.key")).toBe("SECRET\n");
+    });
+
+    test("that fails on a file the turn did not change stops nothing", () => {
+      const { git, path, inPath } = withFilter("exit 1");
+      writeFileSync(join(path, "a.txt"), "b\n");
+
+      git.commitAll(path, "turn");
+
+      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("a.txt\n");
+    });
+
+    test("cleans a path with a line feed, and leaves a file that is not on disk as the turn staged it", () => {
+      const { git, path, inPath, stageRaw } = withFilter(UPPER);
+      stageRaw("two\nlines.key", "secret\n");
+      stageRaw("away.key", "away\n");
+      // Not on disk, and in the index: only a skip-worktree file is so once every change is staged.
+      inPath("update-index", "--skip-worktree", "away.key");
+      rmSync(join(path, "away.key"));
+
+      git.commitAll(path, "turn");
+
+      expect(inPath("show", "HEAD:two\nlines.key")).toBe("SECRET\n");
+      expect(inPath("show", "HEAD:away.key")).toBe("away\n");
+    });
   });
 });
 

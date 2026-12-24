@@ -46,8 +46,8 @@ export function configRecords(listing: string): ConfigRecord[] {
   return found;
 }
 
-/** What `git config --get-regexp` is asked for: each setting filterSettings, lfsSettings and transportSettings read. */
-export const PROGRAM_SETTINGS = "^(filter\\.|lfs\\.|credential\\.|core\\.(sshcommand|askpass)$)";
+/** What `git config --get-regexp` is asked for: each setting filterSettings, lfsSettings, transportSettings and lfsConfig read. */
+export const PROGRAM_SETTINGS = "^(filter\\.|lfs\\.|credential\\.|core\\.(sshcommand|askpass|sharedrepository)$)";
 
 /** True for a scope that is the repository's own configuration, which an agent turn can write. */
 export const isOwnScope = (scope: string): boolean => scope === "local" || scope === "worktree";
@@ -62,6 +62,21 @@ const LFS_TRANSFER = /^lfs\.(?:customtransfer\..+|(?:.+\.)?standalonetransferage
 const TRANSPORT = /^core\.(?:sshcommand|askpass)$/i;
 
 const CREDENTIAL_HELPER = /^credential\.(?:.+\.)?helper$/i;
+
+/**
+ * Every setting a git-lfs of the driver's reads (lfsConfig): where its objects are, for whom it writes one, and the files
+ * whose pointer it leaves in place. None names a program or a server.
+ */
+const LFS_READS = [
+  "core.sharedrepository",
+  "lfs.storage",
+  "lfs.fetchinclude",
+  "lfs.fetchexclude",
+  "lfs.skipdownloaderrors",
+];
+
+/** Those of LFS_READS that git-lfs takes from a `.lfsconfig` too. */
+const LFS_COMMITTED = LFS_READS.slice(2);
 
 /**
  * Each key of `listing` that `pins` holds of and the repository's own configuration sets, with the last value git's other
@@ -106,6 +121,70 @@ export function transportSettings(listing: string): [key: string, value: string]
   return [...settings, ["credential.helper", ""], ...outer.map(({ key, value }): [string, string] => [key, value])];
 }
 
+/**
+ * The settings that leave git-lfs no server and no transfer agent (CORE-1531). The empty URL is one no
+ * `url.<base>.insteadOf` rewrites, as a turn could have it rewrite any other. An agent needs no server, so it is off too,
+ * but for one of a key that the empty URL matches, `lfs./.standalonetransferagent`: that key wins. They go after
+ * lfsSettings and transportSettings, since the last value of a key counts.
+ */
+export const NO_LFS_DOWNLOAD: readonly (readonly [key: string, value: string])[] = [
+  ["lfs.url", ""],
+  ["lfs.standalonetransferagent", ""],
+];
+
+/**
+ * The configuration a git-lfs that the driver's git starts reads in place of git's own: LFS_READS alone, as `listing` sets
+ * them (configRecords), after `committed`, the listing of the `.lfsconfig` of the commit that is checked out, which git-lfs
+ * finds in the work tree only once git wrote it. No setting that names a program or a server is among them, so git-lfs
+ * runs no extension and no transfer agent, and downloads nothing (CORE-1531), whatever any configuration says, then or
+ * once the checkout has written a file that one includes. `lfs.url` is there, empty, since git-lfs takes that one from a
+ * `.lfsconfig` too. Throws for a value with a line break: before 3.8.1 git-lfs takes what follows one for a setting of its
+ * own.
+ */
+export function lfsConfig(listing: string, committed = ""): string {
+  const last = new Map<string, string>();
+  for (const { key, value } of configRecords(committed)) if (LFS_COMMITTED.includes(key)) last.set(key, value);
+  for (const { key, value } of configRecords(listing)) if (LFS_READS.includes(key)) last.set(key, value);
+  const line = ([key, value]: [key: string, value: string]): string => {
+    if (/[\n\ufffd]/.test(value))
+      throw new Error(`${key} has a line break, or a byte that is not UTF-8, in git's configuration`);
+    const [section, name] = key.split(".");
+    return `[${section}]\n\t${name} = "${value.replace(/["\\]/g, "\\$&")}"\n`;
+  };
+  return [["lfs.url", ""] as [string, string], ...last].map(line).join("");
+}
+
+/** The name git gave a submodule's git directory, in the directory `modules/` that `submodule.<name>.gitdir` says. */
+const GIT_DIR_NAME = /(?:^|\/)modules\/((?!\.{1,2}$)[^/]+)$/s;
+
+/**
+ * The settings that keep `git submodule update` from starting a program only the repository's own configuration names, from
+ * a listing of `submodule.<name>.update`, `submodule.<name>.gitdir` and `core.fsmonitor` (CORE-1375): the value git's other
+ * configuration gives, else a plain checkout and no fsmonitor. An `update` that is no command, such as `none`, stays. A
+ * `gitdir` is the one of its name under the directory `modules` gives: the name git encoded there (`foo%2fbar`), else the
+ * submodule's.
+ */
+export function setupSettings(listing: string, modules: () => string): [key: string, value: string][] {
+  const last = new Map(configRecords(listing).map((record) => [record.key, record.value]));
+  const off = pinned(
+    listing,
+    (key) => key === "core.fsmonitor" || (key.endsWith(".update") && last.get(key)?.startsWith("!") === true),
+  );
+  const gitDirs = [...last.keys()].filter((key) => key.endsWith(".gitdir"));
+  return [
+    ...off.map(([key, value]): [string, string] => [
+      key,
+      key === "core.fsmonitor" || value !== "" ? value : "checkout",
+    ]),
+    ...gitDirs
+      .map((key): [string, string] => {
+        const name = GIT_DIR_NAME.exec(last.get(key) ?? "")?.[1] ?? key.slice("submodule.".length, -".gitdir".length);
+        return [key, `${modules()}/${name}`];
+      })
+      .filter(([key, value]) => last.get(key) !== value),
+  ];
+}
+
 /** The Git LFS extensions git's configuration sets a program of in `listing`: no round runs it (lfsSettings). */
 export function lfsExtensions(listing: string): string[] {
   const names = configRecords(listing).flatMap(({ key }) => LFS_EXTENSION.exec(key)?.[1] ?? []);
@@ -120,6 +199,23 @@ export function filtersLeftOff(listing: string, recorded: Readonly<Record<string
   const settings = Object.fromEntries(configRecords(listing).map(({ key, value }) => [key, value]));
   const names = Object.keys(settings).flatMap((key) => filterKey(key)?.name ?? []);
   return new Set(names.filter((name) => smudges(settings, name) && !smudges(recorded, name)));
+}
+
+/** The values git takes for true. It takes other numbers too: a filter `required` by one is only run once more. */
+const GIT_TRUE = /^(?:true|yes|on|1)$/i;
+
+/**
+ * The filters git cleans a file with, by the last value of each setting in `listing`, and whether each is `required`: git
+ * commits a file as it is when one that is not fails, and only its standard error says so (CORE-1546). git reads no `clean`
+ * where a `process` is set, also one set to nothing.
+ */
+export function cleaningFilters(listing: string): Map<string, boolean> {
+  const settings = new Map(configRecords(listing).map(({ key, value }) => [key, value]));
+  const names = new Set([...settings.keys()].flatMap((key) => filterKey(key)?.name ?? []));
+  const setting = (name: string, part: string): string => settings.get(`filter.${name}.${part}`) ?? "";
+  const program = (name: string): string => settings.get(`filter.${name}.process`) ?? setting(name, "clean");
+  const cleaning = [...names].filter((name) => program(name) !== "");
+  return new Map(cleaning.map((name) => [name, GIT_TRUE.test(setting(name, "required"))]));
 }
 
 /**

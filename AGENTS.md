@@ -47,11 +47,15 @@ and reads `status`.
   with no filter, whatever configuration defines it, but the Git LFS and git-crypt ones the
   run recorded, and reads every file back, so a round whose checkout git converted in any other way
   stops, `objects.ts` copies the objects of the commits a round checks
-  out and the check reads into an object directory of their own, as git writes them from their
+  out and the check reads, and the commits and trees alone that the driver compares after a step, into an object directory of their own, as git writes them from their
   content, and names an object whose content is not its id's or that the repository does not hold,
-  reading the repository through a git directory of its own and fetching nothing,
+  reading the repository through a git directory of its own and fetching nothing (`git.ts` puts what it reads
+  of a submodule's own objects in the same copy, in the same way),
+  `submodule-repositories.ts` makes the git directories of a run's submodules again before a later setup
+  command, as git clones them, and says which directories are the run's own,
   `conversions.ts` says which filters a base's `.gitattributes` name and which of them a run may record and
-  run in its rounds, those Git LFS and git-crypt set up themselves, and which programs git-lfs may not start there,
+  run in its rounds, those Git LFS and git-crypt set up themselves, and which settings git-lfs reads
+  there in place of git's configuration, so that it starts no program and downloads nothing,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,

@@ -719,13 +719,16 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
   );
 
   test(
-    "one the setup command checks out as an attribute the turn set in its git directory says makes the round red, and the fix turn that undoes it ends green (CORE-1368)",
+    "one the setup command checks out as the global configuration a turn changed says makes the round red, and the fix turn that undoes it ends green (CORE-1368)",
     async () => {
       const { repo } = withLib();
-      // The first turn sets the attribute; the fix turn, which finds it, removes it and checks the file out again.
+      const global = join(dirname(repo.dir), "gitconfig");
+      writeFileSync(global, "");
+      repo.env.GIT_CONFIG_GLOBAL = global;
+      // The first turn sets the line ends; the fix turn, which finds them set, unsets them and checks the file out again.
       const agent =
-        'a="$(git -C lib rev-parse --absolute-git-dir)/info/attributes" && if [ -e "$a" ]; then rm "$a" lib/file && git -C lib checkout --quiet -- file; else ' +
-        'mkdir -p "$(dirname "$a")" && echo "file text eol=crlf" > "$a" && echo x > code.txt; fi';
+        'if [ -n "$(git config --global core.autocrlf)" ]; then git config --global --unset core.autocrlf && rm lib/file && ' +
+        "git -C lib checkout --quiet -- file; else git config --global core.autocrlf true && echo x > code.txt; fi";
       const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, cap: 2 });
 
       const state = await startRun(run, fixturePorts(repo));
@@ -754,14 +757,65 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
   );
 
   test(
-    "one the setup command makes sparse once, whose patterns a turn rewrites, makes the round red, and the fix turn that turns its sparse checkout off ends green (CORE-1376)",
+    "ones named assets/objects/pack and assets/textures, whose git directories are beside each other, end green (CORE-1375)",
+    async () => {
+      const lib = createFixtureRepo({ file: "library\n" });
+      onTestFinished(lib.cleanup);
+      const repo = driverRepo({ "code.txt": "ok\n" });
+      onTestFinished(repo.cleanup);
+      for (const path of ["assets/objects/pack", "assets/textures"])
+        repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, path);
+      repo.git("commit", "--quiet", "--message", "add two submodules");
+      const agent = "echo x >> code.txt";
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP, agent, gates: [WRITES_COVERAGE], cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(state.notCheckedOutBeforeTurns).toEqual({});
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "one the setup command makes sparse once, whose patterns a turn rewrites, makes no round red, nor does the fix turn that turns its sparse checkout off (CORE-1376, CORE-1375)",
     async () => {
       const repo = withSparseLib();
       const setup = `${SETUP} && { git -C lib sparse-checkout list >/dev/null 2>&1 || ${SPARSE_LIB}; }`;
-      // The first turn leaves b.txt out too; the fix turn turns the sparse checkout off, and setup sets its own again.
+      // The first turn leaves b.txt out too; the fix turn turns the sparse checkout off. Neither is there at the round, which
+      // makes lib's git directory again, so setup sets its own both times.
       const agent =
-        "if [ -e next.txt ]; then git -C lib sparse-checkout disable; else echo x > next.txt && " +
+        "if [ -e next.txt ]; then git -C lib sparse-checkout disable && echo y >> next.txt; else echo x > next.txt && " +
         'printf "/*\\n!/a.txt\\n!/b.txt\\n" > "$(git -C lib rev-parse --absolute-git-dir)/info/sparse-checkout"; fi';
+      // Red after the first turn, for a reason of its own, so the setup command runs in two rounds.
+      const once = '[ ! -e next.txt ] || [ "$(wc -l < next.txt)" -ne 1 ]';
+      const gates = [WRITES_COVERAGE, "[ -e lib/b.txt ] && [ ! -e lib/a.txt ]", once];
+      const run = fixtureRun(repo, { task: TASK, setup, agent, gates, cap: 2 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
+      const setups = state.steps.filter((step) => step.kind === "setup");
+      expect(setups.map((step) => step.notCheckedOut)).toEqual([null, [], []]);
+      expect(setups.map((step) => step.unrecordedSubmodules)).toEqual([null, [], []]);
+      const fix = state.steps.find((step) => step.kind === "fix");
+      expect(readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${fix?.seq}.txt`), "utf8")).toContain(
+        `These commands failed:\n- ${JSON.stringify(once)}`,
+      );
+      const gate = state.steps.filter((step) => step.kind === "gate").map((step) => step.exitCode);
+      expect(gate).toEqual([0, 0, 1, 0, 0, 0]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "one the setup command makes sparse, and no longer checks out as a turn's configuration says, makes the round red, and the fix turn that undoes it ends green (CORE-1376)",
+    async () => {
+      const repo = withSparseLib();
+      const setup = `${SETUP} && git submodule --quiet foreach "git sparse-checkout set --no-cone '/*' '!/a.txt'"`;
+      const agent =
+        "if [ -e next.txt ]; then git config --unset submodule.lib.update; else echo x > next.txt && " +
+        "git config submodule.lib.update none; fi";
       const run = fixtureRun(repo, { task: TASK, setup, agent, cap: 2 });
 
       const state = await startRun(run, fixturePorts(repo));
@@ -774,6 +828,27 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
       expect(readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${fix?.seq}.txt`), "utf8")).toContain(
         `These commands failed:\n- ${JSON.stringify(setup)}: ${missing("lib")}\n`,
       );
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test.each([
+    ["sets a conversion after its checkout", `${SETUP} && git -C lib config core.autocrlf true`, "echo x >> code.txt"],
+    [
+      "sets a hook after its checkout",
+      `${SETUP} && hooks="$(git -C lib rev-parse --absolute-git-dir)/hooks" && mkdir -p "$hooks" && printf '#!/bin/sh\\nrm file\\n' > "$hooks/post-checkout" && chmod +x "$hooks/post-checkout"`,
+      "echo x >> code.txt",
+    ],
+  ])(
+    "a setup command that %s in a submodule finds it as at entry in each round, and the run ends green (CORE-1375)",
+    async (_how, setup, agent) => {
+      const { repo } = withLib();
+      const gates = [WRITES_COVERAGE, '[ "$(wc -l < code.txt)" -ne 2 ]', "[ -e lib/file ]"];
+      const run = fixtureRun(repo, { task: TASK, setup, agent, gates, cap: 2 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
     },
     RUN_TIMEOUT_MS,
   );
@@ -798,13 +873,14 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
   );
 
   test(
-    "one nobody checked out that a turn checks out sparse, and the setup command then too, makes the round red (CORE-1376)",
+    "one nobody checked out that a turn checks out sparse, and the setup command then makes sparse too, makes the round red (CORE-1376)",
     async () => {
       const repo = withSparseLib();
       // With no `--init` it checks out only the submodules git's configuration names: none until the turn's own does.
       repo.git("submodule", "--quiet", "deinit", "--force", "lib");
-      const setup = SETUP.replace(" --init", "");
-      expect(setup).not.toBe(SETUP);
+      const known = SETUP.replace(" --init", "");
+      expect(known).not.toBe(SETUP);
+      const setup = `${known} && git submodule --quiet foreach "git sparse-checkout set --no-cone '/*' '!/a.txt'"`;
       const agent = `${SETUP} && ${SPARSE_LIB} && echo x > code.txt`;
       const run = fixtureRun(repo, { task: TASK, setup, agent, cap: 1 });
 
@@ -965,6 +1041,62 @@ describe("what the setup command writes or checks out before the first agent tur
 
       expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
       expect(Object.keys(state.alteredSubmodulesBeforeTurns ?? {})).toEqual(["lib"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  /** What the setup command does with the files git tracks in lib, the same each time. */
+  const tracks = [
+    ["stages a new file", `${SETUP} && echo generated > lib/generated && git -C lib add generated`],
+    ["removes a file with git rm", `${SETUP} && git -C lib rm --quiet --force file`],
+  ] as const;
+
+  test.each(tracks)(
+    "is not the agent's when setup %s in a submodule each time: the run ends green (CORE-1383)",
+    async (_how, setup) => {
+      const { repo } = withLib();
+      const run = fixtureRun(repo, { task: TASK, setup, agent: WRITES_FEATURE, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 1)" });
+      expect(Object.keys(state.alteredSubmodulesBeforeTurns ?? {})).toEqual(["lib"]);
+      expect(state.steps.findLast((step) => step.kind === "setup")?.unrecordedSubmodules).toEqual([]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  // The record is of the commit from before the turn: docs/LIMITS.md says so.
+  test(
+    "is red after a turn that moves the submodule to a commit without the new file setup stages there each time (CORE-1383)",
+    async () => {
+      const { repo } = withLib();
+      const agent = `printf 'mul\\n' > lib/file && git -C lib rm --quiet --force generated && ${COMMIT_IN_LIB}`;
+      const run = fixtureRun(repo, { task: TASK, setup: tracks[0][1], agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+      expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1"]);
+      expect(state.steps.at(-1)?.unrecordedSubmodules).toEqual(["lib"]);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "is red when the run's record does not name the submodule, as one an earlier build made: such a state is refused (CORE-1383)",
+    async () => {
+      const { repo } = withLib();
+      const run = fixtureRun(repo, { task: TASK, setup: tracks[0][1], agent: WRITES_FEATURE, cap: 1 });
+      const ports = fixturePorts(repo);
+      // An earlier build compared no file that only git's index names there. The record is made without a copy.
+      const alteredSubmodules: typeof ports.alteredSubmodules = (request) =>
+        request.objects === undefined ? {} : ports.alteredSubmodules(request);
+
+      const state = await startRun(run, { ...ports, alteredSubmodules });
+
+      expect(state.stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
+      expect(state.steps.at(-1)).toMatchObject({ kind: "setup", unrecordedSubmodules: ["lib"] });
     },
     RUN_TIMEOUT_MS,
   );

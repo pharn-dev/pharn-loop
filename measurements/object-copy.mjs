@@ -1,8 +1,9 @@
 // What the copy of a run's objects costs (CORE-1344): `git pack-objects | git index-pack` of the base's and the head's
 // trees into a new object directory, as the check makes it (src/objects.ts, built in dist/), against re-hashing the same
 // objects where they are (the design that was not taken), and the round's removal and `reset --hard` it adds to. Each
-// is timed three times and printed as the fastest and the slowest. It prints the table's row for the whole trees and
-// for the objects new since the base only, which is what a copy kept from one round to the next would add.
+// is timed three times and printed as the fastest and the slowest. It prints the table's row for the whole trees, for
+// the commits and trees alone, which the driver copies after each step it compares (CORE-1384), and for the objects new
+// since the base only, which is what a copy kept from one round to the next would add.
 //
 // Run, after `pnpm build`:
 //   node measurements/object-copy.mjs <repo> <base> <head> [--round <work>] [--alternatives]
@@ -20,6 +21,12 @@
 //     `git cat-file blob <id>`, `git cat-file --batch` asked that id first, `git cat-file --batch` asked the pack's
 //     other object first, and `git cat-file --batch` asked a loose object first. It uses the `git` of the PATH, so run
 //     it once per version.
+//   node measurements/object-copy.mjs --submodule <dir> [--files 4000] [--mean 2500] [--before <dist>]
+//     builds a repository in <dir> with a checked-out submodule of <files> files of <mean> bytes on average, and times
+//     what the driver reads of it after a gate command, after an agent turn and after a later setup command, and after a
+//     gate command once the run moved it, with the commit's copy of its objects for that round (CORE-1383). `--before`
+//     names the dist/ of another build, such as one from before a change: each time is then taken with the one and the
+//     other in turn, and a row is printed for each. A time is the median of 9, for a machine that does other work too.
 // It never writes to <repo>: its reads there run with no lazy fetch and no transport allowed, as the copy's do. No GIT_
 // variable of the environment reaches git.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -36,6 +43,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { deflateSync } from "node:zlib";
 
@@ -45,25 +53,33 @@ const { values, positionals } = parseArgs({
     round: { type: "string" },
     alternatives: { type: "boolean", default: false },
     generate: { type: "string" },
-    files: { type: "string", default: "80000" },
-    mean: { type: "string", default: "12000" },
+    files: { type: "string" },
+    mean: { type: "string" },
     commits: { type: "string", default: "1000000" },
     "two-copies": { type: "string" },
+    submodule: { type: "string" },
+    before: { type: "string" },
   },
 });
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8", maxBuffer: 1 << 30 });
+const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 
 if (values.generate !== undefined) {
   const dir = resolve(values.generate);
   if (existsSync(dir)) throw new Error(`${dir} is there already`);
   mkdirSync(dir, { recursive: true });
-  await generateTree(join(dir, "tree"), Number(values.files), Number(values.mean));
+  await generateTree(join(dir, "tree"), Number(values.files ?? 80_000), Number(values.mean ?? 12_000));
   await generateHistory(join(dir, "history"), Number(values.commits));
   const script = "node measurements/object-copy.mjs";
   console.log(`${script} ${join(dir, "tree")} main~1 main --round ${join(dir, "work")} --alternatives`);
   console.log(`${script} ${join(dir, "history")} main~1 main --alternatives`);
+  process.exit(0);
+}
+
+if (values.submodule !== undefined) {
+  await submodule(resolve(values.submodule), Number(values.files ?? 4000), Number(values.mean ?? 2500));
   process.exit(0);
 }
 
@@ -294,20 +310,19 @@ const sizes = source("ls-tree", "-r", "-l", "--full-tree", head)
   .filter(Boolean)
   .map((line) => Number(line.split(/\s+/)[3]) || 0);
 const files = sizes.length;
-const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 const packed = Number(/size-pack: (\d+)/.exec(source("count-objects", "-v"))?.[1] ?? 0) * 1024;
 
-const copy = await timed(async () => {
-  const made = await copyRepositoryObjects(
-    env,
-    common,
-    [base, head].map((name) => source("rev-parse", name).trim()),
-  );
-  made.remove();
-  if (made.mismatched.length > 0) throw new Error(`the copy names ${made.mismatched.length} objects`);
-  // A copy that lacks objects the repository does not hold, as a partial clone may, is not the copy measured.
-  if (made.missing.length > 0) throw new Error(`the repository lacks ${made.missing.length} objects of the trees`);
-});
+/** The time of the copy of the base's and the head's trees: whole, or, with `blobs` false, without their files. */
+const copyOf = (blobs) =>
+  timed(async () => {
+    const commits = [base, head].map((name) => source("rev-parse", name).trim());
+    const made = await copyRepositoryObjects(env, common, commits, [], undefined, blobs);
+    made.remove();
+    if (made.mismatched.length > 0) throw new Error(`the copy names ${made.mismatched.length} objects`);
+    // A copy that lacks objects the repository does not hold, as a partial clone may, is not the copy measured.
+    if (made.missing.length > 0) throw new Error(`the repository lacks ${made.missing.length} objects of the trees`);
+  });
+const copy = await copyOf(true);
 const inPlace = await timed(async () => {
   if ((await rehash(both)) > 0) throw new Error("an object does not hash to its id");
 });
@@ -342,28 +357,33 @@ cells.push(
 );
 console.log(`| ${cells.join(" | ")} |`.replace("|  |", "| |"));
 
+/** The size of the objects `ids` together. */
+function sizeOf(ids) {
+  // Nothing asked, for an empty range: git answers a blank line as a missing object.
+  if (ids.length === 0) return 0;
+  const input = ids.map((id) => `${id}\n`).join("");
+  const options = { cwd: repo, env: reads, input, encoding: "utf8", maxBuffer: 1 << 30 };
+  return spawnSync("git", ["cat-file", "--batch-check=%(objectsize)"], options)
+    .stdout.split("\n")
+    .filter(Boolean)
+    .reduce((sum, size) => sum + Number(size), 0);
+}
+
+// The commits and trees alone: what the driver compares after a step.
+const trees = listed("--no-walk", "--filter=blob:none", base, head);
+const treesCopy = await copyOf(false);
+console.log(
+  `| ${name}, commits and trees alone | – | ${trees.length.toLocaleString("en")} | ${megabytes(sizeOf(trees))} | ${treesCopy} | – | – |`,
+);
+
 // The objects new since the base only: what a copy kept from one round to the next would add.
 const fresh = listed(`${base}..${head}`);
-// Nothing asked, for an empty range: git answers a blank line as a missing object.
-const freshSize =
-  fresh.length === 0
-    ? 0
-    : spawnSync("git", ["cat-file", "--batch-check=%(objectsize)"], {
-        cwd: repo,
-        env: reads,
-        input: fresh.map((id) => `${id}\n`).join(""),
-        encoding: "utf8",
-        maxBuffer: 1 << 30,
-      })
-        .stdout.split("\n")
-        .filter(Boolean)
-        .reduce((sum, size) => sum + Number(size), 0);
 const freshCopy = await timed(() => copyIds(fresh));
 const freshRehash = await timed(async () => {
   if ((await rehash(fresh)) > 0) throw new Error("an object does not hash to its id");
 });
 console.log(
-  `| ${name}, objects new since the base only | – | ${fresh.length} | ${megabytes(freshSize)} | ${freshCopy} | ${freshRehash} | – |`,
+  `| ${name}, objects new since the base only | – | ${fresh.length} | ${megabytes(sizeOf(fresh))} | ${freshCopy} | ${freshRehash} | – |`,
 );
 
 if (values.alternatives) {
@@ -380,6 +400,88 @@ if (values.alternatives) {
     `re-hashing every commit reachable from ${head} (${commits.length.toLocaleString("en")}): ${everyCommit}`,
   );
   console.log(`git merge-base: ${mergeBase}`);
+}
+
+/**
+ * Prints the row of a repository in `dir` with one checked-out submodule of `count` files of `mean` bytes on average, one
+ * for each build: what the driver's comparisons cost there after each kind of step, each with a new copy of the
+ * repository's trees, whose own time is not counted.
+ */
+async function submodule(dir, count, mean) {
+  if (existsSync(dir)) throw new Error(`${dir} is there already`);
+  const built = fileURLToPath(new URL("../dist", import.meta.url));
+  const builds = [];
+  for (const [name, dist] of [...(values.before === undefined ? [] : [["before", values.before]]), ["now", built]]) {
+    const load = (file) => import(pathToFileURL(join(resolve(dist), file)).href);
+    const git = (await load("git.js")).createGit(env);
+    const gate = (await load("gate/watch.js")).createGateChangesPort(git);
+    builds.push({ name, git, gate, copy: (await load("objects.js")).copyRepositoryObjects, cells: [] });
+  }
+  const origin = join(dir, "lib");
+  await generateTree(origin, count, mean);
+  const root = join(dir, "app");
+  const lib = join(root, "lib");
+  const identity = ["-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+  const commit = (message) => {
+    git(root, ...identity, "commit", "--quiet", "--all", "--message", message);
+    return git(root, "rev-parse", "HEAD").trim();
+  };
+  git(dir, "init", "--quiet", "--initial-branch=main", root);
+  writeFileSync(join(root, "package.json"), "{}\n");
+  git(root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", pathToFileURL(origin).href, "lib");
+  git(lib, "checkout", "--quiet", "main~1");
+  git(root, "add", "--all");
+  const base = commit("base");
+  const conversions = { filters: {}, files: {}, keys: {} };
+  const watch = { scripts: ["test"], keys: [], files: ["*.sh"] };
+  /** Adds to each build's cells the median of 9 times of `measured`, each with a new copy of the trees of `commits`. */
+  const time = async (commits, measured) => {
+    const runs = new Map(builds.map((build) => [build, []]));
+    for (let at = 0; at < 9; at++) {
+      for (const build of builds) {
+        const made = await build.copy(env, join(root, ".git"), commits, [], undefined, false);
+        const start = performance.now();
+        await measured(build, made.objects);
+        runs.get(build).push((performance.now() - start) / 1000);
+        made.remove();
+      }
+    }
+    for (const [build, times] of runs) build.cells.push(`${times.sort((a, b) => a - b)[4].toFixed(2)} s`);
+  };
+  const compareGate = ({ gate }, tree, objects) => {
+    const changed = gate({ root, base, tree, watch, ignored: null, conversions, objects });
+    if (changed.length > 0) throw new Error(`the gate's definition changed: ${changed.join(", ")}`);
+  };
+  /** The id of the work tree, once git trusts its indexes: not an entry as new as the index, as a checkout leaves it. */
+  const settled = async () => {
+    await new Promise((done) => setTimeout(done, 1500));
+    git(root, "status");
+    git(lib, "status");
+    return builds[0].git.tree(root);
+  };
+  const tree = await settled();
+  await time([base], (build, objects) => compareGate(build, tree, objects));
+  await time([base], (build, objects) => {
+    compareGate(build, tree, objects);
+    build.git.unrecordedSubmodules(root, base, conversions, objects);
+    build.git.notCheckedOut(root, base, {}, false, objects);
+  });
+  await time([base], (build, objects) => {
+    build.git.notCheckedOut(root, base, {}, true, objects);
+    const altered = Object.keys(build.git.alteredSubmodules(root, base, objects));
+    if (altered.length > 0) throw new Error(`altered: ${altered.join(", ")}`);
+  });
+  git(lib, "checkout", "--quiet", "main");
+  const turn = commit("turn");
+  const moved = await settled();
+  await time([base, turn], (build, objects) => compareGate(build, moved, objects));
+  const libDir = git(lib, "rev-parse", "--absolute-git-dir").trim();
+  const head = git(lib, "rev-parse", "HEAD").trim();
+  await time([base], async (build) => (await build.copy(env, libDir, [head])).remove());
+  const packed = Number(/size-pack: (\d+)/.exec(git(lib, "count-objects", "-v"))?.[1] ?? 0) * 1024;
+  for (const { name, cells } of builds) {
+    console.log(`| ${count.toLocaleString("en")}, ${name} | ${megabytes(packed)} | ${cells.join(" | ")} |`);
+  }
 }
 
 /** A seeded random number in [0, 1): the same arguments build the same repository. */

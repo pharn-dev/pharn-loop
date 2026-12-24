@@ -98,7 +98,10 @@ export interface GateRequest extends ProcessRequest {
   path: readonly string[];
   /** The most bytes of the command's output the result holds. 0 for none. */
   tailBytes: number;
-  /** True for the setup command: the port runs both kinds alike; a port may tell them apart, as a test's does. */
+  /**
+   * True for the setup command: the port turns off, in its environment alone, the programs that only the repository's own
+   * configuration has `git submodule update` start, and has git read no commit-graph file (CORE-1375).
+   */
   setup?: boolean;
   /**
    * For a gate command of a run whose sandbox is on: that sandbox, as the state keeps it, and the stats the `fileStats`
@@ -253,15 +256,18 @@ export interface Ports {
     from: string;
     to: string;
     commit: string;
+    objects?: string | undefined;
   }) => readonly string[];
   gate: GatePort;
   check: CheckPort;
   store: Store;
   /**
    * Commits every change in the work tree at `root`, even when there is none, with the filters `conversions` recorded
-   * before the run's first step. Throws when it cannot.
+   * before the run's first step. `before` is the commit the turn started from: a filter that fails on a file the turn
+   * changed since is a failure too. Throws when it cannot: the error's `cause`, when it is a text, is the one line that
+   * says why, which the stop shows.
    */
-  commit: (root: string, message: string, conversions: Conversions) => void;
+  commit: (root: string, message: string, conversions: Conversions, before: string) => void;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
    * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The
@@ -273,7 +279,9 @@ export interface Ports {
    * setting outside the commit's own `.gitattributes` says, a file that the base's and the commit's `.gitattributes` both
    * keep in Git LFS that holds the content its pointer names
    * aside: the gate would run other files than a green run delivers (CORE-1345). The same holds for the files of a
-   * submodule left checked out, against the commit recorded for it (CORE-1368). No filter runs at the checkout but those
+   * submodule left checked out, against the commit recorded for it (CORE-1368). Last, it makes the git directory of each
+   * submodule in the worktree again as git clones it, so that the setup command's git starts no program that an agent turn
+   * named there (CORE-1375). No filter runs at the checkout but those
    * `conversions` recorded before the run's first step, whose files it takes as it says there (CORE-1369); it throws when
    * the run changed one it cannot judge.
    */
@@ -293,6 +301,12 @@ export interface Ports {
    * or a commit or a tree is not in the repository.
    */
   copyObjects: (request: { commits: readonly string[]; trees?: readonly string[] }) => Promise<ObjectCopy>;
+  /**
+   * A copy like `copyObjects`' of `commits` and `trees` without their files' contents: what `gateChanges`,
+   * `nonTestFiles`, `changedFiles`, `unrecordedSubmodules`, `alteredSubmodules` and `notCheckedOut` read as `objects`
+   * after a step, and `changedFiles` once a round checked its commit out (CORE-1384). Throws as `copyObjects` does.
+   */
+  copyTrees: (request: { commits: readonly string[]; trees: readonly string[] }) => Promise<ObjectCopy>;
   /**
    * True when anything in the work tree at `root`, a file git ignores included, was made, changed or moved there after
    * the driver last left it with no step running (`markIdle`), or when that time cannot be read. Throws when the work
@@ -347,14 +361,16 @@ export interface Ports {
     watch: GateWatch;
     ignored: Record<string, string> | null;
     conversions: Conversions;
+    objects?: string | undefined;
   }) => readonly string[];
   /**
    * The files that differ between `from` and `to`, ids the `tree` port gave for the work tree at `root`, or a commit for
-   * `from`, relative to its root: added, removed or changed, a report the run names like any other file. When the submodules' part of the ids
-   * differs, every submodule either tree records, by its path and a `/`. Empty when the two ids are the same. Throws when
+   * `from`, relative to its root: added, removed or changed, a report the run names like any other file. When the
+   * submodules' part of the ids differs, every submodule either tree records, by its path and a `/`. Empty when the two
+   * ids are the same, or name the same files. Read from `objects`, a copy `copyTrees` made, which holds both. Throws when
    * git cannot compare them. The driver never reads the entries: it stops the run when there is one, and records them.
    */
-  changedFiles: (request: { root: string; from: string; to: string }) => readonly string[];
+  changedFiles: (request: { root: string; from: string; to: string; objects: string }) => readonly string[];
   /**
    * The stat of each file git does not ignore in the work tree at `root`, tracked or not, those of its checked-out
    * submodules included, and the times of each directory above one, the root and the one above it included: what
@@ -392,23 +408,31 @@ export interface Ports {
     root: string;
     treeish: string;
     conversions: Conversions;
+    objects?: string | undefined;
   }) => Record<string, string>;
   /**
    * The checked-out submodules `treeish`, a commit or a tree, records, at any depth, that hold a file otherwise than the
    * commit recorded for them does, by the bytes on disk, each by its path relative to the root with an id of the recorded
    * commit and what its files hold: git shows no change where a filter, an attribute or a setting in the submodule's own
-   * git directory converts a file at its checkout (CORE-1368). Files that are not tracked, or not there, are not read.
-   * Throws when git cannot read it. The driver records the answer just before the run's first agent turn, against the
+   * git directory converts a file at its checkout (CORE-1368). Files that are not tracked, or not there, are not read. So
+   * is one where git tracks a file that is there and that commit does not hold, or neither tracks nor has one it holds:
+   * git shows no change after a checkout that read another tree under a tree's id (CORE-1383). Throws when git cannot read
+   * it, or an object of a submodule that does not hold what its id names. The driver records the answer just before the run's first agent turn, against the
    * tree the work tree's commit would then hold, and after a later round's setup command, against the turn's commit,
    * counts only the paths whose id differs from that record; it never reads the paths or the ids.
    */
-  alteredSubmodules: (request: { root: string; treeish: string }) => Record<string, string>;
+  alteredSubmodules: (request: {
+    root: string;
+    treeish: string;
+    objects?: string | undefined;
+  }) => Record<string, string>;
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, that are not checked out in the work tree at
    * `root`, whether their directory holds files or none, or whose repository sets a sparse checkout, each by its path
    * relative to the root with the commit recorded for it: no gate command runs on that commit, or not on every file of
    * it. For one that sets a sparse checkout, a space and a hash of the paths of the files that are not there follow, and
-   * its own submodules are named too. `before` is the record from just before the run's first agent turn, empty
+   * its own submodules are named too. One whose git directory is not the run's is named too, with ` elsewhere` last: a
+   * round makes only the run's own again before the setup command (CORE-1375). `before` is the record from just before the run's first agent turn, empty
    * when that record is what is read: one inside a submodule that was not checked out then, so that the record could not
    * name it, is left out while the same commit is recorded for it as was then. With `leftOut`, one whose index marks a
    * file skip-worktree that its work tree does not hold is named too, with that hash, and so are one `before` has with a
@@ -426,6 +450,7 @@ export interface Ports {
     treeish: string;
     before: Readonly<Record<string, string>>;
     leftOut?: boolean;
+    objects?: string | undefined;
   }) => Record<string, string>;
   /**
    * The files the index of the work tree at `root` marks skip-worktree that the work tree does not hold, each by its path
