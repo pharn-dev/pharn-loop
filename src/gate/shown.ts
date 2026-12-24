@@ -11,33 +11,39 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
-  readFileSync,
   readSync,
   rmSync,
+  statSync,
   symlinkSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createInflate } from "node:zlib";
 import { CHECK_TIMEOUT_MS } from "../driver/gate-timeout.js";
 import type { Shown, ShownRequest } from "../driver/ports.js";
 import { gitProgram, judgeEnv, NO_FETCH, ownGitEnv, pathText, shownEnv, withoutFetch, worktreeEnv } from "../git.js";
 import { holdSignals } from "../process.js";
+import { commonDirNamed } from "../repository.js";
 import { nulFields, readGit } from "./git-read.js";
 
 // What git in the person's repository shows of the run's change, once the last check has passed (CORE-1534). The commit
 // is what the gate judged, but the turns could write to the git directory: other content under the id of a file the
 // commit holds, a replace ref, a commit-graph that gives a commit another tree, a tag with the branch's name. The
 // driver's own reads pass all of that over, so a person's `git show`, checkout or merge would give code the gate never saw.
-// Two reads find it. Every copy the repository stores of an object of the two trees is hashed, loose, in each pack and
-// in each alternate: which one a git picks depends on its version, its settings and what it read before. And the change is
-// read once as git reads it for a person: with their configuration, replace refs, grafts and the commit-graph, by the
-// branch's name.
+// The commit it reads is the one the run delivers, the squash, made before the look and moved to the branch after it: a turn
+// can know that commit's id beforehand.
 //
-// Nothing here writes to the repository. The commands are `rev-parse`, `ls-tree`, `for-each-ref`, `diff --raw` and
-// `cat-file`: none starts a filter, a hook or a program of the configuration's, none ends with an automatic gc, and none
-// fetches. They take no optional lock, and no index of the repository's: reading a split index sets the time of its
+// Every copy the repository stores of an object of the two trees is hashed, loose, in each pack and in each alternate: which
+// one a git picks depends on its version, its settings and what it read before. So is what git gives for each where an
+// index over the packs, such as a multi-pack-index, can lead it elsewhere. A replace ref on one of them is found by its
+// name, and one that was there before the first turn is the person's. Then the change is read once as git reads it for a
+// person: with their configuration and the commit-graph, by the branch's name.
+//
+// Nothing here writes to the repository. The commands are `rev-parse`, `rev-list`, `ls-tree`, `count-objects`,
+// `for-each-ref`, `diff --raw` and `cat-file`: none starts a filter, a hook or a program of the configuration's, none ends with an automatic
+// gc, and none fetches. They take no optional lock, and no index of the repository's: reading a split index sets the time of its
 // shared file. What is made is in one temporary directory, which holds links to single files alone, never one to a
 // directory: a removal that followed that one would delete a person's objects.
 
@@ -102,19 +108,31 @@ export async function readAsShown(
   };
   try {
     const reads = { GIT_OPTIONAL_LOCKS: "0", GIT_INDEX_FILE: join(scratch, "no-index") };
-    const given = { ...worktreeEnv(inherited), ...reads };
+    const given: NodeJS.ProcessEnv = { ...worktreeEnv(inherited), ...reads };
     const judged = judgeEnv(given);
     const own = { ...ownGitEnv(judged), ...NO_FETCH, ...reads, GIT_DIR: dirname(request.objects) };
-    const mismatched = await falseCopies(repository, own, scratch, request, reading);
-    if (mismatched.length > 0) return { mismatched, name: null, files: [] };
+    const paths = await pathsOf(own, request, reading);
+    const listed = await read(repository, withoutFetch(judged), listsReplaceRefs(given), reading);
+    const shownFor = replacedBy(listed.toString("latin1"));
+    // What a person's own replace refs lead to is hashed too: a turn could store other content there.
+    const ids = new Set([...paths.keys(), ...Object.values(request.replaced)]);
+    const mismatched = await falseCopies(repository, own, scratch, ids, reading);
+    if (mismatched.length > 0) return { ...NOTHING, mismatched };
+    // One the person's stood in for, and none does now, is shown as it is recorded.
+    const replaced = [...paths].filter(([id]) => ![id, request.replaced[id]].includes(shownFor(id)));
+    if (replaced.length > 0) return { ...NOTHING, replaced: replaced.map(([id, path]) => ({ id, path })) };
     const person = withoutFetch(shownEnv(given));
-    return { mismatched, ...(await shownOtherwise(repository, own, withoutFetch(judged), person, request, reading)) };
+    const persons = { person, grafted: { ...person, GIT_GRAFT_FILE: given.GIT_GRAFT_FILE } };
+    return { ...NOTHING, ...(await shownOtherwise(repository, own, withoutFetch(judged), persons, request, reading)) };
   } finally {
     remove();
     signals.forward = null;
     await signals.release();
   }
 }
+
+/** What is found in a repository that shows a person what the commit holds. */
+const NOTHING: Shown = { mismatched: [], replaced: [], parents: null, name: null, files: [] };
 
 /** The milliseconds left for `reading`. Throws when there are none. */
 function left(reading: Reading): number {
@@ -124,51 +142,192 @@ function left(reading: Reading): number {
 }
 
 /** git's output for `args` in `cwd`, under the limit of `reading`. */
-function read(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[], reading: Reading): Buffer {
-  return readGit(cwd, env, args, undefined, undefined, { ms: left(reading), message: reading.message });
+async function read(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[], reading: Reading): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  await ask(cwd, env, args, "", reading, (chunk) => parts.push(chunk));
+  return Buffer.concat(parts);
 }
 
 /**
- * The ids of the objects of the trees of `base` and `commit`, and of the two commits, that `repository` or an alternate of
- * its also holds with other content, or in a form that cannot be read. `own` reads the driver's copy of the trees.
+ * Runs git with `args` in `cwd`, `input` its standard input, and hands on each part of what it prints as it comes. Throws
+ * what git said when it fails, and when the limit of `reading` or a signal ends it: the driver waits for no git here
+ * without taking its signals.
+ */
+async function ask(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  args: readonly string[],
+  input: string,
+  reading: Reading,
+  onChunk: (chunk: Buffer) => void,
+): Promise<void> {
+  const ms = left(reading);
+  const child = spawn(gitProgram(env), args, { cwd, env, stdio: "pipe" });
+  reading.running = child;
+  let said = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    said += chunk.toString();
+  });
+  // A git that ends early closes its end: its exit says why.
+  child.stdin.on("error", () => {});
+  let failed: Error | null = null;
+  let late = false;
+  let timer: NodeJS.Timeout | undefined;
+  const ended = new Promise<number | null>((settle) => {
+    child.on("error", (error) => {
+      failed = error;
+    });
+    child.on("close", settle);
+    // The limit ends the wait too, not only git: nothing here waits past it, whatever becomes of the process.
+    timer = setTimeout(() => {
+      late = true;
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      settle(null);
+    }, ms);
+  });
+  child.stdin.end(input);
+  try {
+    child.stdout.on("data", onChunk);
+    const code = await ended;
+    if (late) throw new Error(reading.message);
+    if (failed !== null) throw failed;
+    if (code !== 0) throw new Error(`git ${args[0]}: ${said.trim() || `exited with ${code}`}`);
+  } finally {
+    clearTimeout(timer);
+    child.kill("SIGKILL");
+    reading.running = null;
+  }
+}
+
+/**
+ * Each object of the trees of the base and of the commit the run delivers, by its id, with the first path it has there,
+ * and the commits with null, read from the driver's copy. Throws when the commit does not hold the tree the check judged.
+ */
+async function pathsOf(
+  own: NodeJS.ProcessEnv,
+  { base, tip, commit, objects }: ShownRequest,
+  reading: Reading,
+): Promise<Map<string, string | null>> {
+  const cwd = dirname(objects);
+  const paths = new Map<string, string | null>([base, tip, commit].map((id) => [id, null]));
+  const trees = await read(cwd, own, ["rev-parse", ...[base, tip, commit].map((id) => `${id}^{tree}`)], reading);
+  const [before = "", judged, delivered = ""] = trees.toString().split("\n");
+  if (judged !== delivered) throw new Error(`the commit ${commit} does not hold the tree of ${tip}`);
+  for (const id of [delivered, before]) {
+    if (!paths.has(id)) paths.set(id, "");
+    for (const entry of nulFields(await read(cwd, own, ["ls-tree", "-r", "-t", "-z", "--full-tree", id], reading))) {
+      const tab = entry.indexOf(0x09);
+      const [, type = "", object = ""] = entry.toString("latin1", 0, tab).split(" ");
+      if (type !== "commit" && !paths.has(object)) paths.set(object, pathText(entry.subarray(tab + 1)));
+    }
+  }
+  return paths;
+}
+
+/** What lists the repository's replace refs, each name with the object it leads to. */
+const listsReplaceRefs = (env: NodeJS.ProcessEnv): string[] => [
+  "for-each-ref",
+  "--format=%(refname) %(objectname)",
+  env.GIT_REPLACE_REF_BASE ?? "refs/replace/",
+];
+
+/** How many replace refs git follows from one object to the next, before it gives up. */
+const MAX_REPLACED = 5;
+
+/**
+ * The id of the object git shows in the place of the one it is asked for, by the replace refs of `listing`. git reads the
+ * id at the start of the last part of a ref's name, in letters of either case, whatever comes before that part or after the
+ * id in it.
+ */
+function replacedBy(listing: string): (id: string) => string {
+  const refs = new Map<string, string>();
+  for (const line of listing.split("\n")) {
+    const [name = "", to = ""] = line.split(" ");
+    refs.set(basename(name).slice(0, to.length).toLowerCase(), to);
+  }
+  return (id) => {
+    let at = id;
+    for (let followed = 0; followed <= MAX_REPLACED && refs.has(at); followed++) at = refs.get(at) as string;
+    return at;
+  };
+}
+
+/**
+ * The objects of the commit `base` that a replace ref stands in for in the repository, each by its id with the one git
+ * shows for it. Read before a run's first agent turn: they are the person's.
+ */
+export function replacedObjects(
+  inherited: NodeJS.ProcessEnv,
+  repository: string,
+  base: string,
+): Record<string, string> {
+  const env = withoutFetch(judgeEnv(worktreeEnv(inherited)));
+  const time = { ms: CHECK_TIMEOUT_MS, message: `git did not list them within ${CHECK_TIMEOUT_MS / 1000}s` };
+  const listed = readGit(repository, env, listsReplaceRefs(env), undefined, undefined, time).toString("latin1");
+  if (listed === "") return {};
+  const shownFor = replacedBy(listed);
+  const ids = new Set([
+    base,
+    readGit(repository, env, ["rev-parse", `${base}^{tree}`])
+      .toString()
+      .trim(),
+  ]);
+  for (const entry of nulFields(readGit(repository, env, ["ls-tree", "-r", "-t", "-z", "--full-tree", base]))) {
+    ids.add(entry.toString("latin1", 0, entry.indexOf(0x09)).split(" ")[2] ?? "");
+  }
+  return Object.fromEntries([...ids].map((id) => [id, shownFor(id)] as const).filter(([id, to]) => id !== to));
+}
+
+/** The copies found in one object directory: the ids of all, and of those with other content or that cannot be read. */
+interface Copies {
+  held: Set<string>;
+  wrong: Set<string>;
+}
+
+/**
+ * Those of `ids` that `repository` or an alternate of its holds with other content, or in a form that cannot be read, in
+ * any copy, or that git gives with other content through an index over the packs there. `own` reads no configuration.
  */
 async function falseCopies(
   repository: string,
   own: NodeJS.ProcessEnv,
   scratch: string,
-  { base, commit, objects }: ShownRequest,
+  ids: ReadonlySet<string>,
   reading: Reading,
 ): Promise<string[]> {
-  const ids = new Set<string>();
-  for (const id of [base, commit]) {
-    ids.add(id);
-    ids.add(
-      read(dirname(objects), own, ["rev-parse", `${id}^{tree}`], reading)
-        .toString()
-        .trim(),
-    );
-    const tree = read(dirname(objects), own, ["ls-tree", "-r", "-t", "-z", "--full-tree", id], reading);
-    for (const entry of nulFields(tree)) {
-      const [, type = "", object = ""] = entry.toString("latin1", 0, entry.indexOf(0x09)).split(" ");
-      if (type !== "commit") ids.add(object);
-    }
+  const found = new Map<Buffer, Copies>();
+  for (const directory of await objectDirectories(join(repository, "objects"), own, reading)) {
+    found.set(directory, { held: new Set(), wrong: new Set() });
   }
-  const wrong = new Set<string>();
   // The loose ones first: a person's `git gc` meanwhile moves an object from there to a pack, not the other way.
-  const directories = objectDirectories(join(repository, "objects"));
-  for (const directory of directories) for (const id of await falseLoose(directory, ids, reading)) wrong.add(id);
+  for (const [directory, copies] of found) await hashLoose(directory, ids, copies, reading);
   const seen = new Set<string>();
   for (let fresh = true; fresh; ) {
     fresh = false;
-    for (const pack of directories.flatMap(packsIn)) {
-      const name = pack.toString("latin1");
-      if (seen.has(name)) continue;
-      seen.add(name);
-      fresh = true;
-      for (const id of await falseInPack(pack, ids, own, scratch, reading)) wrong.add(id);
+    for (const [directory, copies] of found) {
+      for (const pack of packsIn(directory)) {
+        const name = pack.toString("latin1");
+        if (seen.has(name)) continue;
+        seen.add(name);
+        fresh = true;
+        // Lets a signal in, and the limit, also when no pack here holds one of the ids.
+        await nextTurn();
+        left(reading);
+        await hashInPack(pack, ids, copies, own, scratch, reading);
+      }
     }
   }
-  return [...wrong];
+  // Each directory as git finds the objects there: it asks an index over the packs before any pack's own.
+  const asked = [...ids];
+  for (const [directory, { held, wrong }] of found) {
+    if (!hasOtherIndex(directory)) continue;
+    const env = { ...own, GIT_OBJECT_DIRECTORY: utf8(directory) };
+    const { other, absent } = await otherContents(scratch, env, asked, reading);
+    for (const at of other) wrong.add(asked[at] as string);
+    for (const at of absent) if (held.has(asked[at] as string)) wrong.add(asked[at] as string);
+  }
+  return [...new Set([...found.values()].flatMap(({ wrong }) => [...wrong]))];
 }
 
 /** `path` with `end` after it, as bytes: an alternate's path need not be UTF-8. */
@@ -176,46 +335,83 @@ function withEnd(path: Buffer, end: string): Buffer {
   return Buffer.concat([path, Buffer.from(end)]);
 }
 
-/** The object directory `objects` and its alternates, followed from one to the next as git does. */
-function objectDirectories(objects: string): Buffer[] {
-  // Each path is held byte by byte, as the file names it.
-  const seen = new Set<string>();
-  const pending = [Buffer.from(objects).toString("latin1")];
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const directory = Buffer.from(next, "latin1");
-    if (seen.has(next) || !existsSync(directory)) continue;
-    seen.add(next);
-    const file = withEnd(directory, "/info/alternates");
-    for (const line of existsSync(file) ? readFileSync(file, "latin1").split("\n") : []) {
-      if (line === "" || line.startsWith("#")) continue;
-      // git reads such an entry C-quoted. Taken as it is written it would name no directory, and one would be passed over.
-      if (line.startsWith('"')) throw new Error(`${pathText(file)} holds a quoted entry, which is not read here`);
-      pending.push(resolve(next, line));
-    }
-  }
-  return [...seen].map((path) => Buffer.from(path, "latin1"));
+/** `path` as the text an environment takes. Throws when its bytes are not UTF-8. */
+function utf8(path: Buffer): string {
+  const text = path.toString();
+  if (!Buffer.from(text).equals(path))
+    throw new Error(`the path ${pathText(path)} is not UTF-8, which is not read here`);
+  return text;
 }
 
-/** Those of `ids` whose loose file in `directory` is not theirs: the id is the hash of what the file inflates to. */
-async function falseLoose(directory: Buffer, ids: ReadonlySet<string>, reading: Reading): Promise<string[]> {
-  const wrong: string[] = [];
-  for (const start of readdirSync(directory)) {
+/**
+ * The object directory `objects` and its alternates, each once, as git lists them: it reads the files that name them, a
+ * quoted entry and a relative one included, and follows one to the next, up to five deep.
+ */
+async function objectDirectories(objects: string, own: NodeJS.ProcessEnv, reading: Reading): Promise<Buffer[]> {
+  const env = { ...own, GIT_OBJECT_DIRECTORY: objects };
+  const counted = await read(dirname(objects), env, ["count-objects", "-v"], reading);
+  const found = new Map<string, Buffer>();
+  for (const line of [
+    `alternate: ${Buffer.from(objects).toString("latin1")}`,
+    ...counted.toString("latin1").split("\n"),
+  ]) {
+    if (!line.startsWith(ALTERNATE)) continue;
+    const path = Buffer.from(unquoted(line.slice(ALTERNATE.length)), "latin1");
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (stat?.isDirectory() === true) found.set(`${stat.dev}:${stat.ino}`, path);
+  }
+  return [...found.values()];
+}
+
+const ALTERNATE = "alternate: ";
+const ESCAPES: Record<string, string> = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
+
+/** `path`, each byte a character, as it was before git quoted it as a C string, which it does for one with a `"` first. */
+function unquoted(path: string): string {
+  if (!path.startsWith('"')) return path;
+  return path.slice(1, -1).replace(/\\([0-7]{3}|.)/g, (_, code: string) => {
+    if (code.length === 3) return String.fromCharCode(Number.parseInt(code, 8));
+    return ESCAPES[code] ?? code;
+  });
+}
+
+/** What `list` gives, or nothing when the directory it lists is not there. */
+function orNone<T>(list: () => T[]): T[] {
+  try {
+    return list();
+  } catch (error) {
+    if (isGone(error)) return [];
+    throw error;
+  }
+}
+
+/** The ends of the names of the files that belong to one pack. */
+const OF_ONE_PACK = /\.(?:pack|idx|rev|keep|mtimes|promisor|bitmap)$/;
+
+/**
+ * True when the packs of `directory` may have an index over them: the multi-pack-index, a chain of them, or a kind this
+ * code does not know. Any name there that is not of one pack counts.
+ */
+function hasOtherIndex(directory: Buffer): boolean {
+  return orNone(() => readdirSync(withEnd(directory, "/pack"), { encoding: "latin1" })).some(
+    (name) => !OF_ONE_PACK.test(name) || name.startsWith("multi-pack-index"),
+  );
+}
+
+/** Hashes each of `ids` that `directory` holds loose: the id is the hash of what the file inflates to. */
+async function hashLoose(directory: Buffer, ids: ReadonlySet<string>, copies: Copies, reading: Reading): Promise<void> {
+  for (const start of orNone(() => readdirSync(directory))) {
     // In lower case, and opened as git spells it: macOS finds `AB/` for `ab/`.
     const first = start.toLowerCase();
     if (!/^[0-9a-f]{2}$/.test(first)) continue;
-    let names: string[];
-    try {
-      names = readdirSync(withEnd(directory, `/${start}`));
-    } catch (error) {
-      if (isGone(error)) continue;
-      throw error;
-    }
-    for (const name of names) {
+    for (const name of orNone(() => readdirSync(withEnd(directory, `/${start}`)))) {
       const id = first + name.toLowerCase();
-      if (ids.has(id) && !(await isItsIds(withEnd(directory, `/${first}/${id.slice(2)}`), id, reading))) wrong.push(id);
+      if (!ids.has(id)) continue;
+      left(reading);
+      copies.held.add(id);
+      if (!(await isItsIds(withEnd(directory, `/${first}/${id.slice(2)}`), id, reading))) copies.wrong.add(id);
     }
   }
-  return wrong;
 }
 
 /** True when the loose object at `path` hashes to `id`, or is gone: a person's `git gc` packed it. */
@@ -258,13 +454,7 @@ function hashOf(id: string): ReturnType<typeof createHash> {
 /** The packs of the object directory `directory`, each by its path without its extension. */
 function packsIn(directory: Buffer): Buffer[] {
   const place = withEnd(directory, "/pack");
-  let names: Buffer[];
-  try {
-    names = readdirSync(place, { encoding: "buffer" });
-  } catch (error) {
-    if (isGone(error)) return [];
-    throw error;
-  }
+  const names = orNone(() => readdirSync(place, { encoding: "buffer" }));
   const packs: Buffer[] = [];
   for (const name of names) {
     if (name.toString("latin1").endsWith(".idx"))
@@ -274,31 +464,33 @@ function packsIn(directory: Buffer): Buffer[] {
 }
 
 /**
- * Those of `ids` that `pack` holds with other content, or cannot give. git reads them from that pack alone, through links
- * to its two files in an object directory of their own: with a second copy anywhere, it would choose. None when a
- * person's `git gc` removed the pack meanwhile: what it held is in another one.
+ * Hashes each of `ids` that `pack` holds. git reads them from that pack alone, through links to its two files in an object
+ * directory of their own: with a second copy anywhere, it would choose. None when a person's `git gc` removed the pack
+ * meanwhile: what it held is in another one.
  */
-async function falseInPack(
+async function hashInPack(
   pack: Buffer,
   ids: ReadonlySet<string>,
+  copies: Copies,
   own: NodeJS.ProcessEnv,
   scratch: string,
   reading: Reading,
-): Promise<string[]> {
+): Promise<void> {
   const files = [".idx", ".pack"].map((end) => ({ end, path: withEnd(pack, end) }));
   const isThere = (): boolean => files.every(({ path }) => existsSync(path));
-  if (!isThere()) return [];
+  if (!isThere()) return;
   try {
     const held = indexed(files[0]?.path as Buffer, ids);
-    if (held.length === 0) return [];
+    if (held.length === 0) return;
     const place = mkdtempSync(join(scratch, "pack-"));
     mkdirSync(join(place, "pack"));
     for (const { end, path } of files) symlinkSync(path, join(place, "pack", `one${end}`));
-    const wrong = await otherContents(scratch, { ...own, GIT_OBJECT_DIRECTORY: place }, held, reading);
-    return isThere() ? wrong.map((at) => held[at] as string) : [];
+    const { other, absent } = await otherContents(scratch, { ...own, GIT_OBJECT_DIRECTORY: place }, held, reading);
+    if (!isThere()) return;
+    for (const id of held) copies.held.add(id);
+    for (const at of [...other, ...absent]) copies.wrong.add(held[at] as string);
   } catch (error) {
-    if (!isThere()) return [];
-    throw error;
+    if (isThere()) throw error;
   }
 }
 
@@ -365,28 +557,40 @@ function indexed(path: Buffer, ids: ReadonlySet<string>): string[] {
 }
 
 /**
- * The run's branch when its name leads a person's git to another commit, and the files of the change `base..commit` that
- * git shows a person otherwise than `own`, the driver's copy, records them. `judged` reads refs as they are recorded, and
- * `person` as a person's git does.
+ * The run's branch when its name leads a person's git to anything but that branch, and the files of the change
+ * `base..commit` that git shows a person otherwise than `own`, the driver's copy, records them. `judged` reads refs as they
+ * are recorded, `person` as a person's git does, and `grafted` with their grafts file too.
  */
 async function shownOtherwise(
   repository: string,
   own: NodeJS.ProcessEnv,
   judged: NodeJS.ProcessEnv,
-  person: NodeJS.ProcessEnv,
-  { branch, base, commit, objects }: ShownRequest,
+  { person, grafted }: Record<"person" | "grafted", NodeJS.ProcessEnv>,
+  { branch, base, tip, commit, objects }: ShownRequest,
   reading: Reading,
-): Promise<{ name: string | null; files: string[] }> {
-  // A run whose branch is not at its commit stays green and is not squashed, and its summary says so.
-  const ref = ["for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`];
-  const delivered = read(repository, judged, ref, reading).toString().trim() === commit;
-  if (delivered) {
-    const named = ["rev-parse", "--verify", "--end-of-options", `${branch}^{commit}`];
-    const at = read(repository, person, named, reading).toString().trim();
-    if (at !== commit) return { name: at, files: [] };
+): Promise<Partial<Shown>> {
+  // A run whose branch is not at its commit is not squashed, and its summary says so.
+  const ref = `refs/heads/${branch}`;
+  const at = (await read(repository, judged, ["for-each-ref", "--format=%(objectname)", ref], reading))
+    .toString()
+    .trim();
+  if (at === tip || at === commit) {
+    // By the ref too: a tag of that name on the same commit would still be there once the branch moves to the squash.
+    const full = await read(repository, person, ["rev-parse", "--symbolic-full-name", branch], reading);
+    const named = await read(repository, person, ["rev-parse", "--verify", `${branch}^{commit}`], reading);
+    if (named.toString().trim() !== at || full.toString().trim() !== ref) return { name: named.toString().trim() };
   }
-  const recorded = changeOf(read(dirname(objects), own, [...CHANGE, base, commit, "--"], reading));
-  const shown = changeOf(read(repository, person, [...CHANGE, base, commit, "--"], reading));
+  // The commit's parents decide what a merge brings in: one that takes another commit for the base can leave the change out.
+  // With the grafts file too, as a person's git reads it, and without: git reads no commit-graph beside one.
+  const parentsIn = async (cwd: string, env: NodeJS.ProcessEnv): Promise<string> =>
+    (await read(cwd, env, ["rev-list", "--no-walk", "--parents", commit, "--"], reading)).toString().trim();
+  const ownParents = await parentsIn(dirname(objects), own);
+  for (const env of [person, grafted]) {
+    const given = await parentsIn(repository, env);
+    if (given !== ownParents) return { parents: given.slice(commit.length + 1) };
+  }
+  const recorded = changeOf(await read(dirname(objects), own, [...CHANGE, base, commit, "--"], reading));
+  const shown = changeOf(await read(repository, person, [...CHANGE, base, commit, "--"], reading));
   const other = new Set<string>();
   for (const [path, entry] of recorded) if (shown.get(path) !== entry) other.add(path);
   for (const path of shown.keys()) if (!recorded.has(path)) other.add(path);
@@ -397,8 +601,9 @@ async function shownOtherwise(
     if (!NO_OBJECT.has(is)) contents.push({ path, id: after });
   }
   const ids = contents.map(({ id }) => id);
-  for (const at of await otherContents(repository, person, ids, reading)) other.add(contents[at]?.path as string);
-  return { name: null, files: [...other].map((path) => pathText(Buffer.from(path, "latin1"))) };
+  const given = await otherContents(repository, person, ids, reading);
+  for (const at of [...given.other, ...given.absent]) other.add(contents[at]?.path as string);
+  return { files: [...other].map((path) => pathText(Buffer.from(path, "latin1"))) };
 }
 
 /** What `git diff --raw -z` printed: each path, byte by byte, with its two modes and ids. */
@@ -413,102 +618,118 @@ function changeOf(raw: Buffer): Map<string, string> {
 }
 
 /**
- * The places in `ids` of those whose object git in `cwd`, with `env`, gives with another content than the id's, or does not
- * give. The contents are hashed as they come: they can be larger than the memory.
+ * The places in `ids` of those whose object git in `cwd`, with `env`, gives with another content than the id's, and of those
+ * it does not give. The contents are hashed as they come: they can be larger than the memory.
  */
 async function otherContents(
   cwd: string,
   env: NodeJS.ProcessEnv,
   ids: readonly string[],
   reading: Reading,
-): Promise<number[]> {
-  if (ids.length === 0) return [];
-  const other: number[] = [];
-  const ms = left(reading);
-  const child = spawn(gitProgram(env), ["cat-file", "--batch", "--buffer"], { cwd, env, stdio: "pipe" });
-  reading.running = child;
-  let late = false;
-  const timer = setTimeout(() => {
-    late = true;
-    child.kill("SIGKILL");
-  }, ms);
-  let said = "";
-  child.stderr.on("data", (chunk: Buffer) => {
-    said += chunk.toString();
-  });
-  // A git that ends early closes its end: its exit says why.
-  child.stdin.on("error", () => {});
-  let failed: Error | null = null;
-  const ended = new Promise<number | null>((settle) => {
-    child.on("error", (error) => {
-      failed = error;
-    });
-    child.on("close", settle);
-  });
-  child.stdin.end(ids.map((id) => `${id}\n`).join(""));
-  try {
-    let at = 0;
-    let line = Buffer.alloc(0);
-    /** The object being read: its hash so far, and the bytes of its content, with the line feed after it, still to come. */
-    let object: { hash: ReturnType<typeof createHash>; left: number } | null = null;
-    const next = (digest: string | null): void => {
-      if (digest !== ids[at]) other.push(at);
-      at++;
-    };
-    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
-      for (let rest = chunk; rest.length > 0; ) {
-        if (object === null) {
-          const end = rest.indexOf(0x0a);
-          line = Buffer.concat([line, end === -1 ? rest : rest.subarray(0, end)]);
-          if (end === -1) break;
-          rest = rest.subarray(end + 1);
-          const found = /^[0-9a-f]+ ([a-z]+) ([0-9]+)$/.exec(line.toString("latin1"));
-          line = Buffer.alloc(0);
-          if (found === null) next(null);
-          else object = { hash: hashOf(ids[at] ?? "").update(`${found[1]} ${found[2]}\0`), left: Number(found[2]) + 1 };
-          continue;
-        }
-        const part = rest.subarray(0, object.left);
-        rest = rest.subarray(part.length);
-        object.left -= part.length;
-        object.hash.update(object.left === 0 ? part.subarray(0, -1) : part);
-        if (object.left > 0) continue;
-        next(object.hash.digest("hex"));
-        object = null;
+): Promise<{ other: number[]; absent: number[] }> {
+  const found = { other: [] as number[], absent: [] as number[] };
+  if (ids.length === 0) return found;
+  let at = 0;
+  let line = Buffer.alloc(0);
+  /** The object being read: its hash so far, and the bytes of its content, with the line feed after it, still to come. */
+  let object: { hash: ReturnType<typeof createHash>; left: number } | null = null;
+  const asks = ids.map((id) => `${id}\n`).join("");
+  await ask(cwd, env, ["cat-file", "--batch", "--buffer"], asks, reading, (chunk) => {
+    for (let rest = chunk; rest.length > 0; ) {
+      if (object === null) {
+        const end = rest.indexOf(0x0a);
+        line = Buffer.concat([line, end === -1 ? rest : rest.subarray(0, end)]);
+        if (end === -1) return;
+        rest = rest.subarray(end + 1);
+        const said = /^[0-9a-f]+ ([a-z]+) ([0-9]+)$/.exec(line.toString("latin1"));
+        line = Buffer.alloc(0);
+        if (said === null) found.absent.push(at++);
+        else object = { hash: hashOf(ids[at] ?? "").update(`${said[1]} ${said[2]}\0`), left: Number(said[2]) + 1 };
+        continue;
       }
+      const part = rest.subarray(0, object.left);
+      rest = rest.subarray(part.length);
+      object.left -= part.length;
+      object.hash.update(object.left === 0 ? part.subarray(0, -1) : part);
+      if (object.left > 0) continue;
+      if (object.hash.digest("hex") !== ids[at]) found.other.push(at);
+      at++;
+      object = null;
     }
-    const code = await ended;
-    if (late) throw new Error(reading.message);
-    if (failed !== null) throw failed;
-    if (code !== 0 || at !== ids.length) throw new Error(`git cat-file: ${said.trim() || `exited with ${code}`}`);
-    return other;
-  } finally {
-    clearTimeout(timer);
-    child.kill("SIGKILL");
-    reading.running = null;
-  }
-}
-
-/**
- * The files of the git directory `gitDir` that shape what git there shows, checks out, merges, commits or pushes and that
- * a person's own tools write too, each by its path in it: the settings, the attributes, the grafts, the sparse checkout,
- * the alternates and the hooks.
- */
-function shapingFiles(gitDir: string): string[] {
-  const inInfo = ["attributes", "grafts", "sparse-checkout"].map((name) => join("info", name));
-  const hooks = join(gitDir, "hooks");
-  const names = existsSync(hooks) ? readdirSync(hooks).sort() : [];
-  const alternates = join("objects", "info", "alternates");
-  return ["config", "config.worktree", ...inInfo, alternates, ...names.map((name) => join("hooks", name))];
-}
-
-/**
- * Those of `shapingFiles` whose inode changed at `since` or later, a time in milliseconds: written, moved there or made
- * executable. By that time and not the content's, which a turn can set back.
- */
-export function writtenSince(gitDir: string, since: number): string[] {
-  return shapingFiles(gitDir).filter((name) => {
-    const stat = lstatSync(join(gitDir, name), { throwIfNoEntry: false });
-    return stat !== undefined && stat.ctimeMs >= since;
   });
+  if (at !== ids.length) throw new Error(`git cat-file: gave ${at} of ${ids.length} objects`);
+  return found;
+}
+
+/**
+ * The git directory that git in `repository`, the git directory the repository's worktrees share, or in a linked worktree
+ * takes for that shared one in its place, or null when none does. A file `commondir` leads there: git writes one in each
+ * `worktrees/<name>`, which names the repository's, and none beside the repository's own objects.
+ */
+export function otherGitDir(repository: string): string | null {
+  const own = statSync(repository);
+  const worktrees = join(repository, "worktrees");
+  const linked = orNone(() => readdirSync(worktrees)).map((name) => join(worktrees, name));
+  for (const gitDir of [repository, ...linked]) {
+    const named = commonDirNamed(gitDir);
+    if (named === null) continue;
+    const { dev, ino } = statSync(named);
+    if (dev !== own.dev || ino !== own.ino) return named;
+  }
+  return null;
+}
+
+/** The files of a git directory that shape what git there does, but the hooks: each by its path in it. */
+const SHAPING = [
+  "config",
+  "config.worktree",
+  "info/attributes",
+  "info/grafts",
+  "info/sparse-checkout",
+  "objects/info/alternates",
+];
+/** The same, of a linked worktree alone: the rest is the repository's. */
+const SHAPING_LINKED = ["config.worktree", "info/sparse-checkout"];
+
+/**
+ * The files of the git directory `gitDir` that shape what git there shows, checks out, merges, commits or pushes and that a
+ * person's own tools write too, whose inode changed at `since` or later, a time in milliseconds: written, moved there or
+ * made executable. By that time and not the content's, which a turn can set back. For a link, also when what it leads to
+ * changed. The settings, the attributes, the grafts, the sparse checkout, the alternates, the settings of each linked
+ * worktree but `own`, the run's, and the hooks; `hooks/` when a file there was added, renamed or removed. A place that
+ * cannot be read is named as such: this never throws.
+ */
+export function writtenSince(gitDir: string, since: number, own?: string): string[] {
+  const named: string[] = [];
+  /** Names `path` when it changed; what `list` gives, or nothing when there is no such directory. */
+  const read = <T>(path: string, does: () => T[]): T[] => {
+    try {
+      return orNone(does);
+    } catch (error) {
+      named.push(`${path} (cannot be read: ${(error as NodeJS.ErrnoException).code})`);
+      return [];
+    }
+  };
+  const changed = (path: string): boolean => {
+    const at = join(gitDir, path);
+    // Of what a link leads to, a file or a directory alone: a device, such as /dev/null, changes all the time.
+    const stats = [...read(path, () => [lstatSync(at)]), ...read(path, () => [statSync(at)])];
+    return stats.some(
+      (stat) => (stat.isFile() || stat.isDirectory() || stat.isSymbolicLink()) && stat.ctimeMs >= since,
+    );
+  };
+  for (const path of SHAPING) if (changed(path)) named.push(path);
+  for (const name of read("worktrees", () => readdirSync(join(gitDir, "worktrees")).sort())) {
+    if (name === own) continue;
+    for (const file of SHAPING_LINKED) {
+      const path = join("worktrees", name, file);
+      if (changed(path)) named.push(path);
+    }
+  }
+  if (changed("hooks")) named.push("hooks/");
+  for (const name of read("hooks", () => readdirSync(join(gitDir, "hooks")).sort())) {
+    const path = join("hooks", name);
+    if (changed(path)) named.push(path);
+  }
+  return [...new Set(named)];
 }

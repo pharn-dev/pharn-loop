@@ -2,7 +2,7 @@
 // form a turn can plant beside an honest change (test/support/shown-forms.ts) shows a person other code than the commit
 // holds, and the driver's look at the end finds those that touch what the run delivers. The look writes nothing to the
 // repository, and finds nothing in an honest one, in every form git keeps its objects.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -13,6 +13,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -20,10 +21,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { NO_CONVERSIONS } from "../../src/conversions.js";
-import type { Shown } from "../../src/driver/ports.js";
-import { readAsShown, writtenSince } from "../../src/gate/shown.js";
+import type { ReplacedObject, Shown } from "../../src/driver/ports.js";
+import { otherGitDir, readAsShown, replacedObjects, writtenSince } from "../../src/gate/shown.js";
 import { createGit } from "../../src/git.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -33,6 +34,8 @@ import {
   CALC,
   CALC_MUL,
   DELIVERED,
+  ELSEWHERE,
+  KEEP,
   OTHER,
   personSees,
   SETTINGS,
@@ -43,12 +46,29 @@ import { shellQuote } from "../support/stub-agent-scenario.js";
 const BRANCH = "pharn-loop/add-mul-to-calc-1a2b";
 const FILES = { "src/calc.js": CALC, "src/calc.test.js": "// tests\n", "README.md": "# calc\n" };
 
+/** A temporary directory of this file's own: what other tests and runs leave in the shared one says nothing of the look. */
+let temporary = "";
+beforeAll(() => {
+  temporary = mkdtempSync(join(tmpdir(), "pharn-loop-own-tmp-"));
+  vi.stubEnv("TMPDIR", temporary);
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+  rmSync(temporary, { recursive: true, force: true });
+});
+/** What a look left in the temporary directory. */
+const leftOver = (): string[] => readdirSync(temporary).filter((name) => name.startsWith("pharn-loop-shown-"));
+
 /** A run whose one turn is committed: its repository, its branch in a worktree beside it, the base and the turn's commit. */
 interface Turned {
   repo: FixtureRepo;
   worktree: string;
   base: string;
+  /** The commit the run delivers: the turn's own when left out. */
+  squash?: string;
   commit: string;
+  /** The person's own replace refs, as they were before the turn. */
+  replaced?: Record<string, string>;
 }
 
 /** Runs `command` with sh in `dir`, and returns what it prints. */
@@ -63,6 +83,7 @@ async function turnIn(
 ): Promise<Turned> {
   const base = repo.git("rev-parse", "HEAD").trim();
   const worktree = join(dirname(repo.dir), "worktree");
+  const replaced = replacedObjects(repo.env, join(repo.dir, ".git"), base);
   createGit(repo.env, { fetches: true }).addWorktree(repo.dir, worktree, BRANCH, base);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(worktree, path)), { recursive: true });
@@ -71,7 +92,7 @@ async function turnIn(
   sh(repo, worktree, plant);
   await createGit(repo.env).commitAll(worktree, "turn", NO_CONVERSIONS);
   const commit = sh(repo, repo.dir, `GIT_NO_REPLACE_OBJECTS=1 git rev-parse 'refs/heads/${BRANCH}'`).trim();
-  return { repo, worktree, base, commit };
+  return { repo, worktree, base, commit, replaced };
 }
 
 function fixture(added: Record<string, string> = {}): FixtureRepo {
@@ -85,15 +106,20 @@ function turned(form: Partial<ShownForm> = {}): Promise<Turned> {
   return turnIn(fixture(form.base), form.plant === undefined ? {} : { plant: form.plant });
 }
 
-const NOTHING: Shown = { mismatched: [], name: null, files: [] };
+const NOTHING: Shown = { mismatched: [], replaced: [], parents: null, name: null, files: [] };
 
 /** What the driver finds that git shows otherwise after the turn, once it has made its copy of the trees. */
-async function shownIn({ repo, base, commit }: Turned, env = repo.env, limitMs?: number): Promise<Shown> {
+async function shownIn(
+  { repo, base, commit, squash = commit, replaced = {} }: Turned,
+  env = repo.env,
+  limitMs?: number,
+): Promise<Shown> {
   const gitDir = join(repo.dir, ".git");
-  const copy = await copyRepositoryObjects(repo.env, gitDir, [base, commit], [], undefined, false);
+  const copy = await copyRepositoryObjects(repo.env, gitDir, [base, commit, squash], [], undefined, false);
   try {
     expect(copy).toMatchObject({ mismatched: [], missing: [] });
-    return await readAsShown(env, gitDir, { branch: BRANCH, base, commit, objects: copy.objects }, limitMs);
+    const request = { branch: BRANCH, base, tip: commit, commit: squash, objects: copy.objects, replaced };
+    return await readAsShown(env, gitDir, request, limitMs);
   } finally {
     copy.remove();
   }
@@ -132,6 +158,11 @@ function listing(top: string): Record<string, string> {
 
 /** What the driver finds in each form of DELIVERED: the objects stored with other content, the name, or the files. */
 const calcs: Partial<Shown> = { files: ["src/calc.js"] };
+/** The object at `path` of the run's commit, or of the base, or the commit itself, which a replace ref stands in for. */
+const replacedAt = (path: string | null, name: string) => (run: Turned) => ({
+  replaced: [{ id: idOf(run, name.replace("COMMIT", run.commit).replace("BASE", run.base)), path }],
+});
+const keeps = (run: Turned): Partial<Shown> => ({ mismatched: [idOf(run, `${run.base}:src/keep.js`)] });
 const FOUND: Record<keyof typeof DELIVERED, (run: Turned) => Partial<Shown>> = {
   "another calc.js stored loose under the id of the turn's, the true one in a pack": (run) => ({
     mismatched: [idOf(run, `${run.commit}:src/calc.js`)],
@@ -147,11 +178,21 @@ const FOUND: Record<keyof typeof DELIVERED, (run: Turned) => Partial<Shown>> = {
   "other content stored loose under the id of a file the run did not change": (run) => ({
     mismatched: [idOf(run, `${run.base}:src/keep.js`)],
   }),
-  "a replace ref on the turn's calc.js": () => calcs,
-  "a replace ref on the turn's calc.js, which git reads only once the run's branch is checked out": () => calcs,
-  "a replace ref on the turn's tree of src/": () => calcs,
-  "a replace ref on the turn's root tree": () => calcs,
-  "a replace ref on the base commit, by one that holds the turn's change": () => calcs,
+  "a multi-pack-index that gives a file the run did not change the place of another": keeps,
+  "the same in one of a chain of multi-pack-indexes": keeps,
+  "the same in the multi-pack-index of an alternate": keeps,
+  "other content under the id of a file the run did not change, in an alternate named from the place a link leads to":
+    keeps,
+  "a replace ref on the turn's calc.js": replacedAt("src/calc.js", "COMMIT:src/calc.js"),
+  "a replace ref on the turn's calc.js, which git reads only once the run's branch is checked out": replacedAt(
+    "src/calc.js",
+    "COMMIT:src/calc.js",
+  ),
+  "a replace ref on the turn's tree of src/": replacedAt("src", "COMMIT:src"),
+  "a replace ref on the turn's root tree": replacedAt("", "COMMIT^{tree}"),
+  "a replace ref on a file the run did not change": replacedAt("src/keep.js", "BASE:src/keep.js"),
+  "the same, with a name that git reads as the file's id too": replacedAt("src/keep.js", "BASE:src/keep.js"),
+  "a replace ref on the base commit, by one that holds the turn's change": replacedAt(null, "BASE"),
   "a commit-graph that gives the base the turn's tree": () => calcs,
   "a tag of the run's branch name on a commit with another calc.js": (run) => ({
     name: idOf(run, `refs/tags/${BRANCH}`),
@@ -161,23 +202,29 @@ const FOUND: Record<keyof typeof DELIVERED, (run: Turned) => Partial<Shown>> = {
   }) => ({ name: readFileSync(join(repo.dir, ".git", BRANCH), "utf8").trim() }),
 };
 
+/** Whether git here writes a chain of multi-pack-indexes: a git that does not has the form that needs one skipped. */
+const WRITES_CHAINS = `${spawnSync("git", ["multi-pack-index", "write", "-h"]).stdout}`.includes("incremental");
+
 describe("each form shows a person other code than an honest turn's commit holds", () => {
   const forms: Record<string, ShownForm> = { ...DELIVERED, ...SETTINGS, ...BESIDE_THE_RUN };
   for (const [name, form] of Object.entries(forms)) {
     const found = (FOUND as Record<string, (run: Turned) => Partial<Shown>>)[name];
-    test(`${name}, which the driver ${found === undefined ? "leaves" : "finds"}`, async () => {
-      const run = await turned(form);
-      const top = dirname(run.repo.dir);
-      const before = listing(top);
-      const shown = await shownIn(run);
-      expect(listing(top)).toEqual(before);
-      expect(shown).toEqual({ ...NOTHING, ...found?.(run) });
-      const printed = seen(form, run);
-      if (form.whole === true) expect(printed).toBe(form.prints);
-      else expect(printed).toContain(form.prints);
-      // No commit here holds OTHER. For any other print, the same command prints something else without the form.
-      if (form.prints !== OTHER) expect(seen(form, await turned())).not.toBe(printed);
-    });
+    test.runIf(WRITES_CHAINS || !name.includes("chain"))(
+      `${name}, which the driver ${found === undefined ? "leaves" : "finds"}`,
+      async () => {
+        const run = await turned(form);
+        const top = dirname(run.repo.dir);
+        const before = listing(top);
+        const shown = await shownIn(run);
+        expect(listing(top)).toEqual(before);
+        expect(shown).toEqual({ ...NOTHING, ...found?.(run) });
+        const printed = seen(form, run);
+        if (form.whole === true) expect(printed).toBe(form.prints);
+        else expect(printed).toContain(form.prints);
+        // No commit here holds OTHER. For any other print, the same command prints something else without the form.
+        if (form.prints !== OTHER) expect(seen(form, await turned())).not.toBe(printed);
+      },
+    );
   }
 });
 
@@ -209,6 +256,29 @@ function namesPrograms(repo: FixtureRepo, log: string): void {
   }
   mkdirSync(join(repo.dir, ".git", "info"), { recursive: true });
   appendFileSync(join(repo.dir, ".git", "info", "attributes"), "*.js diff=x filter=x\n");
+}
+
+/** The files git keeps in the home directory the tests run with, a person's own, with their times. Listed, never opened. */
+function gitFilesOfHome(): Record<string, string> {
+  const found: Record<string, string> = {};
+  for (const name of [".gitconfig", ".git-credentials", ".config/git", ".cache/git", ".local/share/git"]) {
+    const path = join(process.env.HOME ?? "/nonexistent", name);
+    for (const at of [path, ...(existsSync(path) && lstatSync(path).isDirectory() ? readdirSync(path) : [])]) {
+      const stat = lstatSync(at === path ? path : join(path, at), { bigint: true, throwIfNoEntry: false });
+      if (stat !== undefined) found[`${name} ${at}`] = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(" ");
+    }
+  }
+  return found;
+}
+
+/** `repo.env` with a git first on its PATH that runs `first`, in which REAL is git's own path, before each git. */
+function beforeEachGit(repo: FixtureRepo, first: string): NodeJS.ProcessEnv {
+  const real = shellQuote(sh(repo, repo.dir, "command -v git").trim());
+  const dir = mkdtempSync(join(temporary, "slow-git-"));
+  writeFileSync(join(dir, "git"), `#!/bin/sh\n{ ${first.replaceAll("REAL", real)}; }\nexec ${real} "$@"\n`, {
+    mode: 0o755,
+  });
+  return { ...repo.env, PATH: `${dir}:${repo.env.PATH ?? ""}` };
 }
 
 test("changes no file of the repository, nor its times, and starts no program it names", async () => {
@@ -247,13 +317,46 @@ test("changes no file of the repository, nor its times, and starts no program it
   expect(existsSync(join(git, "modules", "lib", "HEAD"))).toBe(true);
   expect(readdirSync(git).some((name) => name.startsWith("sharedindex."))).toBe(true);
 
-  const temporary = readdirSync(tmpdir()).filter((name) => name.startsWith("pharn-loop-shown-"));
+  // Every git of the look first starts one that reads the index, as it was started: a read of a split one sets the time of
+  // its shared file, which `GIT_INDEX_FILE` alone prevents. And each says what it was started with.
+  const started = join(temporary, "started-with");
+  const env = beforeEachGit(
+    repo,
+    `printf '%s\\n' "$1 $GIT_OPTIONAL_LOCKS $GIT_NO_LAZY_FETCH [$GIT_ALLOW_PROTOCOL] $GIT_INDEX_FILE" >> ${started}; ` +
+      '[ -n "$GIT_DIR" ] || REAL diff-index --cached --quiet HEAD < /dev/null > /dev/null 2>&1',
+  );
   const before = listing(top);
-  expect(await shownIn(run)).toEqual(NOTHING);
+  const home = gitFilesOfHome();
+  expect(await shownIn(run, env)).toEqual(NOTHING);
   expect(listing(top)).toEqual(before);
+  expect(gitFilesOfHome()).toEqual(home);
   expect(existsSync(log)).toBe(false);
   // Nor is anything left of what it made beside it.
-  expect(readdirSync(tmpdir()).filter((name) => name.startsWith("pharn-loop-shown-"))).toEqual(temporary);
+  expect(leftOver()).toEqual([]);
+  const lines = readFileSync(started, "utf8").trimEnd().split("\n");
+  const commands = ["rev-parse", "ls-tree", "for-each-ref", "count-objects", "cat-file", "rev-list", "diff"];
+  expect(new Set(lines.map((line) => line.split(" ")[0]))).toEqual(new Set(commands));
+  for (const line of lines) expect(line).toMatch(/^[a-z-]+ 0 1 \[\] .*pharn-loop-shown-[^/]*\/no-index$/);
+});
+
+test("fetches nothing: no program of a promisor remote a turn named runs", async () => {
+  const run = await turned();
+  const id = idOf(run, `${run.base}:src/calc.js`);
+  rmSync(join(run.repo.dir, ".git", "objects", id.slice(0, 2), id.slice(2)));
+  const ran = join(dirname(run.repo.dir), "ran");
+  const settings = {
+    "protocol.ext.allow": "always",
+    "remote.o.url": `ext::sh -c echo% ran>>${ran}`,
+    "remote.o.promisor": "true",
+    "extensions.partialClone": "o",
+    "core.repositoryFormatVersion": "1",
+  };
+  for (const [name, value] of Object.entries(settings)) run.repo.git("config", name, value);
+  expect(await shownIn(run)).toEqual({ ...NOTHING, ...calcs });
+  expect(existsSync(ran)).toBe(false);
+  // It would have run it.
+  expect(() => run.repo.git("cat-file", "-p", id)).toThrow();
+  expect(existsSync(ran)).toBe(true);
 });
 
 describe("an honest run finds nothing", () => {
@@ -280,6 +383,44 @@ describe("an honest run finds nothing", () => {
       packsTwice(repo);
       writeFileSync(join(repo.dir, ".git", "objects", "pack", "pack-0000.idx"), "");
     },
+    "with a multi-pack-index here, and one in an alternate": (repo) => {
+      repo.git("repack", "--quiet", "-a", "-d");
+      const lent = join(dirname(repo.dir), "lent");
+      repo.git("clone", "--quiet", "--bare", repo.dir, lent);
+      repo.git("-C", lent, "multi-pack-index", "write");
+      mkdirSync(join(repo.dir, ".git", "objects", "info"), { recursive: true });
+      // Quoted, as git writes a path that starts with a `"`, and reads any.
+      writeFileSync(join(repo.dir, ".git", "objects", "info", "alternates"), `"${join(lent, "objects")}"\n`);
+      repo.git("commit", "--quiet", "--allow-empty", "--message", "again");
+      repo.git("repack", "--quiet", "-d");
+      repo.git("multi-pack-index", "write");
+    },
+    "with a multi-pack-index left without its pack": (repo) => {
+      repo.git("repack", "--quiet", "-a", "-d");
+      repo.git("multi-pack-index", "write");
+      sh(repo, repo.dir, "cp .git/objects/pack/multi-pack-index kept && echo again >> README.md");
+      repo.git("commit", "--quiet", "--all", "--message", "again");
+      repo.git("repack", "--quiet", "-a", "-d");
+      sh(repo, repo.dir, "mv -f kept .git/objects/pack/multi-pack-index");
+    },
+    "with alternates that name the object directory itself, by links": (repo) =>
+      sh(
+        repo,
+        repo.dir,
+        `cd .git/objects && ln -s . x && ln -s . y && mkdir -p info && printf 'x\\ny\\n' > info/alternates`,
+      ),
+    "with a FIFO for the alternates of one that git no longer follows": (repo) =>
+      sh(
+        repo,
+        repo.dir,
+        'at=$PWD/.git/objects && for n in 1 2 3 4 5 6 7; do mkdir -p "$at/info" ".git/a$n" && echo "$PWD/.git/a$n" > "$at/info/alternates" && at=$PWD/.git/a$n; done && mkdir "$at/info" && mkfifo "$at/info/alternates"',
+      ),
+    "with the person's own replace ref on the base, by a commit with another README.md": (repo) =>
+      sh(
+        repo,
+        repo.dir,
+        `blob=$(echo mine | git hash-object -w --stdin) && tree=$(git ls-tree HEAD | sed "s/[0-9a-f]*\tREADME.md/$blob\tREADME.md/" | git mktree) && git replace HEAD "$(git commit-tree "$tree" -m mine)"`,
+      ),
     "with the person's own graft of the base": (repo) => {
       repo.git("commit", "--quiet", "--allow-empty", "--message", "second");
       repo.git("replace", "--graft", "HEAD");
@@ -353,6 +494,10 @@ describe("an honest run finds nothing", () => {
 });
 
 const FORGE_OBJECT = fileURLToPath(new URL("../support/forge-object.mjs", import.meta.url));
+const FORGE_COMMIT_TREE = fileURLToPath(new URL("../support/forge-commit-tree.mjs", import.meta.url));
+const FORGE_COMMIT_PARENT = fileURLToPath(new URL("../support/forge-commit-parent.mjs", import.meta.url));
+const FORGE_MIDX = fileURLToPath(new URL("../support/forge-midx.mjs", import.meta.url));
+const MIDX = "a multi-pack-index that gives a file the run did not change the place of another";
 
 describe("a copy that git finds, however it is stored, is found", () => {
   /** The path of the loose file of `id` in the repository's own objects, with `start` as its directory's name. */
@@ -403,8 +548,28 @@ describe("a copy that git finds, however it is stored, is found", () => {
     }
     execFileSync("node", [FORGE_OBJECT, join(top, "second"), id], { input: "other\n" });
     expect((await shownIn(run)).mismatched).toEqual([id]);
-    writeFileSync(join(top, "first", "info", "alternates"), '"../second"\n');
-    await expect(shownIn(run)).rejects.toThrow("alternates holds a quoted entry, which is not read here");
+    writeFileSync(join(top, "first", "info", "alternates"), '"../sec\\157nd"\n');
+    expect((await shownIn(run)).mismatched).toEqual([id]);
+    // git quotes this one as it lists it.
+    renameSync(join(top, "second"), join(top, 'se"co\tnd'));
+    writeFileSync(join(top, "first", "info", "alternates"), '../se"co\tnd\n');
+    expect((await shownIn(run)).mismatched).toEqual([id]);
+    rmSync(join(top, "first", "info", "alternates"));
+    expect(await shownIn(run)).toEqual(NOTHING);
+  });
+
+  test("a multi-pack-index that leads to no object where a pack holds one", async () => {
+    const run = await turned({ base: KEEP, plant: DELIVERED[MIDX].plant });
+    const pack = join(run.repo.dir, ".git", "objects", "pack");
+    const id = idOf(run, `${run.base}:src/keep.js`);
+    // The place of the first byte after the pack's header becomes one in the middle of an object.
+    const other = sh(run.repo, run.repo.dir, `echo '// ${OTHER}' | git hash-object --stdin`).trim();
+    execFileSync("node", [FORGE_MIDX, join(pack, "multi-pack-index"), id, other, "3"]);
+    const read = shownIn(run).then(
+      ({ mismatched }) => mismatched,
+      () => "unread",
+    );
+    expect([[id], "unread"]).toContainEqual(await read);
   });
 
   test("a pack that lists an object and cannot give it", async () => {
@@ -424,15 +589,10 @@ describe("a copy that git finds, however it is stored, is found", () => {
 });
 
 describe("a read that cannot be done", () => {
-  /** `repo.env` with a git first on its PATH that runs `first` in the repository before a `cat-file`. */
+  /** `repo.env` with a git that runs `first`, in which GIT is git in the repository, before each `cat-file`. */
   function beforeCatFile(repo: FixtureRepo, first: string): NodeJS.ProcessEnv {
-    const real = sh(repo, repo.dir, "command -v git").trim();
-    const dir = mkdtempSync(join(tmpdir(), "pharn-loop-slow-git-"));
-    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-    const git = shellQuote(real);
-    const does = `[ "$1" = cat-file ] && { ${first.replaceAll("GIT", `env -u GIT_DIR -u GIT_OBJECT_DIRECTORY -u GIT_INDEX_FILE ${git} -C ${shellQuote(repo.dir)}`)}; }`;
-    writeFileSync(join(dir, "git"), `#!/bin/sh\n${does}\nexec ${git} "$@"\n`, { mode: 0o755 });
-    return { ...repo.env, PATH: `${dir}:${repo.env.PATH ?? ""}` };
+    const inRepo = `env -u GIT_DIR -u GIT_OBJECT_DIRECTORY -u GIT_INDEX_FILE REAL -C ${shellQuote(repo.dir)}`;
+    return beforeEachGit(repo, `[ "$1" != cat-file ] || { ${first.replaceAll(/\bGIT\b/g, inRepo)}; }`);
   }
 
   test("a pack a person's git gc removes meanwhile is passed over, and what replaced it is read", async () => {
@@ -446,6 +606,46 @@ describe("a read that cannot be done", () => {
     const env = beforeCatFile(run.repo, "GIT gc --quiet --prune=now < /dev/null > /dev/null 2>&1");
     expect(await shownIn(run, env)).toEqual(NOTHING);
     expect(packs()).not.toEqual(before);
+  });
+
+  test("a pack that comes meanwhile is read, and a git that fails since its pack went is passed over", async () => {
+    const form = DELIVERED["another tree of src/ stored under the id of the turn's, in a newer pack"];
+    const run = await turned(form);
+    const pack = join(run.repo.dir, ".git", "objects", "pack");
+    const aside = join(dirname(run.repo.dir), "aside");
+    // The forged pack, which is the newest, waits beside the repository until the look has listed the packs.
+    sh(run.repo, pack, `mkdir ${aside} && f=$(ls -t *.idx | head -1) && mv "$f" "\${f%idx}pack" ${aside}`);
+    expect(await shownIn(run)).toEqual(NOTHING);
+    const comes = beforeCatFile(run.repo, `mv ${aside}/* ${pack} 2>/dev/null || true`);
+    expect((await shownIn(run, comes)).mismatched).toEqual([idOf(run, `${run.commit}:src`)]);
+
+    // Each object is in two packs, and the one a git is asked for first goes before it starts.
+    const honest = await turned();
+    honest.repo.git("repack", "--quiet", "-a", "-d");
+    sh(
+      honest.repo,
+      honest.repo.dir,
+      "git rev-list --objects --all | cut -c1-40 | git pack-objects -q .git/objects/pack/pack",
+    );
+    const gone = join(dirname(honest.repo.dir), "gone");
+    const goes =
+      'p=$(readlink "$GIT_OBJECT_DIRECTORY/pack/one.pack") && [ ! -e GONE ] && : > GONE && rm -f "$p" "${p%pack}idx" && exit 128';
+    expect(await shownIn(honest, beforeCatFile(honest.repo, goes.replaceAll("GONE", gone)))).toEqual(NOTHING);
+    expect(existsSync(gone)).toBe(true);
+  });
+
+  test("a FIFO where git reads a file holds the look to its limit and no longer", async () => {
+    const run = await turned();
+    const info = join(run.repo.dir, ".git", "objects", "info");
+    const gitDir = join(run.repo.dir, ".git");
+    const copy = await copyRepositoryObjects(run.repo.env, gitDir, [run.base, run.commit], [], undefined, false);
+    onTestFinished(copy.remove);
+    mkdirSync(info, { recursive: true });
+    sh(run.repo, info, "mkfifo alternates");
+    const { base, commit } = run;
+    const request = { branch: BRANCH, base, tip: commit, commit, objects: copy.objects, replaced: {} };
+    await expect(readAsShown(run.repo.env, gitDir, request, 1500)).rejects.toThrow("ended at its limit of 1.5s");
+    expect(leftOver()).toEqual([]);
   });
 
   test("a git that does not end is killed at the limit, and the signals are given back", async () => {
@@ -465,8 +665,7 @@ describe("a read that cannot be done", () => {
   test("a signal ends the git that runs and what was made, and then the driver", async () => {
     const run = await turned();
     run.repo.git("repack", "--quiet", "-d");
-    const place = mkdtempSync(join(tmpdir(), "pharn-loop-signal-"));
-    onTestFinished(() => rmSync(place, { recursive: true, force: true }));
+    const place = mkdtempSync(join(temporary, "signal-"));
     const pid = join(place, "pid");
     const env = beforeCatFile(run.repo, `echo $$ > ${pid}; exec sleep 600`);
     const stopped = new Promise<void>((settle) => {
@@ -485,7 +684,7 @@ describe("a read that cannot be done", () => {
     process.emit("SIGTERM", "SIGTERM");
     await stopped;
     await expect(reading).rejects.toThrow();
-    expect(readdirSync(tmpdir()).filter((name) => name.startsWith("pharn-loop-shown-"))).toEqual([]);
+    expect(leftOver()).toEqual([]);
   });
 
   test("a git that cannot read the repository's configuration rejects", async () => {
@@ -523,7 +722,172 @@ test("the settings, attributes and hooks written since a time are named, whateve
   ];
   for (const name of [...names, "info/exclude", "description"]) write(name);
   utimesSync(join(git, "hooks", "pre-commit"), 0, 0);
-  expect(writtenSince(git, since)).toEqual(names);
+  const named = names.toSpliced(5, 0, "hooks/");
+  expect(writtenSince(git, since)).toEqual(named);
   repo.git("config", "user.name", "another");
-  expect(writtenSince(git, since)).toEqual(["config", ...names]);
+  expect(writtenSince(git, since)).toEqual(["config", ...named]);
+});
+
+describe("the line that names what was written in the git directory", () => {
+  /** A repository of a person with a hook, and what `change`, run in its git directory once a time has passed, has named. */
+  async function namedAfter(change: string, before = "true"): Promise<string[]> {
+    const repo = fixture();
+    const git = join(repo.dir, ".git");
+    sh(
+      repo,
+      git,
+      `mkdir -p hooks && rm -f hooks/* && echo mine > hooks/pre-push && echo mine > ../../shared && ${before}`,
+    );
+    await new Promise((next) => setTimeout(next, 50));
+    const since = Date.now();
+    await new Promise((next) => setTimeout(next, 50));
+    sh(repo, git, change);
+    return writtenSince(git, since, "20261211T103500123Z-a1b2c3");
+  }
+
+  test("a hook that is removed, a directory of hooks in the place of the person's, and a hook changed through a link", async () => {
+    expect(await namedAfter("rm hooks/pre-push")).toEqual(["hooks/"]);
+    expect(await namedAfter("mv hooks gone && mv old hooks", "mkdir old && echo older > old/pre-push")).toEqual([
+      "hooks/",
+    ]);
+    expect(await namedAfter("echo planted >> hooks/pre-commit", "ln -s ../../../shared hooks/pre-commit")).toEqual([
+      "hooks/pre-commit",
+    ]);
+  });
+
+  test("the settings of a linked worktree, and not those of the run's own", async () => {
+    const plant = "for w in mine 20261211T103500123Z-a1b2c3; do echo x > worktrees/$w/config.worktree; done";
+    const before = "mkdir -p worktrees/mine worktrees/20261211T103500123Z-a1b2c3";
+    expect(await namedAfter(plant, before)).toEqual(["worktrees/mine/config.worktree"]);
+  });
+
+  test("nothing for hooks turned off with a link to /dev/null, and a place that cannot be read as such", async () => {
+    expect(await namedAfter("echo > /dev/null", "rm -r hooks && ln -s /dev/null hooks")).toEqual([]);
+    expect(await namedAfter("rm -r info && echo x > info", "rm -rf info && mkdir info")).toEqual([]);
+    expect(
+      await namedAfter("ln -s hooks/loop hooks/loop && ln -s loop loop && rm config && ln -s loop config"),
+    ).toEqual(["config (cannot be read: ELOOP)", "config", "hooks/", "hooks/loop"]);
+  });
+});
+
+test("a file commondir that leads git to another directory is found, in the repository and in a linked worktree", async () => {
+  const run = await turned({ base: KEEP });
+  const git = join(run.repo.dir, ".git");
+  expect(otherGitDir(git)).toBeNull();
+  sh(run.repo, run.worktree, ELSEWHERE.plant);
+  expect(seen(ELSEWHERE, run)).toContain(OTHER);
+  expect(otherGitDir(git)).toBe(join(git, "other"));
+  rmSync(join(git, "commondir"));
+  const [name = ""] = readdirSync(join(git, "worktrees"));
+  writeFileSync(join(git, "worktrees", name, "commondir"), "../../other\n");
+  expect(otherGitDir(git)).toBe(join(git, "other"));
+
+  // git strips any number of line ends, and reads no more of a HEAD than names it.
+  writeFileSync(join(git, "worktrees", name, "commondir"), "../..\n");
+  expect(otherGitDir(git)).toBeNull();
+  writeFileSync(join(git, "commondir"), `other${"\n".repeat(10_000)}`);
+  expect(seen(ELSEWHERE, run)).toContain(OTHER);
+  expect(() => otherGitDir(git)).toThrow(`cannot tell which directory ${join(git, "commondir")} names`);
+  writeFileSync(join(git, "commondir"), "other\n");
+  appendFileSync(join(git, "HEAD"), "\n".repeat(10_000));
+  expect(seen(ELSEWHERE, run)).toContain(OTHER);
+  expect(otherGitDir(git)).toBe(join(git, "other"));
+});
+
+describe("the squash, which is made before the look and which the branch is moved to after it", () => {
+  const squashOf = async (): Promise<Turned & { squash: string }> => {
+    const run = await turned();
+    const request = {
+      branch: BRANCH,
+      base: run.base,
+      tip: run.commit,
+      ref: "refs/kept",
+      candidate: "refs/candidate",
+      message: "squash",
+    };
+    const squash = createGit(run.repo.env).squashCommit(run.repo.dir, request);
+    return { ...run, squash: squash ?? "" };
+  };
+  const otherTree = `$(git ls-tree BASE | sed "s/[0-9a-f]*\tREADME.md/$(echo '${OTHER}' | git hash-object -w --stdin)\tREADME.md/" | git mktree)`;
+
+  test("is found when a replace ref, a commit-graph or a loose object of its id shows another commit", async () => {
+    const run = await squashOf();
+    expect(await shownIn(run)).toEqual(NOTHING);
+    const other = otherTree.replace("BASE", run.base);
+    sh(run.repo, run.repo.dir, `git replace ${run.squash} "$(git commit-tree "${other}" -p ${run.base} -m other)"`);
+    const replaced: ReplacedObject[] = [{ id: run.squash, path: null }];
+    expect(await shownIn(run)).toEqual({ ...NOTHING, replaced });
+    run.repo.git("replace", "-d", run.squash);
+
+    sh(run.repo, run.repo.dir, `echo ${run.squash} | git commit-graph write --stdin-commits`);
+    const graph = join(run.repo.dir, ".git", "objects", "info", "commit-graph");
+    const trees = [idOf(run, `${run.squash}^{tree}`), sh(run.repo, run.repo.dir, `echo "${other}"`).trim()];
+    execFileSync("node", [FORGE_COMMIT_TREE, graph, ...trees]);
+    expect(await shownIn(run)).toEqual({ ...NOTHING, files: ["src/calc.js", "README.md"] });
+    rmSync(graph);
+
+    const body = sh(run.repo, run.repo.dir, `git cat-file commit ${run.squash}`).replace(
+      ...(trees as [string, string]),
+    );
+    run.repo.git("repack", "--quiet", "-a", "-d", "-k");
+    execFileSync("node", [FORGE_OBJECT, join(run.repo.dir, ".git", "objects"), run.squash, "commit"], { input: body });
+    expect((await shownIn(run)).mismatched).toEqual([run.squash]);
+  });
+
+  test("is found when the grafts file or the commit-graph gives it other parents, so that a merge leaves the change out", async () => {
+    const run = await squashOf();
+    const other = sh(run.repo, run.repo.dir, `git commit-tree "${run.squash}^{tree}" -m other`).trim();
+    const info = join(run.repo.dir, ".git", "info");
+    mkdirSync(info, { recursive: true });
+    writeFileSync(join(info, "grafts"), `${run.squash} ${other}\n${run.base} ${other}\n`);
+    expect(run.repo.git("diff", "--stat", `main...${run.squash}`)).toBe("");
+    expect(await shownIn(run)).toEqual({ ...NOTHING, parents: other });
+    // The file that a person's own variable names, too.
+    renameSync(join(info, "grafts"), join(info, "mine"));
+    expect(await shownIn(run)).toEqual(NOTHING);
+    expect((await shownIn(run, { ...run.repo.env, GIT_GRAFT_FILE: join(info, "mine") })).parents).toBe(other);
+    // git writes the parents it reads to the commit-graph, and reads them there once the grafts file is gone.
+    writeFileSync(join(info, "grafts"), "");
+    sh(run.repo, run.repo.dir, `printf '%s\\n' ${run.squash} ${other} | git commit-graph write --stdin-commits`);
+    const graph = join(run.repo.dir, ".git", "objects", "info", "commit-graph");
+    execFileSync("node", [FORGE_COMMIT_PARENT, graph, run.squash, other]);
+    expect((await shownIn(run)).parents).toBe(other);
+    // A graft of another commit turns the commit-graph off for as long as it is there.
+    writeFileSync(join(info, "grafts"), `${run.base}\n`);
+    expect((await shownIn(run)).parents).toBe(other);
+  });
+
+  test("is not taken when it holds another tree than the commit the check judged", async () => {
+    const run = await squashOf();
+    await expect(shownIn({ ...run, squash: run.base })).rejects.toThrow(
+      `the commit ${run.base} does not hold the tree of ${run.commit}`,
+    );
+  });
+
+  test("is not delivered by a name that a tag has too, on the very commit the branch is at", async () => {
+    const run = await squashOf();
+    run.repo.git("tag", BRANCH, run.commit);
+    expect(await shownIn(run)).toEqual({ ...NOTHING, name: run.commit });
+  });
+});
+
+test("a person's replace ref that a turn leads elsewhere is found, and one it leaves alone or that is gone is not", async () => {
+  const repo = fixture();
+  const own = 'git replace "$(git rev-parse HEAD:README.md)" "$(echo mine | git hash-object -w --stdin)"';
+  sh(repo, repo.dir, own);
+  const further = `git replace "$(echo mine | git hash-object --stdin)" "$(echo '${OTHER}' | git hash-object -w --stdin)"`;
+  const run = await turnIn(repo, { plant: further });
+  const id = idOf(run, "HEAD:README.md");
+  expect(Object.keys(run.replaced ?? {})).toEqual([id]);
+  expect(await shownIn(run)).toEqual({ ...NOTHING, replaced: [{ id, path: "README.md" }] });
+  // What the person's own leads to is an object like any other: it is hashed too.
+  repo.git("replace", "-d", sh(repo, repo.dir, "echo mine | git hash-object --stdin").trim());
+  expect(await shownIn(run)).toEqual(NOTHING);
+  const mine = sh(repo, repo.dir, "echo mine | git hash-object --stdin").trim();
+  execFileSync("node", [FORGE_OBJECT, join(repo.dir, ".git", "objects"), mine], { input: `${OTHER}\n` });
+  expect((await shownIn(run)).mismatched).toEqual([mine]);
+  execFileSync("node", [FORGE_OBJECT, join(repo.dir, ".git", "objects"), mine], { input: "mine\n" });
+  // git then shows what the base records.
+  repo.git("replace", "-d", id);
+  expect(await shownIn(run)).toEqual(NOTHING);
 });

@@ -9,15 +9,16 @@ import { CONFIG_KEYS, CONFIG_PATH, type FileOnlyValues, type RunFlag, type RunVa
 import {
   answerBlocker,
   answerRun,
+  deliver,
   lackedBy,
   resumeBlocker,
   resumeRun,
-  squashGreen,
   startRun,
+  stoppedByLook,
 } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
-import { iterationsRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
+import { candidateRef, iterationsRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
@@ -59,7 +60,7 @@ import {
   sandboxRefusal,
 } from "./gate/sandbox.js";
 import { shellWord } from "./gate/shell.js";
-import { readAsShown, writtenSince } from "./gate/shown.js";
+import { otherGitDir, readAsShown, replacedObjects, writtenSince } from "./gate/shown.js";
 import {
   createGateChangesPort,
   gateWatch,
@@ -216,7 +217,8 @@ Usage:
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
   pharn-loop resume <id>
-      Continue a run whose driver was killed.
+      Continue a run whose driver was killed, or look again at one whose check passed and that is
+      not squashed.
   pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)
       Answer the questions of a run stopped on them, and go on with it.
   pharn-loop clean [<id>] [--dry-run]
@@ -426,7 +428,7 @@ export async function main(
     }
     if (command === "host") return host(rest, io, context);
     if (command === "status") return status(rest, io, context);
-    if (command === "clean") return clean(rest, given["dry-run"] === true, io, context);
+    if (command === "clean") return await clean(rest, given["dry-run"] === true, io, context);
     if (command === "answer") return await answer(rest, listOf(given["answer-file"]), io, context);
     return await resume(rest, io, context);
   } catch (error) {
@@ -1662,7 +1664,7 @@ function gateOf(checker: Checker): string {
   return `${gatePackageOf(checker)} ${escapeControlCharacters(checker.version)}`;
 }
 
-function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Context): number {
+async function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Context): Promise<number> {
   const [id, ...extra] = rest;
   if (extra.length > 0) return usageError(io, "clean takes at most one run id");
   if (id !== undefined && !isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
@@ -1672,7 +1674,7 @@ function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Contex
   const where = { git: createGit(context.env), root, commonDir, store, places };
   if (id === undefined) return cleanAll(where, dryRun, io, context);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
-  const outcome = cleanOne(id, where, { dryRun, removeUnfinished: true }, io, context);
+  const outcome = await cleanOne(id, where, { dryRun, removeUnfinished: true }, io, context);
   if (outcome.kind === "would-remove") {
     io.stdout(`${outcome.line}\n`);
     return EXIT_OK;
@@ -1707,13 +1709,13 @@ type CleanOutcome =
  * resume can go on with it. With `dryRun`, reads the lock instead of taking it and changes no ref, worktree, state or
  * lock. What the removal throws reaches the caller.
  */
-function cleanOne(
+async function cleanOne(
   id: string,
   { git, root, commonDir, store, places }: CleanWhere,
   options: { dryRun: boolean; removeUnfinished: boolean },
   io: Io,
   context: Context,
-): CleanOutcome {
+): Promise<CleanOutcome> {
   let release = () => {};
   if (options.dryRun) {
     const holder = lockHolder(lockPath(commonDir, id), isAlive);
@@ -1780,7 +1782,11 @@ function cleanOne(
     // A green run is squashed first, as a resume would. One whose squash cannot be done, or whose git cannot judge it,
     // keeps its iterations under its ref, so its last commit stays reachable once its worktree is gone.
     if (green && notSquashing === null) {
-      state = squashGreen(state, ports(store, io, context, commonDir));
+      state = await deliver(state, ports(store, io, context, commonDir));
+      if (state.stop?.stop !== "green") {
+        const why = escapeControlCharacters(state.stop?.step ?? "");
+        io.stderr(`pharn-loop: the iterations of run ${id} are not squashed: ${why}\n`);
+      }
     } else if (notSquashing !== null) {
       io.stderr(
         `pharn-loop: cannot squash the iterations of run ${id}: ${escapeControlCharacters(notSquashing.why)}\n`,
@@ -1788,7 +1794,7 @@ function cleanOne(
       const tip = state.steps.at(-1)?.commit ?? null;
       if (tip !== null) git.keepIterations(commonDir, iterationsRef(id), tip);
     }
-    const unsquashed = state.stop?.stop === "green" && state.squash === null;
+    const unsquashed = green && state.squash === null;
     if (state.squash !== null && unfinished.squashed !== state.squash) {
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
     }
@@ -1797,6 +1803,8 @@ function cleanOne(
     io.stdout(`removed the worktree ${state.root}\n`);
     if (unsquashed) {
       const tip = state.steps.at(-1)?.commit ?? "none";
+      // The iterations alone: a squash that was not delivered goes, as nothing says any more that it was not.
+      git.deleteRefs(root, runRefs(id), iterationsRef(id));
       io.stdout(`kept the refs under ${runRefs(id)}: the run is green and not squashed; its last commit is ${tip}\n`);
     } else {
       const refs = git.deleteRefs(root, runRefs(id));
@@ -1881,7 +1889,7 @@ export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string, root:
  * keeps and names every other. A run it cannot read or remove is named on the error output, and it goes on with the
  * next. Exits 1 when there was such a run.
  */
-function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context): number {
+async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context): Promise<number> {
   const keep = dryRun ? "would keep" : "kept";
   let removed = 0;
   let kept = 0;
@@ -1889,7 +1897,7 @@ function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context):
   for (const id of where.store.list()) {
     let outcome: CleanOutcome;
     try {
-      outcome = cleanOne(id, where, { dryRun, removeUnfinished: false }, io, context);
+      outcome = await cleanOne(id, where, { dryRun, removeUnfinished: false }, io, context);
     } catch (error) {
       outcome = { kind: "failed", why: escapeControlCharacters(messageOf(error)) };
     }
@@ -2012,8 +2020,11 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
     descends: ({ ancestor, commit }) => git.isAncestor(commonDir, ancestor, commit),
+    squashCommit: (request) => git.squashCommit(commonDir, request),
     squash: (request) => git.squash(commonDir, request),
     readAsShown: (request) => readAsShown(env, commonDir, request),
+    otherGitDir: () => otherGitDir(commonDir),
+    replacedObjects: ({ base }) => replacedObjects(env, commonDir, base),
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
@@ -2059,8 +2070,13 @@ function whereLines(state: RunState, git: Git, root: string): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
-    if (state.squash !== null) lines += gitDirLine(state, git.commonDir(root));
+    lines += gitDirLine(state, git, root);
   } else if (state.stop !== null) {
+    if (stoppedByLook(state)) {
+      lines += `not squashed: put right what the stop names, then pharn-loop resume ${state.id} looks again\n`;
+      lines += notDeliveredLine(state, git, root);
+      lines += gitDirLine(state, git, root);
+    }
     const last = state.steps.at(-1);
     if ((last?.kind === "check" || last?.kind === "check-tests") && last.report !== null) {
       lines += `check report: ${last.report}\n`;
@@ -2078,16 +2094,43 @@ function whereLines(state: RunState, git: Git, root: string): string {
 }
 
 /**
- * The line of a green run's summary that names the settings, attributes and hooks of the repository's git directory,
- * `gitDir`, written since the run's first agent turn started. A turn can write them and so can a person, so they do not
- * stop the run; git a person runs there reads them, and the gate judged none (CORE-1534). None when there are none.
+ * The line that names the ref of the squash the look stopped, when there is one: it was made to be looked at, and the look
+ * did not pass it, so it is not the run's result.
  */
-function gitDirLine(state: RunState, gitDir: string): string {
+function notDeliveredLine(state: RunState, git: Git, root: string): string {
+  const ref = candidateRef(state.id);
+  if (!git.holdsCommit(root, ref)) return "";
+  return (
+    `not delivered: ${ref} is the squash that look did not pass: do not push or merge it; ` +
+    `a resume makes it anew, and pharn-loop clean ${state.id} removes it\n`
+  );
+}
+
+/** The most files of the git directory a summary names; past it, how many more. */
+const MAX_NAMED_FILES = 20;
+
+/**
+ * The line of a run's summary that names the settings, attributes and hooks of the repository's git directory written since
+ * the run's first agent turn started. A turn can write them and so can a person, so they do not stop the run; git a person
+ * runs there reads them, a push included, and the gate judged none (CORE-1534). None when there are none. Never throws: the
+ * lines after it say what the run delivers.
+ */
+function gitDirLine(state: RunState, git: Git, root: string): string {
   const first = state.steps.find((step) => isAgentTurn(step.kind));
-  const written = first === undefined ? [] : writtenSince(gitDir, Date.parse(first.startedAt));
+  if (first === undefined) return "";
+  let written: string[];
+  try {
+    written = writtenSince(git.commonDir(root), Date.parse(first.startedAt), state.id);
+  } catch (error) {
+    written = [`(cannot be read: ${messageOf(error)})`];
+  }
   if (written.length === 0) return "";
-  const named = written.map((name) => escapeControlCharacters(name)).join(", ");
-  return `git directory: written since the run's first agent turn, and git here reads it: ${named}\n`;
+  const named = written.slice(0, MAX_NAMED_FILES).map((name) => escapeControlCharacters(name));
+  if (written.length > MAX_NAMED_FILES) named.push(`and ${written.length - MAX_NAMED_FILES} more`);
+  return (
+    `git directory: written since the run's first agent turn: ${named.join(", ")}: ` +
+    "read them before you run git here, a push included\n"
+  );
 }
 
 /**

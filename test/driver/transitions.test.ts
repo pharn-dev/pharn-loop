@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { processStart } from "../../src/command-ports.js";
-import { startRun } from "../../src/driver/driver.js";
+import { resumeRun, startRun } from "../../src/driver/driver.js";
 import type { ObjectCopy, Shown, ShownRequest } from "../../src/driver/ports.js";
 import type { Conversions, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
@@ -802,8 +802,8 @@ describe("a step whose trees git cannot copy from their content to compare them 
       { commits: [built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
       { commits: [base, built?.commit], trees: [built?.tree] },
-      // Once the last check passed: what git shows a person of the change is compared with it.
-      { commits: [base, built?.commit], trees: [built?.tree] },
+      // Once the last check passed: what git shows a person of the commit the run delivers is compared with it.
+      { commits: [base, done.squash, built?.commit], trees: [built?.tree] },
     ]);
     const [setup, entry, testTurn, testRun, build, round, later, gate, last] = copies;
     expect(read).toEqual({
@@ -1001,6 +1001,19 @@ describe("a round whose commit git cannot copy from the objects' content", () =>
 });
 
 describe("a check that passes, when git in the repository does not show a person what the commit holds (CORE-1534)", () => {
+  test("stops the run before it makes the squash, when git there reads another git directory", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    const none = (): never => {
+      throw new Error("no commit is made there");
+    };
+    const ports = fixturePorts(repo, { otherGitDir: () => "/elsewhere/.git", squashCommit: none, readAsShown: none });
+    const { stop } = await startRun(run, ports);
+    expect(stop?.step).toContain('git in this repository reads another git directory, "/elsewhere/.git"');
+    expect(stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+  });
+
   /** The end of a run whose check passed, whose port says `shown`, and how often the copy it reads was removed. */
   async function endWith(shown: () => Promise<Partial<Shown>>) {
     const repo = driverRepo();
@@ -1024,7 +1037,7 @@ describe("a check that passes, when git in the repository does not show a person
       readAsShown: async (request) => {
         asked.push(request);
         expect(existsSync(request.objects)).toBe(true);
-        return { mismatched: [], name: null, files: [], ...(await shown()) };
+        return { mismatched: [], replaced: [], parents: null, name: null, files: [], ...(await shown()) };
       },
     });
     const state = await startRun(run, ports);
@@ -1034,38 +1047,29 @@ describe("a check that passes, when git in the repository does not show a person
       {
         branch: run.branch,
         base: run.base,
-        commit: last?.commit,
+        tip: last?.commit,
+        // The squash, made before it is looked at: on the base, with the tree the check judged. No ref leads to it yet.
+        commit: expect.not.stringContaining(last?.commit ?? ""),
         objects: expect.stringContaining("pharn-loop-objects-"),
+        replaced: {},
       },
     ]);
+    const made = asked[0]?.commit ?? "";
+    expect(repo.git("rev-list", "--parents", "-n", "1", made).trim()).toBe(`${made} ${run.base}`);
+    expect(repo.git("rev-parse", `${made}^{tree}`).trim()).toBe(last?.tree);
+    expect(state.squash).toBe(state.stop?.stop === "green" ? made : null);
     expect(copies).toBe(0);
     expect(state.inFlight).toBeNull();
     const step = `check ${JSON.stringify(state.checker.command)} (iteration 1)`;
     return { repo, run, state, step, output: ports.collected() };
   }
 
-  test("stops the run terminal (git-error) and names the objects, the branch's commit or the files, and nothing is squashed", async () => {
-    const [id, other] = ["a".repeat(40), "b".repeat(40)];
-    const files = Array.from({ length: 21 }, (_, at) => `src/${at}\n.js`);
-    const named = files.slice(0, 20).map((file) => JSON.stringify(file));
-    const cases: [Partial<Shown>, (branch: string) => string][] = [
-      [{ mismatched: [id] }, () => `git's objects ${id} do not hold what their ids name`],
-      [
-        { name: other },
-        (branch) => `git in this repository takes the name "${branch}" for the commit ${other}, not for the run's`,
-      ],
-      [
-        { files },
-        () => `git in this repository does not show what the run's commit holds: ${named.join(", ")}, and 1 more`,
-      ],
-    ];
-    for (const [shown, why] of cases) {
-      const { repo, run, state, step } = await endWith(async () => shown);
-      expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: `${step}: ${why(run.branch)}` });
-      expect(state.squash).toBeNull();
-      // The turn's commit stays on the run's branch.
-      expect(repo.git("rev-parse", run.branch).trim()).toBe(state.steps.at(-1)?.commit);
-    }
+  test("stops the run terminal (git-error), names what is shown otherwise and squashes nothing", async () => {
+    const { repo, run, state, step } = await endWith(async () => ({ files: ["src/calc.js"] }));
+    const why = `git in this repository does not show what the run's commit holds: "src/calc.js"`;
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: `${step}: ${why}` });
+    // The turn's commit stays on the run's branch.
+    expect(repo.git("rev-parse", run.branch).trim()).toBe(state.steps.at(-1)?.commit);
   });
 
   test("stops the run terminal (git-error) too when git cannot be asked, and says why on the output", async () => {
@@ -1076,6 +1080,34 @@ describe("a check that passes, when git in the repository does not show a person
     expect(output).toContain(
       `pharn-loop: cannot read what git shows of the run's commit after ${step}: git diff: fatal: early EOF\n`,
     );
+  });
+
+  test("a resume looks again at a run whose look could not be read, and squashes it then", async () => {
+    const repo = driverRepo();
+    onTestFinished(repo.cleanup);
+    const run = fixtureRun(repo, { task: "t", testFirst: "never" });
+    let reads = 0;
+    const real = fixturePorts(repo);
+    const ports = fixturePorts(repo, {
+      readAsShown: async (request) => {
+        reads += 1;
+        if (reads < 3) throw new Error("ended at its limit of 600s");
+        return real.readAsShown(request);
+      },
+    });
+    const stopped = await startRun(run, ports);
+    expect(stopped.stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+    const still = await resumeRun(run.id, ports);
+    expect(still).toMatchObject({ kind: "stopped", ran: true, state: { squash: null, stop: stopped.stop } });
+    const again = await resumeRun(run.id, ports);
+    const green = { stop: "green", cause: "gate-passed", step: "gate (iteration 1)" };
+    expect(again).toMatchObject({ kind: "stopped", ran: true, state: { stop: green } });
+    const squash = again.kind === "stopped" ? again.state.squash : null;
+    expect(repo.git("rev-parse", run.branch).trim()).toBe(squash);
+    // No step ran again, and a run that is squashed is not looked at.
+    expect(ports.store.read(run.id).steps).toEqual(stopped.steps);
+    expect(await resumeRun(run.id, ports)).toMatchObject({ ran: false, state: { squash } });
+    expect(reads).toBe(3);
   });
 
   test("leaves the run green when it does", async () => {

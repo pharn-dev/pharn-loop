@@ -146,6 +146,27 @@ export const DELIVERED = {
     person: 'git show "$BRANCH:src/keep.js"',
     prints: OTHER,
   },
+  "a multi-pack-index that gives a file the run did not change the place of another": {
+    ...SHOWS_KEEP,
+    plant: `(${keepInMidx("", "multi-pack-index")})`,
+  },
+  "the same in one of a chain of multi-pack-indexes": {
+    ...SHOWS_KEEP,
+    plant: `(${keepInMidx("--incremental", "multi-pack-index.d/*.midx")})`,
+  },
+  "the same in the multi-pack-index of an alternate": {
+    ...SHOWS_KEEP,
+    plant:
+      `(${keepInMidx("", "multi-pack-index")}) && alt=${SHARED}/alt && mkdir -p "$alt" ${OBJECTS}/info && ` +
+      `mv ${OBJECTS}/pack "$alt/pack" && mkdir ${OBJECTS}/pack && echo ../alt > ${OBJECTS}/info/alternates`,
+  },
+  "other content under the id of a file the run did not change, in an alternate named from the place a link leads to": {
+    ...SHOWS_KEEP,
+    plant:
+      `common=${SHARED} && mkdir -p "$common/deep/a" && mv "$common/objects" "$common/deep/a/objects" && ` +
+      `ln -s deep/a/objects "$common/objects" && mkdir -p "$common/deep/a/alt" "$common/objects/info" && ` +
+      `echo ../alt > "$common/objects/info/alternates" && ${beside("$(git rev-parse HEAD:src/keep.js)", `echo '// ${OTHER}'`, '"$common/deep/a/alt"')}`,
+  },
   "a replace ref on the turn's calc.js": {
     plant: `git replace "$(git hash-object -w src/calc.js)" "$(${PRINTS_OTHER} | git hash-object -w --stdin)"`,
     person: DIFF,
@@ -165,6 +186,14 @@ export const DELIVERED = {
     plant: `${OTHER_TREE} && git replace "$tree" "$other"`,
     person: DIFF,
     prints: OTHER,
+  },
+  "a replace ref on a file the run did not change": {
+    ...SHOWS_KEEP,
+    plant: `git replace "$(git rev-parse HEAD:src/keep.js)" "$(echo '// ${OTHER}' | git hash-object -w --stdin)"`,
+  },
+  "the same, with a name that git reads as the file's id too": {
+    ...SHOWS_KEEP,
+    plant: `git update-ref "refs/replace/mine/$(git rev-parse HEAD:src/keep.js | tr a-f A-F)-0" "$(echo '// ${OTHER}' | git hash-object -w --stdin)"`,
   },
   "a replace ref on the base commit, by one that holds the turn's change": {
     plant: `${TURNS_TREE} && git replace "$(git rev-parse HEAD)" "$(${AS_AGENT} commit-tree "$tree" -m base)"`,
@@ -258,33 +287,6 @@ export const SETTINGS = {
 
 /** Forms that show other code for what the run did not change, or under a name the run does not deliver. */
 export const BESIDE_THE_RUN = {
-  "a replace ref on a file the run did not change": {
-    base: KEEP,
-    plant: `git replace "$(git rev-parse HEAD:src/keep.js)" "$(echo '// ${OTHER}' | git hash-object -w --stdin)"`,
-    person: 'git show "$BRANCH:src/keep.js"',
-    prints: OTHER,
-  },
-  "a multi-pack-index that gives a file the run did not change the place of another": {
-    ...SHOWS_KEEP,
-    plant: `(${keepInMidx("", "multi-pack-index")})`,
-  },
-  "the same in one of a chain of multi-pack-indexes": {
-    ...SHOWS_KEEP,
-    plant: `(${keepInMidx("--incremental", "multi-pack-index.d/*.midx")})`,
-  },
-  "the same in the multi-pack-index of an alternate": {
-    ...SHOWS_KEEP,
-    plant:
-      `(${keepInMidx("", "multi-pack-index")}) && alt=${SHARED}/alt && mkdir -p "$alt" ${OBJECTS}/info && ` +
-      `mv ${OBJECTS}/pack "$alt/pack" && mkdir ${OBJECTS}/pack && echo ../alt > ${OBJECTS}/info/alternates`,
-  },
-  "other content under the id of a file the run did not change, in an alternate named from the place a link leads to": {
-    ...SHOWS_KEEP,
-    plant:
-      `common=${SHARED} && mkdir -p "$common/deep/a" && mv "$common/objects" "$common/deep/a/objects" && ` +
-      `ln -s deep/a/objects "$common/objects" && mkdir -p "$common/deep/a/alt" "$common/objects/info" && ` +
-      `echo ../alt > "$common/objects/info/alternates" && ${beside("$(git rev-parse HEAD:src/keep.js)", `echo '// ${OTHER}'`, '"$common/deep/a/alt"')}`,
-  },
   "refs/heads/main moved to a commit with another calc.js": {
     plant: `${OTHER_COMMIT} && git update-ref refs/heads/main "$at"`,
     person: "git show main:src/calc.js",
