@@ -29,6 +29,8 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     watch: { scripts: [], keys: [], files: [] },
     conversions: { filters: {}, files: {}, keys: {} },
     ignoredGateFiles: null,
+    gitSettings: null,
+    gitSettingChanges: [],
     baseCoverage: null,
     submodulesBeforeTurns: null,
     alteredSubmodulesBeforeTurns: null,

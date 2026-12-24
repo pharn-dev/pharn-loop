@@ -3,7 +3,7 @@
 // message is what the stub agent prints, as it is. How a reply is read is in test/unit/reply.test.ts, E13 and A1 in
 // test/unit/machine.test.ts.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -349,6 +349,30 @@ describe("answer refuses", () => {
     expect(refused.stderr).toContain(`pharn-loop: cannot answer run ${id}: its work tree ${state.root} changed`);
     expect(stateText(repo, id)).toBe(before);
     expect(fake.calls()).toHaveLength(1);
+  });
+
+  test("a run whose repository got a hook since the turn that asked, by that turn or by a person: no turn is paid for, and it goes on once the hook is gone (CORE-1577)", async () => {
+    const repo = newRepo();
+    const scenarioPath = scenario({ turns: [ASK, BUILD] });
+    const fake = agents(repo, scenarioPath);
+    const { id } = await start(repo, fake.env);
+    const hook = join(repo.dir, ".git/hooks/pre-commit");
+    mkdirSync(join(repo.dir, ".git/hooks"), { recursive: true });
+    writeFileSync(hook, "#!/bin/sh\n", { mode: 0o755 });
+    const before = stateText(repo, id);
+    const refused = await runCli(["answer", id, ANSWERS], repo, fake.env);
+    expect(refused.code).toBe(EXIT_STOPPED);
+    expect(refused.stderr).toContain(
+      `cannot answer run ${id}: the repository's hooks or git settings changed since the run recorded them: ` +
+        'git hook ".git/hooks/pre-commit": was not there; is a file of 10 bytes, sha256 ',
+    );
+    expect(refused.stderr).toContain("Undo the change and try again, or start a new run, which takes them as they are");
+    expect(stateText(repo, id)).toBe(before);
+    expect(turnsPlayed(scenarioPath)).toBe(1);
+    rmSync(hook);
+    const answered = await runCli(["answer", id, ANSWERS], repo, fake.env);
+    expect(answered.code).toBe(EXIT_OK);
+    expect(turnsPlayed(scenarioPath)).toBe(2);
   });
 
   test("an older Claude Code on the PATH: nothing changes, and the answers are taken once it is updated", async () => {

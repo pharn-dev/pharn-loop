@@ -308,7 +308,7 @@ export function recordedGitInRepository(
 }
 
 /** The directory of `places` that `program`, or a symbolic link on the way to it, is in, or null when none is. */
-function placeOnWay(program: string, places: RepositoryPlaces): ReturnType<typeof guardOf> {
+export function placeOnWay(program: string, places: RepositoryPlaces): ReturnType<typeof guardOf> {
   for (const dir of directoriesOnWay(program) ?? []) {
     const inside = guardOf(dir, places);
     if (inside !== null) return inside;
@@ -838,7 +838,7 @@ export function withHooksOff(env: NodeJS.ProcessEnv, names: readonly string[]): 
  * `env` with `settings`, each a key and its value, appended to GIT_CONFIG_PARAMETERS, the variable `git -c` passes on.
  * Returned as it is when they are already the last ones there.
  */
-function withSettings(
+export function withSettings(
   env: NodeJS.ProcessEnv,
   settings: readonly (readonly [key: string, value: string])[],
 ): NodeJS.ProcessEnv {

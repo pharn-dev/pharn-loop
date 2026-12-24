@@ -725,7 +725,7 @@ describe("resume refuses", () => {
     const { repo, id } = await startAndKill(3, "before-step");
     writeRunState(repo, { ...readRunState(repo, id), version: 27 } as unknown as RunState);
     const before = readFileSync(statePath(repo, id), "utf8");
-    const reason = "cannot read its state: version is 27, not 28";
+    const reason = "cannot read its state: version is 27, not 30";
     expect(await resumeRun(id, fixturePorts(repo))).toEqual({ kind: "refused", reason });
     expect(await runCli(["resume", id], repo)).toEqual({
       code: EXIT_STOPPED,

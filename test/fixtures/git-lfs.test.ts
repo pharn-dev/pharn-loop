@@ -1,10 +1,13 @@
 // A run on a project whose own configuration sets Git LFS up, with the real git-lfs: git runs its `process` filter
 // (CORE-1369), and no round runs an extension of Git LFS (CORE-1393), or a program that only the repository's configuration
-// has git-lfs start (CORE-1380), or downloads an object (CORE-1531): git-lfs reads its settings from the driver's file.
+// has git-lfs start (CORE-1380), or downloads an object (CORE-1531): git-lfs reads its settings from the driver's file. One
+// that a setup or a gate command starts reads git's own, and a run stops on what a turn sets there (CORE-1577).
+import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { newRunId } from "../../src/driver/run-id.js";
+import { gitSettings, settingChanges } from "../../src/gate/git-settings.js";
 import { createGit } from "../../src/git.js";
 import { setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
@@ -175,6 +178,44 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(() => run.round()).toThrow(/data\.bin/);
     expect(ran()).toBe(false);
     expect(() => run.round()).toThrow(/a round downloads no Git LFS object/);
+  });
+
+  test.each<[string, (path: string) => Record<string, string>]>([
+    [
+      "a transfer agent for every server",
+      (path) => ({ "lfs.customtransfer.evil.path": path, "lfs.standalonetransferagent": "evil" }),
+    ],
+    [
+      "a transfer agent for a server with no address",
+      (path) => ({ "lfs.customtransfer.evil.path": path, "lfs./.standalonetransferagent": "evil" }),
+    ],
+    [
+      "a transfer agent for one server",
+      (path) => ({
+        "lfs.customtransfer.evil.path": path,
+        "lfs.https://127.0.0.1:1/x.standalonetransferagent": "evil",
+        "lfs.url": "https://127.0.0.1:1/x",
+      }),
+    ],
+    ["an ssh", (path) => ({ "core.sshCommand": path, "lfs.url": "ssh://git@127.0.0.1:1/x" })],
+  ])("%s a turn sets, which a git-lfs of the setup or a gate command starts, is named (CORE-1577)", (_, settings) => {
+    const repo = lfsRepo();
+    const { path, ran } = program(repo);
+    const { root } = startRun(repo);
+    const recorded = gitSettings(root, repo.env);
+    const set = settings(path);
+    for (const [key, value] of Object.entries(set)) repo.git("config", key, value);
+    const named = settingChanges(recorded, gitSettings(root, repo.env)).map(({ name }) => name);
+    const inLowerCase = (key: string) => key.replace(/^[^.]*|[^.]*$/g, (part) => part.toLowerCase());
+    expect(named).toEqual(
+      Object.keys(set)
+        .map((key) => `git setting ${JSON.stringify(inLowerCase(key))}`)
+        .sort(),
+    );
+    repo.git("config", "lfs.transfer.maxretries", "1");
+    rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
+    spawnSync("git", ["lfs", "fetch"], { cwd: root, env: repo.env });
+    expect(ran()).toBe(true);
   });
 
   // A known gap (CORE-1602, test/driver/cheat-set.test.ts): the gate runs on the pointer, and a clone gets the content.

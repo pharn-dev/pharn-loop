@@ -1,14 +1,15 @@
 // A step that changes how the gate runs stops the run before any later command reads the change: a package script a
 // gate command runs, at any depth of scripts that call scripts by name, a package.json key of the gate's tools, a gate
-// file, or a gate file git ignores. The command line and the driver run in the test process, against fixture
+// file, a gate file git ignores, or one of the repository's hooks and git settings. The command line and the driver run in the test process, against fixture
 // repositories, with the stub agent and a fake pharn-guard.
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { startRun } from "../../src/driver/driver.js";
-import type { RunState } from "../../src/driver/state.js";
+import type { Ports } from "../../src/driver/ports.js";
+import type { GitSetting, RunState } from "../../src/driver/state.js";
 import { createCheckPort } from "../../src/gate/pharn-guard.js";
 import { DEFAULT_GATE_FILES } from "../../src/gate/watch.js";
 import {
@@ -651,5 +652,163 @@ describe("the driver", () => {
         objects: expect.any(String),
       })),
     );
+  });
+});
+
+describe("the repository's hooks and git settings, which no commit holds (CORE-1577)", () => {
+  const GATE = ["--gate", WRITES_COVERAGE];
+  /** Red in the first round, for a reason of its own, so that a second turn and a second round follow. */
+  const RED_ONCE = '[ "$(cat code.txt)" != "one" ]';
+  /** Two turns, the second after a red round. */
+  const twice = (): string =>
+    agent({ turns: ["one", "two"].map((content) => ({ steps: [{ write: "code.txt", content }] })) });
+
+  test("are recorded just before the first agent turn and again right after each later setup command, and compared right after each agent turn and gate command", async () => {
+    const repo = newRepo();
+    const ports = fixturePorts(repo);
+    const order: string[] = [];
+    const record = (hash: string): Record<string, GitSetting> => ({ x: { hash, shows: "", passes: null } });
+    let reads = 0;
+    const counted: Partial<Ports> = {
+      agent: {
+        ...ports.agent,
+        run: (request) => {
+          order.push("turn");
+          return ports.agent.run(request);
+        },
+      },
+      gate: {
+        run: (request) => {
+          order.push(request.setup === true ? "setup" : "gate");
+          return ports.gate.run(request);
+        },
+      },
+      gitSettings: ({ before }) => {
+        order.push(`record ${reads} over ${before?.x?.hash ?? "none"}`);
+        reads += 1;
+        return record(String(reads - 1));
+      },
+      gitSettingChanges: ({ before }) => {
+        order.push(`compare with ${before.x?.hash}`);
+        return [];
+      },
+    };
+    const gates = [WRITES_COVERAGE, RED_ONCE];
+    const options = fixtureRun(repo, { task: TASK, setup: "true", gates, agent: twice(), cap: 2 });
+    const state = await startRun(options, { ...ports, ...counted });
+    expect(state.stop?.stop).toBe("green");
+    const gate = (record: number) => ["gate", `compare with ${record}`, "gate", `compare with ${record}`];
+    expect(order).toEqual([
+      ...["setup", "gate", "gate", "record 0 over none", "turn", "compare with 0"],
+      ...["setup", "record 1 over 0", ...gate(1), "turn", "compare with 1"],
+      ...["setup", "record 2 over 1", ...gate(2)],
+    ]);
+    expect(state.gitSettings).toEqual(record("2"));
+  });
+
+  test.each<[string, number, string, string[]]>([
+    ["before the first agent turn, which does not start", 1, "at build (iteration 1)", ["setup", "entry", "check"]],
+    ["after the setup command of a round", 2, 'at setup "true" (iteration 1)', ["build", "setup"]],
+  ])("that cannot be recorded %s stop the run terminal (git-error), and it says why", async (_, fails, where, last) => {
+    const repo = newRepo();
+    let reads = 0;
+    const ports = fixturePorts(repo, {
+      gitSettings: () => {
+        reads += 1;
+        if (reads === fails) throw new Error("bad config");
+        return {};
+      },
+      gitSettingChanges: () => [],
+    });
+    const state = await startRun(fixtureRun(repo, { task: TASK, setup: "true", gates: [WRITES_COVERAGE] }), ports);
+    expect(state.stop).toMatchObject({ stop: "terminal", cause: "git-error", step: where.slice("at ".length) });
+    expect(state.steps.map((step) => step.kind).slice(-last.length)).toEqual(last);
+    expect(ports.collected()).toContain(`pharn-loop: cannot read the repository's git settings ${where}: bad config\n`);
+  });
+
+  test("that cannot be compared after a turn stop the run terminal (git-error), and it says why", async () => {
+    const repo = newRepo();
+    const ports = fixturePorts(repo, {
+      gitSettingChanges: () => {
+        throw new Error("bad config");
+      },
+    });
+    const state = await startRun(fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] }), ports);
+    expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
+    expect(state.steps.at(-1)).toMatchObject({ kind: "build", gateChanges: null });
+    expect(ports.collected()).toContain(
+      "pharn-loop: cannot read the repository's git settings after build (iteration 1): bad config\n",
+    );
+  });
+
+  test("an honest turn that sets an identity, describes a branch, and tracks and deletes branches a person works on ends green, and all stay as it left them", async () => {
+    const repo = newRepo();
+    repo.git("branch", "old");
+    repo.git("config", "branch.old.merge", "refs/heads/old");
+    const turn = [
+      agent({ steps: [{ write: "code.txt", content: "changed\n" }] }),
+      "git config user.email agent@example.invalid",
+      `GIT_EDITOR="echo 'adds mul' >" git branch --edit-description main`,
+      "git branch --quiet -D old",
+      "git branch --quiet --track new main",
+    ].join(" && ");
+    const ran = await run(repo, turn, GATE);
+    expect(ran.state.stop).toMatchObject({ stop: "green" });
+    expect(ran.stdout).not.toContain("git settings:");
+    expect(repo.git("config", "user.email")).toBe("agent@example.invalid\n");
+    expect(repo.git("config", "branch.main.description")).toBe("adds mul\n\n");
+    expect(repo.git("config", "branch.new.merge")).toBe("refs/heads/main\n");
+  });
+
+  test("a turn that changes a hook and a setting stops the run before the setup command puts them back, and the summary and status say what each was and is and how to go on", async () => {
+    const repo = newRepo();
+    const setup = "git config core.hooksPath hooks && rm -f .git/hooks/pre-commit; echo ran >> ../setups";
+    const turn =
+      `${agent({ steps: [{ write: "code.txt", content: "changed\n" }] })} && git config core.hooksPath "$(printf 'x\\033')" && ` +
+      `cd "$(git rev-parse --git-common-dir)" && mkdir -p hooks && printf x > hooks/pre-commit`;
+    const ran = await run(repo, turn, ["--setup", setup, ...GATE]);
+    expectStoppedAfterBuild(ran, 'git hook ".git/hooks/pre-commit"', 'git setting "core.hookspath"');
+    const says =
+      "git settings: the repository's hooks and git settings decide what git runs and says in the setup and gate commands, " +
+      "so none ran after this change:\n" +
+      '  git hook ".git/hooks/pre-commit": was not there; is a file of 1 byte, sha256 2d711642b726, mode 644\n' +
+      '  git setting "core.hookspath": was "hooks" in ".git/config"; is "x\\u001b" in ".git/config"\n' +
+      "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes the " +
+      "rest as yours. The branch above holds the turn's work\n";
+    expect(ran.stdout).toContain(says);
+    expect((await runCli(["status", ran.state.id], repo)).stdout).toContain(says);
+    expect(readFileSync(join(ran.state.root, "../setups"), "utf8")).toBe("ran\n");
+    // The next run takes them as they are.
+    const next = await run(repo, agent({ steps: [{ write: "code.txt", content: "changed\n" }] }), GATE);
+    expect(next.state.stop).toMatchObject({ stop: "green" });
+  });
+
+  test("a setup command that installs hooks in the work tree again each round, as husky's does, one with a time in it, and a file git ignores that it includes, stops nothing", async () => {
+    const repo = newRepo({ ".gitignore": `${TEST_COVERAGE}\n.husky/_\ngen/\n`, ".husky/pre-commit": "false\n" });
+    const marker = join(scratchDir(), "ran");
+    const setup =
+      "git config core.hooksPath .husky/_ && mkdir -p .husky/_ && " +
+      `printf '#!/bin/sh\\necho x >> "${marker}"\\n# %s\\n' "$(date +%s)$$" > .husky/_/reference-transaction && ` +
+      'chmod +x .husky/_/reference-transaction && cp .husky/_/reference-transaction "$(git rev-parse --git-common-dir)/hooks/post-merge" && ' +
+      'mkdir -p gen && date > gen/time && printf "[pull]\\n\\trebase = true\\n#%s\\n" "$(cat gen/time)" > gen/a.cfg && git config include.path "$PWD/gen/a.cfg"';
+    mkdirSync(join(repo.dir, ".git/hooks"), { recursive: true });
+    const gates = ["--gate", `git fetch --quiet . HEAD:refs/gate/$$ && ${WRITES_COVERAGE}`, "--gate", RED_ONCE];
+    const ran = await run(repo, twice(), ["--setup", setup, ...gates, "--max-iter", "2"]);
+    expect(ran.state.stop).toMatchObject({ stop: "green", step: "gate (iteration 2)" });
+    // Its hooks run in the gate, as they do for the person.
+    expect(readFileSync(marker, "utf8")).toContain("x");
+  });
+
+  test("a gate command that sets a program stops the run before the next one starts git", async () => {
+    const repo = newRepo();
+    const marker = join(scratchDir(), "ran");
+    const sets = `[ "$(cat code.txt)" = ok ] || git config core.fsmonitor "touch '${marker}'; false"`;
+    const turn = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
+    const ran = await run(repo, turn, [...GATE, "--gate", sets, "--gate", "git status"]);
+    expect(ran.state.stop).toEqual({
+      ...NEEDS_PERSON,
+      step: `gate ${JSON.stringify(sets)} (iteration 1): git setting "core.fsmonitor" changed from the base`,
+    });
+    expect(existsSync(marker)).toBe(false);
   });
 });

@@ -27,6 +27,7 @@ import {
   type Conversions,
   type GateSandbox,
   type GateWatch,
+  type GitSetting,
   type InFlight,
   isAgentTurn,
   type Place,
@@ -58,6 +59,11 @@ import { tailText } from "./tail.js";
 // on the gate files git ignores, against the record taken just before that turn. A change stops the run before any
 // later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
 // (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
+// The same holds for the repository's hooks and git settings, which no commit holds (CORE-1577): the `gitSettings` port
+// records them just before the first agent turn, `gitSettingChanges` names what an agent turn or a gate command changed of
+// them, right after it, and they are recorded again right after each later setup command, which may write them. So what is
+// written between one record and the next comparison is a turn's or a gate command's, and what a setup command writes is
+// its own.
 // After each entry or gate command, and the test command after the test turn, the `changedFiles` port names the files
 // the work tree then held changed from the tree the step before it left: a gate command judges the turn's commit, which
 // a green run delivers, so one that changed a file git does not ignore stops the run before any later command reads it
@@ -209,6 +215,8 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     junit: [...options.junit],
     watch: { scripts: [...options.watch.scripts], keys: [...options.watch.keys], files: [...options.watch.files] },
     ignoredGateFiles: null,
+    gitSettings: null,
+    gitSettingChanges: [],
     baseCoverage: null,
     submodulesBeforeTurns: null,
     alteredSubmodulesBeforeTurns: null,
@@ -274,6 +282,8 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   }
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
+  const changed = settingsRefusal(state, ports);
+  if (changed !== null) return { kind: "refused", reason: changed };
   const self = { driverPid: ports.selfPid, driverStart: ports.processStart(ports.selfPid) };
 
   // A step in flight with no process id never ran: its command waits until its id is recorded. It is run again.
@@ -347,6 +357,8 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
   if (refused !== null) return { kind: "refused", reason: refused };
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
+  const changed = settingsRefusal(state, ports);
+  if (changed !== null) return { kind: "refused", reason: changed };
   // Asked before the answers are taken: a refused answer leaves the run stopped on its questions, to answer again.
   const unsupported = await agentRefusal(state, ports);
   if (unsupported !== null) return { kind: "refused", reason: unsupported };
@@ -374,6 +386,35 @@ function mayHoldOthersFiles(state: RunState, ports: Ports): boolean {
     return ports.touchedSince({ root: state.root });
   } catch {
     return true;
+  }
+}
+
+/** The hooks and settings a refusal names at most: the rest are counted. */
+const SETTINGS_NAMED_AT_MOST = 5;
+
+/**
+ * Why the repository's hooks and git settings keep `state`, a run no driver runs, from going on, or null when they do not:
+ * the turn that asked, or someone since, changed them. Asked before a turn that would stop for it is paid for.
+ */
+function settingsRefusal(state: RunState, ports: Ports): string | null {
+  const { inFlight } = state;
+  // A setup command that started may have written them, runs again and has them recorded once it ends. An agent turn that
+  // started is not run again. Any other command would run again with what it, or someone since, changed.
+  const mayWrite =
+    inFlight !== null && inFlight.pid !== null && (inFlight.kind === "setup" || isAgentTurn(inFlight.kind));
+  if (state.gitSettings === null || mayWrite) return null;
+  try {
+    const changes = ports.gitSettingChanges({ root: state.root, before: state.gitSettings });
+    if (changes.length === 0) return null;
+    const named = changes.slice(0, SETTINGS_NAMED_AT_MOST).map(({ says }) => says);
+    if (changes.length > named.length) named.push(`${changes.length - named.length} more`);
+    return (
+      `the repository's hooks or git settings changed since the run recorded them: ${named.join("; ")}. They decide what ` +
+      `git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which takes ` +
+      "them as they are"
+    );
+  } catch (error) {
+    return `the repository's git settings cannot be read: ${message(error).trim()}`;
   }
 }
 
@@ -493,10 +534,11 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     if (isAgentTurn(step.kind) && (state.ignoredGateFiles === null || state.submodulesBeforeTurns === null)) {
       const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, state, step);
       const submodules = ignored === null ? null : readSubmodulesBeforeTurns(ports, state, step);
+      const settings = submodules === null ? null : (state.gitSettings ?? readGitSettings(ports, state, step));
       state =
-        ignored === null || submodules === null
+        ignored === null || submodules === null || settings === null
           ? stopRun(state, "git-error", stepName(step))
-          : { ...state, ignoredGateFiles: ignored, ...submodules };
+          : { ...state, ignoredGateFiles: ignored, gitSettings: settings, ...submodules };
       ports.store.write(state);
       if (state.stop !== null) break;
     }
@@ -698,7 +740,15 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const notCopied = copy !== null && "stop" in copy ? copy.stop : null;
     const objects = copy !== null && !("stop" in copy) ? copy.objects : undefined;
     const compared = objects !== undefined && workTree !== null;
-    const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree, objects) : null;
+    // The setup command may write the repository's hooks and settings, as an install of husky does: they are recorded again
+    // after it, and held against that from then on.
+    const settings = laterSetup && compared ? readGitSettings(ports, state, step) : state.gitSettings;
+    const definition = compared ? readGateChanges(ports, state, step, workTree.tree, objects) : null;
+    const settingChanges = compared && !laterSetup ? readSettingChanges(ports, state, step) : [];
+    const gateChanges =
+      definition === "unreadable" || settingChanges === "unreadable"
+        ? "unreadable"
+        : (definition?.concat(settingChanges.map(({ name }) => name)) ?? null);
     // A later setup command checks out submodules, which the commit records: only the trees a commit holds are compared.
     const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
     const changed =
@@ -797,6 +847,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       !committed ||
       notCopied !== null ||
       gateChanges === "unreadable" ||
+      (settings === null && state.gitSettings !== null) ||
       nonTests === "unreadable" ||
       changedFiles === "unreadable" ||
       leftOut === "unreadable" ||
@@ -831,7 +882,14 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
           });
     // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
     const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
-    state = { ...after, ...kept, inFlight: null, steps: [...state.steps, record] };
+    state = {
+      ...after,
+      ...kept,
+      gitSettings: settings ?? state.gitSettings,
+      gitSettingChanges: settingChanges === "unreadable" ? [] : settingChanges.map(({ says }) => says),
+      inFlight: null,
+      steps: [...state.steps, record],
+    };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
     // No mark while what may be a person's file has not been set aside yet: a driver killed before the next round would
@@ -1182,6 +1240,37 @@ function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record
   } catch (error) {
     ports.output(`pharn-loop: cannot read the ignored gate files before ${stepName(step)}: ${message(error)}\n`);
     return null;
+  }
+}
+
+/**
+ * The repository's hooks and git settings, read just before the run's first agent turn, `step`, or after a later setup
+ * command; null when they cannot be read: why is written to the output.
+ */
+function readGitSettings(ports: Ports, state: RunState, step: Step): Record<string, GitSetting> | null {
+  try {
+    return ports.gitSettings({ root: state.root, before: state.gitSettings });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot read the repository's git settings at ${stepName(step)}: ${message(error)}\n`);
+    return null;
+  }
+}
+
+/**
+ * What of the repository's hooks and git settings is not as the run recorded it after `step`, an agent turn or a gate
+ * command: nothing before that record. "unreadable" when the port could not say: why is written to the output.
+ */
+function readSettingChanges(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+): readonly { name: string; says: string }[] | "unreadable" {
+  if (state.gitSettings === null) return [];
+  try {
+    return ports.gitSettingChanges({ root: state.root, before: state.gitSettings });
+  } catch (error) {
+    ports.output(`pharn-loop: cannot read the repository's git settings after ${stepName(step)}: ${message(error)}\n`);
+    return "unreadable";
   }
 }
 

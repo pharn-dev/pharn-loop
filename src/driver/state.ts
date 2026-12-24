@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 28;
+export const STATE_VERSION = 30;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -363,6 +363,16 @@ export interface Conversions {
   keys: Record<string, string>;
 }
 
+/** One of the repository's hooks, git settings or files they name, as a run records it (src/gate/git-settings.ts). */
+export interface GitSetting {
+  /** A hash of all that counts of it. */
+  hash: string;
+  /** What it is, as text for people: no value that may hold a secret. */
+  shows: string;
+  /** Which change of it stops no run: that it is new, or that it is new or gone. null when each does. */
+  passes: "added" | "added or removed" | null;
+}
+
 export interface RunState {
   version: typeof STATE_VERSION;
   id: string;
@@ -433,6 +443,14 @@ export interface RunState {
    * agent turn; null until then. Each later comparison holds the work tree's against it.
    */
   ignoredGateFiles: Record<string, string> | null;
+  /**
+   * The repository's hooks and git settings, each by its name, as the `gitSettings` port gave them just before the run's
+   * first agent turn, and again after each later setup command, which may write them; null until then. Each agent turn
+   * and each gate command is held against it (CORE-1577).
+   */
+  gitSettings: Record<string, GitSetting> | null;
+  /** What those that stopped the run were and are, a line for people each, as the `gitSettingChanges` port says it. */
+  gitSettingChanges: string[];
   /**
    * The submodules whose directory held other files than the commit the work tree's commit would then record for them,
    * each with an id of that commit and what it held, as the `unrecordedSubmodules` port gave them just before the run's
@@ -678,6 +696,17 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
+  if (state.gitSettings !== null) {
+    for (const [name, entry] of Object.entries(record(state.gitSettings, "gitSettings"))) {
+      const { hash, shows, passes } = record(entry, `gitSettings[${JSON.stringify(name)}]`);
+      const known = passes === null || passes === "added" || passes === "added or removed";
+      if (name === "" || typeof hash !== "string" || hash === "" || typeof shows !== "string" || !known) {
+        throw new StateError(`gitSettings has an entry that is not a setting: ${JSON.stringify(name)}`);
+      }
+    }
+  }
+  if (!Array.isArray(state.gitSettingChanges)) throw new StateError("gitSettingChanges is not a list");
+  for (const [index, line] of state.gitSettingChanges.entries()) text(line, `gitSettingChanges[${index}]`);
   for (const field of ["submodulesBeforeTurns", "alteredSubmodulesBeforeTurns"] as const) {
     if (state[field] === null) continue;
     for (const [path, id] of Object.entries(record(state[field], field))) {

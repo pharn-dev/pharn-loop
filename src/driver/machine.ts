@@ -158,8 +158,8 @@ import { type Cause, stopReason } from "./stops.js";
 // read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun` applies it to a run stopped on E13,
 // once, and the build turn runs again with the answers in its prompt.
 // E14 comes after E13, since a turn that asked committed nothing, and before E12 and the gate: a turn that changed how
-// the gate runs, a package script a gate command calls, a package.json key of the gate's tools or a gate file, is not
-// judged by the gate it changed. A person decides. S3, E15 and E16 hold every other step but the check to the same
+// the gate runs, a package script a gate command calls, a package.json key of the gate's tools, a gate file, or one of the
+// repository's hooks and git settings, is not judged by the gate it changed. A person decides. S3, E15 and E16 hold every other step but the check to the same
 // rule, after the work tree it leaves, so no later command reads a change: a command that rewrites a gate file in a
 // round that would end green stops the run all the same. S3 and E15 run on the base, before any agent turn, so the
 // project's own commands changed the gate: the run is blocked at entry. They come after S2 and E4, which say the

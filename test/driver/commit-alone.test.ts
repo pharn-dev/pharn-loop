@@ -23,6 +23,7 @@ import { isAlive } from "../../src/command-ports.js";
 import { answerRun, resumeRun, startRun } from "../../src/driver/driver.js";
 import type { Ports } from "../../src/driver/ports.js";
 import type { RunState, StepRecord } from "../../src/driver/state.js";
+import type { StopReason } from "../../src/driver/stops.js";
 import {
   driverRepo,
   fixturePorts,
@@ -804,10 +805,11 @@ describe("a project whose checkout git converts through its configuration (CORE-
     expect(trace(ran.state.steps)).toBe("entry 0: 0, check 0: 0, build 1: 0, gate 1: 0, check 1: 0");
   });
 
-  test("a resume reads the record from the run's state, with the filter gone from the configuration", async () => {
+  /** A run on a repository that `configure` set git-crypt up in, whose driver died as it started the first gate command after the turn. */
+  const killedInTheGate = async (configure: (repo: FixtureRepo) => void) => {
     const repo = driverRepo({ ...FILES, ...SECRET.files });
     onTestFinished(repo.cleanup);
-    crypt(repo);
+    configure(repo);
     const stub = writeScenario({ turns: [{ steps: [CHANGE] }] });
     onTestFinished(stub.cleanup);
     const options = fixtureRun(repo, {
@@ -816,7 +818,6 @@ describe("a project whose checkout git converts through its configuration (CORE-
       testFirst: "never",
     });
     const built = fixturePorts(repo);
-    // The driver dies as it starts the first gate command after the turn.
     const gate: Ports["gate"] = {
       run: async (request) => {
         if (readRunState(repo, options.id).steps.some(({ kind }) => kind === "build")) throw new Error("killed");
@@ -824,8 +825,28 @@ describe("a project whose checkout git converts through its configuration (CORE-
       },
     };
     await expect(startRun(options, { ...built, gate })).rejects.toThrow("killed");
+    return { repo, id: options.id };
+  };
+
+  // The repository's own configuration is on record since CORE-1577, so a resume refuses before it reads the filters.
+  test("a resume reads the record from the run's state, with the filter gone from the configuration", async () => {
+    const { repo, id } = await killedInTheGate(crypt);
     repo.git("config", "--remove-section", "filter.git-crypt");
-    const resumed = await resumeRun(options.id, fixturePorts(repo));
+    const reason = expect.stringMatching(
+      /^the repository's hooks or git settings changed since the run recorded them: git setting "filter\.git-crypt\.clean": was ".*" in "\.git\/config"; is not there; /,
+    );
+    expect(await resumeRun(id, fixturePorts(repo))).toEqual({ kind: "refused", reason });
+  });
+
+  test("a resume reads the record from the run's state, with the filter gone from git's global configuration", async () => {
+    const { repo, id } = await killedInTheGate((made) => {
+      crypt(made);
+      const keys = ["clean", "smudge", "required"].map((name) => `filter.git-crypt.${name}`);
+      setGlobally(made, Object.fromEntries(keys.map((key) => [key, made.git("config", key).trim()])));
+      made.git("config", "--remove-section", "filter.git-crypt");
+    });
+    repo.git("config", "--global", "--remove-section", "filter.git-crypt");
+    const resumed = await resumeRun(id, fixturePorts(repo));
     expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
   });
 });
@@ -835,14 +856,25 @@ describe("a file of the base that a clean filter would change and no turn did (C
   /** The same bytes, with a time git has not seen. */
   const LEAVES_ALONE: StubStep = { write: "a.ipynb", content: OUTPUTS };
 
-  test.each<[string, (repo: FixtureRepo) => void, string]>([
-    ["leaves the file alone, whose filter was there before the run", () => {}, OUTPUTS],
+  test.each<[string, (repo: FixtureRepo) => void, string, StopReason]>([
+    [
+      "leaves the file alone, whose filter was there before the run",
+      () => {},
+      OUTPUTS,
+      { stop: "green", cause: "gate-passed", step: "gate (iteration 2)" },
+    ],
     [
       "converts the file, whose filter that turn sets up",
       (repo) => repo.git("config", "--remove-section", "filter.strip"),
       "code\n",
+      // The setting itself stops the run since CORE-1577: the turn's commit holds the file converted.
+      {
+        stop: "needs-person",
+        cause: "gate-command-changed",
+        step: 'fix (iteration 2): git setting "filter.strip.clean" changed from the base',
+      },
     ],
-  ])("a turn of a resumed run %s", async (_, configure, delivered) => {
+  ])("a turn of a resumed run %s", async (_, configure, delivered, stop) => {
     const repo = driverRepo({ ...FILES, ".gitattributes": "*.ipynb filter=strip\n", "a.ipynb": OUTPUTS });
     onTestFinished(repo.cleanup);
     repo.git("config", "filter.strip.clean", "sed /output/d");
@@ -869,10 +901,41 @@ describe("a file of the base that a clean filter would change and no turn did (C
 
     const resumed = await resumeRun(options.id, fixturePorts(repo));
 
-    expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
+    expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop } });
     if (resumed.kind !== "stopped") throw new Error(resumed.kind);
     expect(resumed.state.steps.filter(({ kind }) => kind === "fix")).toHaveLength(1);
-    expect(repo.git("show", `${resumed.state.squash}:a.ipynb`)).toBe(delivered);
+    const commit = resumed.state.squash ?? resumed.state.steps.at(-1)?.commit;
+    expect(repo.git("show", `${commit}:a.ipynb`)).toBe(delivered);
+  });
+});
+
+test("a resume refuses, and runs no gate command again, when the one in flight changed a git setting before the driver died (CORE-1577)", async () => {
+  const repo = driverRepo(FILES);
+  onTestFinished(repo.cleanup);
+  const stub = writeScenario({ turns: [{ steps: [CHANGE] }] });
+  onTestFinished(stub.cleanup);
+  const sets = 'grep -q changed code.txt && git config core.fsmonitor "touch ran; false"; true';
+  const options = fixtureRun(repo, { gates: [sets], agent: stubAgentCommand(stub.path), testFirst: "never" });
+  const built = fixturePorts(repo);
+  // The command runs to its end, and the driver dies before it records it.
+  const gate: Ports["gate"] = {
+    run: async (request) => {
+      const ended = await built.gate.run(request);
+      if (readRunState(repo, options.id).steps.some(({ kind }) => kind === "build")) throw new Error("killed");
+      return ended;
+    },
+  };
+  await expect(startRun(options, { ...built, gate })).rejects.toThrow("killed");
+  expect(readRunState(repo, options.id).inFlight).toMatchObject({ kind: "gate", pid: expect.any(Number) });
+  expect(await resumeRun(options.id, fixturePorts(repo))).toMatchObject({
+    kind: "refused",
+    reason: expect.stringContaining('git setting "core.fsmonitor": was not there; is "touch ran; false"'),
+  });
+  repo.git("config", "--unset", "core.fsmonitor");
+  // Undone, the command runs again, sets it again and stops the run.
+  expect(await resumeRun(options.id, fixturePorts(repo))).toMatchObject({
+    kind: "stopped",
+    state: { stop: { stop: "needs-person", cause: "gate-command-changed" } },
   });
 });
 

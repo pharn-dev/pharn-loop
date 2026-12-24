@@ -34,6 +34,7 @@ import {
   type TestFirstOff,
 } from "./driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
+import { gitSettings, settingChanges } from "./gate/git-settings.js";
 import { clearJunit, readJunit } from "./gate/junit.js";
 import {
   checkCommand,
@@ -281,7 +282,8 @@ package.json key of a test, coverage, lint or format tool, or a gate file stops 
 later command reads it: after each step but the check, the work tree is compared with the starting
 commit. An agent turn or a gate command stops it needs-person (gate-command-changed); the setup
 command or an entry command, which run on the starting commit, stop it blocked-at-entry
-(gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too. The gate
+(gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too, and so do
+the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). The gate
 files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), and each
 --gate-file pattern: one without / matches the file name at any depth, one with / is relative to the
@@ -2019,6 +2021,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
+    gitSettings: ({ root, before }) => gitSettings(root, env, before ?? {}),
+    gitSettingChanges: ({ root, before }) => settingChanges(before, gitSettings(root, env)),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
@@ -2051,7 +2055,8 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
 /**
  * Where the run's work is: its branch and worktree, for a green run its squashed commit, and for a run stopped on the
  * check the report that says why. For a run stopped on a report the gate commands write, how to go on (`reportLines`),
- * and for one stopped on a directory a gate command moved, what its name in the stop means (`directoryLine`).
+ * for one stopped on a directory a gate command moved, what its name in the stop means (`directoryLine`), and for one
+ * stopped on the repository's hooks or git settings, what each was and is (`settingLines`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
  * configuration came from, and whether its commits changed it (`configLines`).
  */
@@ -2069,6 +2074,7 @@ function whereLines(state: RunState, git: Git, root: string): string {
     lines +
     reportLines(state) +
     directoryLine(state) +
+    settingLines(state) +
     testIntegrityLines(state) +
     gateSandboxLine(state.gateSandbox, state.base) +
     configLines(state, git, root) +
@@ -2115,6 +2121,20 @@ function directoryLine(state: RunState): string {
     "tests may have loaded other code from its path than the commit holds, or one whose mode, owner, attributes or " +
     "times it set, as install -d, rsync -a, cp -a and, on macOS, cp -R do: then have it leave them as they are, or " +
     "write to a directory that holds no file git tracks\n"
+  );
+}
+
+/**
+ * The lines of a run's summary that say what a hook or a git setting that stopped the run was and is, and how to go on
+ * (CORE-1577). None when no such change stopped it.
+ */
+function settingLines(state: RunState): string {
+  if (state.stop?.cause !== "gate-command-changed" || state.gitSettingChanges.length === 0) return "";
+  return (
+    "git settings: the repository's hooks and git settings decide what git runs and says in the setup and gate commands, " +
+    `so none ran after this change:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
+    "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes the " +
+    "rest as yours. The branch above holds the turn's work\n"
   );
 }
 
