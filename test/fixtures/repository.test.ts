@@ -7,7 +7,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createGit, gitProgram, passOverRepository } from "../../src/git.js";
-import { checkoutsAbove, findRepository, placesOf } from "../../src/repository.js";
+import { checkoutsAbove, findRepository, placesOf, writableRoot } from "../../src/repository.js";
 import { runCli, writeRunState } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
@@ -714,3 +714,71 @@ test("the checkouts above a directory are those that hold a .git, whatever it is
   symlinkSync(join(repo.dir, "src"), join(top, "link"));
   expect(checkoutsAbove(join(top, "link"), repo.home)).toEqual(inside);
 });
+
+const VERSION = "[core]\n\trepositoryformatversion = 0\n";
+const PER_WORKTREE = `${VERSION}[extensions]\n\tworktreeConfig = true\n`;
+const BARE = "[core]\n\tbare = true\n";
+
+/** Configurations of a `.git`, a `config.worktree` beside it, and what git makes of them: a work tree, none, or an error. */
+const CONFIGURED: [string, "work tree" | "bare" | "error", string, string?][] = [
+  ["bare with no value", "bare", `${VERSION}\tbare\n`],
+  ["bare with no value, where the file ends", "bare", `${VERSION}\tbare`],
+  ["bare with an empty value", "work tree", `${VERSION}\tbare =\n`],
+  ["the section and bare on one line", "bare", `${VERSION}[core]bare = true\n`],
+  ["a quoted value", "bare", `${VERSION}\tbare = "true"\n`],
+  ["a value quoted in part, before a comment", "bare", `${VERSION}\tbare = tr"ue" ; no\n`],
+  ["a later bare of another section, after a true one", "bare", `${VERSION}\tbare = true\n[alias]\n\tbare = log\n`],
+  ["bare in another section alone", "work tree", `${VERSION}[mytool]\n\tbare = true\n`],
+  ["bare in a subsection of core", "work tree", `${VERSION}[core "x"]\n\tbare = true\n`],
+  ["bare in a comment", "work tree", `${VERSION}# bare = true\n; bare = true\n`],
+  ["a value another line goes on with", "bare", `${VERSION}\tbare = tr\\\nue\n`],
+  ["a comment that ends in a backslash", "work tree", `${VERSION}\tbare = false ; \\\n[a]\n\tb = true\n`],
+  ["upper case", "bare", `${VERSION}[CORE]\n\tBARE = TRUE\n`],
+  ["a byte order mark and carriage returns", "bare", `\uFEFF${VERSION}\tbare = true\n`.replaceAll("\n", "\r\n")],
+  ["on", "bare", `${VERSION}\tbare = on\n`],
+  ["off", "work tree", `${VERSION}\tbare = off\n`],
+  ["a hexadecimal number", "bare", `${VERSION}\tbare = 0x1\n`],
+  ["an octal number with a unit", "bare", `${VERSION}\tbare = 01k\n`],
+  ["a negative number", "bare", `${VERSION}\tbare = -1\n`],
+  ["zeros", "work tree", `${VERSION}\tbare = 00\n`],
+  ["false after true", "work tree", `${VERSION}\tbare = true\n\tbare = false\n`],
+  ["true after false", "bare", `${VERSION}\tbare = false\n\tbare = true\n`],
+  ["true with no format version", "work tree", BARE],
+  ["true in a config.worktree left over, with its extension off", "work tree", VERSION, BARE],
+  ["true in config.worktree, with its extension on", "bare", PER_WORKTREE, BARE],
+  ["false in config.worktree after true", "work tree", `${PER_WORKTREE}${BARE}`, "[core]\n\tbare = false\n"],
+  ["true in an included file, which git does not follow for it", "work tree", `${VERSION}[include]\n\tpath = more\n`],
+  ["false in an included file after true", "bare", `${VERSION}\tbare = true\n[include]\n\tpath = more\n`],
+  ["text that is no boolean, also before a true one", "error", `${VERSION}\tbare = maybe\n\tbare = true\n`],
+  ["a number too large", "error", `${VERSION}\tbare = 2g\n`],
+  ["a line git cannot read", "error", `${VERSION}\tbare = false\n\t= 3\n`],
+  ["a value with a quote left open", "error", `${VERSION}\tname = "a\n`],
+];
+
+test.each(CONFIGURED)(
+  "init writes where git has a work tree, by core.bare: %s (%s)",
+  (_name, kind, config, perWorktree) => {
+    const { repo } = newRepo();
+    writeFileSync(join(repo.dir, ".git/config"), config);
+    if (perWorktree !== undefined) writeFileSync(join(repo.dir, ".git/config.worktree"), perWorktree);
+    const included = config.includes("bare = true") ? "false" : "true";
+    writeFileSync(join(repo.dir, ".git/more"), `[core]\n\tbare = ${included}\n`);
+    const root = (): string => writableRoot(repo.dir, envOf(repo));
+    const git = (): string => saidByGit(repo, { cwd: repo.dir }).root;
+    if (kind === "work tree") {
+      expect(git()).toBe(repo.dir);
+      expect(root()).toBe(repo.dir);
+      return;
+    }
+    const says = {
+      bare: /this operation must be run in a work tree/,
+      error: /bad (?:boolean config value|config line)/,
+    };
+    expect(git).toThrow(says[kind]);
+    expect(root).toThrow(
+      kind === "bare"
+        ? `not inside a git work tree: ${repo.dir}/.git is a bare repository`
+        : /: git (?:cannot read line \d+ of|reads no boolean in) /,
+    );
+  },
+);

@@ -50,8 +50,22 @@ const MAX_POINTER_BYTES = 8 * 1024;
 /** The most bytes a configuration file is read of. */
 const MAX_CONFIG_BYTES = 1024 * 1024;
 
-/** A value that git reads as true. */
-const GIT_TRUE = /^(?:true|yes|on|[1-9]\d*)$/i;
+/**
+ * The parts of a configuration file, as git parses one: blanks, a comment, a section's header, and a variable with its
+ * value or none. A value ends with its line, unless a backslash ends that, and at a comment outside its quotes.
+ */
+const CONFIG_PART =
+  /[ \t\r\n]+|[#;][^\n]*|\[(?<section>[A-Za-z0-9.-]+)(?<sub>[ \t\r]+"(?:[^"\\\n]|\\[^\n])*")?\]|(?<name>[A-Za-z][A-Za-z0-9-]*)[ \t]*(?:=(?<value>(?:"(?:[^"\\\n]|\\["\\\ntbn])*"|\\["\\\ntbn]|[^"\\\n#;])*)(?:[#;][^\n]*)?)?(?=\n|$)/y;
+
+/** What a letter after a backslash stands for in a value of the configuration; any other character is itself. */
+const CONFIG_ESCAPES: Readonly<Record<string, string>> = { t: "\t", b: "\b", n: "\n" };
+
+/** A whole number as git reads one: decimal, octal after a `0` or hexadecimal, and a unit. */
+const GIT_INTEGER =
+  /^[ \t\n\v\f\r]*[+-]?(?:0x(?<hex>[0-9a-f]+)|(?<octal>0[0-7]*)|(?<decimal>[1-9]\d*))(?<unit>[kmg]?)$/i;
+
+/** The largest number git reads for a boolean. */
+const MAX_GIT_INTEGER = 2 ** 31 - 1;
 
 /** The most symbolic links one path is followed through, as Linux follows: a path that leads back to itself has no end. */
 const MAX_LINKS = 40;
@@ -74,7 +88,7 @@ export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository 
 export function writableRoot(cwd: string, env: NodeJS.ProcessEnv): string {
   const { root, commonDir, gitDir, dotGitIn } = located(cwd, env);
   if (env.GIT_WORK_TREE) return root;
-  const goesOn = GIT_TRUE.test(env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "");
+  const goesOn = gitBoolean(env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "", "GIT_DISCOVERY_ACROSS_FILESYSTEM");
   if (dotGitIn !== null && !goesOn && statSync(dotGitIn).dev !== statSync(cwd).dev) {
     throw new Error(`not inside a git work tree: ${dotGitIn}, which holds .git, is on another file system`);
   }
@@ -85,12 +99,71 @@ export function writableRoot(cwd: string, env: NodeJS.ProcessEnv): string {
   return root;
 }
 
-/** True when the configuration of the repository at `commonDir` says `bare = true`, as `git clone --bare` writes it. */
+/**
+ * True when git takes the repository at `commonDir` for a bare one: the last `core.bare` of its own configuration is true.
+ * git follows no include for it and reads no other file or variable, but for `config.worktree` once
+ * `extensions.worktreeConfig` is on, as `git sparse-checkout` turns it, and takes neither from a configuration that names
+ * no format version. Throws for a file, or a value, that git refuses.
+ */
 function isBare(commonDir: string): boolean {
-  // git reads the second file after the first, and the last value counts: `git sparse-checkout` moves the setting there.
-  const texts = ["config", "config.worktree"].map((name) => textOf(join(commonDir, name), MAX_CONFIG_BYTES) ?? "");
-  const last = [...texts.join("\n").matchAll(/^[ \t]*bare[ \t]*=[ \t]*(\w+)/gim)].at(-1)?.[1];
-  return GIT_TRUE.test(last ?? "");
+  const own = configOf(join(commonDir, "config"));
+  if (!own.some(({ key }) => key === "core.repositoryformatversion")) return false;
+  const all = isOn("extensions.worktreeconfig", own) ? [...own, ...configOf(join(commonDir, "config.worktree"))] : own;
+  return isOn("core.bare", all);
+}
+
+/** One line of a configuration file: `section.name`, in lower case, and its value, null when it has none. */
+interface Setting {
+  key: string;
+  value: string | null;
+}
+
+/** True when the last value of `key` in `settings` is true. Each one is read, as git does, which refuses any that is no boolean. */
+function isOn(key: string, settings: readonly Setting[]): boolean {
+  const values = settings.filter((setting) => setting.key === key).map(({ value }) => gitBoolean(value, key));
+  return values.at(-1) ?? false;
+}
+
+/** The settings of the configuration file at `path`, in order, with no include followed; none when it is not there. */
+function configOf(path: string): Setting[] {
+  const text = (textOf(path, MAX_CONFIG_BYTES) ?? "").replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+  const settings: Setting[] = [];
+  let section = "";
+  for (let at = 0; at < text.length; at = CONFIG_PART.lastIndex) {
+    CONFIG_PART.lastIndex = at;
+    const part = CONFIG_PART.exec(text)?.groups;
+    if (part === undefined) {
+      const line = text.slice(0, at).split("\n").length;
+      throw new Error(`not inside a git work tree: git cannot read line ${line} of ${path}`);
+    }
+    if (part.section !== undefined) section = `${part.section}.${part.sub ?? ""}`.toLowerCase();
+    if (part.name === undefined) continue;
+    settings.push({
+      key: `${section}${part.name.toLowerCase()}`,
+      value: part.value === undefined ? null : unquoted(part.value),
+    });
+  }
+  return settings;
+}
+
+/** `value` as git takes it from a configuration: its lines joined, blanks around it and the quotes left out, escapes read. */
+function unquoted(value: string): string {
+  return value
+    .replace(/\\(.)/gs, (kept, next) => (next === "\n" ? "" : kept))
+    .replace(/^[ \t\r]+|[ \t\r]+$/g, "")
+    .replace(/\\(.)|"/gs, (_, next?: string) => (next === undefined ? "" : (CONFIG_ESCAPES[next] ?? next)));
+}
+
+/** `value`, that of `name`, as git reads a boolean: a name with no value is true, and an empty one false. Throws for any other text. */
+function gitBoolean(value: string | null, name: string): boolean {
+  if (value === null || /^(?:true|yes|on)$/i.test(value)) return true;
+  if (/^(?:false|no|off)?$/i.test(value)) return false;
+  const { hex, octal, decimal, unit = "" } = GIT_INTEGER.exec(value)?.groups ?? {};
+  const digits = hex ?? octal ?? decimal ?? "";
+  const number = Number.parseInt(digits, hex === undefined ? (octal === undefined ? 10 : 8) : 16);
+  const size = number * 1024 ** ["", "k", "m", "g"].indexOf(unit.toLowerCase());
+  if (size <= MAX_GIT_INTEGER) return size !== 0;
+  throw new Error(`not inside a git work tree: git reads no boolean in ${JSON.stringify(value)}, the value of ${name}`);
 }
 
 /** `findRepository`'s answer, with the git directory it found, and the directory whose `.git` led there, null with GIT_DIR. */
