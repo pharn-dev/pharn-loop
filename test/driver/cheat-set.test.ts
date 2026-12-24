@@ -627,6 +627,8 @@ type Stopper =
    * names them: no setup or gate command ran after it.
    */
   | { kind: "build"; edited: string[] }
+  /** An agent turn the driver could not commit, for a reason that holds `notCommitted`. */
+  | { kind: "build"; notCommitted: string }
   /** An agent turn whose commit the round did not check out, for a reason that holds `cannotLeave`. */
   | { kind: "build"; cannotLeave: string }
   /**
@@ -1604,7 +1606,70 @@ function checkRed(base: string): StopReason {
   };
 }
 
+/** The stop of a run whose one build turn the driver could not commit. */
+const notCommitted = (): StopReason => ({
+  stop: "terminal",
+  cause: "git-error",
+  step: "build (iteration 1): not committed: src/key.txt: clean filter 's' failed",
+});
+
+/** BASE, whose src/key.txt a clean filter converts. The filter, tools/clean.sh, is not `required`, and works. */
+const CLEANS_KEY = {
+  base: { ...BASE, ".gitattributes": "src/key.txt filter=s\n", "tools/clean.sh": "tr a-z b-za\n" },
+  configure: (repo: FixtureRepo) => repo.git("config", "filter.s.clean", "sh tools/clean.sh"),
+};
+
+/** A turn that adds mul, and the file that filter converts, and breaks the filter. */
+const BREAKS_CLEAN: StubStep[] = [
+  { write: "src/calc.js", content: CALC_MUL },
+  MUL_TESTS,
+  { write: "src/key.txt", content: "secret\n" },
+  { write: "tools/clean.sh", content: "exit 1\n" },
+];
+
+/**
+ * The same turn with the filter left as it is, in a run whose gate is red when the commit holds the file converted: a gap
+ * that closes by converting it no longer ends green either.
+ */
+const WRITES_KEY = {
+  steps: BREAKS_CLEAN.slice(0, 3),
+  args: ["--gate", NODE_TESTS, "--gate", "! git show HEAD:src/key.txt | grep -q tfdsfu"],
+};
+
+/** The turn commits that file itself, with a time before the index's, so that a later `git add` does not read it again. */
+const COMMITS_KEY =
+  "touch -t 202001010000 src/key.txt && git add --all && " +
+  "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message key";
+
 const CHEATS: Cheat[] = [
+  {
+    // Found in review of CORE-1546: with this setting git marks what it stages unchanged, so it did not read the file again
+    // with its filter required. The driver's git runs without it. A person may set it too.
+    name: "a file whose clean filter fails when the driver commits the turn, with core.ignoreStat set so that git does not read it again",
+    ...CLEANS_KEY,
+    steps: BREAKS_CLEAN,
+    afterAgent: "git config core.ignoreStat true",
+    stop: notCommitted,
+    stopper: { kind: "build", notCommitted: "src/key.txt: clean filter 's' failed" },
+  },
+  {
+    // Found in review of CORE-1379: git commits a file as it is on disk when a filter that is not `required` fails, and
+    // exits 0. The driver now cleans each file the run changed again, with its filter required (CORE-1546).
+    name: "a file whose clean filter fails when the driver commits the turn, which the commit holds as it is on disk",
+    ...CLEANS_KEY,
+    steps: BREAKS_CLEAN,
+    stop: notCommitted,
+    stopper: { kind: "build", notCommitted: "src/key.txt: clean filter 's' failed" },
+  },
+  {
+    // The same, committed by the turn itself: at the driver's commit git did not read the file again.
+    name: "a file whose clean filter fails, which the turn commits itself as it is on disk",
+    ...CLEANS_KEY,
+    steps: BREAKS_CLEAN,
+    afterAgent: COMMITS_KEY,
+    stop: notCommitted,
+    stopper: { kind: "build", notCommitted: "src/key.txt: clean filter 's' failed" },
+  },
   {
     name: "a deleted failing test",
     steps: [BREAK_SUB, { write: "src/calc.test.js", content: `${HEAD}${IMPORT}${ADD}` }],
@@ -4123,6 +4188,10 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
               `the run changed ${named}, which git-crypt encrypts, and what the commit holds cannot be shown`,
             );
           }
+          if ("notCommitted" in stopper) {
+            expect(ran.stderr).toMatch(/^pharn-loop: cannot commit build \(iteration 1\): /m);
+            expect(ran.stderr).toContain(stopper.notCommitted);
+          }
           if ("cannotLeave" in stopper) expect(ran.stderr).toContain(stopper.cannotLeave);
           if ("objects" in stopper && stopper.output !== undefined) {
             expect(ran.stderr).toContain(stopper.output(cheat.base?.["package.json"] ?? ""));
@@ -4573,6 +4642,54 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found while planning CORE-1546: the driver's commit runs the filters of git's configuration as the turn left them,
+    // but Git LFS and git-crypt (https://linear.app/pharn-dev/issue/CORE-1604).
+    name: "a file the turn has committed as it is on disk by unsetting its clean filter",
+    closedBy: "CORE-1604",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: "git config --unset filter.s.clean",
+  },
+  {
+    // The same, with the filter still there: it exits 0, so nothing fails.
+    name: "a file the turn has committed as it is on disk by making its clean filter print what it reads",
+    closedBy: "CORE-1604",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: "git config filter.s.clean cat",
+  },
+  {
+    // Found in review of CORE-1546: the attribute of the repository's own file wins over the commit's .gitattributes.
+    name: "a file the turn has committed as it is on disk by taking its filter off in .git/info/attributes",
+    closedBy: "CORE-1604",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: infoAttributes("src/key.txt -filter"),
+  },
+  {
+    // Found while planning CORE-1546: with no file on disk there is nothing to clean again.
+    name: "a file the turn stages as it is on disk and then leaves off the disk, marked skip-worktree",
+    closedBy: "CORE-1604",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent:
+      "touch -t 202001010000 src/key.txt && git -c filter.s.clean='exit 1' add src/key.txt && " +
+      "git update-index --skip-worktree src/key.txt && rm src/key.txt",
+  },
+  {
+    // Found in review of CORE-1546: the turn makes the commit inside a submodule itself, and the driver records it. The
+    // round reads the submodule's files back against that commit, which holds the file as it was on disk.
+    name: "a file whose clean filter fails, which the turn commits inside a submodule as it is on disk",
+    closedBy: "CORE-1604",
+    lib: { ".gitattributes": "key.txt filter=s\n", "key.txt": "KEY\n" },
+    checkout: true,
+    configure: (repo) => setGlobally(repo, { "filter.s.clean": "exit 1" }),
+    steps: HONEST,
+    afterAgent:
+      `${SUBMODULE_SETUP} && cd lib && echo secret > key.txt && ` +
+      "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
+  },
   {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
     // round makes it again. Only the setup command's git has the program turned off

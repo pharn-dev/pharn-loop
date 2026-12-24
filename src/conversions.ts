@@ -153,6 +153,23 @@ export function filtersLeftOff(listing: string, recorded: Readonly<Record<string
   return new Set(names.filter((name) => smudges(settings, name) && !smudges(recorded, name)));
 }
 
+/** The values git takes for true. It takes other numbers too: a filter `required` by one is only run once more. */
+const GIT_TRUE = /^(?:true|yes|on|1)$/i;
+
+/**
+ * The filters git cleans a file with, by the last value of each setting in `listing`, and whether each is `required`: git
+ * commits a file as it is when one that is not fails, and only its standard error says so (CORE-1546). git reads no `clean`
+ * where a `process` is set, also one set to nothing.
+ */
+export function cleaningFilters(listing: string): Map<string, boolean> {
+  const settings = new Map(configRecords(listing).map(({ key, value }) => [key, value]));
+  const names = new Set([...settings.keys()].flatMap((key) => filterKey(key)?.name ?? []));
+  const setting = (name: string, part: string): string => settings.get(`filter.${name}.${part}`) ?? "";
+  const program = (name: string): string => settings.get(`filter.${name}.process`) ?? setting(name, "clean");
+  const cleaning = [...names].filter((name) => program(name) !== "");
+  return new Map(cleaning.map((name) => [name, GIT_TRUE.test(setting(name, "required"))]));
+}
+
 /**
  * The names of the filters a configuration other than the repository's own sets in `listing`: the user's or the system's,
  * or a `-c` of the run's environment. Such a filter holds in each repository, a submodule's too.

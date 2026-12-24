@@ -252,8 +252,9 @@ import { type Cause, stopReason } from "./stops.js";
 // be read after a step, the driver stops the run terminal (git-error), because no later step could be judged against it.
 // So does a turn whose history git cannot read. E19 takes the same cause from a git fact the driver read, not from an
 // error of git: after a turn that moved HEAD off the run's history, the run's commits are no longer the record of the
-// steps judged before it. Its stop says so after the step's name (offHistoryLine); a stop for an error of git names the
-// step alone, and the run's output holds git's message.
+// steps judged before it. Its stop says so after the step's name (offHistoryLine), as the stop of a turn that is not
+// committed gives one line of git's message; a stop for another error of git names the step alone, and the run's output
+// holds git's message.
 // When the driver cannot remove a coverage or JUnit report before the first command of a round, or before the test
 // command after the test turn, the step does not start, and the driver stops the run terminal (report-error), naming the
 // report and the error code. When the agent port says, before a run's first step, that it does not start the run's agent,
