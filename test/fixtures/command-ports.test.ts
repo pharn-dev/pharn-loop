@@ -63,6 +63,25 @@ describe("the gate", () => {
     expect(existsSync(join(repo.dir, "ran"))).toBe(false);
   });
 
+  test.each([
+    ["a setup command", true],
+    ["a gate command", false],
+  ])(
+    "the git of %s runs no command an ext:: URL names where the configuration allows that transport (CORE-1577)",
+    async (_, setup) => {
+      const repo = createFixtureRepo({ "a.txt": "a\n" });
+      onTestFinished(repo.cleanup);
+      repo.git("config", "protocol.ext.allow", "always");
+      const list = "git ls-remote 'ext::touch ran'";
+      const { gate } = createCommandPorts(repo.env);
+      expect(await gate.run({ ...request(list, repo.dir), setup })).toMatchObject({ exitCode: 128 });
+      expect(existsSync(join(repo.dir, "ran"))).toBe(false);
+      // What the command itself says still counts, the way out docs/LIMITS.md names.
+      await gate.run({ ...request(list.replace("git ", "git -c protocol.ext.allow=always "), repo.dir), setup });
+      expect(existsSync(join(repo.dir, "ran"))).toBe(true);
+    },
+  );
+
   test("runs in its working directory, with no standard input", async () => {
     const dir = scratch();
     writeFileSync(join(dir, "here.txt"), "x");

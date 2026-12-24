@@ -122,9 +122,11 @@ runners', build tools', linters' and type checkers' settings and ignore files pl
 `gateFiles` (`--gate-file`) and the files the setup command reaches (those its text, its scripts and
 the package managers' settings name, to any depth), in the repository or a checked-out submodule,
 the install scripts and `bin` of every `package.json` when the setup command installs, and from the run's first agent turn
-on also one git ignores. An agent turn, or the setup command or a gate command after one, that does
+on also one git ignores, one of the repository's hooks or a setting in its `.git/config`. An agent turn, or the setup command or a gate command after one, that does
 stops the run `needs-person (gate-command-changed)`; the setup command or an entry command before any
-turn, which run on the base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. A file
+turn, which run on the base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. The setup command may write hooks and git settings, as an install of husky does, when it writes the same ones each time; a turn that
+installs a hook tool for the first time stops the run, and the next run takes it as yours. A hook that a build turn writes where git ignores it in the run's
+worktree stops nothing, since the next round removes it. A file
 nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list
 and what is left out.
 

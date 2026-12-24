@@ -18,7 +18,9 @@ node measurements/after-green.mjs --cost --repo <repo> <base> <head>
 `test/support/shown-forms.ts` holds each form: what the turn runs, and a command a person runs afterwards. The script
 builds a repository with an honest turn beside each one, with no run, and asks the driver's look, then that command,
 and then takes the turn's commit out in three ways. "Other" is code the gate never saw. "Names" is a form the
-driver goes on with, whose files the summary of a green run names. "–" is one it says nothing of.
+look passes over, whose files the summary of a green run names. "–" is one it says nothing of. The script asks the look
+alone. In a run, each form that "Names" stands for stops it before the look, as a change of the repository's hooks
+and git settings ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577), [`docs/LIMITS.md`](../docs/LIMITS.md)).
 
 | Form | The driver | The person's command | Push of the id | `git clone <path>` | `git clone --no-local` |
 | --- | --- | --- | --- | --- | --- |
@@ -101,4 +103,6 @@ base's and the run's trees and reads the change as your git shows it. The median
 - **`git fsck`.** It sees each false object, but it reads the whole history, and says nothing of a replace ref or a tag.
 - **Remove what the turn wrote.** The driver cannot tell a turn's hook from one of yours, and it deletes
   nothing in your repository.
-- **Stop on a changed hook, setting or attribute.** Husky and `git lfs install` write them too.
+- **Stop on a changed hook, setting or attribute at the look.** The run stops on one right after the turn or the command
+  that changed it, before the code it could have shaped is judged
+  ([which ordinary commands do that](./git-settings-writers.md)).

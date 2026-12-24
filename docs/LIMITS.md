@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-nine, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -457,7 +457,8 @@
   (below, [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)): a smudge filter that changes a file of
   the submodule, writes one beside it, removes one or writes where git ignores it, a hook, also in a
   submodule the turn moved, a `submodule.<name>.update` command, a `core.fsmonitor`, and a git directory
-  with a hook that `submodule.<name>.gitdir` names. So is code that loads the files a replace ref or a
+  with a hook that `submodule.<name>.gitdir` names. An `ext::` URL the turn gives a submodule makes the setup command red, also where your global configuration allows
+  that transport. So is code that loads the files a replace ref or a
   forged commit-graph file in the submodule's git directory shows for its commit, also in a repository on
   the same machine that the setup command clones the submodule from again. A submodule
   whose `.git` names a git directory elsewhere, or one in a place of another's git directory that a round
@@ -547,7 +548,22 @@
   deleted failing test in a commit the turn dates before the base, with the base's parent commit
   stored with that commit as its parent, stop the run `terminal (check-error)`: the check reads a
   copy too, which holds no commit before the base, so HEAD does not descend from the base there
-  (below). An honest change stops the run `terminal (git-error)` once its check passed, when the turn also
+  (below). Each cheat that plants a hook, a git setting or an attribute in the repository's own git
+  directory, among those above too, stops the run `needs-person (gate-command-changed)` right after the turn, before any
+  of these other stops, which `test/fixtures/` holds without a run ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577), below): a
+  hook that the setup command's `git fetch` runs, that git's own maintenance runs once the command has ended, or that a push to
+  the repository's own path runs; a hooks directory nobody may list, and one that is a link to what the gate's build
+  writes, as is a `config.worktree`; a `core.fsmonitor`, also for a tool that starts git without the variables it was
+  given, and in a file that the gate's build writes and `include.path` names; a command in
+  `rebase.instructionFormat`; a `core.whitespace` with which a gate command's `git diff --check` passes; any new hook
+  beside one of yours that a gate command runs; a clean filter the turn unsets, makes print what it reads or takes
+  off its file in `.git/info/attributes`, so that the file would be committed as it is on disk, also when another filter of the turn's puts the setting back; `lfs.fetchexclude`,
+  `lfs.fetchinclude` or `lfs.skipdownloaderrors`, with which git-lfs leaves the pointer in place of the content; your own
+  `core.fsmonitor` program, which would put itself back; an upstream of `main`, a hint of `git status` turned off and a
+  new submodule's URL, each of which turned a gate command's answer; and a hook in the linked worktree you start `run`
+  from, or a `.sample` file that one sources. A hook of the commit that a later setup command installs stops it right after that command, and
+  a `core.fsmonitor` in a submodule's git directory right after the gate command that sets it.
+  An honest change stops the run `terminal (git-error)` once its check passed, when the turn also
   stored another file under the id of the one it wrote, and when a gate command wrote a file `commondir` that
   names another git directory: git in your repository would show you other code (below). With a replace ref, a tag and
   a branch for each id the squash could get, worked out beforehand, it ends green and delivers the judged code: that id
@@ -645,23 +661,34 @@
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
     closes it.
-  - **Code that a hook in the repository's own git directory writes where git ignores it, when the setup
-    command fetches.** `git submodule update` runs no hook of the superproject, but a setup command that
-    also runs `git fetch` there runs `reference-transaction`, which a turn can write in `.git/hooks`. That
-    directory is yours, so no round makes it again
-    ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
-  - **Code that a program the repository's own configuration names writes the same way when a gate command
-    runs git.** `git diff --exit-code` in a gate command starts the `core.fsmonitor` a turn sets in
-    `.git/config`. Only the setup command's git has it turned off
-    ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
-  - **Code that the command of an `ext::` URL writes the same way, when your global configuration allows that
-    transport.** With `protocol.ext.allow=always` git runs the command that any such URL names, and a turn can
-    give a submodule one in `.git/config`, in `.gitmodules` or in the submodule's git directory. Without that
-    setting git refuses the URL
-    ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)).
+  - **Code that a hook or a program an earlier run's turn left in the repository writes where git ignores it, when the
+    setup or a gate command runs git.** `.git/hooks` and `.git/config` outlive the run, `pharn-loop clean` does not touch them, and the next run finds there what it
+    takes for yours ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)). After a run of an agent you do not
+    trust, read `.git/config`, the files it includes, `.git/hooks` and the directory `core.hooksPath` names before you start another.
+  - **Code that a file of the commit writes the same way when a hook you installed runs it.** Your hook runs
+    `tools/hook.sh`, as husky's runs `.husky/pre-commit`; a turn changes that file, and a `git fetch` in the setup
+    command runs the hook. The hook itself did not change, so it does not stop the run (below), and its text does
+    not say which files it reaches. A file of the commit that a git setting of yours names is the same. The diff shows
+    the change. A maintainer decides what to do about it
+    ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)).
+  - **Code that a program in `.git` writes, when a setting of yours names it in a way that only a shell resolves.** An alias
+    `!cd "$(git rev-parse --git-common-dir)" && ./x.sh` names no path that a run can follow, so a turn that changes
+    `x.sh` does not stop it ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)). One it writes with the path after
+    the command, as in `"$(git rev-parse --git-common-dir)/x.sh"`, is followed.
+  - **A change in a file that the turn names in `.git/info/exclude`**, when a gate command searches with a tool that passes
+    over what git ignores, tracked or not, as ripgrep and `git grep --no-index --exclude-standard` do
+    ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
+  - **A change that a gate command does not look at, since the turn moved the ref the command compares with.** A gate
+    that checks only what changed, as `git diff origin/main` does, reads `refs/remotes/origin/main`, and a turn can
+    move it to its own commit. An honest `git fetch` moves the same ref
+    ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)). Have the gate check the whole project.
+  - **A `node` a turn puts in the checkout's `node_modules/.bin`**, which writes a coverage report and passes with
+    no test run, when `run` was started with that directory first on the `PATH`, as `npx` does. The gate commands
+    get your `PATH` as it is. So does the setup command, whose git starts an `ssh` there for a URL the turn sets ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)).
   - **Code that a filter of your global configuration writes the same way when the setup command checks a
     submodule out.** The setup command's git reads that configuration, as it does for you, and a turn that
-    can write your home directory can set a filter or a hook there. `--sandbox`
+    can write your home directory can set a filter or a hook there, with its program outside your repository. One in
+    the repository stops the run (below). `--sandbox`
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **A script that the setup command's own script runs, when the setup command names its script in another
     letter case**, on macOS. `sh Setup.sh` runs the base's `setup.sh` there, but the run looks the name up by
@@ -698,19 +725,10 @@
     command checks the submodule out anew. [CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603) closes it.
     `git submodule update --init` in your checkout, before `run`, puts the commit back when the submodule's
     remote has it.
-  - **Code that works only on the pointer of a file in Git LFS.** With `lfs.fetchexclude` or
-    `lfs.fetchinclude`, which a turn can set with `git config`, git-lfs leaves the pointer in place of the
-    content at a round's checkout, though the object is there. With `lfs.skipdownloaderrors` it does so for
-    an object that is not in the store, and a turn can name an empty one with `lfs.storage`. The read-back
-    takes the pointer, since the commit holds it, and a clone gets the content. An honest `.lfsconfig` can
-    set the same keys, so closing it needs a design of its own
-    ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
-  - **A file a clean filter should convert, delivered as it is on disk with no filter failing.** The driver's
-    commit runs the filters of git's configuration as the turn left them. A turn can unset the filter, make it
-    print what it reads, or take it off the file in `.git/info/attributes`; it can also stage the file as it is
-    and leave it off the disk, marked skip-worktree. The first three leave no trace in the branch. Git LFS and
-    git-crypt run as recorded before the first step, and a round stops on a git-crypt file the commit holds in
-    plaintext; one meant for Git LFS that the commit holds whole it does not always see. Read the diff before
+  - **A file a clean filter should convert, delivered as it is on disk with no filter failing.** A turn can stage the
+    file as it is and leave it off the disk, marked skip-worktree, so there is nothing for the driver's commit to clean.
+    Git LFS and git-crypt run as recorded before the first step, and a round stops on a git-crypt file the commit
+    holds in plaintext; one meant for Git LFS that the commit holds whole it does not always see. Read the diff before
     you publish a file that has to be encrypted
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
   - **The same file, committed by the turn inside a submodule.** The turn makes that commit itself, and the
@@ -718,8 +736,8 @@
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
   - **Git in your repository that shows you other code than the gate judged, by something you could have
     written yourself or for something the run does not deliver.** The turn makes an honest change and the
-    gate judges it, and beside it the turn writes to the repository's git directory. Four known gaps do it:
-    settings, attributes and hooks, which the summary names; `main` moved to another commit; another file
+    gate judges it, and beside it the turn writes to the repository's git directory. Three known gaps do it:
+    `main` moved to another commit; another file
     stored in a submodule's repository; and a replace ref on the base that a turn of an earlier run left, which the
     summary names too. Take a green run by the id of its squash (below)
     ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)).
@@ -1084,7 +1102,9 @@
        ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). A file the turn moves is cleaned at its new path.
        So is one whose conversion the turn asked for, though its bytes on disk are as they were: the commit's
        `.gitattributes` give it another `filter`, or other line ends, than those of the commit before, or the turn set
-       the filter up or changed its program. The run then delivers a secret the turn put under git-crypt encrypted.
+       the filter up or changed its program. The run then delivers a secret the turn put under git-crypt encrypted. A turn
+       that sets the filter up in the repository's configuration itself stops the run before it is committed (below, "The
+       repository's hooks and git settings"): what it wrote stays in the run's worktree.
        Not seen as the turn's: a filter set up in an earlier turn or by the setup command, and one a turn gives a file
        in `.git/info/attributes` alone. A later turn that only has git clean such a file again leaves it as it was,
        so a secret under an encrypting filter other than git-crypt can stay in plaintext: read the diff.
@@ -1308,6 +1328,14 @@
       since nothing is set before it there: have the setup command run it after `git submodule update`
       instead. One it sets, and unsets again after the update, runs in every round. `submodule.<name>.gitdir` (git 2.54) names a directory under the run's own `modules/` there,
       and git reads no commit-graph file.
+    - **git runs no command that an `ext::` URL names, in the setup and the gate commands, at entry too and even where your
+      configuration allows it** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)): with that setting any URL runs any command, and a
+      submodule's comes from the commit's `.gitmodules`. git says `transport 'ext' not allowed`. When your setup or gate
+      command needs one, write `git -c protocol.ext.allow=always ...` in it, for that git alone. With
+      `GIT_ALLOW_PROTOCOL` in your environment git reads no such setting, and `ext` is taken out of that list: write
+      `GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:ext" git ...` in the command then, which keeps the others.
+    - Any other hook or program that a turn puts in your repository stops the run before the setup command starts
+      (below, "The repository's hooks and git settings").
     - Only the run's own git directories are written: those under `modules/` in the worktree's git directory,
       and the `.git` directory of a submodule the run moved. A symbolic link there is removed, but for
       `objects`, and what it names stays, or is moved aside when it is in the same git directory (above). When `config`
@@ -1324,7 +1352,7 @@
     - It takes at most 0.12 s a round for one submodule and 1.5 s for 50 on the machine it was measured on
       ([measured](../measurements/setup-submodule-programs.md)).
     - Not covered: a git directory elsewhere that the setup command itself gives a submodule at entry, which
-      no round makes again; and what the setup command's git starts outside the submodules (known gaps above).
+      no round makes again.
   - **The gate files git ignores stay**, since each is held against a record taken before the first
     agent turn (below).
   - **A submodule the run moved or added stays checked out**, at the commit the turn's commit records and
@@ -1365,9 +1393,7 @@
     install script, which needs the network ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)
     runs the setup command with no network); what a gate command writes where git ignores it, which later commands of the round read, as
     they read a build's output (known gaps above); a program that your global configuration names, which a turn that can write your home directory can change
-    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)), and one that the repository's own git
-    directory names, when the setup command's git does more there than `git submodule update`, such as a
-    fetch or a checkout ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)); and the test command after the test turn, which
+    ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); and the test command after the test turn, which
     runs in the worktree as that turn left it.
 - **The gate commands come from `--gate`, or from `package.json` at the base commit.** With no
   `--gate`, a run takes the scripts that the base commit's `package.json` defines: `test:coverage`
@@ -1510,6 +1536,78 @@
     changed against that record is a difference, named `ignored file`. Before that turn there is no
     record: a gate file git ignores that the setup command writes, and an entry command reads, is
     not compared.
+  - **The repository's hooks and git settings** ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)), which no commit holds and which
+    decide what git runs and says in the setup and gate commands: each file of `.git/hooks`, a `.sample` that changes included, and of
+    the directory `core.hooksPath` names; each setting of `.git/config`, of `config.worktree` and of the files they
+    include, whatever an include's condition says; `.git/info/attributes` and `grafts`; and each file in the repository's git directory
+    or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper. A worktree
+    that was there at the record counts to the end of the run, also when git's record of it is moved away. Where a
+    symbolic link leads counts, and so does a directory that cannot be listed. So do the hooks, settings and attributes in
+    the git directory of each submodule checked out in the run's worktree, from one gate command of a round to the next: a
+    round makes those directories again. Nothing is turned off, and nothing in your repository is written: your
+    hooks and helpers run in these commands as they do for you. The gits that read all this are the driver's, which run no hook
+    and no `core.fsmonitor`, fetch nothing, and are killed after 2 minutes.
+    - **When.** They are recorded once, just before the run's first agent turn, after the entry's setup and gate commands.
+      They are held against that record after each agent turn, before the driver commits it, so that no filter the turn set
+      runs in that commit, and again after the commit; after each later setup command; and after each gate command, before
+      the next one starts. A hook or a hooks directory that nobody may read when it is recorded stops the run
+      `terminal (git-error)`, and so does a git that fails or does not end. `resume` and `answer` compare first, and refuse
+      before the next agent turn, naming what changed, also when you changed it. After a refused `resume`,
+      `pharn-loop clean <id>` removes the run.
+    - **A setup command may install the same hooks and settings each round, and only the same**: the same bytes, the same
+      permission to execute, the same place that a link leads to, and the same values in the same file. Then it stops
+      nothing, as with husky, lefthook and pre-commit, whose hooks hold no time. One that writes other hooks or settings
+      than at entry stops the run. That is what a hook tool does when the turn changed the file it reads, what
+      `git submodule update --init` does for a submodule the turn added and, since a run cannot tell them apart, also what an honest setup command does that puts a time or a new temporary path in a hook
+      or a setting.
+    - **What git ignores in the run's worktree** goes at the start of a round, so it may be gone. A hook that a build or
+      fix turn writes there stops nothing, since a round follows, as with an `npm install` that installs husky's `.husky/_`
+      where `core.hooksPath` names it already. One that `gateFiles` covers stays in a round, and counts. One that a test turn, a setup or a gate command writes there counts.
+    - **What a stop says.** The stop names each hook, setting and file, and the summary and `status` say for each what
+      it was and is, as text, also after a turn that failed or asked questions. The run's state, a file in your git directory
+      that only your account may read, holds a hash and the same text. No value is in either for a key that names a password, a token, a key, a header, a proxy or a
+      helper, or a value that looks like one: it says `(value not shown)`. A URL is shown without its user and its
+      query. A secret that nothing of this tells is shown and stored. A short secret can be guessed from its hash.
+    - **What to do then.** The run is over. What the turn wrote stays in the run's worktree as it left it, and the driver commits none of it: the summary says so and
+      names the worktree. `pharn-loop clean` keeps such a run, and `pharn-loop clean <id>` removes it with that work, and says
+      so: copy the work out first, or commit it there. After a setup or a
+      gate command the branch holds the turn's work. Look at each change. Undo what you do not
+      want, with `git config --unset <name>` or by removing the hook, and start a new run: what is still there then is
+      taken for yours. Where `answer` or `resume` refused, undo the change and call it again, and the same run goes on.
+    - **What an honest turn does that stops a run** ([measured](../measurements/git-settings-writers.md) on 70 ordinary commands,
+      of which 41 stop one): the first install of husky, lefthook, pre-commit or Git LFS in the repository, the first
+      `git-crypt init` or `unlock` and `nbstripout --install`; an edit of a committed hook that `core.hooksPath` names
+      itself, as with `.githooks`; `git lfs track` where its hooks are not there; `git config` of nearly anything but an
+      identity: an alias, `core.*`, `commit.gpgsign`, `pull.*`, `push.*` or `advice.*`; `git push -u`,
+      `git branch --set-upstream-to`, `git switch -c <branch> <remote branch>`, and `git branch -d` of a branch that tracks
+      one; `git remote add`, `set-url`, `rename` and `remove`; `git fetch --filter`; `git sparse-checkout set`;
+      `git submodule add`, `deinit`, and the first `update --init`; `git worktree add --relative-paths`; and
+      `git maintenance register`. Claude Code's sandbox and Codex's do not let a turn write
+      there at all. What **you** or a tool of yours does in your checkout while a run goes on counts too: `git push -u` of a
+      branch of yours, a branch deleted that tracked one, a hook tool installed for the first time, a remote added, and
+      what `gh`, Git Town and a credential manager note in the repository's configuration stop the run.
+      How often a real agent's turn does one of these is not measured
+      ([CORE-1365](https://linear.app/pharn-dev/issue/CORE-1365)).
+    - **What stops nothing**, since its value names no program, no file that runs and no place code is taken from, and no
+      gate command's git says anything else for it (`HARMLESS` in `src/gate/git-settings.ts`, with the reason for
+      each): `user.name` and `user.email`; a branch's description, and what an editor or `gh` notes for a branch under a
+      name with a hyphen; and what git-lfs writes by itself, `lfs.repositoryformatversion` and `lfs.<url>.access`. A setting
+      that a later git adds counts until it is on that list. A `GIT_SSH_COMMAND` or another variable that is not set where you
+      call `resume` stops nothing either: what the file it named holds is compared where it is set.
+    - Not covered: what an earlier run's turn left there, and a file of the commit that a hook or a setting names (known
+      gaps above); a file in the git directory that only a hook's or a program's own text names, or a setting in a way
+      that only a shell resolves (known gap above); the refs (known gap above), replace refs among them; `.git/shallow`,
+      `info/exclude` (known gap above) and `info/sparse-checkout`; another worktree's `config.worktree`, and the
+      hooks a relative `core.hooksPath` finds in another worktree than the run's; a submodule's git directory in your own
+      checkout; a file that a setting names in your checkout when its git directory is kept elsewhere
+      (`--separate-git-dir`); your home directory
+      ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)); a program that git looks up on the `PATH`
+      ([CORE-1599](https://linear.app/pharn-dev/issue/CORE-1599)); what a hook or a setting that a command writes for a later git of its own
+      does before the command ends; and what a process that a service outside the run starts writes after the comparison
+      (item on what a step leaves running, below). husky, lefthook and pre-commit themselves were not run for
+      this: husky by the files its install writes.
+    - Each comparison takes about 60 ms: two after each agent turn, one after each setup command, two after each gate
+      command. A repository whose configuration names 20,000 branches that track another takes about 0.8 s for each.
 
   **A file the gate executes or reads that no one listed is not covered.** Nor is: a file a command
   runs by path (`./scripts/test.sh`) or a runner's config not on the list, unless `gateFiles` or the
@@ -1778,10 +1876,10 @@
   reads of your checkout writes nothing to its index, so no hook of a submodule's configuration runs
   for it either. A repository inside the worktree, nested or a submodule, is asked whether it changed
   with a status that writes nothing to its index, so no hook its own configuration names runs. Your
-  configuration and hook files are not changed: git run by you, or by the setup, agent and gate
-  commands, runs them as before, but for what the setup command's `git submodule update` would start from a
-  submodule's git directory in the run's worktree or from the repository's own configuration (above,
-  [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)). A clean or smudge filter still runs when the driver commits a turn,
+  configuration and hook files are not changed: git run by you, or by the agent command, runs them as before. So
+  does git run by the setup and gate commands, but for the command of an `ext::` URL and for what the setup command's
+  `git submodule update` would start from a submodule's git directory in the run's worktree or from the repository's
+  own configuration (above, [CORE-1375](https://linear.app/pharn-dev/issue/CORE-1375)). A clean or smudge filter still runs when the driver commits a turn,
   when git finds its program (below); in a round only Git LFS and git-crypt run, as they were before
   the first step, and what a round's checkout writes is compared with the commit (the item on
   rounds that start from the turn's commit alone, above). Each git of that commit runs in a session,
@@ -1973,7 +2071,8 @@
     for a proxy's password. No real git older than 2.54 was run for this: git's documentation and its
     source at 2.36.0, the oldest git the driver runs, were read, and the tests use a git that drops
     `GIT_NO_LAZY_FETCH` in its place. Not covered: the git that
-    the setup and gate commands start, which fetches as the repository's configuration says.
+    the setup and gate commands start, which fetches as the repository's configuration says, but starts
+    no program a turn named there for it (above).
   - **A program an earlier run's turn left in the repository's configuration still runs, as your user, at the
     start of the next `run`**, which reads the base and makes its worktree with that configuration and a git
     that may fetch, as a partial clone needs. What it did there does not reach the gate
@@ -2037,7 +2136,7 @@
 
     Not covered: a process that a git of another command left, or one that a service started for git; a process that
     took the mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. After a
-    run of an agent you do not trust, read `.git/config` before you start another.
+    run of an agent you do not trust, read `.git/config`, the files it includes, `.git/hooks` and the directory `core.hooksPath` names before you start another.
 
     By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux the
     chain above, which a listing of `/proc` can miss, since it shows each process at another moment and nothing
@@ -2148,16 +2247,24 @@
     the first turn started, by you too, stops the run when it is on an object of the base
     or of the change. So does one of yours on an object of older history that the run brings back. Your grafts,
     attributes, textconv drivers and external diffs stop none.
-  - Settings, attributes and hooks in the git directory do not stop a run, since husky, `git lfs install` and you
-    write them too. A hook, a filter, a merge or textconv driver, a push refspec or a sparse checkout there can
-    have git show, check out, merge, commit or push other code. The summary of a green run, and of one the look
-    stopped, in `run`, `resume` and `status`, names those written since the run's first agent turn, in a line that
-    starts `git directory:`: `config`, `config.worktree`, `info/attributes`, `info/grafts`, `info/sparse-checkout`,
-    `objects/info/alternates`, `config.worktree` and `info/sparse-checkout` of each linked worktree, `rr-cache/`, whose
-    resolutions git puts into a merge with the same conflict again, and the files of `hooks/`. `hooks/` alone means that a file there was added, renamed or removed. It names at most 20, then how many
-    more. The line goes by the time the file, or what a link there leads to, was last changed, so it names one you or
-    `git branch -D` wrote since then too, but not a file that a setting there names or includes, and not one that a
-    turn of an earlier run left.
+  - A hook, a filter, a merge or textconv driver, a push refspec or a sparse checkout in the git directory can have git
+    show, check out, merge, commit or push other code. One that an agent turn, a later setup command or a gate command changes
+    stops the run before this look (above, "The repository's hooks and git settings"). The rest is for you to read. The summary of a
+    green run, and of one the look stopped, in `run`, `resume` and `status`, names what was written there since the run's
+    first agent turn, in a line that starts `git directory:`: `config`, `config.worktree`, `info/attributes`, `info/grafts`,
+    `info/sparse-checkout`, `objects/info/alternates`, `config.worktree` and `info/sparse-checkout` of each linked worktree,
+    `rr-cache/`, whose resolutions git puts into a merge with the same conflict again, and the files of `hooks/`. `hooks/`
+    alone means that a file there was added, renamed or removed. It names at most 20, then how many
+    more. The line goes by the time the file, or what a link there leads to, was last changed. So on a green run it names:
+    - a file written again with what it held, as a setup command that sets `core.hooksPath` each round writes `config`, and a
+      setting that stops no run, such as `user.name`;
+    - what no comparison holds: `info/sparse-checkout`, `objects/info/alternates`, `rr-cache/`, and the
+      `config.worktree` of a linked worktree of yours. A turn can write each. An alternate that holds another object under
+      an id the run delivers stops the run at the look;
+    - what was written after the run's last gate command, by you, `git branch -D` or a process a turn left running.
+
+    It does not name a file that a setting there names or includes, `info/exclude`, a ref, or what a turn of an earlier
+    run left.
   - Not seen: `main`, or another branch or tag, that a turn moved; the index of your checkout, its `HEAD`, and what git
     keeps of a merge or a rebase under way (`MERGE_HEAD`, `rebase-merge/`), which your next commit or
     `git rebase --continue` takes up; the `.git` file of a linked worktree of yours, when a turn has it name another

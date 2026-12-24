@@ -31,6 +31,7 @@ import {
   type Conversions,
   type GateSandbox,
   type GateWatch,
+  type GitSetting,
   type InFlight,
   isAgentTurn,
   type Place,
@@ -62,6 +63,12 @@ import { tailText } from "./tail.js";
 // on the gate files git ignores, against the record taken just before that turn. A change stops the run before any
 // later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
 // (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
+// The same holds for the repository's hooks and git settings, which no commit holds (CORE-1577): the `gitSettings` port
+// records them once, just before the first agent turn, when the entry's setup and gate commands have run, and
+// `gitSettingChanges` names what is not as that right after each agent turn, each later setup command, which installs what
+// the turn's commit says, and each gate command. After an agent turn they are compared before its commit, which can start a
+// filter, and again after it: a turn that changed one is not committed. A round makes the git directories of its submodules
+// again, so those are recorded at its first gate command, and held against that by each gate command of the round.
 // After each entry or gate command, and the test command after the test turn, the `changedFiles` port names the files
 // the work tree then held changed from the tree the step before it left: a gate command judges the turn's commit, which
 // a green run delivers, so one that changed a file git does not ignore stops the run before any later command reads it
@@ -221,6 +228,9 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     watch: { scripts: [...options.watch.scripts], keys: [...options.watch.keys], files: [...options.watch.files] },
     ignoredGateFiles: null,
     replacedBeforeTurns: null,
+    gitSettings: null,
+    submoduleSettings: null,
+    gitSettingChanges: [],
     baseCoverage: null,
     submodulesBeforeTurns: null,
     alteredSubmodulesBeforeTurns: null,
@@ -289,6 +299,8 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   }
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
+  const changed = await settingsRefusal(state, ports);
+  if (changed !== null) return { kind: "refused", reason: changed };
   const self = await driverOf(ports);
 
   // A step in flight with no process id never ran: its command waits until its id is recorded. It is run again.
@@ -382,6 +394,9 @@ async function resumeAfterLeft(stopped: RunState, ports: Ports): Promise<ResumeR
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
   const left = await leftBy(state, turn, ports);
   if (left !== null) return { kind: "refused", reason: beforeResume(left) };
+  // After that one: what the turn left could have changed a hook until it ended.
+  const changed = await settingsRefusal(state, ports);
+  if (changed !== null) return { kind: "refused", reason: changed };
   const unsupported = await agentRefusal(state, ports);
   if (unsupported !== null) return { kind: "refused", reason: unsupported };
   const setAside = mayHoldOthersFiles(state, ports);
@@ -424,6 +439,8 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
   if (refused !== null) return { kind: "refused", reason: refused };
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
+  const changed = await settingsRefusal(state, ports);
+  if (changed !== null) return { kind: "refused", reason: changed };
   // Asked before the answers are taken: a refused answer leaves the run stopped on its questions, to answer again.
   const unsupported = await agentRefusal(state, ports);
   if (unsupported !== null) return { kind: "refused", reason: unsupported };
@@ -450,6 +467,51 @@ function mayHoldOthersFiles(state: RunState, ports: Ports): boolean {
     return ports.touchedSince({ root: state.root });
   } catch {
     return true;
+  }
+}
+
+/** The hooks and settings a refusal names at most: the rest are counted. */
+const SETTINGS_NAMED_AT_MOST = 5;
+
+/**
+ * Why the repository's hooks and git settings keep `state`, a run no driver runs, from going on, or null when they do not:
+ * the turn that asked, or someone since, changed them. Asked before a turn that would stop for it is paid for.
+ */
+export async function settingsRefusal(
+  state: RunState,
+  ports: Pick<Ports, "gitSettingChanges">,
+): Promise<string | null> {
+  const { inFlight, gitSettings, submoduleSettings, root } = state;
+  const keep = keptByRound(state);
+  // An agent turn that started is not run again. A setup command that did may be half done: it runs again, and is compared
+  // once it ends.
+  const half = inFlight !== null && inFlight.pid !== null && (inFlight.kind === "setup" || isAgentTurn(inFlight.kind));
+  if (gitSettings === null || half) return null;
+  // A round removes what git ignores in the work tree. A run that stopped has asked, in a build turn, which runs again.
+  const due = inFlight ?? (state.stop === null ? currentStep(state) : null);
+  const starts = due !== null && startsRound(state, due);
+  const precedesRound = starts || due === null || due.kind === "build" || due.kind === "fix";
+  const leaves = starts && inFlight !== null ? "all" : precedesRound ? "hooks" : "nothing";
+  // A round that starts again makes the submodules' git directories again, and records them again.
+  const inRound = due?.kind === "gate" && !starts && submoduleSettings?.iteration === due.iteration;
+  const round = inRound ? submoduleSettings : null;
+  try {
+    const changes = [
+      ...(await ports.gitSettingChanges({ root, of: "repository", keep, before: gitSettings, leaves })),
+      ...(round === null
+        ? []
+        : await ports.gitSettingChanges({ root, of: "submodules", keep, before: round.settings, leaves: "nothing" })),
+    ];
+    if (changes.length === 0) return null;
+    const named = changes.slice(0, SETTINGS_NAMED_AT_MOST).map(({ says }) => says);
+    if (changes.length > named.length) named.push(`${changes.length - named.length} more`);
+    return (
+      `the repository's hooks or git settings changed since the run recorded them: ${named.join("; ")}. They decide what ` +
+      "git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which takes " +
+      `them as they are; pharn-loop clean ${state.id} removes this one`
+    );
+  } catch (error) {
+    return `the repository's git settings cannot be read: ${message(error).trim()}`;
   }
 }
 
@@ -571,12 +633,23 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     if (isAgentTurn(step.kind) && (state.ignoredGateFiles === null || state.submodulesBeforeTurns === null)) {
       const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, state, step);
       const submodules = ignored === null ? null : readSubmodulesBeforeTurns(ports, state, step);
+      const settings =
+        submodules === null
+          ? null
+          : (state.gitSettings ??
+            (await readGitSettings(ports, { ...state, ignoredGateFiles: ignored }, step, "repository")));
       const replaced =
-        submodules === null ? null : (state.replacedBeforeTurns ?? (await readReplaced(ports, state, step)));
+        settings === null ? null : (state.replacedBeforeTurns ?? (await readReplaced(ports, state, step)));
       state =
-        ignored === null || submodules === null || replaced === null
+        ignored === null || submodules === null || settings === null || replaced === null
           ? stopRun(state, "git-error", stepName(step))
-          : { ...state, ignoredGateFiles: ignored, replacedBeforeTurns: replaced, ...submodules };
+          : {
+              ...state,
+              ignoredGateFiles: ignored,
+              gitSettings: settings,
+              replacedBeforeTurns: replaced,
+              ...submodules,
+            };
       ports.store.write(state);
       if (state.stop !== null) break;
     }
@@ -650,6 +723,20 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         ports.store.write(state);
         break;
       }
+    }
+    // The setup command, or the round's start, has made the submodules' git directories again.
+    if (
+      step.kind === "gate" &&
+      state.gateIndex === 0 &&
+      (commitTree !== null || state.submoduleSettings?.iteration !== step.iteration)
+    ) {
+      const settings = await readGitSettings(ports, state, step, "submodules");
+      if (settings === null) {
+        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        ports.store.write(state);
+        break;
+      }
+      state = { ...state, submoduleSettings: { iteration: step.iteration, settings } };
     }
     let inFlightState: RunState = {
       ...state,
@@ -755,10 +842,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const asked = step.kind === "build" && alone && questions !== null && leftAsWas(ports, state);
     // A test turn that answered that the task has no behaviour to test, and changed nothing, is not committed either.
     const untestable = step.kind === "test" && alone && result.untestable === true && leftAsWas(ports, state);
+    // The hooks and git settings are compared before the turn is committed: the commit runs the filters they name, and one
+    // that the turn set could put them back (CORE-1577). A turn that changed one is not committed. One that asked is not
+    // stopped for it here: the summary names the change, and `answer` refuses.
+    const leaves = step.kind === "test" ? "nothing" : "hooks";
+    const altered = promptPath === null ? [] : await readSettingChanges(ports, state, step, leaves);
+    const held = altered === "unreadable" || (altered.length > 0 && !asked);
     const uncommitted =
-      promptPath === null || asked || untestable ? null : await commitTurn(ports, state, step, programs);
-    const committed = uncommitted === null;
+      promptPath === null || asked || untestable || held ? null : await commitTurn(ports, state, step, programs);
     const notCommitted = uncommitted?.why ?? null;
+    const committed = uncommitted === null && !held;
     left = uncommitted?.left ?? left;
     // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit
     // to the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
@@ -782,7 +875,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const notCopied = copy !== null && "stop" in copy ? copy.stop : null;
     const objects = copy !== null && !("stop" in copy) ? copy.objects : undefined;
     const compared = objects !== undefined && workTree !== null;
-    const gateChanges = compared ? readGateChanges(ports, state, step, workTree.tree, objects) : null;
+    const definition = compared ? readGateChanges(ports, state, step, workTree.tree, objects) : null;
+    // After the commit of a turn, which may have run a script of the turn's by a filter that was there, once more.
+    const settingChanges =
+      held || asked
+        ? altered
+        : ran && !isCheck
+          ? await readSettingChanges(ports, state, step, promptPath === null ? "nothing" : leaves)
+          : [];
+    const gateChanges = definition === "unreadable" || settingChanges === "unreadable" ? "unreadable" : definition;
+    const settingNames = settingChanges === "unreadable" || asked ? [] : settingChanges.map(({ name }) => name);
     // A later setup command checks out submodules, which the commit records: only the trees a commit holds are compared.
     const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
     const changed =
@@ -868,17 +970,20 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       tests: tests === null ? null : { ...tests },
       untestable,
       nonTests: nonTests === "unreadable" ? null : nonTests,
-      gateChanges: gateChanges === "unreadable" ? null : gateChanges,
+      gateChanges:
+        gateChanges === "unreadable" || (gateChanges === null && settingNames.length === 0)
+          ? null
+          : [...(gateChanges ?? []), ...settingNames],
       changedFiles: changedFiles === "unreadable" ? null : changedFiles,
       unrecordedSubmodules: submodules === "unreadable" ? null : (submodules?.unrecorded ?? null),
       notCheckedOut: submodules === "unreadable" ? null : (submodules?.notCheckedOut ?? null),
       writtenFiles: writtenFiles === "unreadable" ? null : writtenFiles,
     };
     // A turn that cannot be committed, a work tree that cannot be read, or a step whose change of the gate cannot be read,
-    // cannot be judged by any later step.
+    // cannot be judged by any later step. A turn that changed a hook or a git setting has no tree to judge, and stops for
+    // that.
     const after =
-      workTree === null ||
-      !committed ||
+      (!held && (workTree === null || !committed)) ||
       notCopied !== null ||
       gateChanges === "unreadable" ||
       nonTests === "unreadable" ||
@@ -890,7 +995,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         ? stopRun(
             state,
             "git-error",
-            notCopied ?? (committed ? stepName(step) : `${stepName(step)}: not committed: ${notCommitted}`),
+            notCopied ?? (notCommitted === null ? stepName(step) : `${stepName(step)}: not committed: ${notCommitted}`),
           )
         : next(state, {
             exitCode,
@@ -906,6 +1011,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             untestable,
             nonTests: nonTests ?? [],
             gateChanges: gateChanges ?? [],
+            settingChanges: settingNames,
             changedFiles: changedFiles ?? [],
             writtenFiles: writtenFiles ?? [],
             headMoved,
@@ -917,8 +1023,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // stop the run otherwise, how the run goes on is kept with the stop: a resume does, once none of it runs any more.
     const beside: RunState =
       left === null || after.stop !== null
-        ? // The stop of a turn that is not committed says why in its step already.
-          { ...after, stop: after.stop === null ? null : withLeft(after.stop, left, committed) }
+        ? // The stop of a turn that could not be committed says why in its step already.
+          { ...after, stop: after.stop === null ? null : withLeft(after.stop, left, notCommitted === null) }
         : {
             ...after,
             phase: "stopped",
@@ -930,7 +1036,13 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // The digest of the base round's coverage report the check at entry kept: later checks hold the kept file to it.
     const kept = typeof result.keptCoverage === "string" ? { baseCoverage: result.keptCoverage } : {};
     const ended = look !== null && "stop" in look ? stopRun(state, "git-error", look.stop, look.why) : beside;
-    state = { ...ended, ...kept, inFlight: null, steps: [...state.steps, record] };
+    state = {
+      ...ended,
+      ...kept,
+      gitSettingChanges: settingChanges === "unreadable" ? null : settingChanges.map(({ says }) => says),
+      inFlight: null,
+      steps: [...state.steps, record],
+    };
     ports.store.write(state);
     ports.store.appendLog(state.id, record);
     // No mark while what may be a person's file has not been set aside yet: a driver killed before the next round would
@@ -995,7 +1107,7 @@ async function leaveCommitAlone(
   objects: string,
 ): Promise<string | null> {
   try {
-    const keep = Object.keys(state.ignoredGateFiles ?? {});
+    const keep = keptByRound(state);
     const before = committedTree(treeBeforeTurns(state));
     const aside = ports.checkOutAlone({
       root: state.root,
@@ -1035,6 +1147,9 @@ async function leaveCommitAlone(
     return null;
   }
 }
+
+/** The files git ignores that a round's start leaves in the work tree: the gate files that were there before the turns. */
+const keptByRound = (state: Pick<RunState, "ignoredGateFiles">): string[] => Object.keys(state.ignoredGateFiles ?? {});
 
 /** The most ids of objects, or files git shows otherwise, that a stop names; past it, one more entry counts the rest. */
 const MAX_NAMED_OBJECTS = 20;
@@ -1393,6 +1508,26 @@ function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record
 }
 
 /**
+ * The repository's hooks and git settings just before the run's first agent turn, or those of its submodules just before the
+ * first gate command of a round, `step`; null when they cannot be read: why is written to the output.
+ */
+async function readGitSettings(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  of: "repository" | "submodules",
+): Promise<Record<string, GitSetting> | null> {
+  try {
+    return await ports.gitSettings({ root: state.root, of, keep: keptByRound(state) });
+  } catch (error) {
+    ports.output(
+      `pharn-loop: cannot read the ${of === "repository" ? "repository's" : "submodules'"} git settings before ${stepName(step)}: ${message(error)}\n`,
+    );
+    return null;
+  }
+}
+
+/**
  * The objects of the base that replace refs stand in for before `step`, the run's first agent turn, or null when they cannot
  * be read: why is written to the output. Named there, since the run works on what the commits record. They count as the
  * person's: one that a turn of an earlier run left cannot be told from them.
@@ -1411,6 +1546,31 @@ async function readReplaced(ports: Ports, state: RunState, step: Step): Promise<
   } catch (error) {
     ports.output(`pharn-loop: cannot read the replace refs before ${stepName(step)}: ${message(error)}\n`);
     return null;
+  }
+}
+
+/**
+ * What of the repository's hooks and git settings is not as the run recorded it after `step`, and after a gate command what
+ * of its submodules': nothing before that record. `leaves` is as `gitSettingChanges` takes it. "unreadable" when the port
+ * could not say: why is written to the output.
+ */
+async function readSettingChanges(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  leaves: "nothing" | "hooks",
+): Promise<readonly { name: string; says: string }[] | "unreadable"> {
+  const { root, gitSettings, submoduleSettings } = state;
+  const keep = keptByRound(state);
+  if (gitSettings === null) return [];
+  try {
+    const changes = await ports.gitSettingChanges({ root, of: "repository", keep, before: gitSettings, leaves });
+    if (step.kind !== "gate" || submoduleSettings === null) return changes;
+    const before = submoduleSettings.settings;
+    return [...changes, ...(await ports.gitSettingChanges({ root, of: "submodules", keep, before, leaves }))];
+  } catch (error) {
+    ports.output(`pharn-loop: cannot read the repository's git settings after ${stepName(step)}: ${message(error)}\n`);
+    return "unreadable";
   }
 }
 

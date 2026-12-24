@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 30;
+export const STATE_VERSION = 31;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -362,6 +362,24 @@ export interface Conversions {
   keys: Record<string, string>;
 }
 
+/** One of the repository's hooks, git settings or files they name, as a run records it (src/gate/git-settings.ts). */
+export interface GitSetting {
+  /** A hash of all that counts of it. */
+  hash: string;
+  /** What it is, as text for people: no value that may hold a secret. */
+  shows: string;
+  /**
+   * Which change of it stops no run: that it is gone, or that it is new or gone, as what a setting names comes and goes with
+   * the setting, which counts itself. null when each stops one.
+   */
+  passes: "added or removed" | "removed" | null;
+  /**
+   * What of it a round's start removes from the run's work tree: a hook that git ignores there, or a file of settings with
+   * all it sets. null for what stays.
+   */
+  goes: "hook" | "file" | null;
+}
+
 export interface RunState {
   version: typeof STATE_VERSION;
   id: string;
@@ -432,6 +450,22 @@ export interface RunState {
    * agent turn; null until then. Each later comparison holds the work tree's against it.
    */
   ignoredGateFiles: Record<string, string> | null;
+  /**
+   * The repository's hooks and git settings, each by its name, as the `gitSettings` port gave them just before the run's
+   * first agent turn; null until then. Each agent turn, each later setup command and each gate command is held against it
+   * (CORE-1577).
+   */
+  gitSettings: Record<string, GitSetting> | null;
+  /**
+   * The same for the submodules' git directories in the run's worktree, as they were just before the first gate command of
+   * `iteration`, since a round makes them again: each gate command of that round is held against it. null until then.
+   */
+  submoduleSettings: { iteration: number; settings: Record<string, GitSetting> } | null;
+  /**
+   * What those that the last step changed were and are, a line for people each, as the `gitSettingChanges` port says it. Null
+   * when that could not be read.
+   */
+  gitSettingChanges: string[] | null;
   /**
    * The objects of the base that a replace ref in the repository stood in for just before the run's first agent turn, each
    * with the one git showed, as the `replacedObjects` port gave them; null until then. They are the person's: the look at
@@ -691,6 +725,16 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
+  if (state.gitSettings !== null) settings(state.gitSettings, "gitSettings");
+  if (state.submoduleSettings !== null) {
+    const round = record(state.submoduleSettings, "submoduleSettings");
+    count(round.iteration, "submoduleSettings.iteration", 1);
+    settings(round.settings, "submoduleSettings.settings");
+  }
+  if (state.gitSettingChanges !== null) {
+    if (!Array.isArray(state.gitSettingChanges)) throw new StateError("gitSettingChanges is not a list");
+    for (const [index, line] of state.gitSettingChanges.entries()) text(line, `gitSettingChanges[${index}]`);
+  }
   if (state.replacedBeforeTurns !== null) {
     for (const [id, to] of Object.entries(record(state.replacedBeforeTurns, "replacedBeforeTurns"))) {
       if (id === "" || typeof to !== "string" || to === "") {
@@ -941,6 +985,19 @@ function stepRecord(value: unknown, name: string): void {
     for (const [index, path] of step.writtenFiles.entries()) text(path, `${name}.writtenFiles[${index}]`);
     if (!GATE_COMMANDS.has(step.kind as string)) {
       throw new StateError(`${name}.writtenFiles is set, and the step is not a gate command`);
+    }
+  }
+}
+
+/** Checks `value`, what the `gitSettings` port gave. */
+function settings(value: unknown, field: string): void {
+  for (const [name, entry] of Object.entries(record(value, field))) {
+    const { hash, shows, passes, goes } = record(entry, `${field}[${JSON.stringify(name)}]`);
+    const known =
+      [null, "removed", "added or removed"].some((one) => one === passes) &&
+      [null, "hook", "file"].some((one) => one === goes);
+    if (name === "" || typeof hash !== "string" || hash === "" || typeof shows !== "string" || !known) {
+      throw new StateError(`${field} has an entry that is not a setting: ${JSON.stringify(name)}`);
     }
   }
 }

@@ -728,7 +728,7 @@ describe("resume refuses", () => {
     writeRunState(repo, { ...readRunState(repo, id), version: 28 } as unknown as RunState);
     const before = readFileSync(statePath(repo, id), "utf8");
     const reason =
-      "cannot read its state: version is 28, not 30: the pharn-loop that started the run can go on with it or clean it, " +
+      "cannot read its state: version is 28, not 31: the pharn-loop that started the run can go on with it or clean it, " +
       "or remove it by hand as docs/LIMITS.md says";
     expect(await resumeRun(id, fixturePorts(repo))).toEqual({ kind: "refused", reason });
     expect(await runCli(["resume", id], repo)).toEqual({

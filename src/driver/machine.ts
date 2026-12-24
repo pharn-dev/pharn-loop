@@ -158,8 +158,9 @@ import { type Cause, stopReason } from "./stops.js";
 // read, nor those of a turn that changed a file. A1 is `withAnswers`: `answerRun` applies it to a run stopped on E13,
 // once, and the build turn runs again with the answers in its prompt.
 // E14 comes after E13, since a turn that asked committed nothing, and before E12 and the gate: a turn that changed how
-// the gate runs, a package script a gate command calls, a package.json key of the gate's tools or a gate file, is not
-// judged by the gate it changed. A person decides. S3, E15 and E16 hold every other step but the check to the same
+// the gate runs, a package script a gate command calls, a package.json key of the gate's tools, a gate file, or one of the
+// repository's hooks and git settings, is not judged by the gate it changed. A person decides. S3, S5, E15 and E16 hold
+// every other step but the check to the same
 // rule, after the work tree it leaves, so no later command reads a change: a command that rewrites a gate file in a
 // round that would end green stops the run all the same. S3 and E15 run on the base, before any agent turn, so the
 // project's own commands changed the gate: the run is blocked at entry. They come after S2 and E4, which say the
@@ -307,6 +308,11 @@ export interface StepOutcome {
    */
   gateChanges: readonly string[];
   /**
+   * The repository's hooks and git settings that are not as the run recorded them, as the `gitSettingChanges` port named
+   * them; empty before that record and when each is.
+   */
+  settingChanges: readonly string[];
+  /**
    * For an entry or gate command, the test command after the test turn and the setup command of a later round, the files
    * it changed in the work tree that git does not ignore, as the `changedFiles` port named them, and for that setup
    * command also those of the commit it left off the disk, as the `leftOutFiles` port named them; empty for any other
@@ -425,8 +431,8 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
   if (step.kind === "setup") {
     if (step.iteration > 0) return afterRoundSetup(state, step, outcome);
     if (exitCode !== 0) return stopRun(state, "setup-failed", stepName(step)); // S2
-    if (outcome.gateChanges.length > 0) {
-      return stopRun(state, "gate-changed-at-entry", gateChangesStep(step, outcome.gateChanges)); // S3
+    if (changesGate(outcome)) {
+      return stopRun(state, "gate-changed-at-entry", gateChangesStep(step, outcome)); // S3
     }
     return { ...state, phase: "entry", gateIndex: 0, round: [] }; // S1
   }
@@ -436,8 +442,8 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     if (outcome.offHistory !== null) {
       return stopRun(state, "git-error", `${stepName(step)}: ${offHistoryLine(outcome.offHistory)}`); // E19
     }
-    if (outcome.gateChanges.length > 0) {
-      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E14
+    if (changesGate(outcome)) {
+      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome)); // E14
     }
     if (outcome.untestable) return startBuild(state, { kind: "off", why: "no-behaviour" }); // T1
     if (outcome.nonTests.length > 0) {
@@ -449,8 +455,8 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
   }
   if (step.kind === "test-run") {
     if (exitCode === null || (!timedOut && cannotStart(exitCode))) return stopRun(state, "gate-error", stepName(step)); // E4
-    if (outcome.gateChanges.length > 0) {
-      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E16
+    if (changesGate(outcome)) {
+      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome)); // E16
     }
     if (changedByCommand(outcome)) {
       return stopRun(state, "gate-changed-files", changedStep(step, outcome)); // E17
@@ -474,8 +480,8 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     if (outcome.offHistory !== null) {
       return stopRun(state, "git-error", `${stepName(step)}: ${offHistoryLine(outcome.offHistory)}`); // E19
     }
-    if (outcome.gateChanges.length > 0) {
-      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // E14
+    if (changesGate(outcome)) {
+      return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome)); // E14
     }
     const submodules = submodulesLine(outcome.unrecordedSubmodules, outcome.notCheckedOut);
     if (submodules !== null) return redGate(state, `${stepName(step)}: ${submodules}`); // E18
@@ -520,9 +526,9 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
     return stopRun(state, "check-error", stepName(step)); // C3
   }
   if (exitCode === null || (!timedOut && cannotStart(exitCode))) return stopRun(state, "gate-error", stepName(step)); // E4
-  if (outcome.gateChanges.length > 0) {
+  if (changesGate(outcome)) {
     const cause = step.kind === "entry" ? "gate-changed-at-entry" : "gate-command-changed";
-    return stopRun(state, cause, gateChangesStep(step, outcome.gateChanges)); // E15, E16
+    return stopRun(state, cause, gateChangesStep(step, outcome)); // E15, E16
   }
   if (changedByCommand(outcome)) {
     const cause = step.kind === "entry" ? "gate-changed-files-at-entry" : "gate-changed-files";
@@ -553,8 +559,8 @@ export function next(current: RunState, outcome: StepOutcome): RunState {
 /** The state after the setup command ran on the turn's commit, before the gate of that round. */
 function afterRoundSetup(state: RunState, step: Step, outcome: StepOutcome): RunState {
   if (outcome.exitCode === null) return stopRun(state, "gate-error", stepName(step)); // S4
-  if (outcome.gateChanges.length > 0) {
-    return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome.gateChanges)); // S5
+  if (changesGate(outcome)) {
+    return stopRun(state, "gate-command-changed", gateChangesStep(step, outcome)); // S5
   }
   if (outcome.headMoved !== null) return stopRun(state, "gate-changed-files", changedStep(step, outcome)); // S6
   if (outcome.timedOut) {
@@ -682,14 +688,29 @@ export function namedEntries(entries: readonly string[], what: string): string {
   return `${named}${more > 0 ? `, and ${more} more` : ""} ${what}`;
 }
 
+/** True when what decides the gate is not as it was: its definition, or the repository's hooks and git settings. */
+function changesGate({ gateChanges, settingChanges }: StepOutcome): boolean {
+  return gateChanges.length + settingChanges.length > 0;
+}
+
 /**
- * How a stop on S3, E14, E15 or E16 names its step: `build (iteration 1): package.json script "test", file
- * "vitest.config.ts" changed from the base`, with at most MAX_NAMED_CHANGES entries named and the rest counted.
+ * How a stop on S3, S5, E14, E15 or E16 names its step: `build (iteration 1): package.json script "test", file
+ * "vitest.config.ts" changed from the base`, or `git setting "core.fsmonitor" changed since the run recorded it`, or both,
+ * with at most MAX_NAMED_CHANGES entries of each named and the rest counted.
  */
-function gateChangesStep(step: Step, changes: readonly string[]): string {
-  const more = changes.length - MAX_NAMED_CHANGES;
-  const named = changes.slice(0, MAX_NAMED_CHANGES).join(", ");
-  return `${stepName(step)}: ${named}${more > 0 ? `, and ${more} more` : ""} changed from the base`;
+function gateChangesStep(step: Step, { gateChanges, settingChanges }: StepOutcome): string {
+  const listed = (changes: readonly string[]): string => {
+    const more = changes.length - MAX_NAMED_CHANGES;
+    return `${changes.slice(0, MAX_NAMED_CHANGES).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+  };
+  const parts: string[] = [];
+  if (gateChanges.length > 0) parts.push(`${listed(gateChanges)} changed from the base`);
+  if (settingChanges.length > 0) {
+    parts.push(
+      `${listed(settingChanges)} changed since the run recorded ${settingChanges.length === 1 ? "it" : "them"}`,
+    );
+  }
+  return `${stepName(step)}: ${parts.join(", and ")}`;
 }
 
 /** True when an agent turn of the run was already killed at its time limit. */

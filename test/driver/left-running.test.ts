@@ -2,7 +2,7 @@
 // looked for before the driver makes the commit a green run delivers, and before it looks at
 // what git shows of that commit (CORE-1534): a process still there could write to the repository between that look and the
 // delivery.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { getPriority } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
@@ -108,6 +108,47 @@ test("a turn that leaves a process names it in the stop and in status, and a res
   expect(state.stop).toMatchObject({ stop: "green" });
   // The turn did not run again.
   expect(state.steps.map(({ kind }) => kind)).toEqual(["entry", "check", "build", "gate", "check"]);
+}, 120_000);
+
+test("a turn that changes a hook too stops for that and is not committed, with the process named, and a resume refuses a hook changed since the turn", async () => {
+  letEndSoon();
+  const repo = driverRepo({ ".pharn/loop.json": '{ "testFirst": "never" }\n' });
+  onTestFinished(repo.cleanup);
+  const file = join(dirname(repo.dir), "left");
+  const pid = (): number => Number(readFileSync(file, "utf8"));
+  const ends = (): void => {
+    if (existsSync(file) && isAlive(pid())) process.kill(pid(), "SIGKILL");
+    rmSync(file, { force: true });
+  };
+  onTestFinished(ends);
+  const runs = (agent: string) =>
+    runCli(["run", "Make the feature", "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
+  const hook = join(repo.dir, ".git/hooks/post-checkout");
+  const writes = `mkdir -p ${dirname(hook)}; printf '#!/bin/sh\\n' > ${hook}; chmod +x ${hook}`;
+
+  // CORE-1577 holds the turn before its commit, and what it left is named beside that.
+  const both = await runs(`${leavesOne(file)}; ${writes}`);
+  const stopped = readRunState(repo, printedRunId(both.stdout));
+  expect(stopped.stop).toMatchObject({ stop: "needs-person", cause: "gate-command-changed" });
+  expect(stopped.stop?.goesOn).toBeUndefined();
+  expect(stopped.stop?.left).toEqual(expect.arrayContaining([expect.objectContaining({ pid: pid() })]));
+  expect(stopped.steps.at(-1)).toMatchObject({ kind: "build", tree: null });
+  expect(repo.git("rev-parse", stopped.branch).trim()).toBe(stopped.base);
+  ends();
+  rmSync(hook);
+
+  const left = await runs(leavesOne(file));
+  const id = printedRunId(left.stdout);
+  expect(readRunState(repo, id).stop?.goesOn).toBe("gate");
+  ends();
+  mkdirSync(dirname(hook), { recursive: true });
+  writeFileSync(hook, "#!/bin/sh\n", { mode: 0o755 });
+  const refused = await runCli(["resume", id], repo);
+  expect(refused.code).toBe(EXIT_STOPPED);
+  expect(refused.stderr).toContain("the repository's hooks or git settings changed since the run recorded them: ");
+  rmSync(hook);
+  const resumed = await runCli(["resume", id], repo);
+  expect(resumed.code, resumed.stderr).toBe(EXIT_OK);
 }, 120_000);
 
 test("a resume that finds a turn cut off names what it left, by the mark of the driver that is gone", async () => {

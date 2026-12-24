@@ -309,7 +309,7 @@ export function recordedGitInRepository(
 }
 
 /** The directory of `places` that `program`, or a symbolic link on the way to it, is in, or null when none is. */
-function placeOnWay(program: string, places: RepositoryPlaces): ReturnType<typeof guardOf> {
+export function placeOnWay(program: string, places: RepositoryPlaces): ReturnType<typeof guardOf> {
   for (const dir of directoriesOnWay(program) ?? []) {
     const inside = guardOf(dir, places);
     if (inside !== null) return inside;
@@ -876,7 +876,7 @@ export function withHooksOff(env: NodeJS.ProcessEnv, names: readonly string[]): 
  * `env` with `settings`, each a key and its value, appended to GIT_CONFIG_PARAMETERS, the variable `git -c` passes on.
  * Returned as it is when they are already the last ones there.
  */
-function withSettings(
+export function withSettings(
   env: NodeJS.ProcessEnv,
   settings: readonly (readonly [key: string, value: string])[],
 ): NodeJS.ProcessEnv {
@@ -1019,7 +1019,16 @@ async function runGit(
     limitMs,
     signals,
     mark,
-  }: { env: NodeJS.ProcessEnv; deadline: number; limitMs: number; signals: SignalHold; mark: Mark },
+    what = "the commit",
+  }: {
+    env: NodeJS.ProcessEnv;
+    deadline: number;
+    limitMs: number;
+    signals: SignalHold;
+    /** For the gits of a turn's commit: one that only reads the configuration starts no program, and leaves nothing. */
+    mark?: Mark;
+    what?: string;
+  },
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-git-"));
   const fds: number[] = [];
@@ -1049,11 +1058,11 @@ async function runGit(
       onStart: () => {},
       ownGroup: true,
       signals,
-      mark,
+      ...(mark !== undefined && { mark }),
       timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
     });
     if (ended.timedOut) {
-      const cause = `the commit was killed at its limit of ${limitMs / 1000}s`;
+      const cause = `${what} was killed at its limit of ${limitMs / 1000}s`;
       throw new Error(`${cause}, in git ${args.join(" ")}: ${said.text().trim() || "git said nothing"}`, { cause });
     }
     if ("spawnError" in ended) throw new Error(ended.spawnError);
@@ -1062,6 +1071,49 @@ async function runGit(
   } finally {
     for (const fd of fds) closeSync(fd);
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Runs a git of `readAsJudge` and gives what it printed, as its bytes. Rejects when it fails. */
+export type ReadGit = (args: readonly string[]) => Promise<Buffer>;
+
+/** Throws once the reading has passed its limit: for what it does between two gits. */
+export type InTime = () => void;
+
+/**
+ * What `read` makes of the repository at `cwd` with gits that judge a run (judgeEnv, DRIVER_CONFIG): they start no hook, no
+ * core.fsmonitor and no transport, whatever an agent turn wrote there. Each runs as a git of a turn's commit does (runGit):
+ * a signal to the driver ends it, and all of them end together `limitMs` after the first starts, for `what` they are.
+ */
+export async function readAsJudge<T>(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  { what, limitMs }: { what: string; limitMs: number },
+  read: (git: ReadGit, inTime: InTime) => Promise<T>,
+): Promise<T> {
+  const judged = withoutFetch(judgeEnv(env));
+  // It makes `git config`, and no other command, read only the file it names.
+  delete judged.GIT_CONFIG;
+  const signals = holdSignals();
+  const deadline = performance.now() + limitMs;
+  const inTime = (): void => {
+    if (performance.now() > deadline) throw new Error(`${what} was ended at its limit of ${limitMs / 1000}s`);
+  };
+  try {
+    const given = await read(async (args) => {
+      let printed = Buffer.alloc(0);
+      const all = (fd: number): void => {
+        printed = Buffer.alloc(fstatSync(fd).size);
+        for (let at = 0; at < printed.length; ) at += readSync(fd, printed, at, printed.length - at, at);
+      };
+      await runGit(cwd, { args, read: all }, { env: judged, deadline, limitMs, signals, what });
+      return printed;
+    }, inTime);
+    // Also when `read` went on without the git that the limit ended.
+    inTime();
+    return given;
+  } finally {
+    await signals.release();
   }
 }
 

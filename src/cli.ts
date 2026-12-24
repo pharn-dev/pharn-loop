@@ -13,6 +13,7 @@ import {
   lackedBy,
   resumeBlocker,
   resumeRun,
+  settingsRefusal,
   startRun,
   stoppedByLook,
 } from "./driver/driver.js";
@@ -35,6 +36,7 @@ import {
   type TestFirstOff,
 } from "./driver/state.js";
 import { DISCOVERED_PATH, discoverGates } from "./gate/discover.js";
+import { gitSettings, settingChanges } from "./gate/git-settings.js";
 import { clearJunit, readJunit } from "./gate/junit.js";
 import {
   checkCommand,
@@ -238,7 +240,9 @@ Usage:
       branch is kept. Without an id, every run that has stopped; a run that has not stopped is
       kept and named. A run whose worktree holds the only copy of a submodule commit its branch
       records is kept until a remote-tracking ref of that copy reaches it: clean names the git
-      push and git fetch that do so. --dry-run says what clean would remove and keep, and
+      push and git fetch that do so. Without an id, a run is also kept whose last turn was not
+      committed since a hook or a git setting changed beside it: only its worktree holds that
+      work, and clean <id> removes both. --dry-run says what clean would remove and keep, and
       changes no ref, worktree, run state or lock.
   pharn-loop --help       Show this help.
   pharn-loop --version    Print the version.
@@ -296,7 +300,8 @@ package.json key of a test, coverage, lint or format tool, or a gate file stops 
 later command reads it: after each step but the check, the work tree is compared with the starting
 commit. An agent turn or a gate command stops it needs-person (gate-command-changed); the setup
 command or an entry command, which run on the starting commit, stop it blocked-at-entry
-(gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too. The gate
+(gate-changed-at-entry). From the first agent turn on, a gate file git ignores counts too, and so do
+the repository's hooks and git settings, which the setup command may write (docs/LIMITS.md). The gate
 files are a default list of test runners', coverage tools', build tools', package managers',
 linters', formatters' and type checkers' settings and ignore files (docs/LIMITS.md), and each
 --gate-file pattern: one without / matches the file name at any depth, one with / is relative to the
@@ -1847,13 +1852,24 @@ async function cleanOne(
       const oldGit = gitVersionProblem(context.env);
       if (oldGit !== null) return { kind: "failed", why: `${escapeControlCharacters(problem.why)}, and ${oldGit}` };
     }
-    const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)), problem);
+    const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
       return { kind: "unfinished", unresumable: unfinished.unresumable };
     }
     if (isInside(context.cwd, state.root)) {
       return { kind: "failed", why: "this directory is in its worktree; run clean from another checkout" };
+    }
+    // The work of a turn that a change of the repository's hooks or git settings kept from being committed is a person's to
+    // take, and only they say that it may go (CORE-1577).
+    const uncommitted = existsSync(state.root) ? uncommittedWork(state, git, root) : null;
+    if (uncommitted !== null && !options.removeUnfinished) {
+      return {
+        kind: "kept",
+        why:
+          `it stopped, and ${uncommitted.only} its worktree ${state.root}: copy it out, or commit it there once you have ` +
+          `looked at what the stop names; pharn-loop clean ${id} removes the run with it`,
+      };
     }
     // A submodule commit its branch records and only its worktree holds is not deleted with it (CORE-1263).
     let copies: OnlyCopy[];
@@ -1881,7 +1897,8 @@ async function cleanOne(
       const why =
         state.stop === null
           ? `it has not stopped and ${unfinished.unresumable}`
-          : `it stopped ${state.stop.stop} (${state.stop.cause})${green ? squashing : ""}`;
+          : `it stopped ${state.stop.stop} (${state.stop.cause})${green ? squashing : ""}` +
+            (uncommitted === null ? "" : `; ${uncommitted.only} the worktree, and goes with it`);
       return { kind: "would-remove", line: `would remove run ${id}, on the branch ${state.branch}: ${why}` };
     }
     if (unfinished.unresumable !== null) io.stdout(`run ${id} had not stopped and ${unfinished.unresumable}\n`);
@@ -1921,6 +1938,9 @@ async function cleanOne(
     store.remove(id);
     cleaned = true;
     io.stdout(`removed the state of run ${id}\n`);
+    if (uncommitted !== null) {
+      io.stdout(`${uncommitted.gone} removed with the worktree: the branch ${uncommitted.branch}\n`);
+    }
     io.stdout(`kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`);
     for (const aside of asidesOf(state.root)) {
       io.stdout(`kept ${aside}, what run ${id} set aside: remove it yourself\n`);
@@ -2034,17 +2054,18 @@ async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Con
 /**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
  * on with it. For a run that has not stopped and that no resume in `clean`'s environment can go on with, because its
- * worktree is not the one its last step left, it started with another pharn-guard, or the git it started with cannot
- * judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and". `squashed` is the
+ * worktree is not the one its last step left, the repository's hooks or git settings changed, it started with another
+ * pharn-guard, or the git it started with cannot judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and". `squashed` is the
  * squash the state recorded before `clean`.
  */
-function whyUnfinished(
+async function whyUnfinished(
   state: RunState,
-  /** Git for the run's worktree. */
-  git: Git,
+  /** The environment of the run's worktree. */
+  env: NodeJS.ProcessEnv,
   /** Why the git the run started with cannot judge it where `clean` runs, or null when it can (runsGitProblem). */
   gitProblem: { why: string; elsewhere?: boolean } | null,
-): { keep: string | null; unresumable: string | null; squashed: string | null } {
+): Promise<{ keep: string | null; unresumable: string | null; squashed: string | null }> {
+  const git = createGit(env);
   const result = { keep: null, unresumable: null, squashed: state.squash };
   if (state.stop !== null) return result;
   if (isAlive(state.driverPid, state.driverStart)) {
@@ -2077,10 +2098,10 @@ function whyUnfinished(
     treeWithout: git.treeWithout,
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
   });
-  if (blocked === null) {
-    return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
-  }
-  return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(blocked.reason)}` };
+  // One whose hooks or git settings changed is one resume refuses until that is undone (CORE-1577).
+  const why = blocked?.reason ?? (await settingsRefusal(state, { gitSettingChanges: gitSettingChangesPort(env) }));
+  if (why === null) return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
+  return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
 }
 
 /** True when `path` is `dir` or inside it, symbolic links resolved. */
@@ -2140,6 +2161,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
+    gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
+    gitSettingChanges: gitSettingChangesPort(env),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
@@ -2158,6 +2181,12 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
   };
 }
 
+/** The driver's `gitSettingChanges` port, for commands in `env`. */
+const gitSettingChangesPort =
+  (env: NodeJS.ProcessEnv): Ports["gitSettingChanges"] =>
+  async ({ root, of, keep, before, leaves }) =>
+    settingChanges(before, await gitSettings(root, env, { of, keep, before }), leaves);
+
 /** Takes run `id`'s lock for this process. */
 function takeLock(commonDir: string, id: string) {
   return acquireLock(lockPath(commonDir, id), { pid: process.pid, start: processStart(process.pid), run: id }, isAlive);
@@ -2174,12 +2203,13 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
 /**
  * Where the run's work is: its branch and worktree, for a green run its squashed commit, and for a run stopped on the
  * check the report that says why. For a run stopped on a report the gate commands write, how to go on (`reportLines`),
- * and for one stopped on a directory a gate command moved, what its name in the stop means (`directoryLine`).
+ * for one stopped on a directory a gate command moved, what its name in the stop means (`directoryLine`), and for one
+ * stopped on the repository's hooks or git settings, what each was and is (`settingLines`).
  * Then how the check judged test integrity and what it only warned about (`testIntegrityLines`), where the
  * configuration came from, and whether its commits changed it (`configLines`).
  */
 function whereLines(state: RunState, git: Git, root: string): string {
-  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}`;
+  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${uncommittedLine(state, git, root)}${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
     lines += replacedLine(state) + gitDirLine(state, git, root);
@@ -2198,6 +2228,7 @@ function whereLines(state: RunState, git: Git, root: string): string {
     lines +
     reportLines(state) +
     directoryLine(state) +
+    settingLines(state) +
     testIntegrityLines(state) +
     gateSandboxLine(state.gateSandbox, state.base) +
     configLines(state, git, root) +
@@ -2244,8 +2275,9 @@ function replacedLine(state: RunState): string {
 
 /**
  * The line of a run's summary that names the settings, attributes and hooks of the repository's git directory written since
- * the run's first agent turn started. A turn can write them and so can a person, so they do not stop the run; git a person
- * runs there reads them, a push included, and the gate judged none (CORE-1534). None when there are none. Never throws: the
+ * the run's first agent turn started. One that a turn or a command changed has stopped the run (CORE-1577), so for a green one
+ * they are what a person wrote since, what was written again as it was, and what no comparison holds; git a person runs
+ * there reads them, a push included, and the gate judged none (CORE-1534). None when there are none. Never throws: the
  * lines after it say what the run delivers.
  */
 function gitDirLine(state: RunState, git: Git, root: string): string {
@@ -2303,6 +2335,73 @@ function directoryLine(state: RunState): string {
     "tests may have loaded other code from its path than the commit holds, or one whose mode, owner, attributes or " +
     "times it set, as install -d, rsync -a, cp -a and, on macOS, cp -R do: then have it leave them as they are, or " +
     "write to a directory that holds no file git tracks\n"
+  );
+}
+
+/** True when the driver did not commit the last turn, since a hook or a git setting changed beside it or was not read. */
+function leftUncommitted(state: RunState): boolean {
+  const last = state.steps.at(-1);
+  const compared = state.gitSettingChanges === null || state.gitSettingChanges.length > 0;
+  return state.stop !== null && last !== undefined && isAgentTurn(last.kind) && last.tree === null && compared;
+}
+
+/**
+ * What a run says of the work of such a turn (CORE-1577), or null when there is none: that it is `only` in a place, that it
+ * is `gone`, and what the `branch` holds. A person can have committed it in the worktree since: the branch then has a
+ * commit that the turn did not leave, and only what no commit holds is meant. `git` reads the repository at `root`.
+ */
+function uncommittedWork(
+  state: RunState,
+  git: Git,
+  root: string,
+): { only: string; gone: string; branch: string } | null {
+  if (!leftUncommitted(state)) return null;
+  const left = state.steps.at(-1)?.commit ?? state.base;
+  let moved = false;
+  try {
+    moved = !git.isAncestor(root, `refs/heads/${state.branch}`, left);
+  } catch {
+    // The branch is gone, or git cannot read it: nothing says that a commit holds the work.
+  }
+  if (moved) {
+    const rest = "what no commit holds of the last turn's work";
+    return { only: `${rest} is only in`, gone: `${rest} was`, branch: "has commits since the run stopped" };
+  }
+  const own = left !== (state.steps.at(-2)?.commit ?? state.base) ? ", but for what it committed itself," : "";
+  return {
+    only: `the work of the last turn${own} is not committed and only in`,
+    gone: `the work of the last turn${own} was not committed, and was`,
+    branch: left === state.base ? "holds the base alone" : `ends at ${left}, without that work`,
+  };
+}
+
+/** The line of a run's summary that says so first, with where that work is. */
+function uncommittedLine(state: RunState, git: Git, root: string): string {
+  const uncommitted = uncommittedWork(state, git, root);
+  if (uncommitted === null) return "";
+  return (
+    `not committed: ${uncommitted.only} the worktree ${state.root}, and the branch ${uncommitted.branch}. ` +
+    `pharn-loop clean ${state.id} removes that worktree and the work\n`
+  );
+}
+
+/**
+ * The lines of a run's summary that say what each hook and git setting was and is that the last step changed, and how to go
+ * on (CORE-1577). None when it changed none. A turn that failed, or that asked, can have changed one too.
+ */
+function settingLines(state: RunState): string {
+  if (state.stop === null || state.gitSettingChanges === null || state.gitSettingChanges.length === 0) return "";
+  const work = leftUncommitted(state)
+    ? "The driver did not commit the turn's work"
+    : "The branch above holds the turn's work";
+  const asked = state.stop.cause === "task-unclear";
+  return (
+    "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
+    `commands, changed since the run recorded them:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
+    (asked
+      ? "to go on: undo that before you answer, which is refused otherwise\n"
+      : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes " +
+        `the rest as yours. ${work}\n`)
   );
 }
 
