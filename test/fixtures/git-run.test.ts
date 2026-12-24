@@ -2,6 +2,7 @@
 // what `clean` removes. None of them pushes, runs a hook or signs.
 import { execFileSync, spawn } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   linkSync,
@@ -20,9 +21,10 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
+import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
-import { createGit, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { createGit, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { fakeLfsSettings } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
@@ -860,8 +862,12 @@ describe("commitAll", () => {
     expect(repo.git("-C", path, "log", "-1", "--format=%G?").trim()).toBe("N");
   });
 
-  describe("a clean filter that is not required (CORE-1546)", () => {
+  describe("a clean filter (CORE-1546)", () => {
     const UPPER = "tr a-z A-Z";
+    /** A long-running filter that answers that it cannot, for each file. */
+    const FAILS = [process.execPath, fileURLToPath(new URL("../support/process-filter.mjs", import.meta.url)), "fails"]
+      .map(shellQuote)
+      .join(" ");
     /** A run's worktree whose base gives `*.key` the filter `x`, which cleans with `clean`, beside a file it covers. */
     const withFilter = (clean: string) => {
       const repo = createFixtureRepo({ ".gitattributes": "*.key filter=x\n", ".gitignore": "*.key\n", "a.txt": "a\n" });
@@ -880,7 +886,7 @@ describe("commitAll", () => {
       const stageRaw = (file: string, content: string): void => {
         writeFileSync(join(path, file), content);
         utimesSync(join(path, file), 1_577_880_000, 1_577_880_000);
-        inPath("-c", "filter.x.clean=exit 1", "add", "--force", file);
+        inPath("-c", "filter.x.clean=exit 1", "-c", "filter.x.required=false", "add", "--force", file);
         expect(inPath("show", `:${file}`)).toBe(content);
       };
       return { repo, git, base, path, inPath, stageRaw };
@@ -901,19 +907,21 @@ describe("commitAll", () => {
         "a process that answers that it cannot",
         // git says no more of an answer. It does of a process that does not start.
         /--stdin failed: fatal: base\.key: clean filter 'x' failed$/,
-        (repo) => {
-          const program = fileURLToPath(new URL("../support/process-filter.mjs", import.meta.url));
-          repo.git("config", "filter.x.process", `${shellQuote(process.execPath)} ${shellQuote(program)} fails`);
-        },
+        (repo) => repo.git("config", "filter.x.process", FAILS),
       ],
     ])("that fails on a file the turn changed commits nothing: %s", (_, said, configure) => {
       const { repo, git, base, path } = withFilter(UPPER);
       configure(repo);
       writeFileSync(join(path, "base.key"), "secret\n");
 
-      const commit = (): void => git.commitAll(path, "turn");
-      expect(commit).toThrow("base.key: clean filter 'x' failed");
-      expect(commit).toThrow(said);
+      let thrown = "";
+      try {
+        git.commitAll(path, "turn");
+      } catch (error) {
+        thrown = String(error);
+      }
+      expect(thrown).toContain("base.key: clean filter 'x' failed");
+      expect(thrown).toMatch(said);
       expect(git.head(path)).toBe(base);
     });
 
@@ -926,8 +934,72 @@ describe("commitAll", () => {
       git.commitAll(path, "turn", undefined, base);
 
       expect(inPath("show", "HEAD:committed.key")).toBe("SECRET\n");
+      // The turn's own commit is the run's history, and holds what the turn put in it.
+      expect(inPath("show", "HEAD^:committed.key")).toBe("secret\n");
       expect(inPath("show", "HEAD:base.key")).toBe("SECRET TOO\n");
       expect(inPath("status", "--porcelain")).toBe("");
+    });
+
+    const REQUIRED = { "filter.x.clean": UPPER, "filter.x.required": "true" };
+    test.each<[string, Record<string, string>, Conversions?]>([
+      ["core.ignoreStat, with which git reads no file again", { "core.ignoreStat": "true" }],
+      ["a required filter, turned off for that git add alone", REQUIRED],
+      ["one the run recorded, as Git LFS's", REQUIRED, { filters: REQUIRED, files: {}, keys: {} }],
+    ])("cleans again a file the turn staged as it was on disk: %s", (_, settings, conversions) => {
+      const { repo, git, path, inPath, stageRaw } = withFilter(UPPER);
+      for (const [key, value] of Object.entries(settings)) repo.git("config", key, value);
+      stageRaw("base.key", "secret\n");
+
+      git.commitAll(path, "turn", conversions);
+
+      expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
+    });
+
+    test("commits nothing when it cannot look at a file it has to clean again", () => {
+      const { git, base, path, stageRaw } = withFilter(UPPER);
+      const keys = join(path, "keys");
+      mkdirSync(keys);
+      onTestFinished(() => chmodSync(keys, 0o700));
+      stageRaw("keys/a.key", "secret\n");
+      chmodSync(keys, 0o600);
+
+      expect(() => git.commitAll(path, "turn")).toThrow(/^EACCES.*keys\/a\.key/);
+      expect(git.head(path)).toBe(base);
+    });
+
+    test("commits nothing when the name of a changed file's filter is not UTF-8, so that git cannot be told to require it", () => {
+      const { repo, git, base, path } = withFilter(UPPER);
+      writeFileSync(join(path, ".gitattributes"), Buffer.from("*.key filter=caf\xe9\n", "latin1"));
+      appendFileSync(join(repo.dir, ".git/config"), Buffer.from('[filter "caf\xe9"]\n\tclean = exit 1\n', "latin1"));
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      expect(() => git.commitAll(path, "turn")).toThrow("base.key: its filter's name is not UTF-8");
+      expect(git.head(path)).toBe(base);
+    });
+
+    test("that fails on a file the turn wrote again as it was stops nothing, once it works on what the turn changed", () => {
+      const { repo, path, inPath, stageRaw } = withFilter(
+        'text=$(cat); [ "$text" != BASE ] && echo "$text" | tr a-z A-Z',
+      );
+      stageRaw("new.key", "secret\n");
+      writeFileSync(join(path, "base.key"), "BASE\n");
+      utimesSync(join(path, "base.key"), 1_609_502_400, 1_609_502_400);
+      // git reads a file again when the index is not of a later second. Here that is so whatever the clock says: this git
+      // dates the index before base.key once it has staged new.key without its stat.
+      const index = inPath("rev-parse", "--git-path", "index").trim();
+      const bin = join(repo.stateHome, "bin");
+      mkdirSync(bin);
+      const real = shellQuote(gitProgram(repo.env));
+      const script =
+        `#!/bin/sh\ncase "$*" in *" --index-info") ${real} "$@" && : > ${shellQuote(join(bin, "dated"))} && ` +
+        `exec touch -t 202001010000 ${shellQuote(index)};; esac\nexec ${real} "$@"\n`;
+      writeFileSync(join(bin, "git"), script, { mode: 0o755 });
+
+      createGit({ ...repo.env, PATH: `${bin}:${repo.env.PATH}` }).commitAll(path, "turn");
+
+      expect(existsSync(join(bin, "dated"))).toBe(true);
+      expect(inPath("diff", "--name-only", "HEAD^", "HEAD")).toBe("new.key\n");
+      expect(inPath("show", "HEAD:new.key")).toBe("SECRET\n");
     });
 
     test("that fails on a file the turn did not change stops nothing", () => {

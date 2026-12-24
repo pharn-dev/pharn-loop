@@ -2,6 +2,7 @@
 // convert the base (CORE-1369): text only.
 import { describe, expect, test } from "vitest";
 import {
+  cleaningFilters,
   configRecords,
   filterKey,
   filtersLeftOff,
@@ -10,7 +11,6 @@ import {
   lfsExtensions,
   lfsSettings,
   namedFilters,
-  optionalFilters,
   outerFilters,
   outerNames,
   setupSettings,
@@ -338,28 +338,32 @@ test("filtersLeftOff names the filters of any configuration that write a file an
   expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
 });
 
-describe("optionalFilters (CORE-1546)", () => {
-  test("names a filter with a clean or process program that is not required, by the last value of each setting", () => {
+describe("cleaningFilters (CORE-1546)", () => {
+  test("names each filter with a clean or process program, and whether it is required, by the last value of each setting", () => {
     const listing = listed(
       ["global", "filter.strip.clean", "strip"],
       ["global", "filter.lfs.required", "true"],
       ["local", "filter.lfs.process", "git-lfs filter-process"],
       ["local", "filter.lfs.required", "false"],
       ["local", "filter.a.b.clean", "a"],
+      ["local", "filter.a.b.required", "true"],
     );
-    expect(optionalFilters(listing)).toEqual(["strip", "lfs", "a.b"]);
+    expect(cleaningFilters(listing)).toEqual(
+      new Map([
+        ["strip", false],
+        ["lfs", false],
+        ["a.b", true],
+      ]),
+    );
   });
 
   test.each(["true", "TRUE", "yes", "on", "1"])("takes required = %s for required, as git does", (required) => {
-    expect(optionalFilters(listed(["local", "filter.x.clean", "x"], ["local", "filter.x.required", required]))).toEqual(
-      [],
-    );
+    const listing = listed(["local", "filter.x.clean", "x"], ["local", "filter.x.required", required]);
+    expect(cleaningFilters(listing)).toEqual(new Map([["x", true]]));
   });
 
-  test("leaves out one that is required, one that only smudges and one git runs no program of", () => {
+  test("leaves out one that only smudges and one git runs no program of", () => {
     const listing = listed(
-      ["global", "filter.lfs.clean", "git-lfs clean -- %f"],
-      ["global", "filter.lfs.required", "true"],
       ["local", "filter.up.smudge", "up"],
       ["global", "filter.gone.clean", "gone"],
       ["local", "filter.gone.clean", ""],
@@ -367,7 +371,7 @@ describe("optionalFilters (CORE-1546)", () => {
       ["local", "filter.off.clean", "off"],
       ["local", "filter.off.process", ""],
     );
-    expect(optionalFilters(listing)).toEqual([]);
+    expect(cleaningFilters(listing)).toEqual(new Map());
   });
 });
 

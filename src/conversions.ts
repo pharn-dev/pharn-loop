@@ -157,19 +157,17 @@ export function filtersLeftOff(listing: string, recorded: Readonly<Record<string
 const GIT_TRUE = /^(?:true|yes|on|1)$/i;
 
 /**
- * The filters git cleans a file with, by the last value of each setting in `listing`, that are not `required`: git commits
- * a file as it is when such a filter fails, and only its standard error says so (CORE-1546). git reads no `clean` where a
- * `process` is set, also one set to nothing.
+ * The filters git cleans a file with, by the last value of each setting in `listing`, and whether each is `required`: git
+ * commits a file as it is when one that is not fails, and only its standard error says so (CORE-1546). git reads no `clean`
+ * where a `process` is set, also one set to nothing.
  */
-export function optionalFilters(listing: string): string[] {
+export function cleaningFilters(listing: string): Map<string, boolean> {
   const settings = new Map(configRecords(listing).map(({ key, value }) => [key, value]));
   const names = new Set([...settings.keys()].flatMap((key) => filterKey(key)?.name ?? []));
-  const setting = (name: string, part: string): string | undefined => settings.get(`filter.${name}.${part}`);
-  return [...names].filter(
-    (name) =>
-      (setting(name, "process") ?? setting(name, "clean") ?? "") !== "" &&
-      !GIT_TRUE.test(setting(name, "required") ?? ""),
-  );
+  const setting = (name: string, part: string): string => settings.get(`filter.${name}.${part}`) ?? "";
+  const program = (name: string): string => settings.get(`filter.${name}.process`) ?? setting(name, "clean");
+  const cleaning = [...names].filter((name) => program(name) !== "");
+  return new Map(cleaning.map((name) => [name, GIT_TRUE.test(setting(name, "required"))]));
 }
 
 /**

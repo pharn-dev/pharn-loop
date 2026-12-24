@@ -28,6 +28,7 @@ import {
 import { devNull, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  cleaningFilters,
   configRecords,
   filterKey,
   filtersLeftOff,
@@ -39,7 +40,6 @@ import {
   lfsSettings,
   NO_CONVERSIONS,
   namedFilters,
-  optionalFilters,
   outerFilters,
   outerNames,
   ownValue,
@@ -2816,16 +2816,25 @@ export function createGit(
     return found;
   };
   /**
-   * Stages again each file that the index of the work tree at `cwd` holds otherwise than `before`, the commit the turn
-   * started from, and that a filter which is not `required` cleans, with that filter required: where it fails, git fails
-   * too and names the file, and does not stage it as it is (CORE-1546). Its stat goes first, so that git reads a file the
-   * turn staged itself, whose filter may have failed there. A file the turn did not change is not read: a filter that does
-   * not work stops no run that leaves its files alone.
+   * Writes the index of the work tree at `cwd`, just staged or committed, again in a later second. git hashes a file again
+   * when its time is not before the index's, in whole seconds: one a turn wrote just before its commit would be read by
+   * `tree` with a filter off that ran at the commit, such as nbstripout's, so the tree would not be the commit's
+   * (CORE-1393). git compares each such file, with the filters of `call`, before it writes. It waits a second at most, and
+   * a little more for a file system whose clock is behind.
    */
-  const cleanAgain = (cwd: string, before: string, call: Pick<GitCall, "env" | "ownGroup">): void => {
-    const optional = new Set(optionalFilters(programListing(cwd, call.env)));
-    if (optional.size === 0) return;
-    const changed = new Map<string, Buffer>();
+  const settleIndex = (cwd: string, call: Pick<GitCall, "env" | "ownGroup">): void => {
+    const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
+    const wait = (Math.floor(statSync(index).mtimeMs / 1000) + 1) * 1000 - Date.now();
+    if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(wait, 1000) + 20);
+    const args = ["update-index", "--force-write-index"];
+    outputOf(args, spawnGit(cwd, args, call));
+  };
+  /**
+   * The regular files that the index of the work tree at `cwd` holds otherwise than `before`, the commit a turn started
+   * from, by their paths as pathText gives them, each as the record `git update-index --index-info` takes.
+   */
+  const stagedSince = (cwd: string, before: string, call: Pick<GitCall, "env" | "ownGroup">): Map<string, Buffer> => {
+    const found = new Map<string, Buffer>();
     const listing = [
       "diff-index",
       "--cached",
@@ -2845,39 +2854,49 @@ export function createGit(
       }
       const [, mode = "", , id = ""] = entry.split(" ");
       entry = "";
-      if (mode.startsWith("100") && existsSync(within(cwd, record)))
-        changed.set(pathText(record), Buffer.concat([Buffer.from(`${mode} ${id}\t`), record]));
+      if (mode.startsWith("100")) found.set(pathText(record), Buffer.concat([Buffer.from(`${mode} ${id}\t`), record]));
     });
-    if (changed.size === 0) return;
+    return found;
+  };
+  /**
+   * Stages every change in the work tree at `cwd`, as stageAll does, and then again, with its filter `required`, each file
+   * on disk that a filter cleans, that the index holds otherwise than `before`, the commit the turn started from, and that
+   * git may have taken as it is on disk: one whose filter is not `required`, since git goes on where that fails, and one
+   * the turn staged or committed itself, which `git add` does not read again, whatever its filter. Where a filter fails git
+   * then fails too, and names the file (CORE-1546). A file the turn did not change is not read: a filter that does not work
+   * stops no run that leaves its files alone. True when it left the index as settleIndex does.
+   */
+  const stageTurn = (cwd: string, before: string, call: Pick<GitCall, "env" | "ownGroup">): boolean => {
+    const cleaning = cleaningFilters(programListing(cwd, call.env));
+    const own = cleaning.size === 0 ? new Map<string, Buffer>() : stagedSince(cwd, before, call);
+    stageAll(cwd, call);
+    if (own.size === 0 && ![...cleaning.values()].includes(false)) return false;
+    const changed = stagedSince(cwd, before, call);
+    if (changed.size === 0) return false;
     const again: string[] = [];
     const attributes = ["check-attr", "-z", "--stdin", "filter"];
     eachAttribute(cwd, attributes, { ...call, input: records([...changed.keys()].map(pathBytes)) }, (path, value) => {
-      if (optional.has(value.toString("utf8"))) again.push(pathText(path));
+      const file = pathText(path);
+      const required = cleaning.get(value.toString("utf8"));
+      // Off the disk there is nothing to clean: only a file marked skip-worktree is so once every change is staged.
+      if (required === undefined || lstatIfPresent(within(cwd, path)) === undefined) return;
+      if (!isUtf8(value)) {
+        throw new Error(`${file}: its filter's name is not UTF-8, so git cannot be told to require it`);
+      }
+      if (!required || own.has(file)) again.push(file);
     });
-    if (again.length === 0) return;
+    if (again.length === 0) return false;
     const run = (args: string[], env: NodeJS.ProcessEnv, input: Buffer[]): string =>
       outputOf(args, spawnGit(cwd, args, { ...call, env, input: records(input) }));
-    run(
-      ["update-index", "-z", "--index-info"],
-      call.env,
-      again.map((path) => changed.get(path) ?? NUL),
-    );
-    const required = [...optional].map((name): [string, string] => [`filter.${name}.required`, "true"]);
+    // Without their stat, so that git reads each one again.
+    const entries = again.map((path) => changed.get(path) ?? NUL);
+    run(["update-index", "-z", "--index-info"], call.env, entries);
+    // git also reads each file whose time is not before the index's whenever it writes the index, one the turn did not
+    // change included: with its filter required, one that fails there would stop the run.
+    settleIndex(cwd, call);
+    const required = [...cleaning.keys()].map((name): [string, string] => [`filter.${name}.required`, "true"]);
     run(["update-index", "-z", "--stdin"], withSettings(call.env, required), again.map(pathBytes));
-  };
-  /**
-   * Writes the index of the work tree at `cwd`, just committed from it, again in a later second. git hashes a file again
-   * when its time is not before the index's, in whole seconds: one a turn wrote just before its commit would be read by
-   * `tree` with a filter off that ran at the commit, such as nbstripout's, so the tree would not be the commit's
-   * (CORE-1393). git compares each such file, with the filters of `call`, before it writes. It waits a second at most, and
-   * a little more for a file system whose clock is behind.
-   */
-  const settleIndex = (cwd: string, call: Pick<GitCall, "env" | "ownGroup">): void => {
-    const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
-    const wait = (Math.floor(statSync(index).mtimeMs / 1000) + 1) * 1000 - Date.now();
-    if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(wait, 1000) + 20);
-    const args = ["update-index", "--force-write-index"];
-    outputOf(args, spawnGit(cwd, args, call));
+    return true;
   };
   /**
    * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there in the
@@ -3224,12 +3243,11 @@ export function createGit(
       // Every filter git's configuration defines runs here, one an agent turn set or changed included, and so in groups of
       // their own: what one leaves running is killed before the round, as what the turn itself left is (CORE-1379).
       const call = { env: quiet, ownGroup: true } as const;
-      stageAll(cwd, call);
-      cleanAgain(cwd, before, call);
+      const settled = stageTurn(cwd, before, call);
       const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
       outputOf(commit, spawnGit(cwd, commit, call));
       const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
-      if (configRecords(programListing(cwd, quiet)).some(leftOff)) settleIndex(cwd, call);
+      if (!settled && configRecords(programListing(cwd, quiet)).some(leftOff)) settleIndex(cwd, call);
     },
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {
       const { gitDir, commonDir } = runGitDir(root, path);
