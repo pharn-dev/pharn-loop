@@ -143,9 +143,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   stopped: put right what the stop names first. The look writes nothing to your repository. It costs about
   0.3 s once per green run, 2 s for a change of 5,000 files and about 5 s for a tree of 80,000 files and 1 GB
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/after-green.md)). Your own replace refs stop
-  no run: the run names those on the base once, before its first agent turn. One added or changed on such an object
-  while the run goes on stops it, by you too. Take a green run by the id of its squash:
-  `git push <remote> <squash id>:refs/heads/<name>` ([limits](./docs/LIMITS.md#the-driver-today)).
+  no run. One added or changed on such an object
+  while the run goes on stops it, by you too. One that a turn of an earlier run left counts as yours, so the summary and
+  `status` name what each of them is on, in a line that starts `replace refs:`. No ref may have the squash's id for a
+  name either: `git push` takes a tag or a branch of that name before the id. The squash's message now ends with a random
+  trailer, `Pharn-Loop-Nonce`, so its id cannot be known before it is made. Take a green run by the id of its squash,
+  with `^0` after it: `git push <remote> <squash id>^0:refs/heads/<name>` ([limits](./docs/LIMITS.md#the-driver-today)).
 - The summary of a green run, in `run`, `resume` and `status`, now names the settings, attributes and hooks of the
   repository's git directory that were written since the run's first agent turn, in a line that starts
   `git directory:` ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)): read them before you run git there, a push

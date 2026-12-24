@@ -140,9 +140,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    objects. Every turn is committed.
 5. **Stop.** The run ends in one stop from a closed list, with a cause from a second closed list.
    On `green` the iterations are squashed into one commit, in three steps. Once the last check passed, the
-   driver makes the squash commit and keeps it under a ref of the run's own. Then it looks at what git in the
+   driver makes the squash commit, with a random trailer so that no turn can know its id, and keeps it under a ref of
+   the run's own. Then it looks at what git in the
    person's repository shows of that commit: it hashes every copy stored there of an object of the two trees,
-   looks for replace refs on them, and reads the squash's parents and its change once as a person's git does,
+   looks for replace refs on them and for refs with the commit's id for a name, and reads the squash's parents and its change once as a person's git does,
    by the branch's name. A difference from what the commits record, which an agent turn can plant beside an
    honest change, stops the run instead. Only then does the run's branch move to the squash. The look writes
    nothing to the repository. `resume` and `clean` look the same way before they squash a run.

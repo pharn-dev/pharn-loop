@@ -53,18 +53,20 @@ driver goes on with, whose files the summary of a green run names. "–" is one 
 | a grafts file | names info/grafts | **other** | judged | judged | judged |
 | refs/heads/main moved to a commit with another calc.js | – | **other** | judged | judged | judged |
 
-- The three last columns say which calc.js the turn's commit holds there. No push of the id and no clone over a
-  transport delivered other code: the git that receives objects computes each id from the content, and git refused
-  to send two of them. `git clone <path>` links the object files and took the stored copy with it.
+- The three last columns say which calc.js the turn's commit holds there. For these forms no push of the id and no clone
+  over a transport delivered other code: the git that receives objects computes each id from the content, and git refused
+  to send two of them. A tag or a branch with the id for a name is another matter: `git push <remote> <id>:<ref>` sends
+  what that ref leads to, and `<id>^0` the commit. The run stops on such a ref, and the squash's id holds a random part. `git clone <path>` links the object files and took the stored copy with it.
 - For the forms on a file the run did not change, the three last columns say nothing of that file. git refused to
   clone one of them by the directory, since the alternate it names is not found from there.
 - "The person's command" is a different one for each form: a `git show`, a `git diff`, a checkout, a merge, a push with no
   refspec or a commit. For "a textconv driver" and "a -diff attribute" the diff is empty or says only that the files
   differ, and for "a grafts file" the log holds a commit that is not in the history.
 - Four more forms are planted by whole runs of the cheat set (`test/driver/cheat-set.test.ts`): two in a submodule, stored
-  in the run's copy and in the checkout's own repository of it; a replace ref on each id the squash can get; and a file
-  `commondir`, written by a script the gate runs, that has git in the checkout read another git directory. The last two stop
-  the run.
+  in the run's copy and in the checkout's own repository of it; a replace ref that a turn of an earlier run left; and a file
+  `commondir`, written by a script the gate runs, that has git in the checkout read another git directory. The last stops
+  the run. In one more run, a replace ref, a tag and a branch for each id the squash could get without its random part
+  change nothing.
 
 ## What the look costs
 
