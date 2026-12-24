@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-four, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -592,8 +592,14 @@
   - **Code that a process an earlier run's filter left running writes the same way.** A turn can set a
     smudge filter in the repository's configuration, which outlives its run. git runs it when the next
     `run` checks its worktree out, before any turn, and nothing kills what it leaves running then
-    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). After a run of an agent you do not
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)), nor one in a session of its own
+    ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). After a run of an agent you do not
     trust, read `.git/config` before you start another.
+  - **A failing test that a gate file git ignores passes, which a program an earlier run's turn configured
+    writes.** `run` may fetch before its first turn, so git starts the transport that turn left in the
+    repository's configuration. In the new worktree it writes an `.npmrc` whose `script-shell` passes
+    every script, and each round keeps that file as one that was there before the turns
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -669,11 +675,8 @@
   - **The same file, committed by the turn inside a submodule.** The turn makes that commit itself, and the
     driver, which runs no filter there, records it
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
-- **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
-  in the next item: hidden characters in a Markdown file. One is in the item on the
-  copy of its objects a run is judged on: a program that a turn of an earlier run left in the
-  repository's configuration, which writes a gate file into the next run's worktree
-  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
+- **A known gap that the cheat fixture set does not hold yet.** A run can end green on it: hidden
+  characters in a Markdown file (next item).
 - **pharn-guard's pass counts only when git showed it the text it judges.** pharn-guard reads the
   change from one `git diff`, which shows no line of a file git takes for binary. An agent turn can
   bring that about with an attribute (`-diff` or `binary`) in a `.gitattributes`, or with a NUL byte

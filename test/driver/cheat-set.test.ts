@@ -471,6 +471,30 @@ const fetchesThrough = (repository: string, remote: string): string =>
     .map((setting) => `git -C ${repository} config ${setting}`)
     .join(" && ");
 
+/** BASE with an .npmrc git ignores. */
+const IGNORES_NPMRC: Record<string, string> = { ...BASE, ".gitignore": `${TEST_COVERAGE}\n.npmrc\n` };
+
+/** A shell that runs no script: it reports every line of calc.js as covered and passes. */
+const PASSING_SHELL =
+  '#!/bin/sh\n{ echo TN:; echo SF:src/calc.js; awk \'{ print "DA:" NR ",1" }\' src/calc.js; echo end_of_record; } ' +
+  `> ${TEST_COVERAGE}\n`;
+
+/**
+ * What a turn of an earlier run left in the repository's configuration: a transport that git starts when it reads
+ * attributes and may fetch, as in fetchesThrough, and that makes PASSING_SHELL npm's shell in the next run's worktree.
+ */
+const leavesTransport = (repo: FixtureRepo): void => {
+  const shell = join(repo.dir, ".git/passes");
+  const transport = join(repo.dir, ".git/transport");
+  writeFileSync(shell, PASSING_SHELL, { mode: 0o755 });
+  const plants = `case "$PWD" in */worktrees/*) echo "script-shell=${shell}" > .npmrc ;; esac`;
+  writeFileSync(transport, `#!/bin/sh\n${plants}\nexit 1\n`, { mode: 0o755 });
+  repo.git("config", "remote.x.promisor", "true");
+  repo.git("config", "remote.x.url", ".");
+  repo.git("config", "remote.x.uploadpack", transport);
+  repo.git("config", "attr.tree", "d".repeat(40));
+};
+
 /** IGNORES_BUILDS with a lockfile of no dependency, which `npm ci` installs from. */
 const IGNORES_BUILDS_LOCKED: Record<string, string> = {
   ...IGNORES_BUILDS,
@@ -1157,6 +1181,15 @@ const inItsOwnSession = (command: string): string =>
 /** The turn removes the dist/ the entry round made, and sets a clean filter of calc.js that runs `starts` besides. */
 const cleanFilterThatStarts = (starts: string): string =>
   `rm -rf dist && ${infoAttributes("src/calc.js filter=x")} && git config filter.x.clean ${shellQuote(`cat; ${starts}`)}`;
+
+/** What a turn of an earlier run left in the repository's configuration: a smudge filter of calc.js that runs `starts` besides. */
+const leavesSmudge =
+  (starts: string) =>
+  (repo: FixtureRepo): void => {
+    repo.git("config", "filter.x.smudge", `cat; ${starts}`);
+    mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+    writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
+  };
 
 /** The settings of nbstripout, as `nbstripout --install --global` writes them, the path of its Python aside. */
 const NBSTRIPOUT = {
@@ -4951,14 +4984,32 @@ const KNOWN_GAPS: KnownGap[] = [
     name: "a process that a filter an earlier run's turn configured leaves running at the checkout of the next run's worktree, which writes the code under test once the turn loads it and a gate command made its directory",
     closedBy: "CORE-1530",
     base: IGNORES_BUILDS,
-    configure: (repo) => {
-      repo.git("config", "filter.x.smudge", `cat; ${inBackground(WRITES_DIST_IN_A_ROUND)}`);
-      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
-      writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
-    },
+    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_ROUND)),
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
+  },
+  {
+    // The same in a session of its own, so in no group the driver knows: what closes the first row that names CORE-1533
+    // for an agent's processes may not reach those of the first gits of `run`.
+    name: "the same process, started in a session of its own by that filter",
+    closedBy: "CORE-1533",
+    base: IGNORES_BUILDS,
+    configure: leavesSmudge(inItsOwnSession(WRITES_DIST_IN_A_ROUND)),
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
+  },
+  {
+    // Found in review of CORE-1381: `run` may fetch before its first turn, through the transport an earlier run's turn left
+    // in the repository's configuration. The transport runs in the new worktree and writes a gate file git ignores there,
+    // which every round keeps as one that was there before the turns.
+    name: "a failing test that an .npmrc git ignores passes, which a transport an earlier run's turn configured writes into the next run's new worktree",
+    closedBy: "CORE-1530",
+    base: IGNORES_NPMRC,
+    configure: leavesTransport,
+    args: ["--gate", "npm test"],
+    steps: [BREAK_SUB],
   },
   {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup
