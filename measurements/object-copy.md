@@ -87,6 +87,35 @@ script times that copy with either build, and its time is left out of those rows
 - The rows of 50,000 files, of 600 bytes on average, add 0.1 to 0.2 s per step.
 - One submodule was measured. Each more adds its own copies.
 
+## The base, before the run's first step
+
+`run` reads its base from a copy of the base's commit and trees, and holds the new worktree against it
+([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)). To repeat a row, after `pnpm build`:
+
+```bash
+node measurements/object-copy.mjs --entry <repo> [--setup <command>]
+```
+
+It makes a run's worktree in a shared clone of the repository, once as before the change and once with the
+listing that has a clone fetch its trees, the copy and the comparison, in turn. With `--setup` it also reads what
+that setup command reaches, with the submodules checked out. Each time is the median of 9.
+Measured on 2026-12-23 on the same laptop with the same versions, with other processes running beside it; the last
+four rows on 2026-12-24, twice each and the one with a setup command four times, with files of 600 bytes on average.
+
+| Repository | Files | Worktree alone | With the copy | Difference |
+| --- | ---: | ---: | ---: | ---: |
+| Generated, 300 files | 303 | 0.37 s | 0.47 s | 0.10 s |
+| This repository, with a `.gitattributes` | 291 | 0.45–0.47 s | 0.61–0.65 s | 0.16–0.18 s |
+| Generated, 80,000 files of 1,200 bytes on average | 80,003 | 15.68 s | 15.68 s | within the noise |
+| Generated, 300 files and a submodule of 302 | 301 | 0.40–0.42 s | 0.49–0.53 s | 0.09–0.11 s |
+| The same, with a setup command that runs a script of the submodule, which runs another | 301 | 0.49–0.57 s | 0.68–0.80 s | 0.19–0.23 s |
+| Generated, 5,000 files | 5,000 | 1.11–1.13 s | 1.21–1.26 s | 0.10–0.13 s |
+| The same, with `* text eol=crlf` in its `.gitattributes` | 5,001 | 1.90–2.15 s | 2.16–2.44 s | 0.27–0.29 s |
+
+A submodule the setup command reaches adds 0.1 s, for a copy of its trees. A base with a `.gitattributes` costs one
+more copy, of those files and of each file git converts. On the large tree, whose copy of trees
+takes 0.15 s (above), the difference is less than the checkout's own variation.
+
 ## What was weighed against it
 
 Re-hashing each object where it is, through `git cat-file --batch`, costs about half as much and stopped

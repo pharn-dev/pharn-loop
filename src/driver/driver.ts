@@ -963,7 +963,7 @@ function wholeCopy(copy: ObjectCopy, step: Step, needed: string): ObjectCopy | {
 }
 
 /** The objects `copy` lacks, as a stop names them, those the repository lacks as `needed`; null when it lacks none. */
-function lackedBy({ mismatched, missing }: ObjectCopy, needed: string): string | null {
+export function lackedBy({ mismatched, missing }: ObjectCopy, needed: string): string | null {
   if (mismatched.length > 0) return `git's objects ${namedObjects(mismatched)} do not hold what their ids name`;
   if (missing.length > 0) return `the repository does not hold git's objects ${namedObjects(missing)} ${needed}`;
   return null;
