@@ -753,6 +753,11 @@
     does not touch them is not stopped. When a task has to edit one, first commit it on the base as
     UTF-8 text with the mark or the LFS filter taken off, then run again. A generated Markdown file
     that GitHub should fold can be marked `linguist-generated`, which hides no text.
+    - A turn that converts such a file from UTF-16 to UTF-8 is red too, though pharn-guard's fix asks for
+      that: git shows no text of a change whose old side is UTF-16. Commit the conversion on the base first.
+    - An image or another binary file that a run adds to `.clinerules/`, or changes there, is red as well:
+      pharn-guard takes each file there for an agent instruction. Keep it elsewhere, such as in `docs/`, or
+      commit it on the base.
   - Not covered: a file of another kind, such as a snapshot or a lock file, which pharn-guard judges
     by its own rules or only warns about. Not covered either: a source or test file the base marks.
 - **pharn-guard reads the run through a git directory made for the check.** The run's worktree shares
@@ -760,7 +765,8 @@
   the worktree's own `config.worktree` or in a file either includes, `info/attributes`, and the
   index. A `textconv` driver, or `diff.interHunkContext` with `diff.suppressBlankEmpty`, hid lines no
   test ran from pharn-guard 0.16.0, whose git also ran the `textconv` and `core.fsmonitor` commands
-  ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). 0.17.0 turns the first three off by name, and
+  ([CORE-1276](https://linear.app/pharn-dev/issue/CORE-1276)). 0.17.0 turns `textconv` and
+  `diff.interHunkContext` off by name, which leaves `diff.suppressBlankEmpty` no line to hide, and
   still runs a `core.fsmonitor` command. So for each check, at entry too,
   pharn-loop makes a bare git directory in the system's temporary directory, and removes it when the
   check ends. It shares your repository's objects and the list of commits a shallow clone was cut at,

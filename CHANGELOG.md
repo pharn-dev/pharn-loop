@@ -143,6 +143,13 @@ All notable changes to pharn-loop are recorded here. The format follows
   - one that adds a dependency from more kinds of places outside the public registries, such as the path `..`, a local
     directory, or a tool pnpm downloads from another host, or that writes a `pnpm-lock.yaml` or `yarn.lock` in a form the
     check cannot read. An archive URL that yarn records for a private registry counts too.
+  - one that moves a git dependency in `pyproject.toml` to another revision, or writes a version in `requirements.txt` as
+    a variable (`b==${V}`). Commit the new revision on the base yourself, and write the version out.
+  - one that changes a dependency where `.yarnrc.yml` names another lockfile with `lockfileFilename`, which the check
+    does not read. Take the setting out on the base, or change the dependency there yourself.
+  - one that adds a test which mocks the module it changes by its directory, as `vi.mock('..')` does for an `index.js`.
+    The run stops `needs-person (review-requested)`: read the test, and have it load the real module if it should.
+  - one that adds an image to `.clinerules/`, or converts a Markdown file from UTF-16 to UTF-8. Commit either on the base.
 
   A lockfile whose deprecation message has several lines, and `"node": "runtime:24"` in a `package.json`, are no longer
   red. A run that 0.16.0 started and that has not stopped is refused by `resume` and `answer`, and `clean` removes it:
