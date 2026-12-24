@@ -402,6 +402,8 @@ export interface Git {
   worktrees: (root: string) => { path: string; bare: boolean }[];
   /** True when the repository has at least one commit. */
   hasCommit: (cwd: string) => boolean;
+  /** True when the repository git finds at `cwd` holds an object under the id `commit`, whatever it is. Fetches nothing. */
+  holdsCommit: (cwd: string, commit: string) => boolean;
   /** The commit HEAD points to. */
   head: (cwd: string) => string;
   /**
@@ -3142,6 +3144,8 @@ export function createGit(
     commonDir: (cwd) => pathFrom(cwd, git(cwd, "rev-parse", "--git-common-dir")),
     worktrees,
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+    holdsCommit: (cwd, commit) =>
+      spawnGit(cwd, ["cat-file", "-e", commit], { env: withoutFetch(env), stdout: "ignore" }).status === 0,
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     treeId: (cwd, commit) => git(cwd, "rev-parse", "--verify", `${commit}^{tree}`),
     isClean: (cwd) => {

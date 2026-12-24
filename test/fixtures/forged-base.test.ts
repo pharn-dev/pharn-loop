@@ -1,7 +1,7 @@
 // What `run` reads of a base when a turn of an earlier run stored another object under the id of one of the base's
 // (CORE-1535): the checkout is held against a copy of the base's trees, and what the setup command reaches is read from it.
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -170,6 +170,25 @@ describe("what the setup command reaches, with a copy of the base's trees", () =
     const id = storeTwice(repo, "z.sh", "#".repeat(100), [sh(repo, "git rev-parse HEAD:a.txt")]);
     const files = createGit(repo.env).filesOf(repo.dir, "HEAD");
     expect(() => files.texts(["a.txt", "z.sh"], 20)).toThrow(`git's object ${id} does not hold what its id names`);
+  });
+
+  test("throws for a tree git cannot read in a submodule whose commit is there, and passes over one whose commit is not", async () => {
+    const lib = newRepo();
+    const repo = newRepo({ "README.md": "# app\n" });
+    repo.git("clone", "--quiet", lib.dir, "lib");
+    repo.git("-c", "advice.addEmbeddedRepo=false", "add", "--all");
+    repo.git("commit", "--quiet", "--message", "a submodule");
+    const objects = await treesOf(repo);
+    const inLib = { ...repo, dir: join(repo.dir, "lib") };
+    const [commit = "", tree = ""] = lib.git("rev-parse", "HEAD", "HEAD:tools").trim().split("\n");
+    const read = () => setupBaseOf(createGit(repo.env), repo.dir, "HEAD", objects).read("lib/tools/setup.sh");
+    const gone = (id: string) => rmSync(join(inLib.dir, ".git/objects", id.slice(0, 2), id.slice(2)), { force: true });
+    forgeObject(inLib, tree, "garbage", "tree");
+    expect(read).toThrow(`git cannot list the files of the submodule checked out at ${inLib.dir}: `);
+    gone(tree);
+    expect(read).toThrow(tree);
+    gone(commit);
+    expect(read()).toBeUndefined();
   });
 
   test("throws for such a tree in a checked-out submodule, and does not pass over the submodule", async () => {

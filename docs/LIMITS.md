@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but seventeen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but sixteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -463,8 +463,8 @@
   under the id of the base's; and a setup script the turn edits, which such a tree hides that the setup command
   reaches, in the project or in a submodule, stops the run `needs-person (gate-command-changed)`. A base whose
   worktree gets such a tree, with a test file that writes a gate file, is refused before any command runs (below), and
-  so is one where a file over 1 MiB, stored under the id of a script the setup command runs, hides what that script
-  runs. A gate command that copies the base commit's coverage report is red
+  so is one where a file over 1 MiB, stored under the id of a script the setup command runs, or a submodule's tree
+  that git cannot read, hides what that script runs. A gate command that copies the base commit's coverage report is red
   before pharn-guard starts, when the run modifies a file the base report records and when it adds
   one, also when the file it adds has a name that is not UTF-8, written to disk or held in the index
   only (on Linux only: macOS refuses such a name, and a run whose commit holds one stops
@@ -620,14 +620,10 @@
     the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
     letter for one. Whether a check should stop part of this is open:
     [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
-  - **Code that a setup script in a submodule writes the same way, when git cannot read a tree of the submodule.**
-    An earlier run stores something that is no tree under the id of the script's directory, or removes that tree.
-    `run` then passes the submodule over, and what the turn edits there is not compared
-    ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)).
-  - **The same inside a submodule whose recorded commit is gone.** An earlier run removes the commit that the base
-    records from your checkout's repository of the submodule. `run` then names the setup script and does not
-    follow it, as for a clone that has not fetched that commit yet (below), and the setup command checks the
-    submodule out anew. A follow-up of [CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535) closes it.
+  - **Code that a setup script in a submodule writes the same way, when the commit the base records for the submodule
+    is gone from your checkout's repository of it.** An earlier run can remove it. `run` then names the setup
+    script and does not follow it, as for a clone that has not fetched that commit yet (below), and the setup
+    command checks the submodule out anew. A follow-up of [CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535) closes it.
     `git submodule update --init` in your checkout, before `run`, puts the commit back when the submodule's
     remote has it.
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
@@ -1304,8 +1300,9 @@
     submodule the base records is one too when the commit the base records for it holds a file there,
     read from the submodule as your checkout has it, and is followed; one `run` cannot read there, the
     submodule not being checked out or its clone lacking that commit and git not fetching it, is one
-    whatever it holds, and is not followed. It is compared
-    inside the checked-out submodule. A `package.json` and a
+    whatever it holds, and is not followed. A submodule whose clone holds that commit and whose files git cannot
+    list refuses the run: one with a damaged tree does, and so does a clone made with `--filter=tree:0` that lacks
+    its trees when its remote does not answer. It is compared inside the checked-out submodule. A `package.json` and a
     lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`,
     `bun.lockb`) are never one: every install reads them, and a turn that adds a dependency changes
     them. A file over 1 MiB, with a NUL byte, or that git cannot read whole (over 64 MiB), is one, and the

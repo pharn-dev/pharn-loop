@@ -423,7 +423,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   stored under the id of the base's could give the next run a gate that passes, hide a setup script from
   its comparison, or run code in its entry round, and that run ended green. Such a run now uses the
   base's own trees, or is refused before any command runs. A file over 1 MiB, or a `package.json` over 64 MiB,
-  stored under another's id hid a setup script the same way; `run` now refuses it too. It costs 0.1 to 0.2 s per run
+  stored under another's id, or a tree of a submodule that git cannot read, hid a setup script the same way;
+  `run` now refuses it too. It costs 0.1 to 0.2 s per run
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/object-copy.md)).
 - An object an agent turn stores under another object's id in a submodule's own repository no longer
   changes what the gate runs ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)). A round that

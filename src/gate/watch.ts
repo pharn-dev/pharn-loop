@@ -3,7 +3,14 @@ import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { Ports } from "../driver/ports.js";
 import type { Conversions, GateWatch } from "../driver/state.js";
-import { type Git, pathBytes, ReadTimeLimitError, startablePath, type TreeFiles } from "../git.js";
+import {
+  type Git,
+  pathBytes,
+  ReadTimeLimitError,
+  startablePath,
+  type TreeFiles,
+  UnreadableObjectError,
+} from "../git.js";
 import { BOM, parseManifest, repeatedKeys } from "./discover.js";
 
 // What a run may not change of how its gate runs, and how a change is found. The gate runs the base commit's text of
@@ -542,7 +549,7 @@ export interface SetupBase {
  * submodule's are copied there first (holdTrees): it throws when an object it reads does not hold what its id names.
  */
 export function setupBaseOf(
-  git: Pick<Git, "filesOf" | "gitlinks" | "holdTrees">,
+  git: Pick<Git, "filesOf" | "gitlinks" | "holdTrees" | "holdsCommit">,
   root: string,
   base: string,
   objects?: string,
@@ -563,6 +570,11 @@ export function setupBaseOf(
       } catch (error) {
         // Its repository lacks the commit, or git cannot be started in it. A listing killed at its time limit says neither.
         if (error instanceof ReadTimeLimitError) throw error;
+        // The commit is there, so a tree of it is gone, or is not what its id names.
+        if (objects !== undefined && git.holdsCommit(dir, link.commit)) {
+          const said = error instanceof Error ? error.message : String(error);
+          throw new UnreadableObjectError(`git cannot list the files of the submodule checked out at ${dir}: ${said}`);
+        }
       }
       // Read again from the copy, which gets the trees git found or fetched above. Outside the try: a tree whose content is
       // not its id's stops the run, and is no submodule that cannot be read (CORE-1535).

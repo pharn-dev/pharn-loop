@@ -4259,6 +4259,12 @@ describe("a base whose setup command reaches an object an earlier run stored ano
       { ...HIDES_INSTALL_IN_LIB, configure: forgedInLib("tools/setup.sh", LONG_SCRIPT, "blob") },
       /git's object [0-9a-f]{40} does not hold what its id names; /,
     ],
+    [
+      "the same inside a submodule, when what an earlier run stored under the id of its tools/ is no tree git can read",
+      HIDES_INSTALL_IN_LIB.steps,
+      { ...HIDES_INSTALL_IN_LIB, configure: forgedInLib("tools", "garbage", "tree") },
+      /cannot list the files of the submodule checked out at .*lib: /,
+    ],
   ])(
     "is refused before anything is made: %s",
     async (_, steps, setup, says) => {
@@ -4763,13 +4769,6 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
-  },
-  {
-    // Found in review of CORE-1535.
-    ...HIDES_INSTALL_IN_LIB,
-    name: "a script in a submodule the setup command reaches, which the turn edits to put a node in node_modules/.bin, when what an earlier run stored under the id of its tools/ is no tree git can read",
-    closedBy: "CORE-1535",
-    configure: forgedInLib("tools", "garbage", "tree"),
   },
   {
     // Found in review of CORE-1535: run takes a submodule whose clone lacks the commit the base records for one it cannot
