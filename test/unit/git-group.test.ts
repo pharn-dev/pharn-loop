@@ -12,7 +12,8 @@ vi.mock("node:child_process", async (original) => ({
   spawn: vi.fn(),
 }));
 
-const LIMIT_MS = 60_000;
+/** Shorter than the while the driver waits for the output of a git that has ended to close. */
+const LIMIT_MS = 1_000;
 
 beforeEach(() => {
   vi.useFakeTimers();
