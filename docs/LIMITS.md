@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-six, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-nine, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -605,6 +605,10 @@
   - **The same code, where another sandbox on macOS hides the processes of the machine from `run`.** `run` then
     says that it cannot look for what git left running, and goes on (a follow-up of
     [CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
+  - **Three forms of a program that an earlier run's turn left in git's configuration**, at the start of the next `run`
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)): one takes the `.git` of a checked-out submodule away
+    between the two times `run` reads what the setup command reaches there, one leaves on macOS a chain of short processes
+    running, and one makes your branch a name for the run's.
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))

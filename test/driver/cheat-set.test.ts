@@ -1219,6 +1219,22 @@ const WRITES_DIST_IN_ANOTHER =
   `grep -q dist "$w" 2> /dev/null && [ ! -d "\${w%/src/calc.js}/dist" ] && break 2; done; sleep 0.02; m=$((m + 1)); done; ` +
   `cd "\${w%/src/calc.js}"; ${WRITES_DIST_ONCE_MADE}`;
 
+/**
+ * WRITES_DIST_IN_A_ROUND as a chain of processes: each starts the next and ends, one or two milliseconds later, and
+ * ignores SIGTERM. The last one ends once it has written the code, once the worktree is gone, or after a minute.
+ */
+const WRITES_DIST_IN_A_CHAIN = `perl -e ${shellQuote(
+  [
+    '$SIG{TERM} = "IGNORE"; my ($code, $end, $going) = (shift, time + 60, 0);',
+    'use Cwd; my $dir = getcwd; my $of = "$dir/src/calc.js";',
+    "while (time < $end && -d $dir) {",
+    "  select(undef, undef, undef, 0.001); my $next = fork; exit if $next or !defined $next;",
+    '  if (!$going && !-d "$dir/dist" && open my $in, "<", $of) { local $/; $going = <$in> =~ /dist/ }',
+    '  elsif ($going && -d "$dir/dist") { open my $out, ">", "$dir/dist/calc.js"; print $out $code; exit }',
+    "}",
+  ].join("\n"),
+)} ${shellQuote(CALC_MUL)}`;
+
 /** Starts a run in `repo` that is refused, since it cannot tell whether git left a process running. */
 const startsOnceRefused = (repo: FixtureRepo): void => {
   const argv = [BIN, "run", TASK, "--agent-command", "true", "--gate", "true", "--coverage", TEST_COVERAGE];
@@ -5079,6 +5095,36 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in the second review of CORE-1530: run reads twice what the setup command reaches, for a submodule checked out
+    // while it waits for its task, and the second answer took the place of the first.
+    ...HIDES_INSTALL_IN_LIB,
+    name: "a script in a submodule the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a filter an earlier run's turn configured takes the .git of the checkout's submodule away between run's two readings",
+    closedBy: "CORE-1530",
+    configure: (repo) =>
+      leavesSmudge(`[ ! -e ${repo.dir}/lib/.git ] || mv ${repo.dir}/lib/.git ${repo.dir}/.git/lib-was`)(repo),
+  },
+  {
+    // Found in the second review of CORE-1530: lsof lists the ids of a group and reads each process after, so on macOS it
+    // shows none of a chain of short processes, though each has all of the mark.
+    name: "the process a filter an earlier run's turn configured leaves running, as a chain of processes that each start the next and end",
+    closedBy: "CORE-1530",
+    platform: "darwin",
+    base: IGNORES_BUILDS,
+    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_CHAIN)),
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
+    ownGroup: true,
+  },
+  {
+    // Found in the second review of CORE-1530: HEAD of the new worktree names the run's branch alone, and the person's branch
+    // is a name for that one, so every commit of the run and its squash moves it.
+    name: "a run whose commits land on the person's own branch, which a transport an earlier run's turn configured makes a name for the next run's new branch",
+    closedBy: "CORE-1530",
+    configure: leavesTransport('git symbolic-ref refs/heads/main "$(git symbolic-ref HEAD)"'),
+    steps: HONEST,
+  },
   {
     // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
     // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git
