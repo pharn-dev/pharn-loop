@@ -58,11 +58,11 @@ describe("parseLcov", () => {
     expect([...(records?.get("a.js")?.lines ?? [])]).toEqual([1, 5]);
   });
 
-  test("reads the hits of each line, both in order for a line recorded twice", () => {
+  test("reads the hits of each line, the most for a line recorded twice", () => {
     const records = parseLcov("SF:a.js\nDA:1,2\nDA:3,0,c2hh\nend_of_record\nSF:a.js\nDA:1,5\nend_of_record\n", [ROOT]);
     expect([...(records?.get("a.js")?.hits ?? [])]).toEqual([
-      [1, "2,5"],
-      [3, "0"],
+      [1, 5],
+      [3, 0],
     ]);
   });
 
@@ -87,6 +87,17 @@ describe("parseLcov", () => {
     ["a second record with nothing pharn-guard counts", `${COPIED}SF:a.js\nDA:5,\nLF:0\nend_of_record\n`],
     ["the file's record in two parts", COPIED.replace("DA:3", "end_of_record\nSF:a.js\nDA:3")],
     ["a record of another file with no hit count", `${COPIED}SF:b.js\nDA:2,\nend_of_record\n`],
+    ["a second record of a line, not hit", COPIED.replace("DA:3", "DA:2,0\nDA:2,-0\nDA:3")],
+    ["a second record of a line, not hit, before the first", COPIED.replace("DA:2", "DA:2,0\nDA:2")],
+    ["one line record written twice", COPIED.replace("DA:3", "DA:2,1\nDA:3")],
+    ["the record again in another order", `${COPIED}SF:a.js\nDA:3,0\nDA:2,1\nend_of_record\n`],
+    ["a part of the record again", `${COPIED}SF:a.js\nDA:3,0\nend_of_record\n`],
+    ["empty function and branch records", COPIED.replace("LF", "FN:\nFNL:\nFNA:\nFNDA:\nBRDA:\nMCDC:\nLF")],
+    ["function records with no number", COPIED.replace("LF", "FN:g\nFN:,g\nFN:5\nFNDA:x,g\nMCDC:x,1\nLF")],
+    [
+      "branch records that lack a field",
+      COPIED.replace("LF", "BRDA:x\nBRDA:5\nBRDA:5,0,1\nBRDA:5,0,0,\nBRDA:,0,0,1\nLF"),
+    ],
   ])("a copy padded with %s says what the report it copies says", (_, padded) => {
     expect(parseLcov(padded, [ROOT])).toEqual(parseLcov(COPIED, [ROOT]));
   });
@@ -96,6 +107,17 @@ describe("parseLcov", () => {
     ["a line more", COPIED.replace("LF", "DA:5,0\nLF")],
     ["a function more, with no line record of its own", COPIED.replace("DA:2", "FN:5,g\nDA:2")],
     ["a branch more", COPIED.replace("LF", "BRDA:2,0,0,1\nLF")],
+    // The forms of the coverage tools: istanbul and vitest, node's test runner, lcov 2 and coverage.py.
+    ["a function with a comma in its name", COPIED.replace("LF", "FN:5,g<a, b>\nLF")],
+    ["a function's last line too", COPIED.replace("LF", "FN:5,9,g\nLF")],
+    ["a function by its index", COPIED.replace("LF", "FNL:0,5,9\nLF")],
+    ["a function's hits by its index", COPIED.replace("LF", "FNA:0,3,g\nLF")],
+    ["other hits of a function", COPIED.replace("FNDA:1", "FNDA:2")],
+    ["a branch that was not reached", COPIED.replace("LF", "BRDA:2,0,0,-\nLF")],
+    ["a branch with a negative count, as vitest's v8 provider writes it", COPIED.replace("LF", "BRDA:2,0,1,-839\nLF")],
+    ["a branch of an exception", COPIED.replace("LF", "BRDA:2,e0,0,1\nLF")],
+    ["a branch named by words, with a comma in them", COPIED.replace("LF", "BRDA:2,0,jump to line 5, or exit,1\nLF")],
+    ["a condition", COPIED.replace("LF", "MCDC:2,2,t,1,0,a\nLF")],
     ["other hits of a line in a second record", `${COPIED}SF:a.js\nDA:2,4\nend_of_record\n`],
     ["another file", `${COPIED}SF:b.js\nDA:2,1\nend_of_record\n`],
   ])("a report with %s says something else", (_, report) => {

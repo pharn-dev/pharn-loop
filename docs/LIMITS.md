@@ -289,9 +289,13 @@
 
   Two records of a file are the same when they give the same lines the same hits and hold the same
   function and branch records. What measures nothing is not compared: a line record pharn-guard passes
-  over, such as one with no hit count (`DA:5,`, which 0.16.0 read as no hit and 0.17.0 skips), the
-  totals (`LF`, `LH`), the order, and a record written twice. So a copy padded with any of it is still
-  a copy ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)).
+  over, such as one with no hit count (`DA:5,`, which 0.16.0 read as no hit and 0.17.0 skips), a
+  function or branch record that lacks a field (`FN:`, `BRDA:x`), the totals (`LF`, `LH`), the order,
+  a record written twice, and a second record of a line with no more hits than the first. A copy padded
+  with any of these is still a copy
+  ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292),
+  [CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). One padded otherwise can pass: with a record
+  a tool could have written, or with other files named (known gaps below).
 
   A **source file** is one pharn-guard reads as a source: its extension is `.js`, `.jsx`, `.mjs`,
   `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` or `.py`, it was added, modified or renamed (git's rename
@@ -357,7 +361,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-three, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -704,9 +708,8 @@
     change does not read the setting, so it finds no record of the changed file and is off: a copy passes as it
     is ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). Until it is closed, have the coverage tool
     write paths relative to the repository's root, and take the setting out.
-  - **Such a copy with a line put in that the check takes for a new record.** A line record written twice, or
-    written again with no hit, an empty `FN:` or a `BRDA:x` measures nothing, and the copy passes. So does a
-    copy with a made-up function or branch record, which a coverage tool could have written
+  - **Such a copy with a function or branch record made up.** `BRDA:9,0,0,-` measures nothing pharn-guard counts,
+    but a coverage tool could have written it, so the check takes the report for a new one
     ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)).
   - **Such a copy that names other files than the base's report.** One passes that writes the changed file's path
     with a backslash (`src\area.js`), which pharn-guard reads as `src/area.js`, one with the changed file's

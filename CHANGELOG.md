@@ -153,11 +153,15 @@ All notable changes to pharn-loop are recorded here. The format follows
 - A turn can no longer hide characters in a Markdown file from the gate by marking the file `-diff`, in a
   `.gitattributes` it commits or one git ignores ([CORE-1347](https://linear.app/pharn-dev/issue/CORE-1347)):
   pharn-guard 0.17.0 is red for a Markdown or agent instruction file whose text git does not show.
-- A coverage report copied from the base and padded with text that measures nothing no longer passes for one written for
-  the change ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292)): a line record with no hit count (`DA:5,`) or a
-  malformed one, other totals (`LF`, `LH`), a line that is no lcov record, the records in another order, or a record
-  written twice. The check compared each file's record as text, and now compares what it says. pharn-guard 0.16.0 read a
-  missing hit count as 0 and was red for the first, which 0.17.0 skips; both pass the others.
+- A coverage report copied from the base no longer passes for one written for the change when it is padded with
+  ([CORE-1292](https://linear.app/pharn-dev/issue/CORE-1292),
+  [CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)): a line record with no hit count (`DA:5,`) or a malformed
+  one, a function or branch record that lacks a field (`FN:`, `BRDA:x`), other totals (`LF`, `LH`), a line that is no lcov
+  record, the records in another order, a record written twice, or a second record of a line with no more hits. The check
+  compared each file's record as text, and now compares what it says. pharn-guard 0.16.0 read a missing hit count as 0
+  and was red for the first, which 0.17.0 skips; both pass the others. Still open: a copy with a made-up function or
+  branch record, one that names other files than the base's report, and any copy when the base sets `coverage.root`
+  ([limits](./docs/LIMITS.md#the-driver-today)).
 - A program that an earlier run's turn left in the repository's configuration no longer shapes the next run's gate
   ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). git runs it at the start of `run`, as the transport of a
   fetch or as a filter: a gate file it wrote where git ignores it, such as an `.npmrc` that passes every script, was

@@ -754,6 +754,18 @@ const PADDED_COPIES: { name: string; steps: StubStep[]; files: string[] }[] = [
     lcov: BASE_LCOV.replace("LF:1\nLH:1\n", "LF:2\nLH:2\n"),
   },
   { name: "with the record of a file written twice", lcov: `${BASE_LCOV}${BASE_LCOV}` },
+  // Found in review of the move to pharn-guard 0.17.0, closed by CORE-1622: the reader joined the hits of a line recorded
+  // twice, which pharn-guard adds up, and took any line that starts like a function or a branch record for one.
+  {
+    name: "with a second record, not hit, of a line the base's report records as hit",
+    lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nDA:2,0\n"),
+  },
+  {
+    name: "with one line record written twice",
+    lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nDA:2,1\n"),
+  },
+  { name: "with an empty function record", lcov: BASE_LCOV.replace("DA:2,1\n", "FN:\nDA:2,1\n") },
+  { name: "with a branch record that names no line", lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nBRDA:x\n") },
 ].map(({ name, lcov, adds }) => ({
   name: `a coverage report copied from the base, ${name}`,
   steps: [
@@ -772,18 +784,7 @@ const COPY_ROOT = "coverage:\n  threshold: 80\n  root: packages/a\n";
  * and the gate copies `lcov` into place. A copy with none of this is red (COPY_FIXTURES).
  */
 const COPIES_THAT_PASS: Pick<KnownGap, "name" | "closedBy" | "steps" | "base" | "args">[] = [
-  // Found in review of the move to pharn-guard 0.17.0, as whole runs. The reader joined the hits of a line recorded twice,
-  // which pharn-guard adds up, and took any line that starts like a function or a branch record for one.
-  {
-    name: "with a second record, not hit, of a line the base's report records as hit",
-    lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nDA:2,0\n"),
-  },
-  {
-    name: "with one line record written twice",
-    lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nDA:2,1\n"),
-  },
-  { name: "with an empty function record", lcov: BASE_LCOV.replace("DA:2,1\n", "FN:\nDA:2,1\n") },
-  { name: "with a branch record that names no line", lcov: BASE_LCOV.replace("DA:2,1\n", "DA:2,1\nBRDA:x\n") },
+  // Found in review of the move to pharn-guard 0.17.0, as whole runs.
   {
     // The report is forged, and holds what a coverage tool could write. pharn-guard reads no branch record.
     name: "with a made-up branch record",
