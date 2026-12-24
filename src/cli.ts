@@ -1831,13 +1831,13 @@ async function cleanOne(
     }
     // The work of a turn that a change of the repository's hooks or git settings kept from being committed is a person's to
     // take, and only they say that it may go (CORE-1577).
-    const uncommitted = existsSync(state.root) ? uncommittedWork(state) : null;
+    const uncommitted = existsSync(state.root) ? uncommittedWork(state, git, root) : null;
     if (uncommitted !== null && !options.removeUnfinished) {
       return {
         kind: "kept",
         why:
-          `it stopped, and ${uncommitted.work} is not committed and only in its worktree ${state.root}: copy it out, or ` +
-          `commit it there once you have looked at what the stop names; pharn-loop clean ${id} removes the run with it`,
+          `it stopped, and ${uncommitted.only} its worktree ${state.root}: copy it out, or commit it there once you have ` +
+          `looked at what the stop names; pharn-loop clean ${id} removes the run with it`,
       };
     }
     // A submodule commit its branch records and only its worktree holds is not deleted with it (CORE-1263).
@@ -1867,7 +1867,7 @@ async function cleanOne(
         state.stop === null
           ? `it has not stopped and ${unfinished.unresumable}`
           : `it stopped ${state.stop.stop} (${state.stop.cause})${green ? squashing : ""}` +
-            (uncommitted === null ? "" : `; ${uncommitted.work}, which is not committed, goes with the worktree`);
+            (uncommitted === null ? "" : `; ${uncommitted.only} the worktree, and goes with it`);
       return { kind: "would-remove", line: `would remove run ${id}, on the branch ${state.branch}: ${why}` };
     }
     if (unfinished.unresumable !== null) io.stdout(`run ${id} had not stopped and ${unfinished.unresumable}\n`);
@@ -1908,9 +1908,7 @@ async function cleanOne(
     cleaned = true;
     io.stdout(`removed the state of run ${id}\n`);
     if (uncommitted !== null) {
-      io.stdout(
-        `${uncommitted.work} was not committed, and was removed with the worktree: the branch ${uncommitted.branch}\n`,
-      );
+      io.stdout(`${uncommitted.gone} removed with the worktree: the branch ${uncommitted.branch}\n`);
     }
     io.stdout(`kept the branch ${state.branch}: git branch -D ${state.branch} removes it\n`);
     for (const aside of asidesOf(state.root)) {
@@ -2178,7 +2176,7 @@ function report(io: Io, state: RunState, git: Git, root: string): number {
  * configuration came from, and whether its commits changed it (`configLines`).
  */
 function whereLines(state: RunState, git: Git, root: string): string {
-  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${uncommittedLine(state)}${placeLines(state)}`;
+  let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${uncommittedLine(state, git, root)}${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
     lines += replacedLine(state) + gitDirLine(state, git, root);
@@ -2307,33 +2305,49 @@ function directoryLine(state: RunState): string {
   );
 }
 
-/**
- * What the last turn of a stopped run left uncommitted, since a hook or a git setting changed beside it or could not be
- * read (CORE-1577), as text: the work, and what the branch holds instead. Null when the driver committed the turn, or it
- * stopped for something else.
- */
-function uncommittedWork(state: RunState): { work: string; branch: string } | null {
+/** True when the driver did not commit the last turn, since a hook or a git setting changed beside it or was not read. */
+function leftUncommitted(state: RunState): boolean {
   const last = state.steps.at(-1);
   const compared = state.gitSettingChanges === null || state.gitSettingChanges.length > 0;
-  if (state.stop === null || last === undefined || !isAgentTurn(last.kind) || last.tree !== null || !compared)
-    return null;
-  const before = state.steps.at(-2)?.commit ?? state.base;
-  const own = last.commit !== null && last.commit !== before;
+  return state.stop !== null && last !== undefined && isAgentTurn(last.kind) && last.tree === null && compared;
+}
+
+/**
+ * What a run says of the work of such a turn (CORE-1577), or null when there is none: that it is `only` in a place, that it
+ * is `gone`, and what the `branch` holds. A person can have committed it in the worktree since: the branch then has a
+ * commit that the turn did not leave, and only what no commit holds is meant. `git` reads the repository at `root`.
+ */
+function uncommittedWork(
+  state: RunState,
+  git: Git,
+  root: string,
+): { only: string; gone: string; branch: string } | null {
+  if (!leftUncommitted(state)) return null;
+  const left = state.steps.at(-1)?.commit ?? state.base;
+  let moved = false;
+  try {
+    moved = !git.isAncestor(root, `refs/heads/${state.branch}`, left);
+  } catch {
+    // The branch is gone, or git cannot read it: nothing says that a commit holds the work.
+  }
+  if (moved) {
+    const rest = "what no commit holds of the last turn's work";
+    return { only: `${rest} is only in`, gone: `${rest} was`, branch: "has commits since the run stopped" };
+  }
+  const own = left !== (state.steps.at(-2)?.commit ?? state.base) ? ", but for what it committed itself," : "";
   return {
-    work: `the work of the last turn${own ? ", but for what it committed itself," : ""}`,
-    branch:
-      last.commit === null || last.commit === state.base
-        ? "holds the base alone"
-        : `ends at ${last.commit}, without that work`,
+    only: `the work of the last turn${own} is not committed and only in`,
+    gone: `the work of the last turn${own} was not committed, and was`,
+    branch: left === state.base ? "holds the base alone" : `ends at ${left}, without that work`,
   };
 }
 
 /** The line of a run's summary that says so first, with where that work is. */
-function uncommittedLine(state: RunState): string {
-  const uncommitted = uncommittedWork(state);
+function uncommittedLine(state: RunState, git: Git, root: string): string {
+  const uncommitted = uncommittedWork(state, git, root);
   if (uncommitted === null) return "";
   return (
-    `not committed: ${uncommitted.work} is only in the worktree ${state.root}, and the branch ${uncommitted.branch}. ` +
+    `not committed: ${uncommitted.only} the worktree ${state.root}, and the branch ${uncommitted.branch}. ` +
     `pharn-loop clean ${state.id} removes that worktree and the work\n`
   );
 }
@@ -2344,8 +2358,9 @@ function uncommittedLine(state: RunState): string {
  */
 function settingLines(state: RunState): string {
   if (state.stop === null || state.gitSettingChanges === null || state.gitSettingChanges.length === 0) return "";
-  const work =
-    uncommittedWork(state) === null ? "The branch above holds the turn's work" : "The turn's work is not on the branch";
+  const work = leftUncommitted(state)
+    ? "The driver did not commit the turn's work"
+    : "The branch above holds the turn's work";
   const asked = state.stop.cause === "task-unclear";
   return (
     "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
