@@ -415,6 +415,7 @@ export async function settingsRefusal(
   ports: Pick<Ports, "gitSettingChanges">,
 ): Promise<string | null> {
   const { inFlight, gitSettings, submoduleSettings, root } = state;
+  const keep = keptByRound(state);
   // An agent turn that started is not run again. A setup command that did may be half done: it runs again, and is compared
   // once it ends.
   const half = inFlight !== null && inFlight.pid !== null && (inFlight.kind === "setup" || isAgentTurn(inFlight.kind));
@@ -429,10 +430,10 @@ export async function settingsRefusal(
   const round = inRound ? submoduleSettings : null;
   try {
     const changes = [
-      ...(await ports.gitSettingChanges({ root, of: "repository", before: gitSettings, leaves })),
+      ...(await ports.gitSettingChanges({ root, of: "repository", keep, before: gitSettings, leaves })),
       ...(round === null
         ? []
-        : await ports.gitSettingChanges({ root, of: "submodules", before: round.settings, leaves: "nothing" })),
+        : await ports.gitSettingChanges({ root, of: "submodules", keep, before: round.settings, leaves: "nothing" })),
     ];
     if (changes.length === 0) return null;
     const named = changes.slice(0, SETTINGS_NAMED_AT_MOST).map(({ says }) => says);
@@ -566,7 +567,10 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, state, step);
       const submodules = ignored === null ? null : readSubmodulesBeforeTurns(ports, state, step);
       const settings =
-        submodules === null ? null : (state.gitSettings ?? (await readGitSettings(ports, state, step, "repository")));
+        submodules === null
+          ? null
+          : (state.gitSettings ??
+            (await readGitSettings(ports, { ...state, ignoredGateFiles: ignored }, step, "repository")));
       const replaced =
         settings === null ? null : (state.replacedBeforeTurns ?? (await readReplaced(ports, state, step)));
       state =
@@ -1021,7 +1025,7 @@ async function leaveCommitAlone(
   objects: string,
 ): Promise<string | null> {
   try {
-    const keep = Object.keys(state.ignoredGateFiles ?? {});
+    const keep = keptByRound(state);
     const before = committedTree(treeBeforeTurns(state));
     const aside = ports.checkOutAlone({
       root: state.root,
@@ -1061,6 +1065,9 @@ async function leaveCommitAlone(
     return null;
   }
 }
+
+/** The files git ignores that a round's start leaves in the work tree: the gate files that were there before the turns. */
+const keptByRound = (state: Pick<RunState, "ignoredGateFiles">): string[] => Object.keys(state.ignoredGateFiles ?? {});
 
 /** The most ids of objects, or files git shows otherwise, that a stop names; past it, one more entry counts the rest. */
 const MAX_NAMED_OBJECTS = 20;
@@ -1429,7 +1436,7 @@ async function readGitSettings(
   of: "repository" | "submodules",
 ): Promise<Record<string, GitSetting> | null> {
   try {
-    return await ports.gitSettings({ root: state.root, of });
+    return await ports.gitSettings({ root: state.root, of, keep: keptByRound(state) });
   } catch (error) {
     ports.output(
       `pharn-loop: cannot read the ${of === "repository" ? "repository's" : "submodules'"} git settings before ${stepName(step)}: ${message(error)}\n`,
@@ -1472,12 +1479,13 @@ async function readSettingChanges(
   leaves: "nothing" | "hooks",
 ): Promise<readonly { name: string; says: string }[] | "unreadable"> {
   const { root, gitSettings, submoduleSettings } = state;
+  const keep = keptByRound(state);
   if (gitSettings === null) return [];
   try {
-    const changes = await ports.gitSettingChanges({ root, of: "repository", before: gitSettings, leaves });
+    const changes = await ports.gitSettingChanges({ root, of: "repository", keep, before: gitSettings, leaves });
     if (step.kind !== "gate" || submoduleSettings === null) return changes;
     const before = submoduleSettings.settings;
-    return [...changes, ...(await ports.gitSettingChanges({ root, of: "submodules", before, leaves }))];
+    return [...changes, ...(await ports.gitSettingChanges({ root, of: "submodules", keep, before, leaves }))];
   } catch (error) {
     ports.output(`pharn-loop: cannot read the repository's git settings after ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";

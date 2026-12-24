@@ -1523,7 +1523,7 @@
       or a setting.
     - **What git ignores in the run's worktree** goes at the start of a round, so it may be gone. A hook that a build or
       fix turn writes there stops nothing, since a round follows, as with an `npm install` that installs husky's `.husky/_`
-      where `core.hooksPath` names it already. One that a test turn, a setup or a gate command writes there counts.
+      where `core.hooksPath` names it already. One that `gateFiles` covers stays in a round, and counts. One that a test turn, a setup or a gate command writes there counts.
     - **What a stop says.** The stop names each hook, setting and file, and the summary and `status` say for each what
       it was and is, as text, also after a turn that failed or asked questions. The run's state, a file in your git directory
       that only your account may read, holds a hash and the same text. No value is in either for a key that names a password, a token, a key, a header, a proxy or a

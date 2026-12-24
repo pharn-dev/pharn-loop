@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { GitSetting } from "../driver/state.js";
-import { placeOnWay, type ReadGit, readAsJudge, withSettings } from "../git.js";
+import { type InTime, pathBytes, placeOnWay, type ReadGit, readAsJudge, withSettings } from "../git.js";
 import { followed, placesOf } from "../repository.js";
 import { shown } from "../text.js";
 
@@ -189,6 +189,8 @@ export interface ReadingOptions {
    * makes again and a gate command can write.
    */
   of?: "repository" | "submodules";
+  /** The files of the work tree that a round's start leaves, though git ignores them, as pathText gives them. */
+  keep?: readonly string[];
 }
 
 /** How long a reading may take: a file that git opens and nobody writes, as a pipe, would hold it forever. */
@@ -210,7 +212,7 @@ export async function gitSettings(
     if (own !== null && !existsSync(join(own, "modules"))) return {};
   }
   const about = { what: "the reading of the repository's git settings", limitMs: READING_LIMIT_MS };
-  return await readAsJudge(cwd, env, about, (git) => readSettings(git, cwd, env, options));
+  return await readAsJudge(cwd, env, about, (git, inTime) => readSettings(git, inTime, cwd, env, options));
 }
 
 type Passes = GitSetting["passes"];
@@ -218,9 +220,10 @@ type Goes = GitSetting["goes"];
 
 async function readSettings(
   git: ReadGit,
+  inTime: InTime,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  { record = false, of = "repository" }: ReadingOptions,
+  { record = false, of = "repository", keep = [] }: ReadingOptions,
 ): Promise<Record<string, GitSetting>> {
   const asked = ["--git-common-dir", "--absolute-git-dir"];
   const answers = (await git(["rev-parse", "--path-format=absolute", ...asked])).toString("latin1").split("\n");
@@ -267,9 +270,10 @@ async function readSettings(
     ignored.set(top, listing);
     return listing;
   };
+  const kept = new Set(keep.map((path) => from(root, pathBytes(path).toString("latin1"))));
   /** Whether a round's start removes `path`, in or at `top`: git ignores it, or a link above it, or it is not there. */
   const goesFrom = async (top: string, path: string, there: boolean): Promise<boolean> => {
-    if (!inTree(top)) return false;
+    if (!inTree(top) || kept.has(path)) return false;
     if (!there) return true;
     const listing = await ignoredIn(top);
     for (let at = path; isBelow(top, at); at = dirname(at)) if (listing.has(at)) return true;
@@ -313,6 +317,7 @@ async function readSettings(
   const listed = new Set<string>();
   /** Adds what is at `path`, a hook in the hooks directory `top`. */
   const addHook = async (top: string, path: string): Promise<void> => {
+    inTime();
     const { kind, what, shows } = contentOf(path);
     if (kind === "unreadable") unread("hook", path, shows);
     const place = placeOf(path);
@@ -445,8 +450,10 @@ async function readSettings(
   };
 
   if (of === "submodules") {
-    for (const dir of repositoriesBelow(`${own}/modules`)) {
+    for (const { dir, linked } of repositoriesBelow(`${own}/modules`, inTime)) {
       owner = ` of the submodule ${shown(text(relative(`${own}/modules`, dir)))}`;
+      if (linked) addPlace("directory", dir, null);
+      if (!isRepository(dir)) continue;
       await readGitDirectory(dir);
       for (const [path, comes] of directories) await addDirectory(path, comes);
       directories.clear();
@@ -479,18 +486,34 @@ async function readSettings(
   );
 }
 
-/** The git directories below `dir`, at any depth: a submodule's name can hold a `/`, and one holds its own submodules'. */
-function repositoriesBelow(dir: string): string[] {
-  let names: string[];
+/** True for a git directory: one that holds the file HEAD, which a submodule named HEAD has as a directory. */
+const isRepository = (dir: string): boolean => contentOf(`${dir}/HEAD`).kind === "file";
+
+/**
+ * The git directories below `dir`, at any depth: a submodule's name can hold a `/`, and one holds its own submodules'. A
+ * symbolic link is given as one and not followed: git makes none there, and it can lead anywhere. Throws where a directory
+ * cannot be listed, since git goes into one all the same.
+ */
+function repositoriesBelow(dir: string, inTime: InTime): { dir: string; linked: boolean }[] {
+  inTime();
+  let entries: { name: string; path: string; linked: boolean }[];
   try {
-    names = readdirSync(bytes(dir), { encoding: "buffer" }).map((name) => name.toString("latin1"));
-  } catch {
-    return [];
+    entries = readdirSync(bytes(dir), { encoding: "buffer", withFileTypes: true })
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .map((entry) => {
+        const name = entry.name.toString("latin1");
+        return { name, path: `${dir}/${name}`, linked: entry.isSymbolicLink() };
+      });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw new Error(`git directory ${shown(text(dir))} is not listed (${code}), so no change in it would show`);
   }
-  if (names.includes("HEAD")) return [dir, ...repositoriesBelow(`${dir}/modules`)];
-  return names.flatMap((name) =>
-    contentOf(`${dir}/${name}`).kind === "directory" ? repositoriesBelow(`${dir}/${name}`) : [],
-  );
+  const below = isRepository(dir) ? entries.filter(({ name }) => name === "modules") : entries;
+  return [
+    ...(isRepository(dir) ? [{ dir, linked: false }] : []),
+    ...below.flatMap(({ path, linked }) => (linked ? [{ dir: path, linked }] : repositoriesBelow(path, inTime))),
+  ];
 }
 
 /** One of a repository's hooks or settings that is not as it was, by its name, and what it was and is, for people. */

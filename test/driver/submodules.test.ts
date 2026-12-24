@@ -845,6 +845,33 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
   );
 
   test(
+    "one the setup command makes sparse, and no longer checks out as a turn's configuration says, makes the round red, and the fix turn that undoes it ends green (CORE-1376)",
+    async () => {
+      const repo = withSparseLib();
+      // The person's own configuration, which no run holds against a record. In the repository's it stops the run (below).
+      repo.env.GIT_CONFIG_GLOBAL = join(dirname(repo.dir), "gitconfig");
+      writeFileSync(repo.env.GIT_CONFIG_GLOBAL, "");
+      const setup = `${SETUP} && git submodule --quiet foreach "git sparse-checkout set --no-cone '/*' '!/a.txt'"`;
+      const agent =
+        "if [ -e next.txt ]; then git config --global --unset submodule.lib.update; else echo x > next.txt && " +
+        "git config --global submodule.lib.update none; fi";
+      const run = fixtureRun(repo, { task: TASK, setup, agent, cap: 2 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual({ stop: "green", cause: "gate-passed", step: "gate (iteration 2)" });
+      const setups = state.steps.filter((step) => step.kind === "setup");
+      expect(setups.map((step) => step.notCheckedOut)).toEqual([null, ["lib"], []]);
+      expect(setups.map((step) => step.unrecordedSubmodules)).toEqual([null, [], []]);
+      const fix = state.steps.find((step) => step.kind === "fix");
+      expect(readFileSync(join(fixtureRunsDir(repo), state.id, `prompt-${fix?.seq}.txt`), "utf8")).toContain(
+        `These commands failed:\n- ${JSON.stringify(setup)}: ${missing("lib")}\n`,
+      );
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
     "one the setup command makes sparse, and that a turn's configuration says not to check out, stops the run before the setup command (CORE-1376, CORE-1577)",
     async () => {
       const repo = withSparseLib();
@@ -926,39 +953,39 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
     RUN_TIMEOUT_MS,
   );
 
-  test.each([
-    // The turn's checkout puts the submodule in git's configuration, which stops the run first (CORE-1577).
-    ["stops the run, when git's configuration did not name it", false],
-    ["makes the round red", true],
-  ])(
-    "one nobody checked out that a turn checks out sparse, and the setup command then makes sparse too, %s (CORE-1376)",
-    async (_, named) => {
+  test(
+    "one nobody checked out that a turn checks out sparse, and the setup command then makes sparse too, makes the round red (CORE-1376)",
+    async () => {
       const repo = withSparseLib();
-      // With no `--init` it checks out only the submodules git's configuration names.
-      if (!named) repo.git("submodule", "--quiet", "deinit", "--force", "lib");
-      const known = SETUP.replace(" --init", "");
-      expect(known).not.toBe(SETUP);
-      // Where that names it, the setup command checks it out only once the turn has changed code.txt.
-      const waits = named ? "! grep -q x code.txt || " : "";
-      const setup = `${waits}${known} && git submodule --quiet foreach "git sparse-checkout set --no-cone '/*' '!/a.txt'"`;
+      // git's configuration names it, and the setup command checks it out only once the turn has changed code.txt.
+      const update = `${SETUP} && git submodule --quiet foreach "git sparse-checkout set --no-cone '/*' '!/a.txt'"`;
+      const setup = `! grep -q x code.txt || { ${update}; }`;
       const agent = `${SETUP} && ${SPARSE_LIB} && echo x > code.txt`;
       const run = fixtureRun(repo, { task: TASK, setup, agent, cap: 1 });
 
       const state = await startRun(run, fixturePorts(repo));
 
-      expect(Object.keys(state.notCheckedOutBeforeTurns ?? {})).toEqual(["lib"]);
-      if (!named) {
-        expect(state.stop).toMatchObject({
-          cause: "gate-command-changed",
-          step: 'build (iteration 1): git setting "submodule.lib.active", git setting "submodule.lib.url" changed since the run recorded them',
-        });
-        return;
-      }
       expect(state.stop).toMatchObject({ stop: "cap", cause: "iteration-cap" });
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1", "setup 1"]);
+      expect(Object.keys(state.notCheckedOutBeforeTurns ?? {})).toEqual(["lib"]);
       expect(state.steps.at(-2)).toMatchObject({ kind: "build", notCheckedOut: [] });
       expect(state.steps.at(-1)).toMatchObject({ kind: "setup", exitCode: 0, notCheckedOut: ["lib"] });
       expect(existsSync(join(state.root, "lib", "b.txt"))).toBe(true);
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "one nobody checked out, and that git's configuration does not name until a turn checks it out, stops the run (CORE-1577)",
+    async () => {
+      const repo = withSparseLib();
+      repo.git("submodule", "--quiet", "deinit", "--force", "lib");
+      const agent = `${SETUP} && ${SPARSE_LIB} && echo x > code.txt`;
+      const run = fixtureRun(repo, { task: TASK, setup: SETUP.replace(" --init", ""), agent, cap: 1 });
+
+      const state = await startRun(run, fixturePorts(repo));
+
+      expect(state.stop).toEqual(DEINITIALISED("build (iteration 1)"));
     },
     RUN_TIMEOUT_MS,
   );

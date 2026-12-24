@@ -1060,6 +1060,9 @@ async function runGit(
 /** Runs a git of `readAsJudge` and gives what it printed, as its bytes. Rejects when it fails. */
 export type ReadGit = (args: readonly string[]) => Promise<Buffer>;
 
+/** Throws once the reading has passed its limit: for what it does between two gits. */
+export type InTime = () => void;
+
 /**
  * What `read` makes of the repository at `cwd` with gits that judge a run (judgeEnv, DRIVER_CONFIG): they start no hook, no
  * core.fsmonitor and no transport, whatever an agent turn wrote there. Each runs as a git of a turn's commit does (runGit):
@@ -1069,13 +1072,16 @@ export async function readAsJudge<T>(
   cwd: string,
   env: NodeJS.ProcessEnv,
   { what, limitMs }: { what: string; limitMs: number },
-  read: (git: ReadGit) => Promise<T>,
+  read: (git: ReadGit, inTime: InTime) => Promise<T>,
 ): Promise<T> {
   const judged = withoutFetch(judgeEnv(env));
   // It makes `git config`, and no other command, read only the file it names.
   delete judged.GIT_CONFIG;
   const signals = holdSignals();
   const deadline = performance.now() + limitMs;
+  const inTime = (): void => {
+    if (performance.now() > deadline) throw new Error(`${what} was ended at its limit of ${limitMs / 1000}s`);
+  };
   try {
     const given = await read(async (args) => {
       let printed = Buffer.alloc(0);
@@ -1085,9 +1091,9 @@ export async function readAsJudge<T>(
       };
       await runGit(cwd, { args, read: all }, { env: judged, deadline, limitMs, signals, what });
       return printed;
-    });
+    }, inTime);
     // Also when `read` went on without the git that the limit ended.
-    if (performance.now() > deadline) throw new Error(`${what} was ended at its limit of ${limitMs / 1000}s`);
+    inTime();
     return given;
   } finally {
     await signals.release();

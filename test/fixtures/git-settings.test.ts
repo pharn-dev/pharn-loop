@@ -745,6 +745,31 @@ test(
   }),
 );
 
+test(
+  "a submodule named HEAD hides none beside it, a link among them is named and not followed, and one nobody may list has the reading fail",
+  inRepository(async () => {
+    const modules = join(ownGit(), "modules");
+    for (const name of ["HEAD", "vendor"]) repo.git("init", "--quiet", "--bare", join(modules, name));
+    const read = () => gitSettings(tree, env, { of: "submodules" });
+    const recorded = await read();
+    const names = async () => settingChanges(recorded, await read()).map(({ name }) => name);
+    for (const name of ["HEAD", "vendor"]) writeFileSync(join(modules, name, "config"), fsmonitor());
+    expect(await names()).toEqual(
+      expect.arrayContaining(
+        ["HEAD", "vendor"].map((name) => `git setting of the submodule "${name}" "core.fsmonitor"`),
+      ),
+    );
+    // Followed, the two lead back to each other by more paths than there is time for, and the third through every file.
+    for (const [name, to] of Object.entries({ a: ".", b: ".", c: "/" })) symlinkSync(to, join(modules, name));
+    const links = (await names()).filter((name) => name.startsWith("git directory of the submodule"));
+    expect(links.map((name) => name.split(" ")[5])).toEqual(expect.arrayContaining(['"a"', '"b"', '"c"']));
+    if (process.getuid?.() === 0) return;
+    chmodSync(join(modules, "vendor"), 0o311);
+    await expect(read()).rejects.toThrow(/vendor" is not listed \(EACCES\), so no change in it would show/);
+    chmodSync(join(modules, "vendor"), 0o755);
+  }),
+);
+
 describe("what a stop says of a change", () => {
   test(
     "what it was and is, and where, as text",
@@ -897,6 +922,25 @@ describe("what stops no run", () => {
       expect(await since(recorded, "hooks")).not.toEqual([]);
       set("alias.zz", "status");
       expect(await since(recorded, "all")).toEqual(['git setting "alias.zz"']);
+    }),
+  );
+
+  test(
+    "but one that a round's start leaves, a gate file git ignores, counts there too, a hook among them",
+    inRepository(async () => {
+      writeFileSync(plant(join(tree, "gen/a.cfg")), "[alias]\n\tzz = status\n");
+      harmless(join(tree, "gen/_/pre-commit"));
+      set("include.path", join(tree, "gen/a.cfg"));
+      set("core.hooksPath", "gen/_");
+      const keep = ["gen/a.cfg", "gen/_/pre-commit"];
+      const recorded = await gitSettings(tree, env, { keep, record: true });
+      writeFileSync(join(tree, "gen/a.cfg"), "[alias]\n\tzz = diff\n");
+      plant(join(tree, "gen/_/pre-commit"));
+      const names = async (options: { keep?: string[] }, leaves: "all" | "hooks") =>
+        settingChanges(recorded, await gitSettings(tree, env, options), leaves).map(({ name }) => name);
+      const both = ['git hook "gen/_/pre-commit"', 'git setting "alias.zz"'];
+      expect(await names({ keep }, "all")).toEqual(both);
+      expect(await names({ keep }, "hooks")).toEqual(both);
     }),
   );
 

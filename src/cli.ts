@@ -2113,7 +2113,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
-    gitSettings: ({ root, of }) => gitSettings(root, env, { of, record: true }),
+    gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
     gitSettingChanges: gitSettingChangesPort(env),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
@@ -2134,8 +2134,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
 /** The driver's `gitSettingChanges` port, for commands in `env`. */
 const gitSettingChangesPort =
   (env: NodeJS.ProcessEnv): Ports["gitSettingChanges"] =>
-  async ({ root, of, before, leaves }) =>
-    settingChanges(before, await gitSettings(root, env, { of }), leaves);
+  async ({ root, of, keep, before, leaves }) =>
+    settingChanges(before, await gitSettings(root, env, { of, keep }), leaves);
 
 /** Takes run `id`'s lock for this process. */
 function takeLock(commonDir: string, id: string) {

@@ -156,11 +156,11 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
-- An agent turn, or a test, can no longer change what git runs or says in the setup and gate commands
+- An agent turn, or a test, can no longer change what git runs or says in the next setup and gate commands
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git
   ignores, and the gate ran on it; with a `core.whitespace` a gate command's `git diff --check` passed. The run now records the
   repository's hooks, its git settings, `.git/info/attributes` and `grafts` just before its first agent turn. When an agent turn, a later setup
-  command or a gate command adds, changes or removes one, the run stops
+  command or a gate command has added, changed or removed one once it ends, the run stops
   `needs-person (gate-command-changed)` before the next command starts, and a turn that did is not committed. The stop names it, and the summary and
   `status` say what it was and is and how to go on. Your own hooks and helpers run as before, and nothing in your repository is changed.
   - **These commands of a turn now stop a run**: the first install of husky, lefthook, pre-commit, Git LFS, git-crypt or nbstripout in the repository;
@@ -171,6 +171,8 @@ All notable changes to pharn-loop are recorded here. The format follows
     nothing. Of 70 ordinary commands 41 stop a run
     ([measured](./measurements/git-settings-writers.md)); `docs/LIMITS.md` has the list.
   - **A setup command has to write the same hooks and settings each time**: one that puts a time in a hook stops the run.
+  - A hook that a build or fix turn writes where git ignores it in the run's worktree, as husky's `.husky/_`, stops nothing:
+    the round's start removes it.
   - `answer` and `resume` refuse, before the next agent turn, when one changed since the run recorded them. Undo the change and
     call them again, or remove the run with `pharn-loop clean <id>`.
   - A file a turn takes a clean filter off through git's configuration or `.git/info/attributes`, and a file in Git LFS left as
