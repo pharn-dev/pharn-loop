@@ -22,5 +22,8 @@ about 2.5 KB in each directory. With no setup command; with one, `run` also read
 About 0.1 s of it is the mark that tells what those gits left running, as the same builds with and without it showed
 in the same 11 runs of 300 files (1.43 s and 1.54 s). The rest is the copy and the checkout.
 
+Two later checks, what else leads to the run's branch (three git calls) and `ps` beside `lsof`, are not in the table. Seven
+runs of 300 files without and with them, at a load of 10 to 18: 1.41 s (1.36–2.59) and 1.60 s (1.41–2.96).
+
 It is paid once a run. A round after an agent turn already makes the same copy and checkout
 ([copy](./object-copy.md), [checkout](./clean-rounds.md)).
