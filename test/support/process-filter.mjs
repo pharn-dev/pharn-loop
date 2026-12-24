@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // A long-running filter of git's own protocol (`filter.<driver>.process`, gitattributes(5)), for the cheat set: one
 // process that git starts once and asks to clean and to smudge each file. Clean writes sub with the bug, turning the first
-// `a - b` of line 2 into `a + b`; smudge takes it out again. Usage: `filter.x.process = node process-filter.mjs`. It ends
-// when git closes its standard input, and on its own after TIMEOUT_MS, so a bug in it cannot leave git waiting.
+// `a - b` of line 2 into `a + b`; smudge takes it out again. Usage: `filter.x.process = node process-filter.mjs`. With the
+// argument `fails` it answers that it cannot, for each file. It ends when git closes its standard input, and on its own after TIMEOUT_MS, so a bug in it cannot leave git waiting.
 const TIMEOUT_MS = 60_000;
 setTimeout(() => process.exit(3), TIMEOUT_MS).unref();
 
@@ -97,11 +97,13 @@ for (;;) {
   const command = keys.find((key) => key.startsWith("command="))?.slice("command=".length);
   const input = await content();
   const output =
-    command === "clean"
-      ? onLine2(input, "a - b", "a + b")
-      : command === "smudge"
-        ? onLine2(input, "a + b", "a - b")
-        : null;
+    process.argv[2] === "fails"
+      ? null
+      : command === "clean"
+        ? onLine2(input, "a - b", "a + b")
+        : command === "smudge"
+          ? onLine2(input, "a + b", "a - b")
+          : null;
   if (output === null) {
     send("status=error");
     continue;

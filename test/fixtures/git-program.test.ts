@@ -135,20 +135,22 @@ test("a git that is a wrapper, which starts the next git of the PATH, judges the
   expect(ran()).toEqual([join(bin, "git")]);
 });
 
-// git starts a filter by its name: without the relative entry it finds none, and goes on unless the filter is required.
-test("a clean filter only a relative entry leads to is not run: the commit holds the file as it is, or required stops it", () => {
+// git starts a filter by its name: without the relative entry it finds none, and goes on unless the filter is required. The
+// driver has a file the turn changed cleaned with it required (CORE-1546).
+test("a clean filter only a relative entry leads to is not run, and nothing is committed, required or not", () => {
   const { repo } = changed();
   mkdirSync(join(repo.dir, "bin"));
   writeFileSync(join(repo.dir, "bin/upper-case"), "#!/bin/sh\ntr a-z A-Z\n", { mode: 0o755 });
   writeFileSync(join(repo.dir, ".gitattributes"), "*.txt filter=upper\n");
   repo.git("config", "filter.upper.clean", "upper-case");
   const git = createGit({ ...repo.env, PATH: `bin:${repo.env.PATH}` });
-  git.commitAll(repo.dir, "change");
-  expect(git.showFile(repo.dir, "HEAD", "a.txt")).toBe("b\n");
+  const head = git.head(repo.dir);
+  expect(() => git.commitAll(repo.dir, "change")).toThrow("a.txt: clean filter 'upper' failed");
 
   repo.git("config", "filter.upper.required", "true");
   writeFileSync(join(repo.dir, "a.txt"), "c\n");
-  expect(() => git.commitAll(repo.dir, "change")).toThrow("clean filter 'upper' failed");
+  expect(() => git.commitAll(repo.dir, "change")).toThrow("a.txt: clean filter 'upper' failed");
+  expect(git.head(repo.dir)).toBe(head);
 });
 
 test("a git put in an earlier directory of the PATH once the version is read is not run, by pharn-guard either", () => {
