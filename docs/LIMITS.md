@@ -1897,8 +1897,9 @@
     - refuses to start, and sends no signal, when a process that started in the group meanwhile is not told: on macOS
       one at least as nice as those gits that does not hold the file, on Linux one with another limit. That is a
       program that took the mark off, a job of yours started with `nice` whose parent has ended, or a program that
-      Python or node started for git, since both close such a file. The message names it. End it if it is not yours, and
-      start again.
+      Python or node started for git, since both close such a file. In a sandbox on macOS that refuses to make a process
+      nicer, it is any that started meanwhile, does not hold the file and whose parent has ended. The message names it. End
+      it if it is not yours, and start again.
     - leaves alone each process that lacks the mark, whether its parent still runs or not. Tested in one process group
       with `run`: a job a script starts meanwhile, what the program that writes the task of `run -` leaves running, a second
       `run`, a server that a target of `make -j` leaves, and the `tee` of a block at the end of a pipe in zsh. By reasoning
@@ -1924,11 +1925,13 @@
 
     Not covered: a process in a process group or session of its own, or one that a git of another command or of a
     `run` that did not start left ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); a process that took the
-    mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. By
-    reasoning alone, on Linux also a chain of processes that each start the next within milliseconds, which a listing of
-    `/proc` can miss, and a process that took the mark off and that another in `run`'s group takes in as its child. An id
-    that a new process gets between the reading and the signal, a few milliseconds, would get that one the signal. After a
+    mark off, when another start goes on beside it (known gap above); what such a program writes outside the worktree. After a
     run of an agent you do not trust, read `.git/config` before you start another.
+
+    By reasoning alone, not covered either: a program that runs as root, which can take any mark off; on Linux a chain of
+    processes that each start the next within milliseconds, which a listing of `/proc` can miss, and a process that took
+    the mark off and that another in `run`'s group takes in as its child. A new process that gets the id of one of git's
+    between the reading and the signal, a few milliseconds, would get the signal.
 
     Ctrl-C while `run` starts, before it prints the run's id, leaves its worktree, its branch and its lock, and a copy
     of the base in the temporary directory. `git worktree list` shows the first. No pharn-loop command removes them.

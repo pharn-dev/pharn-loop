@@ -309,11 +309,12 @@ test("a program that asks on the terminal while git fetches gets an answer there
 });
 
 describe.runIf(process.platform === "darwin")("inside another sandbox, with gateSandbox off", () => {
+  const under = (profile: string): string[] => ["/usr/bin/sandbox-exec", "-p", `(version 1)${profile}`];
   const start = async (profile: string) => {
     const repo = smudging(":", { gateSandbox: false });
     const jobs = jobsBeside(repo);
     repo.git("config", "filter.x.smudge", `cat; ${startsJob(jobs.left)}`);
-    const ran = await runBinary(ARGV, repo, repo.env, ":", ["/usr/bin/sandbox-exec", "-p", `(version 1)${profile}`]);
+    const ran = await runBinary(ARGV, repo, repo.env, ":", under(profile));
     expect(ran.code, ran.stderr).toBe(EXIT_OK);
     return { ...ran, pid: jobs.pids(jobs.left)[0], alive: jobs.alive().left };
   };
@@ -328,6 +329,17 @@ describe.runIf(process.platform === "darwin")("inside another sandbox, with gate
     const ran = await start("(allow default)(deny system-sched)");
     expect(ran.stderr).toContain(`ended what git left running: ${ran.pid} (sleep`);
     expect(ran.alive).toEqual([false]);
+  });
+
+  test("a job started meanwhile is not taken for another's there, where nothing shows that it is: it is named and stays, and run refuses", async () => {
+    const repo = smudging(":", { gateSandbox: false });
+    const jobs = jobsBeside(repo);
+    jobs.meanwhile(":");
+    const job = jobs.once(startsJob(jobs.theirs));
+    const ran = await runBinary(ARGV, repo, repo.env, job, under("(allow default)(deny system-sched)"));
+    expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(ran.stderr).toContain(`${NOT_TOLD}${jobs.pids(jobs.theirs)[0]} (`);
+    expect(jobs.alive().theirs).toEqual([true]);
   });
 
   test("run starts where the sandbox hides the processes, says that it could not look, and sends no signal", async () => {
