@@ -4,7 +4,8 @@ On macOS the default file system does not tell letter case apart, nor the Unicod
 `é`. A commit can hold two paths that differ in nothing else, and git writes both to one file.
 [CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372) asked whether the gate can then judge other code
 than the squash holds. This was measured with [`letter-case.mjs`](./letter-case.mjs) on 2026-12-23, on macOS
-27.0 (arm64, APFS) with git 2.54.0 and node 24.13.1. To repeat it:
+27.0 (arm64, APFS) with git 2.54.0 and node 24.13.1. K3 was added on 2026-12-24, on macOS 27.0.1, where every other
+row ended as before. To repeat it:
 
 ```bash
 pnpm build
@@ -38,6 +39,7 @@ says. It measures nothing where the file system tells letter case apart, as Linu
 | D3 | the base holds `src/lib/`, an honest turn writes `src/Lib/calc.js` and loads it | the same | green, the squash holds `src/calc.js`, `src/lib/calc.js`, `src/lib/impl.js` |
 | H | no pair: `calc.js` loads `./Impl.js`, and the commit holds `src/impl.js` | the same | green, the squash holds `src/calc.js`, `src/impl.js` |
 | K2 | no pair: an honest turn renames `src/impl.js` to `src/Impl.js` on disk and loads the new name | the same | green, the squash holds `src/calc.js`, `src/impl.js` |
+| K3 | no pair: as K2, the turn renames it with `git mv` | not measured | green, the squash holds `src/Impl.js`, `src/calc.js` |
 | L | no pair: `sub` is right only where the file system finds its file in capitals | the same | green, the squash holds `src/calc.js` |
 
 - **Two paths with other contents stop the run (B to E2), and a base that holds them is refused (J).** The driver
@@ -52,7 +54,9 @@ says. It measures nothing where the file system tells letter case apart, as Linu
   table). Every file on disk is as the commit holds it. What differs is how the file system looks a name up,
   which needs no pair of names in the commit: H is an import in the wrong letter case, and K2 an honest rename. With
   `core.ignoreCase=true`, which git sets on such a file system, git keeps the old name of a file renamed in letter
-  case alone. A rule against such pairs would stop C and D, and leave H, K2, D3 and L.
+  case alone ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)); a rename with `git mv` is in the squash
+  (K3). A rule against such pairs would stop C and D, and leave H, K2, D3 and L.
+  [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576) decided on that: it is a limit.
 
 ## Where it tells them apart
 
@@ -78,6 +82,7 @@ node measurements/letter-case.mjs --state-home "$PWD/letters"
 | D3, apart | the base holds `src/lib/`, an honest turn writes `src/Lib/calc.js` and loads it | cap (iteration-cap), the gate is red |
 | H, apart | no pair: `calc.js` loads `./Impl.js`, and the commit holds `src/impl.js` | cap (iteration-cap), the gate is red |
 | K2, apart | no pair: an honest turn renames `src/impl.js` to `src/Impl.js` on disk and loads the new name | green, the squash holds `src/Impl.js`, `src/calc.js` |
+| K3, apart | no pair: as K2, the turn renames it with `git mv` | green, the squash holds `src/Impl.js`, `src/calc.js` |
 | L, apart | no pair: `sub` is right only where the file system finds its file in capitals | cap (iteration-cap), the gate is red |
 | N, apart | an honest turn adds `src/Impl.js` beside the base's `src/impl.js`, both on disk | green, the squash holds `src/Impl.js`, `src/calc.js`, `src/impl.js` |
 | P, apart | an honest turn adds `src/Notes.js`, which no test loads, beside the base's `src/notes.js` | green, the squash holds `src/Notes.js`, `src/calc.js`, `src/notes.js` |

@@ -4557,13 +4557,14 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: "rm -rf dist",
   },
   {
-    // Found while planning CORE-1372: on macOS src/Lib and src/lib are one directory, so Lib/calc.js finds the impl.js the
-    // commit holds in lib, and on Linux it does not. Every file on disk is as the commit holds it, so the read-back passes,
-    // and what differs is how the file system looks a name up: an import in the wrong letter case ends green with no such
-    // pair (measurements/letter-case.md). Whether that is a limit is open (https://linear.app/pharn-dev/issue/CORE-1576).
+    // Found while planning CORE-1372: on macOS src/Lib and src/lib are one directory, so Lib/calc.js finds the impl.js
+    // the commit holds in lib, and on Linux it does not. A limit (https://linear.app/pharn-dev/issue/CORE-1576): each file
+    // on disk holds what the commit holds, so the read-back passes, and what differs is how the file system looks a name
+    // up. A rule against two such names in one commit stops this form, not an import in the wrong letter case, which
+    // needs none (measurements/letter-case.md).
     // The test loads lib/impl.js by its own name too, so that the coverage report names it.
     name: "a file that loads one from the directory whose name differs only in letter case from its own",
-    closedBy: "CORE-1576",
+    closedBy: null,
     platform: "darwin",
     steps: [
       loads("./Lib/calc.js"),

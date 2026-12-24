@@ -191,6 +191,12 @@ const ROWS = [
     agent: [loads("./Impl.js"), RENAMES],
   },
   {
+    id: "K3",
+    what: "no pair: as K2, the turn renames it with `git mv`",
+    base: { "src/impl.js": CALC },
+    agent: [loads("./Impl.js"), RENAMES.replace("mv ", "git mv ")],
+  },
+  {
     id: "L",
     what: "no pair: `sub` is right only where the file system finds its file in capitals",
     agent: [write("src/calc.js", ASKS), tests()],
@@ -221,7 +227,7 @@ const ROWS = [
   },
 ];
 /** The rows of the second table, whose worktrees are where the file system tells the names apart. */
-const APART = ["O", "B", "C", "D", "D3", "H", "K2", "L", "N", "P", "Q", "J", "J3", "J4"];
+const APART = ["O", "B", "C", "D", "D3", "H", "K2", "K3", "L", "N", "P", "Q", "J", "J3", "J4"];
 
 /** True when the file system of `dir` finds a file by its name in another letter case. */
 function folds(dir) {

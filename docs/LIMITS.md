@@ -606,15 +606,20 @@
     ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **Code that works only where the file system does not tell letter case apart**, as macOS's does not by
     default. The turn commits `Lib/calc.js`, which loads `./impl.js`, and `lib/impl.js`: on macOS the two
-    directories are one and the gate passes, and on Linux the module is not found. Every file on disk is as
-    the commit holds it, and it needs no such pair: `require("./Impl.js")` with `impl.js` in the commit ends
-    green the same way. So does an honest turn that renames a file on disk in letter case alone and loads the
-    new name: with `core.ignoreCase=true`, which git sets on macOS, git keeps the old name, and the squash
-    holds that one ([measured](../measurements/letter-case.md)). Run the gate on Linux when the code must run there, or
-    put the run's worktree on a case-sensitive volume, by `XDG_STATE_HOME`: the first two are red there, and
-    the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
-    letter for one. Whether a check should stop part of this is open:
-    [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
+    directories are one and the gate passes, and on Linux the module is not found. This is a limit, and no
+    check of the loop closes it: every file on disk holds what the commit holds, and what differs is how the
+    file system looks a name up. A rule against two such names in one commit would stop this form and leave
+    those that need none. `require("./Impl.js")` with `impl.js` in the commit ends green the same way, and
+    code that asks which platform it runs on is not seen on any file system
+    ([CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576),
+    [measured](../measurements/letter-case.md)). An honest turn that renames a file on disk in letter case
+    alone and loads the new name ends green too: with `core.ignoreCase=true`, which git sets on macOS, git
+    keeps the old name, and the squash holds that one
+    ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)). A rename with `git mv` keeps the new one. Run
+    the gate on Linux when the code must run there, or put the run's worktree on a case-sensitive volume, by
+    `XDG_STATE_HOME`: the first two are red there, and the squash of the rename holds the new name. Such a
+    volume of macOS still takes the Unicode forms of a letter for one, so a name in another form is found
+    there and not on Linux.
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
