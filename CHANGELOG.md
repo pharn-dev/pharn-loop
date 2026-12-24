@@ -133,17 +133,21 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). git runs it at the start of `run`, as the transport of a
   fetch or as a filter: a gate file it wrote where git ignores it, such as an `.npmrc` that passes every script, was taken
   for the base's and kept in every round, a process it left running could write the code under test, and it could hide from
-  `run` a script the setup command reaches. The run then ended green. Once the worktree is made, `run` now kills what those
-  gits left in its process group, holds what it read of the base against a new copy, checks the base out again as each round
-  does, and says what it found. What the worktree held beside the base is moved to `<worktree>.left-<n>`, and `clean`
-  names it. A process of another job in `run`'s process group whose parent ended while `run` starts is killed too
-  ([limits](./docs/LIMITS.md)). The start takes 0.4 s longer for
+  `run` a script the setup command reaches. The run then ended green. Or it pointed the new worktree at another branch,
+  and the run's commits moved that one. Once the worktree is made, `run` now ends what it can show those gits left in its
+  process group, and names it. It never sends a signal to another process: one that it cannot tell from theirs it names, and
+  refuses to start. It holds what it read of the base against a new copy, refuses when a commit would move another branch
+  than the run's, checks the base out again as each round does, and says what it found. What the worktree held beside the
+  base is moved to `<worktree>.left-<n>`, and `clean` names it. The start takes 0.6 s longer for
   300 files and 3.2 s for 12,000
-  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/run-start.md)). Not covered: a process in a
-  process group or session of its own ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/run-start.md)). Not covered
+  ([limits](./docs/LIMITS.md)): a process in a process group or session of its own, or one that a first start named and
+  refused and that still runs at the second ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); and, inside
+  another sandbox on macOS that hides the machine's processes, any of them: `run` then says that it cannot look, and goes on.
 - A record of another worktree that cannot be read, such as one on a disk this user cannot reach, no longer stops a run
   `terminal (git-error)` at the first round after an agent turn
-  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
+  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). `clean` still
+  refuses beside such a record.
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit

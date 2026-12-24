@@ -828,8 +828,11 @@ async function runFrom(
     try {
       await startAlone(context.env, io, from, { path, branch, conversions }, (copy) => {
         const read = (file: string): string | null => later.showFile(root, base, file, copy);
+        // No form tried gets this far: git hashes the top tree it lists package.json from, and `run` reads the
+        // configuration before a program can have changed the copy.
         if (read(CONFIG_PATH) !== text || read("package.json") !== manifest) {
-          throw new Error("the copy of the base that run read its configuration from was changed meanwhile");
+          const changed = "the copy of the base that run read its configuration from was changed";
+          throw new Error(`${changed}; ${startsPrograms(commonDir)}`);
         }
         // Read again, and this answer counts: a submodule of the checkout can have come meanwhile.
         ({ named, watch } = watchOf(later, copy));
@@ -2389,20 +2392,24 @@ function undoStart(
 const startsPrograms = (commonDir: string): string =>
   `git starts programs that its configuration names: read ${join(commonDir, "config")}`;
 
+/** Says `what` such a program did. */
+const sayOfPrograms = (io: Io, commonDir: string, what: string): void =>
+  io.stderr(`pharn-loop: ${escapeControlCharacters(`${what}; ${startsPrograms(commonDir)}`)}\n`);
+
 /**
  * Ends what the gits of `mark` left running and names it, or says that nothing here can look for it. Throws when something
  * else started in the driver's process group meanwhile that the mark does not tell from it: that is named, and stays.
  */
 async function endLeftOf(io: Io, commonDir: string, mark: GitMark): Promise<void> {
-  const named = startsPrograms(commonDir);
-  const say = (what: string): void => io.stderr(`pharn-loop: ${escapeControlCharacters(`${what}; ${named}`)}\n`);
+  const say = (what: string): void => sayOfPrograms(io, commonDir, what);
   const left = await endLeft(mark);
   if (left === null) return say("cannot look for what git left running: the processes here cannot be read");
   if (left.ended.length > 0) say(`ended what git left running: ${fewOf(left.ended)}`);
   if (left.notTold.length === 0) return;
   throw new Error(
     "it cannot tell whether git left these running, which started in its process group meanwhile: " +
-      `${fewOf(left.notTold)}. It ended none of them: end each that is not yours, then start the run again; ${named}`,
+      `${fewOf(left.notTold)}. It ended none of them: end each that is not yours, then start the run again; ` +
+      startsPrograms(commonDir),
   );
 }
 
@@ -2442,11 +2449,7 @@ async function startAlone(
     readAgain(copy.objects);
     const { objects } = copy;
     const aside = git.checkOutAlone(commonDir, path, { keep: [], before: base, setAside: true, objects, conversions });
-    if (aside !== null) {
-      io.stderr(
-        `pharn-loop: ${escapeControlCharacters(`the new worktree held files beside the base, now in ${aside}; ${named}`)}\n`,
-      );
-    }
+    if (aside !== null) sayOfPrograms(io, commonDir, `the new worktree held files beside the base, now in ${aside}`);
   } finally {
     copy.remove();
   }
