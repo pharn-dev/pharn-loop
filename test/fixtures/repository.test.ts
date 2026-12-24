@@ -1,8 +1,9 @@
 // Where a repository is, found from its files with no git started (CORE-1366): the same place git itself names.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { fileURLToPath } from "node:url";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createGit, gitProgram, passOverRepository } from "../../src/git.js";
@@ -10,6 +11,33 @@ import { checkoutsAbove, findRepository, placesOf } from "../../src/repository.j
 import { runCli, writeRunState } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 import { sampleState, sampleStep } from "../support/sample-state.js";
+
+const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
+
+/** The directory that cannot be looked at, and with which error: a test can mount no share that does not answer. */
+const unseen = vi.hoisted(() => ({ at: null as string | null, code: "" }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const fail = (path: unknown): never => {
+    throw Object.assign(new Error(`${unseen.code}: cannot look at '${path}'`), { code: unseen.code });
+  };
+  // What is in it answers, as in a directory a sandbox hides alone; no real path goes through it.
+  const sees = <T extends (path: never, options?: never) => unknown>(look: T): T =>
+    ((path, options) => (String(path) === unseen.at ? fail(path) : look(path, options))) as T;
+  const resolves = <T extends (path: never, options?: never) => unknown>(look: T): T =>
+    ((path, options) =>
+      unseen.at !== null && `${path}/`.startsWith(`${unseen.at}/`) ? fail(path) : look(path, options)) as T;
+  const realpathSync = Object.assign(resolves(fs.realpathSync), { native: resolves(fs.realpathSync.native) });
+  return { ...fs, statSync: sees(fs.statSync), lstatSync: sees(fs.lstatSync), realpathSync };
+});
+
+/** Has every look at the directory `path` fail with `code` until the test ends. */
+function hide(path: string, code: string): void {
+  Object.assign(unseen, { at: path, code });
+  onTestFinished(() => {
+    unseen.at = null;
+  });
+}
 
 /** Where a command runs, and the variables of git's it runs with. */
 interface Place {
@@ -546,6 +574,18 @@ const UNREADABLE: [string, (repo: FixtureRepo, top: string) => void, { run?: Reg
   ],
   ["that names a worktree whose .git is a link to itself", (repo, top) => loopingWorktree(repo, top)],
   [
+    // On macOS stat answers EBADF there; Linux has nothing at that path.
+    "that names a file descriptor nothing has open",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      writeFileSync(recordOf(repo), "/dev/fd/99/.git\n");
+    },
+  ],
+  [
+    "that names a worktree on a disk that gives an error",
+    (repo, top) => hide(withWorktree(repo, join(top, "linked")), "EIO"),
+  ],
+  [
     "in a directory of records that is a link to itself",
     (repo) => symlinkSync("worktrees", join(repo.dir, ".git/worktrees")),
     // git itself can make no worktree there.
@@ -604,10 +644,58 @@ test("no git may come from a worktree whose .git is a link to itself: what is be
   const linked = loopingWorktree(repo, top);
   writeFileSync(join(linked, "git"), "#!/bin/sh\n", { mode: 0o755 });
   const env = { ...envOf(repo), PATH: `${linked}:${repo.env.PATH}` };
-  expect(passOverRepository(env, placesOf(findRepository(repo.dir, env)))).toBe(
-    `the git at "${linked}/git" on the PATH is passed over: it is reached through the worktree ${linked}`,
+  expect(passOverRepository(env, placesOf(findRepository(repo.dir, env)))).toContain(
+    `the git at "${linked}/git" on the PATH is passed over: it is reached through the worktree ${linked}, `,
   );
 });
+
+// A sandbox that hides the directory alone, a disk with an error, and a mount or a share that does not answer for a while:
+// what is in the directory can be started all the same, so no error may take it out of what is guarded.
+test.each(["EPERM", "EACCES", "EIO", "EBADF", "ENOTCONN", "ESTALE", "ETIMEDOUT"])(
+  "no git may come from a worktree that cannot be looked at (%s), and one beside it may",
+  (code) => {
+    const { repo, top } = newRepo();
+    const linked = withWorktree(repo, join(top, "linked"));
+    const git = (dir: string): string => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "git"), "#!/bin/sh\n", { mode: 0o755 });
+      return dir;
+    };
+    const planted = git(join(linked, "deep/bin"));
+    symlinkSync(planted, join(top, "link"));
+    const next = git(join(top, "linked too"));
+    hide(linked, code);
+    // By its name, and through a link outside it.
+    for (const entry of [planted, join(top, "link")]) {
+      const env = { ...envOf(repo), PATH: `${entry}:${next}` };
+      expect(passOverRepository(env, placesOf(findRepository(repo.dir, env)))).toContain(
+        `the git at "${entry}/git" on the PATH is passed over: it is reached through the worktree ${linked}, `,
+      );
+      expect(gitProgram(env)).toBe(join(next, "git"));
+    }
+  },
+);
+
+test.runIf(process.platform === "darwin")(
+  "in a sandbox that hides a worktree's directory, status goes on and passes over a git in it",
+  () => {
+    const { repo, top } = newRepo();
+    const linked = withWorktree(repo, join(top, "linked"));
+    mkdirSync(join(linked, "bin"));
+    writeFileSync(join(linked, "bin/git"), "#!/bin/sh\n", { mode: 0o755 });
+    const profile = `(version 1)(allow default)(deny file-read* (literal ${JSON.stringify(linked)}))`;
+    const env = { ...repo.env, PATH: `${linked}/bin:${repo.env.PATH}` };
+    const status = [process.execPath, BIN, "status"];
+    const result = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, ...status], {
+      cwd: repo.dir,
+      env,
+      encoding: "utf8",
+    });
+    expect(result.stderr).toContain(`it is reached through the worktree ${linked}, where an agent turn can write`);
+    expect(result.stderr).toMatch(/\npharn-loop: no run in this repository\n$/);
+    expect(result.status).toBe(EXIT_STOPPED);
+  },
+);
 
 // A turn can have the first `.git` from the directory up lead to another repository: no git may come from any of these.
 test("the checkouts above a directory are those that hold a .git, whatever it is, but not one the home is in", () => {

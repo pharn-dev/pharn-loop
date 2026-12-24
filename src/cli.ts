@@ -776,13 +776,11 @@ function hostAcceptance(flag: boolean, local: boolean, request: AcceptanceReques
 function repositoryOf(io: Io, context: Context): Repository & { places: RepositoryPlaces } {
   const repository = findRepository(context.cwd, context.env);
   const found = placesOf(repository);
-  const above = checkoutsAbove(context.cwd, context.home ?? accountHome()).map((path) => ({ path, bare: false }));
-  const passedOver = passOverRepository(context.env, { ...found, worktrees: [...found.worktrees, ...above] });
-  if (passedOver !== null) {
-    io.stderr(`pharn-loop: ${escapeControlCharacters(passedOver)}, where an agent turn can write\n`);
-  }
+  const above = checkoutsAbove(context.cwd, context.home ?? accountHome());
+  const passedOver = passOverRepository(context.env, { ...found, above });
+  if (passedOver !== null) io.stderr(`pharn-loop: ${escapeControlCharacters(passedOver)}\n`);
   // The main worktree is the first.
-  return { ...repository, places: { ...found, worktrees: [...found.worktrees.slice(0, 1), ...above] } };
+  return { ...repository, places: { ...found, worktrees: found.worktrees.slice(0, 1), above } };
 }
 
 /** What the acceptance of this host is looked up by, for the repository at `places`. */
@@ -1390,15 +1388,16 @@ function answerSource(rest: readonly string[], files: readonly string[]): { sour
  * Why `git`, the git run `id`'s state names, cannot judge the run in `env`, and what puts that right, or null when it
  * can: `resume` and `answer` refuse the run then, and `clean` counts it as one no resume can go on with. It is gone, in a
  * run's worktree, in the repository at `places`, older than GIT_MIN_VERSION, or of a version that cannot be read: its
- * version is read by running it, and one in the repository is not run. A run started with no PATH names no git, and goes
- * on only in a process with no PATH, where the system's own git runs.
+ * version is read by running it, and one in the repository is not run. `elsewhere` is true when only a checkout above
+ * this directory holds it, so another worktree of the repository can go on with the run. A run started with no PATH names
+ * no git, and goes on only in a process with no PATH, where the system's own git runs.
  */
 function runsGitProblem(
   git: string | null,
   env: NodeJS.ProcessEnv,
   id: string,
   places: RepositoryPlaces,
-): { why: string; fix: string } | null {
+): { why: string; fix: string; elsewhere?: boolean } | null {
   const removes = `pharn-loop clean ${id} removes it`;
   const problem = recordedGitProblem(git, env);
   if (problem !== null) {
@@ -1406,7 +1405,13 @@ function runsGitProblem(
     return { why: problem, fix: `${goOn} to go on with the run, or ${removes}` };
   }
   const inside = recordedGitInRepository(git, places);
-  if (inside !== null) return { why: inside, fix: removes };
+  if (inside !== null && inside.above === null) return { why: inside.why, fix: removes };
+  if (inside !== null) {
+    // The checkouts above are this directory's, not the run's: `run` took this git where it was started. A git an agent
+    // turn planted can have named itself too, so the person has to know it.
+    const goOn = `go on with the run from a worktree of the repository outside ${inside.above}, such as the one it was started in`;
+    return { why: inside.why, fix: `if you know that git, ${goOn}; ${removes}`, elsewhere: true };
+  }
   const old = recordedGitVersionProblem(git, env);
   if (old === null) return null;
   if (git === null) return { why: `the system's git: ${old}`, fix: `install a newer git there, or ${removes}` };
@@ -1805,8 +1810,8 @@ function whyUnfinished(
   state: RunState,
   /** Git for the run's worktree. */
   git: Git,
-  /** Why the git the run started with cannot judge it where `clean` runs, or null when it can. */
-  gitProblem: { why: string } | null,
+  /** Why the git the run started with cannot judge it where `clean` runs, or null when it can (runsGitProblem). */
+  gitProblem: { why: string; elsewhere?: boolean } | null,
 ): { keep: string | null; unresumable: string | null; squashed: string | null } {
   const result = { keep: null, unresumable: null, squashed: state.squash };
   if (state.stop !== null) return result;
@@ -1830,8 +1835,8 @@ function whyUnfinished(
   // goes on only in a process with none.
   if (gitProblem !== null) {
     // With no git named and no PATH, the problem is the system's own git, which `clean` has then refused itself.
-    const withPath = state.git === null ? " with a PATH" : "";
-    return { ...result, unresumable: `cannot be resumed${withPath}: ${escapeControlCharacters(gitProblem.why)}` };
+    const here = gitProblem.elsewhere === true ? " from this directory" : state.git === null ? " with a PATH" : "";
+    return { ...result, unresumable: `cannot be resumed${here}: ${escapeControlCharacters(gitProblem.why)}` };
   }
   const blocked = resumeBlocker(state, {
     isAlive,

@@ -242,7 +242,10 @@ function lookupOf(path: string, places?: RepositoryPlaces): Lookup {
     const git = `${entry}/git`;
     const inside = places === undefined || !isProgram(git) ? null : placeOnWay(git, places);
     if (inside === null) return true;
-    passedOver ??= `the git at ${JSON.stringify(git)} on the PATH is passed over: it is reached through ${inside.label} ${inside.dir}`;
+    passedOver ??=
+      `the git at ${JSON.stringify(git)} on the PATH is passed over: it is reached through ${inside.label} ` +
+      `${inside.dir}, where an agent turn can write. A run's git and pharn-guard then find no other program in that ` +
+      "directory of the PATH either, such as a filter's or python3";
     return false;
   });
   // Not `join`, which drops a `..` and the name before it: the system follows that name first when it is a link.
@@ -267,15 +270,22 @@ export function passOverRepository(env: NodeJS.ProcessEnv, places: RepositoryPla
 
 /**
  * What says that `git`, the git a run's state names, is in the repository at `places`, or reached through a symbolic link
- * there, where an agent turn can write; null when it is not, or names none. `run` records no such git (CORE-1536).
+ * there, where an agent turn can write; null when it is not, or names none. `run` records no such git (CORE-1536) where it
+ * is started: `above` names the checkout above this directory when nothing else is in the way, so a command started
+ * outside that one can still run this git. Null when the repository itself holds it.
  */
-export function recordedGitInRepository(git: string | null, places: RepositoryPlaces): string | null {
+export function recordedGitInRepository(
+  git: string | null,
+  places: RepositoryPlaces,
+): { why: string; above: string | null } | null {
   const inside = git === null ? null : placeOnWay(git, places);
-  if (inside === null) return null;
-  return (
-    `the git its state names, ${JSON.stringify(git)}, is reached through ${inside.label} ${inside.dir}, ` +
-    "where an agent turn can write"
-  );
+  if (git === null || inside === null) return null;
+  return {
+    why:
+      `the git its state names, ${JSON.stringify(git)}, is reached through ${inside.label} ${inside.dir}, ` +
+      "where an agent turn can write",
+    above: placeOnWay(git, { ...places, above: [] }) === null ? inside.dir : null,
+  };
 }
 
 /** The directory of `places` that `program`, or a symbolic link on the way to it, is in, or null when none is. */
@@ -3921,7 +3931,10 @@ function gitMissing(env: NodeJS.ProcessEnv): string | null {
   const { git, passedOver } = lookupOf(env.PATH);
   if (git !== null) return null;
   if (passedOver !== null) {
-    return "cannot find git outside this repository: put the directory of a git an agent turn cannot write on the PATH";
+    return (
+      "cannot find git outside this repository and any checkout above this directory: put the directory of a git an " +
+      "agent turn cannot write on the PATH"
+    );
   }
   return "cannot find git: no directory of the PATH holds it, and a relative or an empty entry is not searched";
 }

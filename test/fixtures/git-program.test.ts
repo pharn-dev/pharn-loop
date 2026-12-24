@@ -414,6 +414,12 @@ test.each([
 // A git in the repository is one an agent turn can have written there, as the checkout's node_modules/.bin holds, which
 // npx puts first (CORE-1536).
 describe("a git in the repository", () => {
+  /** What is said of the git at `git`, reached through `through`: the directory's other programs are not found either. */
+  const passedOver = (git: string, through: string): string =>
+    `the git at "${git}" on the PATH is passed over: it is reached through ${through}, where an agent turn can write. ` +
+    "A run's git and pharn-guard then find no other program in that directory of the PATH either, such as a filter's " +
+    "or python3";
+
   /**
    * Leaves the run ID in `repo`, stopped, whose own git is `git`. Called before a git is planted: `pnpm exec` puts a
    * relative node_modules/.bin on the PATH the fixture's own git is found on.
@@ -462,9 +468,7 @@ describe("a git in the repository", () => {
     const result = await runCli(argv, repo, { ...repo.env, PATH: `${dirname(planted)}:${repo.env.PATH}` });
     expect(ran()).toEqual([]);
     expect(result.stdout, result.stderr).toMatch(said);
-    const line =
-      `pharn-loop: the git at "${planted}" on the PATH is passed over: it is reached through this checkout ${repo.dir}, ` +
-      "where an agent turn can write\n";
+    const line = `pharn-loop: ${passedOver(planted, `this checkout ${repo.dir}`)}\n`;
     expect(result.stderr.startsWith("pharn-loop: the git at ")).toBe(names);
     if (names) expect(result.stderr).toContain(line);
   });
@@ -539,9 +543,7 @@ describe("a git in the repository", () => {
     const env = { ...repo.env, PATH: `${entry}:${dirname(next)}` };
     // The fixture holds: this git is the first one of the PATH.
     expect(gitProgram(env)).toBe(`${entry}/git`);
-    expect(passOverRepository(env, placesOf(findRepository(cwd, env)))).toBe(
-      `the git at "${entry}/git" on the PATH is passed over: it is reached through ${through}`,
-    );
+    expect(passOverRepository(env, placesOf(findRepository(cwd, env)))).toBe(passedOver(`${entry}/git`, through));
     expect(gitProgram(env)).toBe(next);
     expect(judgingGit(env)).toBe(next);
   });
@@ -600,9 +602,8 @@ describe("a git in the repository", () => {
         { ...repo, dir },
         { ...repo.env, PATH: `${dirname(planted)}:${repo.env.PATH}` },
       );
-      const stderr =
-        `pharn-loop: the git at "${planted}" on the PATH is passed over: it is reached through the worktree ${repo.dir}, ` +
-        "where an agent turn can write\npharn-loop: no run in this repository\n";
+      const through = `a checkout above this directory, ${repo.dir}`;
+      const stderr = `pharn-loop: ${passedOver(planted, through)}\npharn-loop: no run in this repository\n`;
       expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr });
       expect(ran()).toEqual([]);
     },
@@ -622,8 +623,7 @@ describe("a git in the repository", () => {
     }
     // The control: with the account's home elsewhere, it is a repository around the project like any other.
     expect((await runCli(["status"], { ...repo, home: "/" }, env)).stderr).toBe(
-      `pharn-loop: the git at "${top}/.local/bin/git" on the PATH is passed over: it is reached through the worktree ${top}, ` +
-        `where an agent turn can write\n${none}`,
+      `pharn-loop: ${passedOver(`${top}/.local/bin/git`, `a checkout above this directory, ${top}`)}\n${none}`,
     );
   });
 
@@ -737,11 +737,59 @@ describe("a git in the repository", () => {
     gitIn(dirname(planted));
     const result = await runCli(argv, repo, { ...repo.env, PATH: `${dirname(planted)}:${repo.env.PATH}` });
     const where = `is reached through this checkout ${repo.dir}, where an agent turn can write`;
-    const passedOver = `pharn-loop: the git at "${planted}" on the PATH is passed over: it ${where}\n`;
+    const first = `pharn-loop: ${passedOver(planted, `this checkout ${repo.dir}`)}\n`;
     const refusal =
       `pharn-loop: cannot ${argv[0]} run ${ID}: the git its state names, "${planted}", ${where}: ` +
       `pharn-loop clean ${ID} removes it\n`;
-    expect(result).toEqual({ ...said, stderr: said.code === EXIT_STOPPED ? `${passedOver}${refusal}` : passedOver });
+    expect(result).toEqual({ ...said, stderr: said.code === EXIT_STOPPED ? `${first}${refusal}` : first });
+    expect(ran()).toEqual([]);
+  });
+
+  // A Homebrew tap: the checkouts above a directory are not those of the worktree a run was started in.
+  test("a run started in a worktree outside the checkout that holds its git goes on there, and is refused with that advice below it", async () => {
+    const { repo, gitIn, ran } = changed();
+    const brew = directory(join(repo.stateHome, "brew"));
+    emptyGitDirectory(join(brew, ".git"));
+    const own = gitIn(join(brew, "bin"));
+    const tap = join(brew, "Library/Taps/x/tap");
+    repo.git("worktree", "add", "--quiet", "--detach", tap);
+    const env = { ...repo.env, PATH: `${dirname(own)}:${repo.env.PATH}` };
+    const started = await runCli(RUN, repo, env);
+    expect(started.stdout, started.stderr).toContain("blocked-at-entry");
+    expect(started.stderr).not.toContain("is passed over");
+    expect(ran()).toEqual([own]);
+    runWith(repo, own, ASKED);
+    expect(await runCli(["resume", ID], repo, env)).toMatchObject({
+      stdout: expect.stringContaining("Which?"),
+      stderr: "",
+    });
+    rmSync(join(dirname(repo.dir), "log"));
+
+    const above = `a checkout above this directory, ${brew}`;
+    const first = `pharn-loop: ${passedOver(own, above)}\n`;
+    const why = `the git its state names, "${own}", is reached through ${above}, where an agent turn can write`;
+    for (const argv of [
+      ["resume", ID],
+      ["answer", ID, "yes"],
+    ]) {
+      const refusal =
+        `pharn-loop: cannot ${argv[0]} run ${ID}: ${why}: if you know that git, go on with the run from a worktree of ` +
+        `the repository outside ${brew}, such as the one it was started in; pharn-loop clean ${ID} removes it\n`;
+      expect(await runCli(argv, { ...repo, dir: tap }, env)).toEqual({
+        code: EXIT_STOPPED,
+        stdout: "",
+        stderr: `${first}${refusal}`,
+      });
+    }
+    // The run that has not stopped is kept, and it is not said that no resume can go on with it.
+    runWith(repo, own, { phase: "entry", stop: null });
+    expect(await runCli(["clean", "--dry-run"], { ...repo, dir: tap }, env)).toMatchObject({
+      stdout: expect.stringContaining(
+        `would keep run ${ID}: it has not stopped and cannot be resumed from this directory: ${why}; ` +
+          `pharn-loop clean ${ID} removes it\n`,
+      ),
+      stderr: first,
+    });
     expect(ran()).toEqual([]);
   });
 
@@ -757,7 +805,8 @@ describe("a git in the repository", () => {
   });
 
   const NONE_OUTSIDE =
-    "cannot find git outside this repository: put the directory of a git an agent turn cannot write on the PATH\n";
+    "cannot find git outside this repository and any checkout above this directory: put the directory of a git an " +
+    "agent turn cannot write on the PATH\n";
   test.each([
     ["run", RUN, `pharn-loop: ${NONE_OUTSIDE}`],
     ["clean, for a run whose git is gone", ["clean", ID], `, and ${NONE_OUTSIDE}`],
