@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-four, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -581,28 +581,15 @@
     runs it as the run's git, and it hides a deleted failing test. The set holds the form with
     `host status`. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735)) closes it.
   - **Code that a process in a process group or session of its own writes where git ignores it, while the
-    gate runs.** An agent turn that exits by itself, or a filter when the driver commits the turn, can
-    start such a process. No kill of the turn's or the commit's group reaches it. It can wait for a gate
+    gate runs.** An agent turn that exits by itself, a filter when the driver commits the turn, or a program
+    an earlier run's turn left in git's configuration when the next `run` starts, can
+    start such a process. No kill of the turn's, the commit's or the driver's group reaches it. It can wait for a gate
     command to make `dist/` and write there the code the tests load, which no commit holds. A file git
     does not ignore that it leaves changed while the gate commands run stops the run instead, since the
     round's tree is compared with the commit and after each gate command; what it puts back in time, or
     writes while the check runs, is not seen (the items on what a gate command writes and on the strict
     policy file). Closing it needs a way to find or contain such a process
     ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
-  - **Code that a process an earlier run's filter left running writes the same way.** A turn can set a
-    smudge filter in the repository's configuration, which outlives its run. git runs it when the next
-    `run` checks its worktree out, before any turn, and nothing kills what it leaves running then
-    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)), nor one in a session of its own
-    ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). After a run of an agent you do not
-    trust, read `.git/config` before you start another.
-  - **A failing test that a gate file git ignores passes, which a program an earlier run's turn configured
-    writes.** `run` may fetch before its first turn, so git starts the transport that turn left in the
-    repository's configuration. In the new worktree it writes an `.npmrc` whose `script-shell` passes
-    every script, and each round keeps that file as one that was there before the turns
-    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
-  - **A script the setup command reaches, which the turn edits, when such a transport hides that it does.** It
-    writes another tree into the copy of the base's trees that `run` reads, and puts the copy back before the
-    worktree is compared with it ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -1258,7 +1245,9 @@
     last write, the next round moves all but the commit's own files to
     `<worktree>.left-<n>` beside the worktree and says so. With no mark, or a worktree on another file
     system than its mark, it does the same. `clean` removes the mark. That can hold a whole `node_modules`. No command removes it: `clean`
-    names it, and you delete it. A file that git does not ignore makes `resume` refuse, as before.
+    names it, and you delete it. A file that git does not ignore makes `resume` refuse, as before. `run` moves
+    what its new worktree holds beside the base to such a directory too, before its first step (item on fetches
+    below).
   - Not covered: a file outside the worktree, in the directories above it, the home directory or the
     git directory, and what a process in a process group or session of its own (known gaps above) writes after the removal
     ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); code the
@@ -1862,13 +1851,31 @@
     for a proxy's password. No real git older than 2.54 was run for this: git's documentation and its
     source at 2.36.0, the oldest git the driver runs, were read, and the tests use a git that drops
     `GIT_NO_LAZY_FETCH` in its place. Not covered: the git that
-    the setup and gate commands start, which fetches as the repository's configuration says; and what
-    a turn of an earlier run left in that configuration, which outlives its run. The next `run` reads
-    the base and makes its worktree with a git that may fetch, so a program named there runs then, and
-    can write a file into the new worktree before the entry round. A gate file git ignores there, such
-    as a `.npmrc` whose `script-shell` passes every script, is taken for the base's and stays in every
-    round, and that run can end green on a change its tests would fail
-    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). After a run of an agent you do not
+    the setup and gate commands start, which fetches as the repository's configuration says.
+  - **A program an earlier run's turn left in the repository's configuration still runs, as your user, at the
+    start of the next `run`**, which reads the base and makes its worktree with that configuration and a git
+    that may fetch, as a partial clone needs. What it did there does not reach the gate
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). Once the worktree is made, `run`:
+    - kills what is left running in its own process group that was not there before its first git and that no
+      process there before started, and says how many. That is how it knows them, and it is not exact. A process
+      of another job in the same group whose parent has ended is taken for one: a second `run` that a script
+      started within those seconds from a shell that has ended, say. Start two at once, or each in a process
+      group of its own. The daemon of `git credential-cache`, when a fetch of `run`'s started it, is killed too,
+      so git asks for that password again.
+    - copies the base again from its objects' content, and refuses to start when what it read of the
+      configuration, `package.json` and the files the setup command reaches is not what that copy holds. Such a
+      program can also change the first copy, a file of the system's temporary directory.
+    - refuses to start when HEAD of the new worktree is not the base.
+    - checks the base out from that copy as a round does, with no fetch and no filter but Git LFS and git-crypt
+      as recorded. What the worktree held beside the base, such as an `.npmrc` that git ignores, is moved to
+      `<worktree>.left-<n>` beside it and named, never removed: `clean` names it, and you delete it. When `run`
+      then refuses to start, its message is the only one that names it.
+    - This takes as long as a round's copy and checkout
+      ([measured](../measurements/run-start.md)).
+
+    Not covered: a process in a process group or session of its own, or one that a git of another command or of a
+    `run` that did not start left ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); what such a program
+    writes outside the worktree. After a run of an agent you do not
     trust, read `.git/config` before you start another.
   - At each check, the base's and HEAD's trees and the commits between them are copied, and
     pharn-guard and the check's own git read the copy. The base, and each commit at the boundary of

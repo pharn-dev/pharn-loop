@@ -49,6 +49,13 @@ async function initializedProject(): Promise<FixtureRepo> {
   return repo;
 }
 
+/**
+ * An agent's shell, in a process group of its own as an agent starts it: the shell ends before the run it started, which
+ * a `run` of another test file, all in one group, would otherwise take for what its own first gits left there. Node
+ * reads `detached` for `spawnSync` too, and its types leave it out.
+ */
+const AGENTS_SHELL = { ...{ detached: true }, encoding: "utf8", timeout: 20_000 } as const;
+
 /** The skill's one shell block, with `task` in place of its placeholder line, as an agent runs it. */
 function skillScript(repo: FixtureRepo, task: string): string {
   const skill = readFileSync(join(repo.dir, SKILL), "utf8");
@@ -84,8 +91,7 @@ test("the skill's shell block starts a run with the task as standard input, and 
   const shell = spawnSync("sh", ["-c", script], {
     cwd: repo.dir,
     env: { ...fake.env, npm_config_offline: "true" },
-    encoding: "utf8",
-    timeout: 20_000,
+    ...AGENTS_SHELL,
   });
   expect(shell.status, shell.stderr).toBe(0);
   expect(Date.now() - started).toBeLessThan(15_000);
@@ -141,8 +147,7 @@ test("on a host, the skill's run is refused before any agent call, and its log s
   const shell = spawnSync("sh", ["-c", skillScript(repo, "Add feature.txt")], {
     cwd: repo.dir,
     env: { ...fake.env, npm_config_offline: "true" },
-    encoding: "utf8",
-    timeout: 20_000,
+    ...AGENTS_SHELL,
   });
   expect(shell.status, shell.stderr).toBe(0);
   const log = shell.stdout.trim();
@@ -199,8 +204,7 @@ test("the skill's shell block, with both marker lines changed as it says, passes
   const shell = spawnSync("sh", ["-c", script], {
     cwd: repo.dir,
     env: { ...repo.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
-    encoding: "utf8",
-    timeout: 20_000,
+    ...AGENTS_SHELL,
   });
   expect(shell.status, shell.stderr).toBe(0);
   await waitFor(() => existsSync(received), "the task the stub reads", 10_000);

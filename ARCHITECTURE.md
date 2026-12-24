@@ -52,7 +52,11 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    says. The driver records the base commit, creates a git worktree and a branch for the run,
    reads the checkout back, and records the settings of Git LFS and git-crypt, when the base's own
    `.gitattributes` name them or git's global or system configuration defines them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
-   there, is refused with what to do, and nothing is left of the run. It then
+   there, is refused with what to do, and nothing is left of the run. Up to here git ran the programs its
+   configuration names, which a turn of an earlier run can have written. So the driver kills what they left
+   running in its process group, copies the base again, refuses to start when what it read is not what that copy
+   holds, and checks the base out from it as a round does; what the worktree held beside it is moved beside the
+   worktree. It then
    asks the agent port whether it starts the run's agent: one it does not, such as a Claude
    Code older than the adapter's limits need, stops the run before any step. `resume` and `answer`
    ask again before they go on, and refuse, changing nothing. The driver then

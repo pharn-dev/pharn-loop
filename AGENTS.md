@@ -58,7 +58,7 @@ and reads `status`.
   there in place of git's configuration, so that it starts no program and downloads nothing,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
-  `process-table.ts` finds what a killed process started outside its group,
+  `process-table.ts` finds what a killed process started outside its group, and kills what the first gits of a `run` left in the driver's,
   `command-ports.ts` runs the `--gate` commands under their time limits and the `--setup` command,
   each in a process group of its own that is killed once it exits, and kills what a killed driver's
   step left in its group,

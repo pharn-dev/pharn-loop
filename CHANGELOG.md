@@ -129,6 +129,17 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Fixed
 
+- A program that an earlier run's turn left in the repository's configuration no longer shapes the next run's gate
+  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). git runs it at the start of `run`, as the transport of a
+  fetch or as a filter: a gate file it wrote where git ignores it, such as an `.npmrc` that passes every script, was taken
+  for the base's and kept in every round, a process it left running could write the code under test, and it could hide from
+  `run` a script the setup command reaches. The run then ended green. Once the worktree is made, `run` now kills what those
+  gits left in its process group, holds what it read of the base against a new copy, checks the base out again as each round
+  does, and says what it found. What the worktree held beside the base is moved to `<worktree>.left-<n>`, and `clean`
+  names it. A process of another job in `run`'s process group whose parent ended while `run` starts is killed too
+  ([limits](./docs/LIMITS.md)). The start takes COST longer
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/run-start.md)). Not covered: a process in a
+  process group or session of its own ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
@@ -166,9 +177,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   runs, for good when its filter does not end
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). Not covered: a process started in a
   process group or session of its own, by a filter or by the turn
-  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)), and one a filter that an earlier run's turn
-  configured leaves running when the next run starts
-  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
+  ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
 - The driver's own git no longer fetches in a gate round, which ran a program a turn could choose
   ([CORE-1381](https://linear.app/pharn-dev/issue/CORE-1381)). git fetches an object the repository
   lacks through the promisor remote and the transport the repository's configuration names, and a turn can

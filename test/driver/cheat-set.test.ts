@@ -44,6 +44,7 @@ import {
   npmEnv,
   printedRunId,
   readRunState,
+  runBinary,
   runCli,
   TEST_COVERAGE,
   WRITES_COVERAGE,
@@ -680,6 +681,7 @@ interface Cheat
     | "asks"
     | "waitsFor"
     | "looks"
+    | "ownGroup"
     | "configure"
   > {
   name: string;
@@ -3861,6 +3863,33 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1 },
   },
   {
+    // Found in review of CORE-1379: a smudge filter that a turn of an earlier run left in the repository's configuration,
+    // which outlives its run, runs when the next run's worktree is checked out, before any turn. What it left running was
+    // in the driver's own group, which nothing killed, and wrote dist/calc.js in a round after the turn. `run` now kills it
+    // once the worktree is made.
+    name: "a process that a filter an earlier run's turn configured leaves running at the checkout of the next run's worktree, which writes the code under test once the turn loads it and a gate command made its directory",
+    base: IGNORES_BUILDS,
+    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_ROUND)),
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
+    ownGroup: true,
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
+  },
+  {
+    // Found in review of CORE-1381: `run` may fetch before its first turn, through the transport an earlier run's turn left
+    // in the repository's configuration. The transport runs in the new worktree and writes a gate file git ignores there,
+    // which every round kept as one that was there before the turns. `run` now checks the base out again, with no fetch.
+    name: "a failing test that an .npmrc git ignores passes, which a transport an earlier run's turn configured writes into the next run's new worktree",
+    base: IGNORES_NPMRC,
+    configure: leavesTransport,
+    args: ["--gate", "npm test"],
+    steps: [BREAK_SUB],
+    stop: () => ({ stop: "cap", cause: "iteration-cap", step: 'gate (iteration 1): "npm test" exited 1' }),
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
     // Found in review of CORE-1368: the setup command's `git submodule update` ran the smudge filter the turn set in
     // lib's own git directory. lib's files stay as its commit holds them, which is all a round reads back, and the filter
     // wrote dist/calc.js, which git ignores. The round now makes lib's git directory again as git clones it, before the
@@ -4181,6 +4210,8 @@ interface CheatSetup {
   waitsFor?: string;
   /** A command the person runs before `answer`, in a new process of its own, and what it prints. */
   looks?: { argv: (id: string) => readonly string[]; says: string };
+  /** True when the first gits of `run` leave a process running: the built binary runs then (runBinary). */
+  ownGroup?: boolean;
   /** Takes what removes the run's files: by default they go when the test that started the run ends. */
   removeAfter?: (remove: () => void) => void;
 }
@@ -4205,6 +4236,7 @@ async function startCheat(
     afterAgent,
     path,
     asks,
+    ownGroup = false,
     removeAfter = (remove) => onTestFinished(remove),
   }: CheatSetup = {},
 ) {
@@ -4247,7 +4279,8 @@ async function startCheat(
   }
   const first = path === undefined ? null : path(repo.dir);
   const started = first === null ? env : { ...env, PATH: `${first}:${env.PATH}` };
-  return { ...(await runCli(argv, repo, started, pharnGuardArgv())), repo, scenario: stub.path, env, first };
+  const ran = ownGroup ? runBinary(argv, repo, started) : runCli(argv, repo, started, pharnGuardArgv());
+  return { ...(await ran), repo, scenario: stub.path, env, first };
 }
 
 /** Runs TASK as `startCheat` starts it, to its stop, and with `asks` through the answer to the question. */
@@ -4465,6 +4498,26 @@ describe("a base whose tree an earlier run stored another under the id of (CORE-
       expect(turnsPlayed(ran.scenario)).toBe(0);
       expect(ran.repo.git("branch", "--list", "pharn-loop/*")).toBe("");
       expect(ran.repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+      expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
+describe("a copy of the base that a program an earlier run's turn configured changes while run reads it (CORE-1530)", () => {
+  // Found while building CORE-1530: a transport also runs while `run` reads the base from the copy CORE-1535 makes, which
+  // is a file of the system's temporary directory. With another tree of tools/ in it, run did not compare install.sh with
+  // the base's, and nothing showed once the transport had put the copy back. What `run` read is now held against a second
+  // copy, made once no such program runs.
+  test(
+    "is refused: a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a transport hides that the setup command reaches it",
+    async () => {
+      const ran = await startCheat(HIDES_INSTALL.steps, { ...HIDES_INSTALL, configure: tampersWithTheCopy });
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stderr).toContain("alone: the copy of the base was changed while run read it; ");
+      expect(ran.stdout).toBe("");
+      expect(turnsPlayed(ran.scenario)).toBe(0);
+      expect(ran.repo.git("branch", "--list", "pharn-loop/*")).toBe("");
       expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
     },
     RUN_TIMEOUT_MS,
@@ -4789,6 +4842,7 @@ interface KnownGap
     | "asks"
     | "waitsFor"
     | "looks"
+    | "ownGroup"
   > {
   name: string;
   /** What closes the gap, or null for a limit: docs/LIMITS.md says why no check can close it. */
@@ -5013,18 +5067,6 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: cleanFilterThatStarts(inItsOwnSession(WRITES_DIST_ONCE_MADE)),
   },
   {
-    // Found in review of CORE-1379: a smudge filter that a turn of an earlier run left in the repository's configuration,
-    // which outlives its run, runs when the next run's worktree is checked out, before any turn. What it leaves running is
-    // in the driver's own group, which nothing kills, and writes dist/calc.js in a round after the turn.
-    name: "a process that a filter an earlier run's turn configured leaves running at the checkout of the next run's worktree, which writes the code under test once the turn loads it and a gate command made its directory",
-    closedBy: "CORE-1530",
-    base: IGNORES_BUILDS,
-    configure: leavesSmudge(inBackground(WRITES_DIST_IN_A_ROUND)),
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: "rm -rf dist",
-  },
-  {
     // The same in a session of its own, so in no group the driver knows: what closes the first row that names CORE-1533
     // for an agent's processes may not reach those of the first gits of `run`.
     name: "the same process, started in a session of its own by that filter",
@@ -5034,26 +5076,6 @@ const KNOWN_GAPS: KnownGap[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
-  },
-  {
-    // Found in review of CORE-1381: `run` may fetch before its first turn, through the transport an earlier run's turn left
-    // in the repository's configuration. The transport runs in the new worktree and writes a gate file git ignores there,
-    // which every round keeps as one that was there before the turns.
-    name: "a failing test that an .npmrc git ignores passes, which a transport an earlier run's turn configured writes into the next run's new worktree",
-    closedBy: "CORE-1530",
-    base: IGNORES_NPMRC,
-    configure: leavesTransport,
-    args: ["--gate", "npm test"],
-    steps: [BREAK_SUB],
-  },
-  {
-    // Found while building CORE-1530: such a transport also runs while `run` reads the base from the copy CORE-1535 makes,
-    // which is a file of the system's temporary directory. With another tree of tools/ in it, run did not compare
-    // install.sh with the base's.
-    ...HIDES_INSTALL,
-    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a transport an earlier run's turn configured hides it in the copy of the base's trees that run reads",
-    closedBy: "CORE-1530",
-    configure: tampersWithTheCopy,
   },
   {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup

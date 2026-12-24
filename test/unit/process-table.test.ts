@@ -1,6 +1,7 @@
-// Which processes a killed turn started outside its group, from the table the system gives.
+// Which processes a killed turn started outside its group, and which the first gits of `run` left in the driver's, from
+// the table the system gives.
 import { describe, expect, test } from "vitest";
-import { escapedFrom, type ProcessEntry, parsePs, parseStat } from "../../src/process-table.js";
+import { escapedFrom, leftInGroup, type ProcessEntry, parsePs, parseStat } from "../../src/process-table.js";
 
 const entry = (pid: number, parent: number, group: number, start = `at ${pid}`): ProcessEntry => ({
   pid,
@@ -35,6 +36,45 @@ describe("escapedFrom", () => {
   test("does not take a later process with the same id for one it found", () => {
     const reused = [entry(20, 1, 20, "later"), entry(24, 20, 24)];
     expect(escapedFrom(10, reused, [entry(20, 10, 20)])).toEqual([]);
+  });
+});
+
+describe("leftInGroup", () => {
+  // 10 leads the driver's group, a shell; 11 is the driver, 12 another job of the shell.
+  const before = [entry(1, 0, 1), entry(5, 1, 5), entry(10, 5, 10), entry(11, 10, 10), entry(12, 10, 10)];
+  const left = (now: readonly ProcessEntry[], driver = 11, earlier: readonly ProcessEntry[] = before) =>
+    leftInGroup(driver, earlier, now).map(({ pid }) => pid);
+
+  test("finds a process whose parent ended and what it started, and none of another job's, the driver's or another group", () => {
+    const orphan = [entry(21, 20, 10), entry(20, 1, 10)];
+    const others = [entry(31, 30, 10), entry(30, 12, 10), entry(32, 11, 10), entry(33, 1, 33)];
+    expect(left([...before, ...orphan, ...others])).toEqual([21, 20]);
+    expect(left(before)).toEqual([]);
+  });
+
+  test("takes an id that was in use before for a new process when its start is another", () => {
+    const now = before.map((one) => (one.pid === 12 ? entry(12, 1, 10, "later") : one));
+    expect(left(now)).toEqual([12]);
+  });
+
+  test("finds it in a container, where process 1 is the driver or in its group", () => {
+    const alone = [entry(1, 0, 1)];
+    expect(left([...alone, entry(20, 1, 1)], 1, alone)).toEqual([20]);
+    const under = [entry(1, 0, 1), entry(7, 1, 1)];
+    expect(left([...under, entry(20, 1, 1)], 7, under)).toEqual([20]);
+  });
+
+  test("throws when a table cannot be read, or the driver's own start reads otherwise in the two", () => {
+    const unread = "the processes that run cannot be read";
+    expect(() => left([])).toThrow(unread);
+    expect(() => left(before, 11, [])).toThrow(unread);
+    expect(() =>
+      left(
+        before,
+        11,
+        before.map((one) => ({ ...one, start: "an hour later" })),
+      ),
+    ).toThrow(unread);
   });
 });
 
