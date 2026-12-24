@@ -1,7 +1,7 @@
 // What `run` reads of a base when a turn of an earlier run stored another object under the id of one of the base's
 // (CORE-1535): the checkout is held against a copy of the base's trees, and what the setup command reaches is read from it.
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -106,6 +106,17 @@ describe("addWorktree with a copy of the base's trees", () => {
     const conversions = add(repo, await treesOf(repo));
     expect(Object.keys(conversions.files)).toEqual(["s.key"]);
     expect(conversions).toEqual(add(repo, undefined, "other"));
+  });
+
+  test.each([
+    ["GIT_DIR", { GIT_DIR: "meta.git", GIT_WORK_TREE: "." }],
+    ["GIT_OBJECT_DIRECTORY", { GIT_OBJECT_DIRECTORY: "meta.git/objects" }],
+  ])("puts the base's .gitattributes in the copy when %s is a relative path", async (name, variables) => {
+    const repo = newRepo({ ...FILES, ".gitattributes": "*.sh text\n" });
+    const objects = await treesOf(repo);
+    renameSync(join(repo.dir, ".git"), join(repo.dir, "meta.git"));
+    if (name !== "GIT_DIR") writeFileSync(join(repo.dir, ".git"), "gitdir: meta.git\n");
+    expect(add({ ...repo, env: { ...repo.env, ...variables } }, objects).files).toEqual({});
   });
 
   test("says that git read another object, not to commit an attribute, for a file only the worktree's git reads so", async () => {

@@ -1897,16 +1897,18 @@ export function createGit(
    * holds the project's objects and its submodules', since an id names one content whichever repository it came from.
    * The repository is read through a git directory made for the call, with none of its configuration, and nothing is
    * fetched. What it does not hold is passed over: the read that needs it fails, or counts the file as another. Throws
-   * when git fails or takes longer than copyLimitMs, and when the content of an object is
-   * not its id's, naming it. Without `objects`, as before the first agent turn, nothing is copied. An error names the
-   * repository by `whose`: "the submodule checked out at <dir>", or "the base" for the project's own.
+   * when git fails or takes longer than copyLimitMs, and when the content of an object is not its id's, naming it.
+   * Without `objects`, as before the first agent turn, nothing is copied. With `project`, the object directory of the
+   * project's own repository, the objects are read there. git is then not asked in `dir` where they are, since the
+   * environment `run` was started with can name another place by a relative path.
    */
   const hold = (
     dir: string,
     objects: string | undefined,
     { roots = [], blobs = false, ids = [] }: { roots?: readonly string[]; blobs?: boolean; ids?: readonly string[] },
-    whose = `the submodule checked out at ${dir}`,
+    project?: string,
   ): void => {
+    const whose = project === undefined ? `the submodule checked out at ${dir}` : "the base";
     if (objects === undefined) return;
     const known = copied.get(objects) ?? new Map<string, boolean>();
     copied.set(objects, known);
@@ -1917,7 +1919,7 @@ export function createGit(
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-submodule-"));
     try {
       const own = { ...ownGitEnv(env), ...NO_FETCH, GIT_DIR: scratch };
-      const from = { ...own, GIT_OBJECT_DIRECTORY: objectsOf(dir) };
+      const from = { ...own, GIT_OBJECT_DIRECTORY: project ?? objectsOf(dir) };
       const to = { ...own, GIT_OBJECT_DIRECTORY: objects };
       const limited = (call: GitCall): GitCall => ({ ...call, timeout: Math.max(1, deadline - Date.now()) });
       const run = (args: readonly string[], call: GitCall): string =>
@@ -2989,7 +2991,7 @@ export function createGit(
     const provided = new Set<string>();
     /** Puts those of `ids` in the copy that no earlier call did: the read-back asks for the .gitattributes files again. */
     const provide = (ids: readonly string[]): void => {
-      hold(path, copy, { ids: ids.filter((id) => !provided.has(id)) }, "the base");
+      hold(path, copy, { ids: ids.filter((id) => !provided.has(id)) }, join(commonDir, "objects"));
       for (const id of ids) provided.add(id);
     };
     const commit = ask("rev-parse", "--verify", `${base}^{commit}`);
