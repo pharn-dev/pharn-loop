@@ -1729,7 +1729,8 @@
     nothing of the run behind. It repairs nothing: run in a new clone from the remote, since one made from the
     directory itself can take the object along, and commit again there what the remote does not hold. When only
     the git of the checkout reads another tree, the run goes on with the base's own and says nothing. It costs
-    0.1 to 0.2 s ([measured](../measurements/object-copy.md)).
+    0.1 to 0.2 s, 0.1 s more for each submodule the setup command reaches, and about 0.3 s in all for 5,000 files
+    that the base's `.gitattributes` convert ([measured](../measurements/object-copy.md)).
   - A submodule's own objects are read the same way
     ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)), since a turn can write to its
     repository too. What the driver reads of them goes into the same copy first: every file of the

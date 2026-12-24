@@ -27,10 +27,11 @@
 //     gate command once the run moved it, with the commit's copy of its objects for that round (CORE-1383). `--before`
 //     names the dist/ of another build, such as one from before a change: each time is then taken with the one and the
 //     other in turn, and a row is printed for each. A time is the median of 9, for a machine that does other work too.
-//   node measurements/object-copy.mjs --entry <repo>
+//   node measurements/object-copy.mjs --entry <repo> [--setup <command>]
 //     times what `run` does with the base before its first step, in a shared clone of <repo> in a temporary directory:
 //     the new worktree made as before, and with the copy of the base's commit and trees that it is held against and that
-//     the configuration is read from (CORE-1535). Each time is the median of 9, taken with the one and the other in turn.
+//     the configuration is read from (CORE-1535). With `--setup`, also what that setup command reaches, in the submodules
+//     too, which are checked out. Each time is the median of 9, taken with the one and the other in turn.
 // It never writes to <repo>: its reads there run with no lazy fetch and no transport allowed, as the copy's do. No GIT_
 // variable of the environment reaches git.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -64,6 +65,7 @@ const { values, positionals } = parseArgs({
     submodule: { type: "string" },
     before: { type: "string" },
     entry: { type: "string" },
+    setup: { type: "string" },
   },
 });
 
@@ -89,7 +91,7 @@ if (values.submodule !== undefined) {
 }
 
 if (values.entry !== undefined) {
-  await entry(resolve(values.entry));
+  await entry(resolve(values.entry), values.setup);
   process.exit(0);
 }
 
@@ -494,19 +496,26 @@ async function submodule(dir, count, mean) {
   }
 }
 
-/** Prints the row of `repo`: what `run` does with the base before its first step, without and with the base's copy. */
-async function entry(repo) {
+/**
+ * Prints the row of `repo`: what `run` does with the base before its first step, without and with the base's copy; with
+ * `setup`, reading what that setup command reaches too.
+ */
+async function entry(repo, setup) {
   const { createGit } = await import("../dist/git.js");
   const { copyRepositoryObjects } = await import("../dist/objects.js");
+  const { setupBaseOf, setupReach } = await import("../dist/gate/watch.js");
   const scratch = mkdtempSync(join(tmpdir(), "object-copy-entry-"));
   try {
     const root = join(scratch, "clone");
     git(scratch, "clone", "--quiet", "--shared", repo, root);
+    if (setup !== undefined) git(root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init");
     const own = createGit(env, { fetches: true });
     const base = own.head(root);
     const runs = { without: [], with: [] };
     for (let at = 0; at < 9; at++) {
-      for (const [kind, times] of Object.entries(runs)) {
+      // The first of the two finds colder caches, so each is first in turn.
+      const kinds = Object.entries(runs);
+      for (const [kind, times] of at % 2 === 0 ? kinds : kinds.reverse()) {
         const path = join(scratch, `${kind}-${at}`);
         const start = performance.now();
         let copy;
@@ -514,6 +523,7 @@ async function entry(repo) {
           own.filesOf(root, base);
           copy = await copyRepositoryObjects(env, join(root, ".git"), [base], [], undefined, false);
         }
+        if (setup !== undefined) setupReach(setup, null, setupBaseOf(own, root, base, copy?.objects));
         own.addWorktree(root, path, `entry/${kind}-${at}`, base, undefined, copy?.objects);
         copy?.remove();
         times.push((performance.now() - start) / 1000);
