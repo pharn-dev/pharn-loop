@@ -5,7 +5,7 @@ import type { GatePort } from "./driver/ports.js";
 import { createTail } from "./driver/tail.js";
 import { sandboxed, sandboxName } from "./gate/sandbox.js";
 import { setupCommandEnv } from "./git.js";
-import { runProcess } from "./process.js";
+import { runStep } from "./process.js";
 import { PS, processTable } from "./process-table.js";
 
 // The gate commands and the setup command: each a command line from `--gate`, discovered from package.json, or from
@@ -39,10 +39,13 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
             ? { argv: shell, started: () => true, remove: () => {} }
             : sandboxed(sandbox.sandbox, { cwd: request.cwd, pinned: sandbox.pinned, argv: shell });
         if ("spawnError" in wrapped) return { spawnError: wrapped.spawnError, timedOut: false, tail: "" };
-        let outcome: Awaited<ReturnType<typeof runProcess>>;
+        let outcome: Awaited<ReturnType<typeof runStep>>;
         let started = true;
         try {
-          outcome = await runProcess({
+          outcome = await runStep({
+            who: request.setup === true ? "the setup command" : "the gate command",
+            // Not in the tail, which a fix turn's prompt holds: it is not what the command printed.
+            say: request.output,
             argv: wrapped.argv,
             cwd: request.cwd,
             env: withPath(own, request.cwd, request.path),
@@ -52,7 +55,6 @@ export function createCommandPorts(env: NodeJS.ProcessEnv): { gate: GatePort } {
               request.output(chunk);
             },
             onStart: request.onStart,
-            ownGroup: true,
             timeoutMs: request.timeoutMs,
           });
           started = wrapped.started();

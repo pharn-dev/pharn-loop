@@ -35,6 +35,7 @@ import { expectedHead } from "../support/expected-prompt.js";
 import { fakeLfsSettings, installFakeCrypt, lfsThatRuns, setGlobally } from "../support/fake-filters.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
 import { oldTree } from "../support/forged-tree.js";
+import { letEndSoon, TAKES_ANOTHERS_MARK } from "../support/let-end.js";
 import { type StubStep, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -503,6 +504,41 @@ test("a resume kills what the setup command of the step in flight left running b
   const resumed = await resumeRun(id, fixturePorts(repo));
   expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
   await waitFor(() => !isAlive(left ?? 0));
+});
+
+test("a resume refuses while something runs that the step in flight may have left in a session of its own, names it, and goes on once it has ended", async () => {
+  letEndSoon();
+  const { repo, id } = await killed({
+    when: () => false,
+    ports: ({ gate }) => ({
+      gate: {
+        run: async (request) => {
+          if (request.setup !== true || request.timeoutMs === null) return gate.run(request);
+          // As above, but in a session of its own, with a mark as a step has one: the driver that gave it is gone.
+          const starts = `${TAKES_ANOTHERS_MARK}; perl -e 'use POSIX; exit if fork; setsid; exec "sleep", "60"'`;
+          const child = spawn("sh", ["-c", `${starts}; sleep 0.2`], { detached: true, stdio: "ignore" });
+          request.onStart(child.pid ?? 0);
+          await once(child, "exit");
+          throw new Error("killed");
+        },
+      },
+    }),
+  });
+  const before = readRunState(repo, id);
+  const refused = await resumeRun(id, fixturePorts(repo));
+  const reason = refused.kind === "refused" ? refused.reason : "";
+  expect(reason).toMatch(
+    /^it cannot tell whether its step setup .* \(iteration 1\) left these running, which started meanwhile: \d+ \(sleep 60, started /,
+  );
+  expect(reason).toContain(
+    "It ended none of them: end each that is not yours, then resume the run, or start a new one",
+  );
+  expect(readRunState(repo, id)).toEqual(before);
+  const left = Number(reason.match(/meanwhile: (\d+) /)?.[1]);
+  expect(isAlive(left)).toBe(true);
+  process.kill(left, "SIGKILL");
+  const resumed = await resumeRun(id, fixturePorts(repo));
+  expect(resumed).toMatchObject({ kind: "stopped", ran: true, state: { stop: { stop: "green" } } });
 });
 
 test("resume refuses a work tree that holds another file then, and leaves it there", async () => {

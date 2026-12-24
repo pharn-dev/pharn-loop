@@ -301,6 +301,12 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
     return { kind: "stopped", state, ran: true };
   }
 
+  // What the step's process started outside its group outlives the kill above, and would run beside the steps that follow
+  // (CORE-1533).
+  if (inFlight !== null && inFlight.pid !== null) {
+    const left = await ports.leftSince({ since: inFlight.startedAt, step: stepName(inFlight) });
+    if (left !== null) return { kind: "refused", reason: left };
+  }
   // Asked before anything is written: a refused resume leaves the run as it was, to go on once the agent is updated.
   const unsupported = await agentRefusal(state, ports);
   if (unsupported !== null) return { kind: "refused", reason: unsupported };

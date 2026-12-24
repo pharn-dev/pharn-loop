@@ -34,6 +34,8 @@ interface Seen {
   name: string;
   parent: number;
   group: number;
+  /** Its session, where another process than process 1 can take in one whose parent ended: on Linux. */
+  session?: number;
   /** The name of its program. */
   program: string;
   /** What nothing changes back without root: its nice value, or its hard limit on file locks. */
@@ -50,10 +52,10 @@ interface Seen {
 export interface Member extends Pick<Seen, "pid" | "name" | "parent" | "program"> {
   whose: "the step's" | "another's" | "not told";
   /**
-   * False when what it started may still be the step's. On Linux a process with no mark can be the parent of one whose own
-   * parent ended, as the systemd of a desktop session is, so there it says nothing of its children.
+   * True when its parent may have taken it in once its own had ended, and so says nothing of it: on Linux the systemd of a
+   * desktop session does that, and process 1 does it everywhere.
    */
-  leads: boolean;
+  adopted: boolean;
 }
 
 export interface Mark {
@@ -170,13 +172,20 @@ function told(
   const group = all.find(({ pid }) => pid === process.pid)?.group;
   const open = (one: Seen): boolean =>
     !excused.has(one.name) && (marking.lasts ? one.lasting && one.owned : one.group === group);
+  const byPid = new Map(all.map((one) => [one.pid, one]));
+  // A step runs in a session of its own, or in the driver's: what it started is in no other process's.
+  const adopted = (one: Seen): boolean => {
+    const parent = byPid.get(one.parent);
+    if (one.parent === 1) return true;
+    return parent !== undefined && one.parent !== process.pid && !parent.lasting && parent.session !== one.session;
+  };
   const members = (): Member[] =>
     all
       .filter(({ pid }) => pid !== process.pid && pid !== marking.shows)
       .map((one) => {
         const whose = proven.has(one.pid) ? "the step's" : open(one) ? "not told" : "another's";
         const { pid, name, parent, program } = one;
-        return { pid, name, parent, program, whose, leads: process.platform !== "linux" || one.lasting };
+        return { pid, name, parent, program, whose, adopted: adopted(one) };
       });
   const found = members();
   const left = new Set(leftOf(found, known, process.pid).flatMap((one) => (one.whose === "not told" ? [one.pid] : [])));
@@ -213,9 +222,12 @@ function shownByOthers({ alike, value }: Marking, all: readonly Seen[]): number[
 /** The ids of the jobs of launchd: Spotlight's, for one, run as the user with a high nice value. None on Linux. */
 function launchdJobs(): ReadonlySet<number> {
   if (process.platform === "linux") return new Set();
-  const { stdout } = spawnSync(LAUNCHCTL, ["list"], READING);
-  return new Set((stdout ?? "").split("\n").flatMap((line) => line.match(/^[1-9][0-9]*(?=\t)/)?.map(Number) ?? []));
+  return parseJobs(spawnSync(LAUNCHCTL, ["list"], READING).stdout ?? "");
 }
+
+/** launchctl's lines: the id of a job that runs, or `-`, its last status and its label. */
+export const parseJobs = (text: string): ReadonlySet<number> =>
+  new Set((text.match(/^[1-9][0-9]*(?=\t)/gm) ?? []).map(Number));
 
 /**
  * Starts the process that shows the driver's mark, as a step starts and in the driver's own process group, and waits
@@ -400,12 +412,12 @@ async function byLimit(): Promise<Marking> {
       return names.flatMap((id) => {
         const entry = /^[0-9]+$/.test(id) ? procEntry(Number(id)) : null;
         if (entry === null || entry.ended) return [];
-        const { pid, start, parent, group, program } = entry;
+        const { pid, start, parent, group, session, program } = entry;
         const value = limitOf(pid);
         if (value === null) return [];
         const lasting = value < own;
         const owned = lasting && runsAs(pid) === user;
-        return [{ pid, name: `${pid} ${start}`, parent, group, program, value, lasting, owned }];
+        return [{ pid, name: `${pid} ${start}`, parent, group, session, program, value, lasting, owned }];
       });
     },
     alike: (one, other) => Math.floor(one / STEPS) === Math.floor(other / STEPS),
@@ -454,7 +466,8 @@ function procEntry(pid: number) {
     const entry = parseStat(text);
     const state = text.charAt(text.lastIndexOf(")") + 2);
     const program = text.slice(text.indexOf("(") + 1, text.lastIndexOf(")"));
-    return entry === null ? null : { ...entry, program, ended: state === "Z" || state === "X" };
+    const session = Number(text.slice(text.lastIndexOf(")") + 2).split(" ")[3]);
+    return entry === null ? null : { ...entry, session, program, ended: state === "Z" || state === "X" };
   } catch {
     return null;
   }
@@ -462,22 +475,18 @@ function procEntry(pid: number) {
 
 /**
  * Those of `members` that the step left, and those that are not told: neither one that `known` names, nor one that descends
- * from such a one, from another's or from `driver`. Process 1 is no such parent: it takes in each process whose parent
- * ended.
+ * from such a one, from another's or from `driver`, as far as its parent says whose it is.
  */
 export function leftOf(members: readonly Member[], known: ReadonlySet<string>, driver: number): Member[] {
   const others = new Set([driver]);
-  for (const { pid, name, whose, leads } of members) {
-    if (leads && (whose === "another's" || known.has(name))) others.add(pid);
-  }
-  others.delete(1);
+  for (const { pid, name, whose } of members) if (whose === "another's" || known.has(name)) others.add(pid);
   // A set iterates over what is added to it meanwhile, so this walks down to the last descendant.
   for (const parent of others) {
-    for (const one of members) if (one.parent === parent && one.whose !== "the step's") others.add(one.pid);
+    for (const one of members) {
+      if (one.parent === parent && !one.adopted && one.whose !== "the step's") others.add(one.pid);
+    }
   }
-  return members.filter(
-    ({ pid, name, whose }) => whose === "the step's" || (whose === "not told" && !others.has(pid) && !known.has(name)),
-  );
+  return members.filter(({ pid, name, whose }) => whose === "the step's" || (!others.has(pid) && !known.has(name)));
 }
 
 /** How long a process gets to end from its SIGTERM on. */
@@ -490,7 +499,7 @@ const LOOKS = 3;
  * How long one that is not told gets to end by itself, from the first look that showed one: the `git gc` that git starts
  * in the background after a commit does, and a step's result counts then. A test shortens it.
  */
-export const LET_END = { ms: 10_000 };
+export const LET_END = { ms: 15_000 };
 
 /** What a step left running: what it was, as text. */
 export interface Left {
@@ -568,12 +577,44 @@ export function killLeft(mark: Mark): void {
   for (const { pid, whose } of mark.members() ?? []) if (whose === "the step's") send(pid, "SIGKILL");
 }
 
-/** What a person does about processes that are not told. */
-const NOT_ENDED = "It ended none of them: end each that is not yours, then start the run again";
+/** Why nothing goes on while `processes` run, which `who` may have started, and what a person does before `then`. */
+export const cannotTell = (who: string, processes: readonly string[], then = "start the run again"): string =>
+  `it cannot tell whether ${who} left these running, which started meanwhile: ${fewOf(processes)}. It ended none of ` +
+  `them: end each that is not yours, then ${then}`;
 
-/** Why nothing goes on while `processes` run, which `who` may have started. */
-export const cannotTell = (who: string, processes: readonly string[]): string =>
-  `it cannot tell whether ${who} left these running, which started meanwhile: ${fewOf(processes)}. ${NOT_ENDED}`;
+/**
+ * Why a run cannot go on while something runs that started at `since` or later and that `step`, of a driver that is gone,
+ * may have left: that driver's mark is known no more, so none of it is proven, and none gets a signal. Null when there is
+ * no such process, or nothing can be looked for here.
+ */
+export async function leftSince({ since, step }: { since: string; step: string }): Promise<string | null> {
+  ready ??= process.platform === "linux" ? byLimit() : byNice();
+  const marking = await ready;
+  // A start is given to the second.
+  const second = Math.floor(Date.parse(since) / 1000) * 1000;
+  for (const from = performance.now(); ; await wait(100)) {
+    const all = marking.lasts ? look(marking) : null;
+    if (all === null) return null;
+    const known = namesOf(all.filter((one) => !(startOf(one) >= second)));
+    const left = leftOf(told(marking, all, known, new Set(), new Set()), known, process.pid);
+    if (left.length === 0) return null;
+    if (performance.now() - from > LET_END.ms) {
+      return cannotTell(`its step ${step}`, described(left), "resume the run, or start a new one");
+    }
+  }
+}
+
+/** When a process started, in milliseconds since the epoch: NaN when its name does not say it. */
+function startOf({ pid, name }: Seen): number {
+  if (process.platform !== "linux") return Date.parse(name.slice(`${pid} `.length));
+  return startAt(Number(name.slice(`${pid} `.length)));
+}
+
+/** The kernel counts a start from its own, in ticks of a hundredth of a second. */
+function startAt(ticks: number): number {
+  const up = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
+  return Date.now() - (up - ticks / 100) * 1000;
+}
 
 /** True once the driver said that it cannot look here. */
 let saidBlind = false;
@@ -648,14 +689,11 @@ function fromPs(pids: readonly number[]): Map<number, Command> {
   return said;
 }
 
-/** The kernel counts a start from its own, in ticks of a hundredth of a second. */
 function fromProc(pid: number): Command | null {
   try {
     const command = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim();
     const ticks = Number(parseStat(readFileSync(`/proc/${pid}/stat`, "utf8"))?.start);
-    const up = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
-    const start = new Date(Date.now() - (up - ticks / 100) * 1000);
-    return { command, start: start.toString().slice(0, 24) };
+    return { command, start: new Date(startAt(ticks)).toString().slice(0, 24) };
   } catch {
     return null;
   }

@@ -1,6 +1,5 @@
-// The mark of the first gits of `run` on this system (CORE-1530): it holds, what a git leaves keeps it, and only what
-// holds it is sent a signal. What would have no parent any more runs in a process group of its own: a `run` of another
-// test file, all in one group, would name it and refuse to start.
+// The mark of a step on this system, given to the first gits of `run` (CORE-1530) and to every step (CORE-1533): it holds,
+// what a git leaves keeps it, and only what holds it is sent a signal.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { getPriority, tmpdir } from "node:os";
@@ -9,25 +8,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
 import { CONFIG_PATH } from "../../src/config.js";
-import {
-  closeMark,
-  endLeft,
-  LET_END,
-  type Left,
-  lockLimit,
-  type Mark,
-  type Member,
-  newMark,
-} from "../../src/left-running.js";
+import { closeMark, endLeft, type Left, lockLimit, type Mark, type Member, newMark } from "../../src/left-running.js";
 import { driverRepo, runCli, WRITES_COVERAGE, WRITES_FEATURE } from "../support/driver-harness.js";
+import { letEndSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
 const LINUX = process.platform === "linux";
-
-/** How long what is not told gets to end by itself here, in milliseconds. */
-const SHORT = 1_000;
-LET_END.ms = SHORT;
 
 const limitOf = (pid: number | "self"): number | null => lockLimit(readFileSync(`/proc/${pid}/limits`, "utf8"));
 
@@ -114,7 +101,6 @@ function inItsOwnGroup(script: string, under: readonly string[] = []): unknown {
   const module = fileURLToPath(new URL("../../dist/left-running.js", import.meta.url));
   const text = `import { spawnSync } from "node:child_process";
     import { newMark, endLeft, LET_END } from ${JSON.stringify(module)};
-    LET_END.ms = ${SHORT};
     const mark = await newMark();
     const shell = (prefix, script, ...files) => {
       const [program, ...args] = [...prefix, "/bin/sh", "-c", script];
@@ -131,6 +117,9 @@ function inItsOwnGroup(script: string, under: readonly string[] = []): unknown {
   expect(ran.stderr).toBe("");
   return JSON.parse(ran.stdout);
 }
+
+/** For a script of inItsOwnGroup that leaves what is not told: it gets half a second to end by itself. */
+const SOON = "LET_END.ms = 500;";
 
 /** Leaves `command` running and writes its process id. */
 const leaves = (command: string): string => `${command} > /dev/null 2>&1 & echo $!`;
@@ -160,7 +149,7 @@ test("what a git leaves running is ended and named: in the background, started t
 
 test("what a git leaves without the proof is named, and gets no signal", () => {
   const drops = "exec 3<&-; ulimit -w 5 2> /dev/null || ulimit -x 5 2> /dev/null";
-  const { pids, left, alive } = inItsOwnGroup(`
+  const { pids, left, alive } = inItsOwnGroup(`${SOON}
     const pids = git(${JSON.stringify(`${drops}; ${leaves("sleep 60")}`)});
     const left = await endLeft(mark);
     const alive = pids.map((pid) => process.kill(pid, "SIGKILL"));
@@ -205,8 +194,7 @@ test.each<[string, string, number]>([
   // It looks once the first has.
   const second = `
     import { spawn, spawnSync } from "node:child_process"; import { existsSync, renameSync, writeFileSync } from "node:fs";
-    import { newMark, endLeft, LET_END } from ${JSON.stringify(fileURLToPath(new URL("../../dist/left-running.js", import.meta.url)))};
-    LET_END.ms = ${SHORT};
+    import { newMark, endLeft } from ${JSON.stringify(fileURLToPath(new URL("../../dist/left-running.js", import.meta.url)))};
     ${wait}
     const mark = await newMark();
     const script = ${JSON.stringify(runs === "spawn" ? "echo $$; exec sleep 61" : leaves("sleep 61"))};
@@ -257,7 +245,7 @@ describe.runIf(process.platform === "darwin")("on macOS", () => {
     const dir = mkdtempSync(join(tmpdir(), "pharn-loop-chain-"));
     const stop = join(dir, "stop");
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-    const left = inItsOwnGroup(`
+    const left = inItsOwnGroup(`${SOON}
       import { writeFileSync } from "node:fs";
       git(${JSON.stringify(chain(stop, first))});
       let left;
@@ -271,7 +259,7 @@ describe.runIf(process.platform === "darwin")("on macOS", () => {
   });
 
   const under = (profile: string): string[] => ["/usr/bin/sandbox-exec", "-p", `(version 1)${profile}`];
-  const both = `
+  const both = `${SOON}
     const pids = [...git(${JSON.stringify(leaves("sleep 60"))}), ...job(${JSON.stringify(leaves("sleep 61"))})];
     const left = await endLeft(mark);
     console.log(JSON.stringify({ pids, left, alive: ran(pids) }));`;
@@ -296,11 +284,12 @@ describe.runIf(process.platform === "darwin")("on macOS", () => {
 const groupOf = (members: () => Member[] | null): Mark => ({ prefix: [], file: -1, members, known: new Set() });
 
 const memberOf = ({ pid }: { pid: number }, whose: Member["whose"]): Member => ({
-  ...{ pid, name: String(pid), parent: 1, whose, leads: true },
+  ...{ pid, name: String(pid), parent: 1, whose, adopted: true },
   program: "a program",
 });
 
 test("endLeft sends a signal to what is git's alone: SIGTERM, then SIGKILL to what goes on", async () => {
+  letEndSoon();
   const git = await starts(WAITS, undefined, true);
   const stubborn = await starts('trap "" TERM; echo; while :; do sleep 0.1; done', undefined, true);
   const person = await starts(WAITS, undefined, true);
@@ -393,6 +382,7 @@ test("endLeft throws when what git left goes on after SIGKILL, or is another pro
 });
 
 test("endLeft cuts a long command line, and names a process it cannot read by its program", async () => {
+  letEndSoon();
   const long = await starts(`echo; exec sleep 60 ${"0 ".repeat(200)}`, undefined, true);
   const gone = spawnSync("/bin/sh", ["-c", ":"]);
   const left = await endLeft(groupOf(() => [memberOf(long, "not told"), memberOf(gone, "not told")]));
@@ -434,7 +424,7 @@ function lasting(pid: string): string {
   return LINUX ? `awk '/^Max file locks/ { print $5 }' /proc/${pid}/limits` : `/bin/ps -o nice= -p ${pid} | tr -d ' '`;
 }
 
-test("each git of `run` that may fetch starts with the mark, and no other, nor the setup, agent and gate commands", async () => {
+test("each git of `run` that may fetch starts with the mark, and so do the setup, agent and gate commands and the gits of a turn's commit, and no other git", async () => {
   // A gate command in the sandbox of macOS cannot start ps.
   const repo = driverRepo({ [CONFIG_PATH]: '{ "gateSandbox": false }\n' });
   onTestFinished(repo.cleanup);
@@ -461,12 +451,19 @@ test("each git of `run` that may fetch starts with the mark, and no other, nor t
   expect(fetches.length).toBeGreaterThan(10);
   expect(fetches.filter(([stays, file]) => stays === own || file !== "file")).toEqual([]);
   expect(new Set(fetches.map(([stays]) => stays)).size).toBe(1);
-  // From the entry round on: git runs as `run` itself does.
-  const later = calls.slice(calls.findLastIndex(([, file]) => file === "file") + 1);
-  expect(later.length).toBeGreaterThan(10);
-  expect(later.filter(([stays]) => stays !== own)).toEqual([]);
+  // From the entry round on: git runs as `run` itself does, but for the gits of the turn's commit.
+  const later = calls.slice(calls.findLastIndex(([, , noFetch]) => noFetch === "0") + 1);
+  const [marked, plain] = [true, false].map((has) => later.filter(([, file]) => (file === "file") === has));
+  expect(plain?.length).toBeGreaterThan(10);
+  expect(plain?.filter(([stays]) => stays !== own)).toEqual([]);
+  expect(marked?.filter(([, , , args = ""]) => / commit /.test(args))).toHaveLength(1);
+  expect(marked?.filter(([stays]) => stays === own)).toEqual([]);
   const steps = readFileSync(wrote, "utf8")
     .split("\n")
     .filter((line) => line !== "");
-  expect(new Set(steps)).toEqual(new Set([`setup ${own} `, `agent ${own} `, `gate ${own} `]));
+  expect(new Set(steps.map((line) => line.split(" ")[0]))).toEqual(new Set(["setup", "agent", "gate"]));
+  const values = steps.map((line) => line.match(/^\w+ (\S+) open$/)?.[1]);
+  expect(values.filter((value) => value === undefined || value === own)).toEqual([]);
+  // A number of its own for each step on Linux: the setup command and the gate command ran twice.
+  if (LINUX) expect(new Set(values).size).toBe(steps.length);
 }, 60_000);

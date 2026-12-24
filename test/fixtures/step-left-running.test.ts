@@ -7,14 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
-import { LET_END, lockLimit } from "../../src/left-running.js";
+import { lockLimit } from "../../src/left-running.js";
 import { type ProcessOutcome, runStep } from "../../src/process.js";
 import { isolatedGitEnv } from "../support/fixture-repo.js";
+import { letEndSoon } from "../support/let-end.js";
+import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
 const LINUX = process.platform === "linux";
-/** Long enough for two looks, and short for a run of another test file, which gives what is not told ten times as long. */
-LET_END.ms = 500;
 
 function scratch(): string {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-step-left-"));
@@ -50,10 +50,15 @@ async function step(dir: string, ...argv: [string, ...string[]]): Promise<{ ende
   return { ended, said };
 }
 
-/** Has perl take `how`, then write its id to ./left and wait for a minute as `sleep`. */
-const leaves = (how: string): [string, ...string[]] => [
-  "perl",
-  "-e",
+/**
+ * Runs `first`, then has perl take `how` in the background, write its id to ./left and wait for a minute as `sleep`. Ends
+ * once that id is there: before, the kill of the step's group would reach it.
+ */
+const leaves = (how: string, first = ":"): [string, ...string[]] => [
+  "sh",
+  "-c",
+  `${first}; perl -e "$1"; until [ -s left ]; do sleep 0.02; done`,
+  "sh",
   `use POSIX; my $dir = getcwd; exit if fork; ${how} open my $f, ">>", "$dir/left"; print $f "$$\\n"; close $f; ` +
     'open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; exec "sleep", "60";',
 ];
@@ -67,17 +72,7 @@ test.each([
 ])("what a step leaves running %s is ended and named, and its result counts", async (_, how) => {
   const dir = scratch();
   const left = idsIn(dir);
-  // The one who asks waits until it has written its id.
-  const [program, ...args] = leaves(how);
-  const { ended, said } = await step(
-    dir,
-    "sh",
-    "-c",
-    '"$@"; until [ -s left ]; do sleep 0.02; done',
-    "sh",
-    program,
-    ...args,
-  );
+  const { ended, said } = await step(dir, ...leaves(how));
   const [pid = 0] = left();
   expect(said).toMatch(
     new RegExp(`^pharn-loop: ended what the agent left running: ${pid} \\(sleep 60, started [^)]+\\)\n$`),
@@ -91,6 +86,7 @@ const FROM_NODE = `const child = require("node:child_process").spawn("sleep", ["
   require("node:fs").writeFileSync("left", child.pid + "\\n"); child.unref();`;
 
 test("what node starts in a session of its own is ended on Linux, and not told on macOS", async () => {
+  letEndSoon();
   const dir = scratch();
   const left = idsIn(dir);
   const { ended, said } = await step(dir, process.execPath, "-e", FROM_NODE);
@@ -108,11 +104,11 @@ test("what node starts in a session of its own is ended on Linux, and not told o
 });
 
 test("what drops what shows it is named and gets no signal, and the step's result does not count", async () => {
+  letEndSoon();
   const dir = scratch();
   const left = idsIn(dir);
   const drops = "ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null; exec 3<&-";
-  const { ended, said } = await step(dir, "sh", "-c", `${drops}; exec "$@"`, "sh", ...leaves("setsid;"));
-  await waitFor(() => left().length > 0, "the process to write its id");
+  const { ended, said } = await step(dir, ...leaves("setsid;", drops));
   const [pid = 0] = left();
   expect(said).toContain(
     `it cannot tell whether the agent left these running, which started meanwhile: ${pid} (sleep 60`,
@@ -135,6 +131,26 @@ test("a person's job that starts while the step runs, and whose shell ends, is l
   const { ended, said } = await step(dir, "sh", "-c", waits);
   expect({ ended, said }).toEqual({ ended: { exitCode: 0, timedOut: false, transcript: null }, said: "" });
   expect(jobs().map((pid) => isAlive(pid))).toEqual([true, true]);
+});
+
+test("a signal that stops the driver ends what the step left in a session of its own first", async () => {
+  const dir = scratch();
+  const left = idsIn(dir);
+  const module = new URL("../../dist/process.js", import.meta.url).href;
+  const text = `import { runStep } from ${JSON.stringify(module)};
+    await runStep({ who: "the agent", say: () => {}, argv: ["sh", "-c", process.argv[1]], cwd: ".", env: process.env,
+      stdin: "ignore", output: () => {}, onStart: () => {} });`;
+  const quoted = leaves("setsid;").map(shellQuote).join(" ");
+  const driver = spawn(process.execPath, ["--input-type=module", "-e", text, `${quoted}; exec sleep 60`], {
+    cwd: dir,
+    env: isolatedGitEnv(),
+    stdio: "ignore",
+  });
+  const ended = new Promise((resolve) => driver.on("exit", (_, signal) => resolve(signal)));
+  await waitFor(() => left().length > 0, "the process to write its id");
+  driver.kill("SIGTERM");
+  expect(await ended).toBe("SIGTERM");
+  await waitFor(() => left().every((pid) => !isAlive(pid)), "what the step left to be gone");
 });
 
 describe.runIf(LINUX)("on Linux", () => {

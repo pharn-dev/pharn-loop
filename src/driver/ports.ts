@@ -489,6 +489,12 @@ export interface Ports {
    * nor while one that has ended and waits to be reaped has it and another start, or no start was recorded.
    */
   endGroup: (pid: number, start: string | null) => void;
+  /**
+   * Why the driver cannot go on after `step`, in flight since `since` when its driver was killed, or null when it can:
+   * something that started since then still runs, in whatever process group or session, that the step may have left. None
+   * of it gets a signal.
+   */
+  leftSince: (request: { since: string; step: string }) => Promise<string | null>;
   /** The driver's own process id, recorded so that a resume can tell whether the driver still runs. */
   selfPid: number;
   /** Where the output of agent turns, gate commands and the check goes. */

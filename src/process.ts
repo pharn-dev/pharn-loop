@@ -249,7 +249,10 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
       // A process killed by a signal has no exit code. It is reported as a shell would: 128 plus the signal number.
       const exitCode = code ?? 128 + (signal ? constants.signals[signal] : 0);
       lines?.end();
-      letGo(() => resolve({ exitCode, timedOut, transcript: spec.transcript ?? null }));
+      const settle = (): void => letGo(() => resolve({ exitCode, timedOut, transcript: spec.transcript ?? null }));
+      // What was killed with the group is not what a look by the mark is for.
+      if (mark === undefined || child.pid === undefined) settle();
+      else void groupGone(child.pid).then(settle);
     };
     /** Settles once the signals are given back, or at once under a hold that goes on after this process. */
     const letGo = (settle: () => void): void => {
@@ -364,14 +367,8 @@ export async function runStep({ who, say, ...spec }: StepSpec): Promise<ProcessO
   const signals = holdSignals();
   signals.cleanups.add(() => killLeft(mark));
   try {
-    let group: number | null = null;
-    const onStart = (pid: number): void => {
-      group = pid;
-      spec.onStart(pid);
-    };
-    const outcome = await runProcess({ ...spec, onStart, ownGroup: true, mark, signals });
-    if (group === null) return outcome;
-    await groupGone(group);
+    const outcome = await runProcess({ ...spec, ownGroup: true, mark, signals });
+    if ("spawnError" in outcome) return outcome;
     const why = await endLeftOf(mark, who, say);
     return why === null ? outcome : { spawnError: why, timedOut: false, transcript: outcome.transcript };
   } finally {
@@ -383,7 +380,7 @@ export async function runStep({ who, say, ...spec }: StepSpec): Promise<ProcessO
 /** How long a killed process group gets to be gone: one whose processes nobody reaps never is. */
 const GONE_MS = 500;
 
-/** Waits until no process is left in the group that `leader` led: each got SIGKILL, and is no longer one to look for. */
+/** Waits until no process is left in the group that `leader` led, each of which got SIGKILL. */
 async function groupGone(leader: number): Promise<void> {
   for (const until = performance.now() + GONE_MS; performance.now() < until; await wait(5)) {
     try {

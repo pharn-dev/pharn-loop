@@ -4,8 +4,8 @@ import { onTestFinished } from "vitest";
 import { LET_END } from "../../src/left-running.js";
 
 // A step's result does not count while a process runs that may be its own and is not shown to be (src/left-running.ts). A
-// step of another test file, running at the same time, sees the processes a test leaves so, and gives each ten seconds to
-// end by itself. So a test that leaves one gives it half a second, kills it, and is done long before that.
+// step of another test file, running at the same time, sees the processes a test leaves so, and gives each fifteen seconds
+// to end by itself. So a test that leaves one gives it half a second, kills it, and is done long before that.
 
 /** For the test that calls it: what is not told gets half a second to end by itself. */
 export function letEndSoon(): void {

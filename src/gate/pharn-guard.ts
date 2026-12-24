@@ -7,7 +7,7 @@ import type { CheckPort, CheckRequest, CheckResult } from "../driver/ports.js";
 import { FILE_MODE, readRegularFile } from "../driver/run-store.js";
 import type { PersonFix } from "../driver/state.js";
 import { createGit, judgeEnv, lstatIfPresent, realpathIfPresent } from "../git.js";
-import { runProcess } from "../process.js";
+import { runStep } from "../process.js";
 import { shown } from "../text.js";
 import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
 import { isAncestor } from "./git-read.js";
@@ -245,10 +245,12 @@ export function createCheckPort(
     }
     const notPlaced = request.policy === null ? null : placePolicy(env, request.cwd, request.policy);
     if (notPlaced !== null) return done(notJudged(notPlaced));
-    let outcome: Awaited<ReturnType<typeof runProcess>>;
+    let outcome: Awaited<ReturnType<typeof runStep>>;
     let notRemoved: string | null = null;
     try {
-      outcome = await runProcess({
+      outcome = await runStep({
+        who: "the check",
+        say: request.output,
         argv: [...argv, ...checkArgs(request.base, request.coverage, request.junit, request.policy)],
         cwd: request.cwd,
         env: git.env,
@@ -257,7 +259,6 @@ export function createCheckPort(
         echoStdout: false,
         onStart: request.onStart,
         transcript: request.reportPath,
-        ownGroup: true,
         timeoutMs: request.timeoutMs,
       });
     } finally {

@@ -29,6 +29,7 @@ import { createGit, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../sr
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
+import { letEndSoon } from "../support/let-end.js";
 import { shellQuote } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -1227,25 +1228,51 @@ describe("commitAll", () => {
       expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
     });
 
-    test("that leaves a process in a session of its own, holding git's output, does not hold the commit", async () => {
-      const { repo, git, path, inPath } = withFilter(UPPER);
+    /** Has the filter leave a process in a session of its own once, which holds git's output, and gives its id. */
+    const leavesOnce = (repo: FixtureRepo, starts: (pid: string) => string): (() => number) => {
       const pid = join(repo.stateHome, "pid");
-      const holder = `const { spawn } = require("node:child_process");
-        const child = spawn("sleep", ["600"], { detached: true, stdio: ["ignore", "ignore", 2] });
-        require("node:fs").writeFileSync(process.argv[1], String(child.pid));
-        child.unref();`;
-      const leaves = [process.execPath, "-e", holder, pid].map(shellQuote).join(" ");
       // On its first start only: each git waits a while for its output to close.
-      repo.git("config", "filter.x.clean", `[ -e ${shellQuote(pid)} ] || ${leaves}; ${UPPER}`);
+      repo.git("config", "filter.x.clean", `[ -e ${shellQuote(pid)} ] || ${starts(shellQuote(pid))}; ${UPPER}`);
       onTestFinished(() => {
-        if (existsSync(pid)) process.kill(Number(readFileSync(pid, "utf8")), "SIGKILL");
+        if (existsSync(pid) && isAlive(Number(readFileSync(pid, "utf8")))) {
+          process.kill(Number(readFileSync(pid, "utf8")), "SIGKILL");
+        }
       });
+      return () => Number(readFileSync(pid, "utf8"));
+    };
+
+    test("that leaves a process in a session of its own, holding git's output, does not hold the commit, and the process is ended", async () => {
+      const { repo, path, inPath } = withFilter(UPPER);
+      const said: string[] = [];
+      const git = createGit(repo.env, { say: (text) => said.push(text) });
+      const holder =
+        'use POSIX; exit if fork; setsid; close STDOUT; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "600"';
+      const pid = leavesOnce(repo, (file) => `perl -e ${shellQuote(holder)} ${file} < /dev/null`);
       writeFileSync(join(path, "base.key"), "secret\n");
 
       await git.commitAll(path, "turn");
 
       expect(inPath("show", "HEAD:base.key")).toBe("SECRET\n");
-      expect(isAlive(Number(readFileSync(pid, "utf8")))).toBe(true);
+      await waitFor(() => !isAlive(pid()), "what the filter left running to be gone");
+      const what = `a program git started for the turn's commit left running: ${pid()} (sleep 600, started `;
+      expect(said.join("")).toContain(`pharn-loop: ended what ${what}`);
+    });
+
+    test("that leaves one which is not told from a person's is not committed, and the process stays", async () => {
+      letEndSoon();
+      const { repo, git, base, path, inPath } = withFilter(UPPER);
+      const drops = "exec 3<&-; ulimit -w 7 2> /dev/null || ulimit -x 7 2> /dev/null";
+      const holder =
+        'use POSIX; exit if fork; setsid; close STDOUT; open my $f, ">", shift; print $f $$; close $f; exec "sleep", "600"';
+      const pid = leavesOnce(repo, (file) => `(${drops}; perl -e ${shellQuote(holder)} ${file} < /dev/null)`);
+      writeFileSync(join(path, "base.key"), "secret\n");
+
+      await expect(git.commitAll(path, "turn")).rejects.toThrow(
+        /^it cannot tell whether a program git started for the turn's commit left these running, which started meanwhile: \d+ \(sleep 600, /,
+      );
+
+      expect(inPath("rev-parse", "HEAD").trim()).toBe(base);
+      expect(isAlive(pid())).toBe(true);
     });
 
     test.each<[string, Record<string, string>, (inPath: (...args: string[]) => string) => void]>([

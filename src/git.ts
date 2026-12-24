@@ -60,7 +60,7 @@ import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
-import type { Mark } from "./left-running.js";
+import { closeMark, endLeftOf, killLeft, type Mark, newMark } from "./left-running.js";
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
@@ -986,7 +986,8 @@ async function runGit(
     deadline,
     limitMs,
     signals,
-  }: { env: NodeJS.ProcessEnv; deadline: number; limitMs: number; signals: SignalHold },
+    mark,
+  }: { env: NodeJS.ProcessEnv; deadline: number; limitMs: number; signals: SignalHold; mark: Mark },
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-git-"));
   const fds: number[] = [];
@@ -1016,6 +1017,7 @@ async function runGit(
       onStart: () => {},
       ownGroup: true,
       signals,
+      mark,
       timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
     });
     if (ended.timedOut) {
@@ -1968,6 +1970,8 @@ interface CreateGit {
   copyLimitMs?: number;
   /** What each git here starts with, so that what it leaves running can be told (left-running.ts). */
   mark?: Mark;
+  /** Receives what is said of the processes that the gits of a turn's commit left running. */
+  say?: (text: string) => void;
 }
 
 /**
@@ -1983,7 +1987,7 @@ interface CreateGit {
  */
 export function createGit(
   inherited: NodeJS.ProcessEnv,
-  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS, mark }: CreateGit = {},
+  { fetches = false, copyLimitMs = CHECK_TIMEOUT_MS, mark, say = () => {} }: CreateGit = {},
 ): Git {
   // Every git call below runs with this environment, or one built from it. GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS
   // would make git refuse `--literal-pathspecs`, and GIT_LITERAL_PATHSPECS would turn a pathspec's magic off.
@@ -3814,22 +3818,35 @@ export function createGit(
       // reads a file or writes the index may start one. So each of them goes through runGit, all under one limit: what a
       // filter leaves running is killed before the round, as what the turn itself left is (CORE-1379, CORE-1546).
       const deadline = performance.now() + limitMs;
+      // What one leaves in another process group or session is told by a mark they share (CORE-1533).
+      const mark = await newMark();
       // Between two of them too, a signal stops the driver.
       const signals = holdSignals();
-      const run: RunStaging = (call, from = quiet) => runGit(cwd, call, { env: from, deadline, limitMs, signals });
+      signals.cleanups.add(() => killLeft(mark));
+      const run: RunStaging = (call, from = quiet) =>
+        runGit(cwd, call, { env: from, deadline, limitMs, signals, mark });
       try {
-        const listing = programListing(cwd, quiet);
-        const settled = await stageTurn(cwd, before, quiet, cleaningFilters(listing), run);
-        const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
-        const theirs = [...cleanPrograms(listing)].filter(
-          ([name, program]) => !recorded.has(name) && (programs === undefined || programs.get(name) === program),
-        );
-        const names = new Set(theirs.map(([name]) => name));
-        const alone = await cleanedAlone(cwd, before, quiet, names, filters, run, signals);
-        if (alone.length > 0) await run({ args: ["update-index", "-z", "--index-info"], input: records(alone) });
-        const last = programListing(cwd, quiet);
-        const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
-        if (!settled && configRecords(last).some(leftOff)) await settleIndex(cwd, run);
+        let notTold: string | null;
+        let last: string;
+        try {
+          const listing = programListing(cwd, quiet);
+          const settled = await stageTurn(cwd, before, quiet, cleaningFilters(listing), run);
+          const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
+          const theirs = [...cleanPrograms(listing)].filter(
+            ([name, program]) => !recorded.has(name) && (programs === undefined || programs.get(name) === program),
+          );
+          const names = new Set(theirs.map(([name]) => name));
+          const alone = await cleanedAlone(cwd, before, quiet, names, filters, run, signals);
+          if (alone.length > 0) await run({ args: ["update-index", "-z", "--index-info"], input: records(alone) });
+          last = programListing(cwd, quiet);
+          const leftOff = ({ key }: { key: string }): boolean =>
+            filterKey(key) !== null && !Object.hasOwn(filters, key);
+          if (!settled && configRecords(last).some(leftOff)) await settleIndex(cwd, run);
+        } finally {
+          notTold = await endLeftOf(mark, "a program git started for the turn's commit", say);
+        }
+        // Before the commit, so that HEAD stays where it was.
+        if (notTold !== null) throw new Error(notTold, { cause: notTold });
         // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
         // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
         // that was put back once more, to compare it.
@@ -3837,6 +3854,7 @@ export function createGit(
         await run({ args: commit }, withSettings(quiet, filterSettings(last, filters)));
       } finally {
         await signals.release();
+        closeMark(mark);
       }
     },
     checkOutAlone: (root, path, { keep, before, setAside, objects, conversions = NO_CONVERSIONS }) => {

@@ -1,14 +1,20 @@
-// Which processes of the driver's group the first gits of `run` left there, by the mark each has, and how the system's
-// text about them is read (CORE-1530).
+// Which processes a step left running, by the mark each has, and how the system's text about them is read (CORE-1530,
+// CORE-1533).
 import { describe, expect, test } from "vitest";
-import { fewOf, leftOf, lockLimit, type Member, parseLsof } from "../../src/left-running.js";
+import { fewOf, leftOf, lockLimit, type Member, parseJobs, parseList, parseLsof } from "../../src/left-running.js";
 
-const one = (pid: number, parent: number, whose: Member["whose"], name = String(pid), leads = true): Member => ({
+const one = (
+  pid: number,
+  parent: number,
+  whose: Member["whose"],
+  name = String(pid),
+  adopted = parent === 1,
+): Member => ({
   pid,
   name,
   parent,
   whose,
-  leads,
+  adopted,
   program: "sh",
 });
 
@@ -59,6 +65,42 @@ describe("leftOf", () => {
   test("finds what is the step's below a process of the group that takes in orphans", () => {
     expect(left([one(20, 12, "the step's")])).toEqual([20]);
   });
+});
+
+describe("leftOf, where another process than process 1 can take one in", () => {
+  // 10 is another's, as the systemd of a desktop session is.
+  const left = (adopted: boolean) =>
+    leftOf([one(10, 1, "another's"), one(20, 10, "not told", "20", adopted)], new Set(["10"]), 11);
+
+  test("finds one that is not told and that such a process took in", () => {
+    expect(left(true).map(({ pid }) => pid)).toEqual([20]);
+  });
+
+  test("finds none that it started itself", () => {
+    expect(left(false)).toEqual([]);
+  });
+});
+
+describe("parseList", () => {
+  test("reads each process that runs, by its id and its start, with the spaces in the name of its program", () => {
+    const text =
+      "    1     0     1     0  0 Ss   Sat Dec 12 08:11:12 2026     launchd         \n" +
+      "  865     1   865   501 17 SN   Sat Dec  5 08:11:42 2026     Google Chrome He\n" +
+      "  866   865   865   501 -5 Z    Sat Dec 12 08:11:43 2026     (ended)\n" +
+      "\n";
+    expect(parseList(text)).toEqual([
+      { pid: 1, name: "1 Sat Dec 12 08:11:12 2026", parent: 0, group: 1, uid: 0, value: 0, program: "launchd" },
+      {
+        ...{ pid: 865, name: "865 Sat Dec  5 08:11:42 2026", parent: 1, group: 865, uid: 501, value: 17 },
+        program: "Google Chrome He",
+      },
+    ]);
+  });
+});
+
+test("parseJobs reads the ids of the jobs of launchd that run", () => {
+  const text = "PID\tStatus\tLabel\n-\t0\tcom.apple.x\n865\t0\tcom.apple.metadata.mdbulkimport\n34\t-9\t12 34\n";
+  expect([...parseJobs(text)]).toEqual([865, 34]);
 });
 
 describe("parseLsof", () => {

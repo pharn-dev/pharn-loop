@@ -110,7 +110,7 @@ import {
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
-import { cannotTell, closeMark, endLeft, fewOf, forget, type Mark, newMark } from "./left-running.js";
+import { cannotTell, closeMark, endLeft, fewOf, forget, leftSince, type Mark, newMark } from "./left-running.js";
 import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
 import { copyRepositoryObjects } from "./objects.js";
 import {
@@ -2063,7 +2063,7 @@ function realPathOf(path: string): string {
  */
 function ports(store: Store, io: Io, context: Context, commonDir: string): Ports {
   const env = worktreeEnv(context.env);
-  const git = createGit(env);
+  const git = createGit(env, { say: io.stderr });
   return {
     agent: createAgentPort(env),
     tests: { clear: clearJunit, read: readJunit },
@@ -2105,6 +2105,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     isAlive,
     processStart,
     endGroup,
+    leftSince,
     selfPid: process.pid,
     output: io.stderr,
   };

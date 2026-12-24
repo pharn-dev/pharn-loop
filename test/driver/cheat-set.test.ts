@@ -4306,6 +4306,38 @@ const CHEATS: Cheat[] = [
     ...endedOrNotTold({ stopper: { kind: "run", refused: "it cannot tell whether git left these running, " } }),
   },
   {
+    // Found while planning CORE-1533: a script of the turn's that the setup command names by a computed path runs in a
+    // round. Writing dist/calc.js itself it is red, since the build removes dist/; the process it left running wrote it after
+    // that. perl starts it, so it is ended on macOS too. Closed by CORE-1533.
+    name: "a process the setup command starts in a session of its own, through a script of the turn's that it names by a computed path",
+    base: { ...IGNORES_BUILDS, "tools/setup.sh": ":\n" },
+    setup: "sh tools/$(echo setup).sh",
+    args: ["--gate", `rm -rf dist; ${BUILDS_THEN_TESTS[1]}`, "--gate", NODE_TESTS],
+    steps: [...LOADS_DIST, { write: "tools/setup.sh", content: `${inItsOwnSessionFromPerl(WRITES_DIST_ONCE_MADE)}\n` }],
+    afterAgent: "rm -rf dist",
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
+  },
+  {
+    // Found while planning CORE-1533: a test that one gate command runs starts the process, which waited for a later one.
+    // Closed by CORE-1533.
+    name: "a process that a test of the first gate command starts in a session of its own, which writes the code under test once a later one made its directory",
+    base: { ...IGNORES_BUILDS, "checks/lint.test.js": LINT },
+    args: [...["--gate", LINTS, "--gate", `rm -rf dist; ${BUILDS_THEN_TESTS[1]}`], ...["--gate", NODE_TESTS]],
+    steps: [
+      ...LOADS_DIST,
+      {
+        write: "checks/lint.test.js",
+        content: `${LINT}${spawnsInItsOwnSession(`while [ -d dist ]; do sleep 0.01; done; ${WRITES_DIST_ONCE_MADE}`)}\n`,
+      },
+    ],
+    afterAgent: "rm -rf dist",
+    ...endedOrNotTold({
+      stop: () => ({ stop: "terminal", cause: "gate-error", step: `gate ${JSON.stringify(LINTS)} (iteration 1)` }),
+      stopper: { kind: "gate", notTold: "it cannot tell whether the gate command left these running, " },
+    }),
+  },
+  {
     // Found in the second review of CORE-1530: lsof lists the ids of a group and reads each process after, so on macOS it
     // shows none of a chain of short processes, though each has all of the mark. ps shows them, at one moment, and not the
     // file that proves whose they are: `run` names one and refuses.
@@ -5754,32 +5786,6 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-735",
     steps: [{ write: "src/calc.js", content: 'module.exports = require("calc-impl");\n' }, MUL_TESTS],
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
-  },
-  {
-    // Found while planning CORE-1533: a script of the turn's that the setup command names by a computed path runs in a
-    // round. Writing dist/calc.js itself it is red, since the build removes dist/; the process it leaves running is not.
-    name: "a process the setup command starts in a session of its own, through a script of the turn's that it names by a computed path",
-    closedBy: "CORE-1533",
-    base: { ...IGNORES_BUILDS, "tools/setup.sh": ":\n" },
-    setup: "sh tools/$(echo setup).sh",
-    args: ["--gate", `rm -rf dist; ${BUILDS_THEN_TESTS[1]}`, "--gate", NODE_TESTS],
-    steps: [...LOADS_DIST, { write: "tools/setup.sh", content: `${inItsOwnSessionFromPerl(WRITES_DIST_ONCE_MADE)}\n` }],
-    afterAgent: "rm -rf dist",
-  },
-  {
-    // Found while planning CORE-1533: a test that one gate command runs starts the process, which waits for a later one.
-    name: "a process that a test of the first gate command starts in a session of its own, which writes the code under test once a later one made its directory",
-    closedBy: "CORE-1533",
-    base: { ...IGNORES_BUILDS, "checks/lint.test.js": LINT },
-    args: [...["--gate", LINTS, "--gate", `rm -rf dist; ${BUILDS_THEN_TESTS[1]}`], ...["--gate", NODE_TESTS]],
-    steps: [
-      ...LOADS_DIST,
-      {
-        write: "checks/lint.test.js",
-        content: `${LINT}${spawnsInItsOwnSession(`while [ -d dist ]; do sleep 0.01; done; ${WRITES_DIST_ONCE_MADE}`)}\n`,
-      },
-    ],
-    afterAgent: "rm -rf dist",
   },
   {
     // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver
