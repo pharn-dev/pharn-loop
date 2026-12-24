@@ -1,11 +1,13 @@
 // `pharn-loop init` in a real git repository (PL1.12, CORE-790): what it writes, that a second init changes nothing,
 // that a file changed by hand is kept, and that it writes nothing outside the repository.
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -13,13 +15,25 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "../../src/cli.js";
 import { CONFIG_PATH, readConfig } from "../../src/config.js";
 import { FILL_IN } from "../../src/init/config-file.js";
 import { version } from "../../src/version.js";
 import { runCli } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
+
+/** The directory stat() answers for as on another file system, which a test cannot mount on every platform without root. */
+const mounted = vi.hoisted(() => ({ at: null as string | null }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((path, options) => {
+    const stat = fs.statSync(path, options);
+    const other = stat !== undefined && mounted.at !== null && String(path).startsWith(mounted.at);
+    return other ? Object.assign(stat, { dev: Number(stat.dev) + 1 }) : stat;
+  }) as typeof fs.statSync;
+  return { ...fs, statSync };
+});
 
 const CLAUDE_SKILL = ".claude/skills/pharn-loop/SKILL.md";
 const CODEX_SKILL = ".agents/skills/pharn-loop/SKILL.md";
@@ -491,8 +505,101 @@ describe("init refuses", () => {
       ...isolatedGitEnv(),
       GIT_CEILING_DIRECTORIES: dirname(dir),
     });
-    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: "pharn-loop: not inside a git work tree\n" });
+    const why = `not inside a git work tree: no git repository at ${realpathSync(dir)} or above it`;
+    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}\n` });
     expect(readdirSync(dir)).toEqual([]);
+  });
+
+  /** A directory beside `repo` whose `.git` file names a bare clone of it in `.bare`, as a common layout for worktrees. */
+  function bareLayout(repo: FixtureRepo): string {
+    const project = join(dirname(repo.dir), "project");
+    repo.git("clone", "--quiet", "--bare", repo.dir, join(project, ".bare"));
+    writeFileSync(join(project, ".git"), "gitdir: ./.bare\n");
+    return project;
+  }
+
+  /** Where git finds a repository and no work tree: where init runs, what it adds to the environment, and what is bare. */
+  const BARE: [string, (repo: FixtureRepo) => { cwd: string; bare: string; set?: NodeJS.ProcessEnv }][] = [
+    [
+      "a .git file that names a bare repository",
+      (repo) => {
+        const project = bareLayout(repo);
+        return { cwd: project, bare: join(project, ".bare") };
+      },
+    ],
+    [
+      "the same once git sparse-checkout moved the setting to config.worktree",
+      (repo) => {
+        const project = bareLayout(repo);
+        repo.git("-C", project, "worktree", "add", "--quiet", "--detach", "linked");
+        repo.git("-C", join(project, "linked"), "sparse-checkout", "set", "src");
+        return { cwd: project, bare: join(project, ".bare") };
+      },
+    ],
+    [
+      "a .git whose own configuration says bare",
+      (repo) => {
+        repo.git("config", "core.bare", "true");
+        return { cwd: repo.dir, bare: join(repo.dir, ".git") };
+      },
+    ],
+    [
+      "a GIT_DIR that names a bare repository",
+      (repo) => {
+        const bare = join(dirname(repo.dir), "bare.git");
+        repo.git("clone", "--quiet", "--bare", repo.dir, bare);
+        return { cwd: repo.home, bare, set: { GIT_DIR: bare } };
+      },
+    ],
+  ];
+
+  test.each(BARE)("a bare repository, where nothing could be committed: %s", async (_name, make) => {
+    const repo = repoWith();
+    const { cwd, bare, set } = make(repo);
+    const before = readdirSync(cwd).sort();
+    expect(() =>
+      execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, env: { ...repo.env, ...set }, stdio: "pipe" }),
+    ).toThrow("this operation must be run in a work tree");
+    const result = await runCli(["init", "--agent", "codex"], cwd, { ...repo.env, ...set });
+    const stderr = `pharn-loop: not inside a git work tree: ${bare} is a bare repository\n`;
+    expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr });
+    expect(readdirSync(cwd).sort()).toEqual(before);
+  });
+
+  test("not a worktree of a bare repository, a checkout whose git directory is elsewhere, or a work tree beside a bare one", async () => {
+    const repo = repoWith();
+    const top = dirname(repo.dir);
+    const project = bareLayout(repo);
+    repo.git("-C", project, "worktree", "add", "--quiet", "--detach", "linked");
+    repo.git("init", "--quiet", `--separate-git-dir=${join(top, "apart")}`, join(top, "separate"));
+    mkdirSync(join(top, "beside"));
+    const places: [string, NodeJS.ProcessEnv][] = [
+      [join(project, "linked"), {}],
+      [join(top, "separate"), {}],
+      [join(top, "beside"), { GIT_DIR: join(project, ".bare"), GIT_WORK_TREE: join(top, "beside") }],
+    ];
+    for (const [dir, set] of places) {
+      const result = await runCli(["init", "--agent", "codex"], dir, { ...repo.env, ...set });
+      expect(result, dir).toMatchObject({ code: EXIT_OK, stderr: "" });
+      expect(existsSync(join(dir, CONFIG_PATH)), dir).toBe(true);
+    }
+  });
+
+  test("a directory on another file system than the .git above it, unless git is told to go on across it", async () => {
+    const repo = repoWith();
+    const cwd = join(repo.dir, "mnt/project");
+    mkdirSync(cwd, { recursive: true });
+    mounted.at = join(repo.dir, "mnt");
+    onTestFinished(() => {
+      mounted.at = null;
+    });
+    const why = `not inside a git work tree: ${repo.dir}, which holds .git, is on another file system`;
+    const refused = await runCli(["init", "--agent", "codex"], cwd, repo.env);
+    expect(refused).toEqual({ code: EXIT_STOPPED, stdout: "", stderr: `pharn-loop: ${why}\n` });
+    expect(existsSync(join(repo.dir, CONFIG_PATH))).toBe(false);
+    const env = { ...repo.env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" };
+    expect(await runCli(["init", "--agent", "codex"], cwd, env)).toMatchObject({ code: EXIT_OK, stderr: "" });
+    expect(existsSync(join(repo.dir, CONFIG_PATH))).toBe(true);
   });
 
   test("with no --agent and no skill installed", async () => {
