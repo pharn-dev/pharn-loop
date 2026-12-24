@@ -18,6 +18,9 @@ function program(repo: FixtureRepo, name: string, script: string, args: string):
 /** Where the repository keeps the key of `installFakeCrypt`. */
 export const cryptKey = (repo: FixtureRepo): string => join(repo.dir, ".git/git-crypt/keys/default");
 
+/** Writes the stand-in for git-crypt beside the repository, set up nowhere, and returns its path. */
+export const fakeCrypt = (repo: FixtureRepo): string => program(repo, "git-crypt", "fake-crypt.mjs", '"$@"');
+
 /**
  * Sets the stand-in for git-crypt (`fake-crypt.mjs`) up in the repository as `git-crypt unlock` does, with a key in its
  * git directory, and commits `files`, which its `.gitattributes` give the filter `git-crypt`, encrypted.
@@ -25,7 +28,7 @@ export const cryptKey = (repo: FixtureRepo): string => join(repo.dir, ".git/git-
 export function installFakeCrypt(repo: FixtureRepo, files: Readonly<Record<string, string>>): void {
   mkdirSync(dirname(cryptKey(repo)), { recursive: true });
   writeFileSync(cryptKey(repo), "key\n");
-  const path = program(repo, "git-crypt", "fake-crypt.mjs", '"$@"');
+  const path = fakeCrypt(repo);
   repo.git("config", "filter.git-crypt.clean", `"${path}" clean`);
   repo.git("config", "filter.git-crypt.smudge", `"${path}" smudge`);
   repo.git("config", "filter.git-crypt.required", "true");

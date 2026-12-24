@@ -1,6 +1,6 @@
 // What the gits of one commit of a turn share: one limit, and one hold on the signals that stop the driver (CORE-1546).
-import { utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { createGit } from "../../src/git.js";
 import { type ProcessOutcome, type ProcessSpec, runProcess } from "../../src/process.js";
@@ -78,4 +78,32 @@ test("a signal between two gits stops the driver, and after the last one the dri
   const holds = new Set(vi.mocked(runProcess).mock.calls.map(([spec]) => spec.signals));
   expect([...holds]).toEqual([expect.objectContaining({ forward: null })]);
   expect(process.listenerCount("SIGTERM")).toBe(listening);
+});
+
+test("a signal while the driver reads what the turn left alone removes the index and the objects of that read before the driver stops (CORE-1532)", async () => {
+  const { repo, git } = changed();
+  const kill = process.kill.bind(process);
+  let scratch = "";
+  const there: boolean[] = [];
+  // The driver's own process goes on: a stand-in takes the signal it sends itself, and says what is there then.
+  const stopped = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid !== process.pid) return kill(pid, signal);
+    there.push(existsSync(scratch));
+    return true;
+  });
+  onTestFinished(() => stopped.mockRestore());
+  ended = (spec) => {
+    const objects = spec.env?.GIT_OBJECT_DIRECTORY;
+    if (scratch !== "" || objects === undefined) return;
+    scratch = dirname(objects);
+    there.push(existsSync(scratch));
+    process.emit("SIGTERM", "SIGTERM");
+  };
+  onTestFinished(() => {
+    ended = () => {};
+  });
+
+  // A driver that did stop would not go on to this.
+  await expect(git.commitAll(repo.dir, "turn")).rejects.toThrow();
+  expect(there).toEqual([true, false]);
 });

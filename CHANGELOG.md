@@ -123,7 +123,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   ([CORE-1370](https://linear.app/pharn-dev/issue/CORE-1370)): a base git's configuration converts and its own
   `.gitattributes` do not, such as through an attribute in `.git/info/attributes` or in your own attributes file. Commit
   the attribute in `.gitattributes`. A base git would record otherwise after a new checkout, such as one with CRLF line
-  ends under a `text` attribute, is refused the same way: commit the output of `git add --renormalize .`.
+  ends under a `text` attribute, is refused the same way: run `git add --renormalize :/`, after
+  `git sparse-checkout disable` in a sparse checkout, and commit the result.
 - The run's worktree has the line ends of a clone, whatever `core.autocrlf` and `core.eol` your configuration sets
   ([CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369)): a file that needs CRLF gets `eol=crlf` in `.gitattributes`.
 
@@ -167,13 +168,24 @@ All notable changes to pharn-loop are recorded here. The format follows
   git clean such a file again with its filter required: one that fails, is not installed or asks on a terminal stops the
   run `terminal (git-error)`, and the output and `status` name the file. So does a `process` filter that only smudges,
   when a turn changes a file it covers. A project with a broken filter that is not `required` stops once a turn changes a
-  file it covers, and goes on while none does. A file the agent staged or committed itself is cleaned again whatever its
-  filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
+  file it covers, and goes on while none does. A file the agent changed and staged or committed itself is cleaned again
+  whatever its filter, and the run delivers it converted. The agent's own commit still holds it as it was, on the branch of a run that
   is not squashed and under `refs/pharn-loop/runs/<id>/iterations`: push neither when the file had to be encrypted. The
   commit takes about twice as long for changed files behind a filter that is not `required`: 3.8 s in place of 1.8 s for 300
   files with `tr`, on macOS. Not covered: a filter the turn unsets, makes print what it reads or takes off the file, a
   staged file it leaves off the disk, and a file it commits inside a submodule
   ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+- A run no longer delivers a file that a clean filter of the repository's own configuration changed and no turn did, such as
+  a notebook with its outputs after `nbstripout --install` ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). The
+  driver's commit of a turn cleaned such a file, and a turn that did nothing could end green on that, also when only the
+  setup command installs the filter or makes its program ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A
+  fix turn could clean a file of the turn before a second time. The commit now holds each file the turn left alone as the
+  commit before it does, also when the turn staged or committed it cleaned. What a turn writes is cleaned as before, the
+  whole file. So is a file whose conversion the turn asked for, by a line in `.gitattributes` or by setting the filter up:
+  a secret the turn puts under git-crypt is delivered encrypted. A turn whose only work is `git add --renormalize`, with
+  a filter that was there before it, leaves no change, and is red. The filter starts no more often than before: a commit
+  over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS. A
+  base that a filter of your global configuration would change is still refused at `run`.
 - The stop of a turn that the driver cannot commit now says why, in `status` too, such as
   `build (iteration 1): not committed: secret.txt: clean filter 'crypt' failed`. It named the turn alone
   ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
