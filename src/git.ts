@@ -2578,8 +2578,9 @@ export function createGit(
   /** Deletes a branch from `at` alone, and only when nothing else leads to it (Git.deleteBranch). */
   const deleteBranch = (root: string, branch: string, at: string): void => {
     const others = leadTo(root, branch);
-    if (others.length > 0)
+    if (others.length > 0) {
       throw new Error(`these lead to it, and could name no commit without it: ${others.join(", ")}`);
+    }
     // Deleted only from `at`, so a branch that someone moved meanwhile is kept.
     write(
       root,
@@ -4067,12 +4068,23 @@ function ownGitDirs(common: string, worktree: string): string[] {
 function linksTo(common: string, ref: string): string[] {
   const file = realpathIfPresent(join(common, ref));
   if (file === undefined) return [];
-  return readdirSync(join(common, "refs"), { recursive: true, withFileTypes: true }).flatMap((entry) => {
-    if (!entry.isSymbolicLink()) return [];
-    const link = join(entry.parentPath, entry.name);
-    const leads = realpathIfPresent(link);
-    return leads !== undefined && isWithin(leads, file) ? [`the link ${relative(common, link)}`] : [];
-  });
+  const below = (dir: string): string[] => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      // git removes a directory whose refs it packed meanwhile.
+      if (isMissing(error)) return [];
+      throw error;
+    }
+    return entries.flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) return below(path);
+      const leads = entry.isSymbolicLink() ? realpathIfPresent(path) : undefined;
+      return leads !== undefined && isWithin(leads, file) ? [`the link ${relative(common, path)}`] : [];
+    });
+  };
+  return below(join(common, "refs"));
 }
 
 /** The directories of git's records of the worktrees whose repository has the git directory `common`. */

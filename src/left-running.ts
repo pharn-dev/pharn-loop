@@ -147,18 +147,22 @@ function byNice(file: number): Marking {
   return { prefix: [NICE, "-n", String(raised - own)], seen };
 }
 
-/** The processes of the group as ps shows them: none where another sandbox does not let it start. */
+/** The processes of the group as ps shows them, but for ended ones: none where another sandbox does not let it start. */
 function inGroup(group: string): (Pick<Seen, "pid" | "name" | "parent" | "program"> & { nice: number })[] {
-  const ps = spawnSync(PS, ["-A", ...["pid", "ppid", "pgid", "nice", "ucomm"].flatMap((key) => ["-o", `${key}=`])], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-    timeout: READ_MS,
-    killSignal: "SIGKILL",
-    maxBuffer: 64 * 1024 * 1024,
-  });
+  const ps = spawnSync(
+    PS,
+    ["-A", ...["pid", "ppid", "pgid", "nice", "state", "ucomm"].flatMap((key) => ["-o", `${key}=`])],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: READ_MS,
+      killSignal: "SIGKILL",
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
   return (ps.status === 0 ? ps.stdout.split("\n") : []).flatMap((line) => {
     const [, name = "", parent, at, nice, program = ""] =
-      line.match(/^ *([0-9]+) +([0-9]+) +([0-9]+) +(-?[0-9]+) +(.*?) *$/) ?? [];
+      line.match(/^ *([0-9]+) +([0-9]+) +([0-9]+) +(-?[0-9]+) +[^ Z]\S* +(.*?) *$/) ?? [];
     return at === group ? [{ pid: Number(name), name, parent: Number(parent), program, nice: Number(nice) }] : [];
   });
 }
@@ -302,6 +306,7 @@ export async function endLeft(mark: GitMark): Promise<Left | null> {
   const told = new Map<string, number>();
   let from = Number.POSITIVE_INFINITY;
   let notToldFrom = Number.POSITIVE_INFINITY;
+  let notToldInARow = 0;
   const send = (pid: number, signal: "SIGTERM" | "SIGKILL"): void => {
     try {
       process.kill(pid, signal);
@@ -317,12 +322,18 @@ export async function endLeft(mark: GitMark): Promise<Left | null> {
     const left = leftOf(members, known, process.pid);
     const now = performance.now();
     quiet = left.length === 0 ? quiet + 1 : 0;
-    if (left.length === 0) continue;
+    if (left.length === 0) {
+      notToldInARow = 0;
+      continue;
+    }
     looks = LOOKS;
     const gits = left.filter(({ whose }) => whose === "git's");
-    if (gits.length < left.length) notToldFrom = Math.min(notToldFrom, now);
+    notToldInARow = gits.length < left.length ? notToldInARow + 1 : 0;
+    if (notToldInARow > 0) notToldFrom = Math.min(notToldFrom, now);
     if (gits.length === 0) {
-      if (now - notToldFrom > GRACE_MS) return { ended: [...ended.values()], notTold: described(left) };
+      // Not on one look alone: one of git's that starts between lsof and ps shows without its proof once.
+      if (now - notToldFrom > GRACE_MS && notToldInARow > 1)
+        return { ended: [...ended.values()], notTold: described(left) };
       continue;
     }
     const stubborn = gits.filter(({ name }) => now - (told.get(name) ?? now) > GRACE_MS);
