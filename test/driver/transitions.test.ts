@@ -13,6 +13,7 @@ import { startRun } from "../../src/driver/driver.js";
 import type { ObjectCopy } from "../../src/driver/ports.js";
 import type { Conversions, RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
+import { createGit } from "../../src/git.js";
 import { lockPath } from "../../src/lock.js";
 import {
   CI_LINES,
@@ -617,6 +618,27 @@ describe("an agent turn the driver cannot commit", () => {
       expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: run.base });
     },
   );
+
+  test("a commit that has not ended at its limit stops the run terminal (git-error), and the stop says so", async () => {
+    const repo = driverRepo({ "code.txt": "ok\n", ".gitattributes": "feature.txt filter=x\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "filter.x.clean", "exec sleep 600");
+    const git = createGit(repo.env);
+    const ports = fixturePorts(repo, {
+      commit: (root, message, conversions, before) => git.commitAll(root, message, conversions, before, 500),
+    });
+    const run = fixtureRun(repo, { task: "t" });
+    const state = await startRun(run, ports);
+    expect(state.stop).toEqual({
+      stop: "terminal",
+      cause: "git-error",
+      step: "build (iteration 1): not committed: the commit was killed at its limit of 0.5s",
+    });
+    expect(ports.collected()).toMatch(
+      /^pharn-loop: cannot commit build \(iteration 1\): the commit was killed at its limit of 0\.5s, in git /m,
+    );
+    expect(readRunLog(repo, run.id).at(-1)).toMatchObject({ kind: "build", exitCode: 0, commit: run.base });
+  });
 
   test("a failed turn is committed too, so the branch holds what it left", async () => {
     const ran = await runTask({ steps: [{ write: "half.txt", content: "half\n" }], exit: 1 }, ["true"]);

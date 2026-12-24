@@ -970,6 +970,33 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     await waitFor(() => !isAlive(stepPid), "the agent to be gone");
   });
 
+  test("SIGTERM to the driver during its commit of a turn is passed on to the commit's git and the filter it runs", async () => {
+    const repo = driverRepo({ "code.txt": "ok\n", ".gitattributes": "feature.txt filter=x\n" });
+    onTestFinished(repo.cleanup);
+    const marker = markerPath();
+    // It never ends, and says which processes it and its git are.
+    const clean = `echo $$ $PPID > ${shellQuote(`${marker}.new`)}; mv ${shellQuote(`${marker}.new`)} ${shellQuote(marker)}; exec sleep 600`;
+    repo.git("config", "filter.x.clean", clean);
+    const stub = writeScenario({ steps: [{ write: "feature.txt", content: "built\n" }] });
+    onTestFinished(stub.cleanup);
+
+    const { driver, exited, id } = await startBinary(
+      repo,
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE],
+      marker,
+    );
+    const pids = readFileSync(marker, "utf8").trim().split(" ").map(Number);
+    onTestFinished(() => {
+      for (const pid of pids) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    expect(pids.map((pid) => isAlive(pid))).toEqual([true, true]);
+    driver.kill("SIGTERM");
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    await waitFor(() => !pids.some((pid) => isAlive(pid)), "the commit's git and its filter to be gone");
+    const resumed = pharnLoop(repo, "resume", id);
+    expect(resumed.stdout).toContain("stop: terminal (interrupted-agent-turn): build (iteration 1)\n");
+  });
+
   test("an agent that ignores SIGTERM is killed with SIGKILL before the driver stops", async () => {
     const repo = driverRepo({ "code.txt": "ok\n" });
     onTestFinished(repo.cleanup);

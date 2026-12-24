@@ -53,14 +53,14 @@ function program(repo: FixtureRepo): { path: string; ran: () => boolean } {
 }
 
 describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
-  test("its process filter is recorded, and writes the content at a round and the pointer in a tree and a commit", () => {
+  test("its process filter is recorded, and writes the content at a round and the pointer in a tree and a commit", async () => {
     const run = startRun(lfsRepo());
     expect(run.conversions.filters["filter.lfs.process"]).toMatch(/^"\/.*\/git-lfs" filter-process$/);
     expect(run.read("data.bin")).toBe(CONTENT);
 
     run.write("data.bin", "changed\n");
     run.write("more.bin", "added\n");
-    run.commit();
+    await run.commit();
     expect(run.blob("data.bin")).toMatch(/^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:/);
     expect(run.round()).toBeNull();
     expect(run.read("data.bin")).toBe("changed\n");
@@ -68,23 +68,23 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(run.tree()).toBe(run.held("HEAD^{tree}"));
   });
 
-  test("the recorded process filter runs in a round after a turn unset it", () => {
+  test("the recorded process filter runs in a round after a turn unset it", async () => {
     const repo = lfsRepo();
     const run = startRun(repo);
     repo.git("lfs", "uninstall", "--local");
     run.write("data.bin", "changed\n");
-    run.commit();
+    await run.commit();
     expect(run.round()).toBeNull();
     expect(run.read("data.bin")).toBe("changed\n");
     expect(run.tree()).toBe(run.held("HEAD^{tree}"));
   });
 
-  test("an extension a turn sets runs neither at a round's checkout nor when the tree is read, and changes no pointer", () => {
+  test("an extension a turn sets runs neither at a round's checkout nor when the tree is read, and changes no pointer", async () => {
     const repo = lfsRepo();
     const { path, ran } = program(repo);
     const run = startRun(repo);
     run.write("code.txt", "changed\n");
-    run.commit();
+    await run.commit();
     for (const part of ["clean", "smudge"]) repo.git("config", `lfs.extension.evil.${part}`, `${path} %f`);
     expect(run.round()).toBeNull();
     expect(run.tree()).toBe(run.held("HEAD^{tree}"));

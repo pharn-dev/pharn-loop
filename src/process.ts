@@ -5,7 +5,7 @@ import type { Writable } from "node:stream";
 import type { ProcessResult } from "./driver/ports.js";
 import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js";
 
-// Starts the processes of a run: the gate and setup commands and the agent. Every process is held until the driver has
+// Starts the processes of a run: the gate and setup commands, the agent and the gits of a turn's commit. Every process is held until the driver has
 // recorded its process id: a shell first waits for "go" on descriptor 3, and exits without running anything when the
 // driver closes it instead, or dies. So a step whose process id the state does not hold never ran, and a resume can
 // run it. Then the shell replaces itself with the program, given as an argument list: no argument is ever joined into a
@@ -21,7 +21,9 @@ import { escapedFrom, type ProcessEntry, processTable } from "./process-table.js
 // after the grace, or at once on a second signal, and only then stops as the signal asks: an agent that ignores the
 // signal does not outlive its driver. A driver killed with SIGKILL cannot pass anything on: its agent runs on, and a
 // resume waits for it. A gate command, the setup command and the check run in a group of their own too, killed once
-// the process exits: what one leaves running in the background cannot write after the driver's checks of it.
+// the process exits: what one leaves running in the background cannot write after the driver's checks of it. So does each
+// git of the driver's commit of a turn that may start a filter, but its process id is not recorded: a driver killed with
+// SIGKILL leaves it running, and a resume does not wait for it.
 const HOLD = 'IFS= read -r go <&3 && [ "$go" = go ] || exit 125; exec 3<&-; exec "$@"';
 
 /** How long a process group killed at its time limit, or by a signal to the driver, gets before SIGKILL. */
@@ -41,6 +43,8 @@ export interface ProcessSpec {
   stdin: number | "ignore";
   /** Receives standard output and standard error as they arrive. */
   output: (chunk: string) => void;
+  /** A descriptor standard output goes to, byte for byte, in place of `output`, the transcript and `onStdoutLine`. */
+  stdout?: number;
   /** False to keep standard output from `output`: it then goes to the transcript and `onStdoutLine` only. */
   echoStdout?: boolean;
   /** Called with the process id once it has started; the program runs only after it returns. A throw stops it. */
@@ -109,7 +113,7 @@ export function runProcess(spec: ProcessSpec): Promise<ProcessOutcome> {
     const child = spawn("/bin/sh", ["-c", HOLD, "sh", ...spec.argv], {
       cwd: spec.cwd,
       env: spec.env,
-      stdio: [spec.stdin, "pipe", "pipe", "pipe"],
+      stdio: [spec.stdin, spec.stdout ?? "pipe", "pipe", "pipe"],
       detached: ownGroup,
     });
     const hold = child.stdio[3] as Writable;

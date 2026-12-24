@@ -109,18 +109,18 @@ function agentCommit(repo: FixtureRepo, dir: string, file: string, content: stri
 }
 
 /** Commits what the run's worktree holds, as the driver does after a turn, and returns the commit. */
-function turn({ git, path }: Run): string {
-  git.commitAll(path, "turn");
+async function turn({ git, path }: Run): Promise<string> {
+  await git.commitAll(path, "turn");
   return git.head(path);
 }
 
 describe("onlyCopies", () => {
-  test("lists an agent's commit inside a checked-out submodule that the run's commit records", () => {
+  test("lists an agent's commit inside a checked-out submodule that the run's commit records", async () => {
     const run = withRun();
     // The checkout's own copy of the submodule is not there, as after a clone without --recurse-submodules.
     rmSync(join(run.repo.dir, ".git", "modules"), { recursive: true, force: true });
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const tip = turn(run);
+    const tip = await turn(run);
     expect(run.repo.git("rev-parse", `${tip}:lib`).trim()).toBe(commit);
 
     expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [tip] })).toEqual([
@@ -134,20 +134,20 @@ describe("onlyCopies", () => {
     ]);
   });
 
-  test("lists nothing when no commit the run records is new to its submodule", () => {
+  test("lists nothing when no commit the run records is new to its submodule", async () => {
     const run = withRun();
     // Nothing committed in the submodule: the run records the base's gitlink.
-    const same = turn(run);
+    const same = await turn(run);
     // Only a file changed.
     writeFileSync(join(run.path, "README.md"), "# app, changed\n");
-    const file = turn(run);
+    const file = await turn(run);
     // The submodule moved to a commit its origin has, which the clone of it holds under a remote-tracking ref.
     writeFileSync(join(run.lib.dir, "file"), "library, next\n");
     run.lib.git("commit", "--quiet", "--all", "--message", "next");
     const next = run.lib.git("rev-parse", "HEAD").trim();
     run.repo.git("-C", join(run.path, "lib"), "fetch", "--quiet", "origin");
     run.repo.git("-C", join(run.path, "lib"), "checkout", "--quiet", next);
-    const moved = turn(run);
+    const moved = await turn(run);
     expect(run.repo.git("rev-parse", `${moved}:lib`).trim()).toBe(next);
 
     for (const tip of [same, file, moved]) {
@@ -155,11 +155,11 @@ describe("onlyCopies", () => {
     }
   });
 
-  test("lists nothing once the commit is pushed to the submodule's origin, or once the copy fetches it from there", () => {
+  test("lists nothing once the commit is pushed to the submodule's origin, or once the copy fetches it from there", async () => {
     const run = withRun();
     const lib = join(run.path, "lib");
     const commit = agentCommit(run.repo, lib, "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
 
     // The origin takes it from the copy: the origin has it, but no remote-tracking ref of the copy says so yet.
     run.lib.git("fetch", "--quiet", lib, `${commit}:refs/heads/taken`);
@@ -168,16 +168,16 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);
 
     const other = agentCommit(run.repo, lib, "other", "agent\n");
-    const later = { ...request, tips: [turn(run)] };
+    const later = { ...request, tips: [await turn(run)] };
     expect(run.git.onlyCopies(run.repo.dir, later).map((copy) => copy.commit)).toEqual([other]);
     run.repo.git("-C", lib, "push", "--quiet", "origin", `${other}:refs/heads/x`);
     expect(run.git.onlyCopies(run.repo.dir, later)).toEqual([]);
   });
 
-  test("lists nothing when the checkout's own repository of the submodule holds the commit under a ref", () => {
+  test("lists nothing when the checkout's own repository of the submodule holds the commit under a ref", async () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
     expect(run.git.onlyCopies(run.repo.dir, request)).toHaveLength(1);
 
     const own = join(run.repo.dir, ".git", "modules", "lib");
@@ -185,10 +185,10 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);
   });
 
-  test("still lists the commit when the worktree's directory is gone, and the push it names works from there", () => {
+  test("still lists the commit when the worktree's directory is gone, and the push it names works from there", async () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
     renameSync(run.path, `${run.path}-moved`);
     const repository = join(run.admin, "modules", "lib");
 
@@ -212,7 +212,7 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);
   });
 
-  test("lists a nested submodule's commit that its parent's commit records, until it is pushed too", () => {
+  test("lists a nested submodule's commit that its parent's commit records, until it is pushed too", async () => {
     const vendor = createFixtureRepo({ "vendor.txt": "vendor\n" });
     onTestFinished(vendor.cleanup);
     const run = withRun();
@@ -222,7 +222,7 @@ describe("onlyCopies", () => {
     const lib = join(run.path, "lib");
     run.repo.git("-C", lib, "fetch", "--quiet", "origin");
     run.repo.git("-C", lib, "checkout", "--quiet", "origin/main");
-    turn(run);
+    await turn(run);
     update(run.repo, run.path);
     const base = run.git.head(run.path);
 
@@ -230,7 +230,7 @@ describe("onlyCopies", () => {
     // Its commit in `lib` records `vendor` at the new commit too.
     const outer = agentCommit(run.repo, lib, "new", "agent\n");
     expect(run.repo.git("-C", lib, "rev-parse", `${outer}:vendor`).trim()).toBe(inner);
-    const request = { worktree: run.path, base, tips: [turn(run)] };
+    const request = { worktree: run.path, base, tips: [await turn(run)] };
     run.repo.git("-C", lib, "push", "--quiet", "origin", `${outer}:refs/heads/x`);
 
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([
@@ -246,14 +246,14 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);
   });
 
-  test("lists the commit of a repository the agent made inside the worktree", () => {
+  test("lists the commit of a repository the agent made inside the worktree", async () => {
     const run = withRun();
     const embedded = join(run.path, "emb");
     mkdirSync(embedded);
     run.repo.git("-C", embedded, "init", "--quiet");
     const commit = agentCommit(run.repo, embedded, "file", "embedded\n");
 
-    expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [turn(run)] })).toEqual([
+    expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [await turn(run)] })).toEqual([
       { path: "emb", commit, repository: join(embedded, ".git"), checkout: embedded, remotes: [] },
     ]);
   });
@@ -271,13 +271,13 @@ describe("onlyCopies", () => {
     ).toEqual([]);
   });
 
-  test("lists the commit when the submodule's configuration says to ignore it", () => {
+  test("lists the commit when the submodule's configuration says to ignore it", async () => {
     const run = withRun();
     run.repo.git("-C", run.path, "config", "-f", ".gitmodules", "submodule.lib.ignore", "all");
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
     // `git add --all` passes over a submodule ignored as a whole: it is staged by its path.
     run.repo.git("-C", run.path, "add", "--force", ".gitmodules", "lib");
-    const tip = turn(run);
+    const tip = await turn(run);
     expect(run.repo.git("rev-parse", `${tip}:lib`).trim()).toBe(commit);
 
     expect(
@@ -285,24 +285,24 @@ describe("onlyCopies", () => {
     ).toEqual([commit]);
   });
 
-  test("finds the worktree's own git directory under another name, and recorded by a relative path", () => {
+  test("finds the worktree's own git directory under another name, and recorded by a relative path", async () => {
     const run = withRun();
     // The first run's own directory has the run id's name already, so git names this one's with a suffix.
     const path = join(run.repo.stateHome, "worktrees", "other", RUN);
     run.repo.git("-c", "worktree.useRelativePaths=true", "worktree", "add", "--quiet", "-b", "other", path, run.base);
     update(run.repo, path);
     const commit = agentCommit(run.repo, join(path, "lib"), "new", "agent\n");
-    run.git.commitAll(path, "turn");
+    await run.git.commitAll(path, "turn");
 
     const copies = run.git.onlyCopies(run.repo.dir, { worktree: path, base: run.base, tips: ["refs/heads/other"] });
     expect(copies.map((copy) => copy.commit)).toEqual([commit]);
     expect(copies[0]?.repository.startsWith(join(run.repo.dir, ".git", "worktrees", `${RUN}1`))).toBe(true);
   });
 
-  test("throws with what git said when it cannot read a repository that may hold a copy", () => {
+  test("throws with what git said when it cannot read a repository that may hold a copy", async () => {
     const run = withRun();
     agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const tip = turn(run);
+    const tip = await turn(run);
     const junk = join(run.admin, "modules", "junk");
     mkdirSync(join(junk, "objects"), { recursive: true });
     writeFileSync(join(junk, "HEAD"), "not a ref\n");
@@ -336,10 +336,10 @@ describe("onlyCopies", () => {
 
   test.runIf(process.platform === "linux")(
     "throws when a repository's name under the worktree's own git directory is not UTF-8",
-    () => {
+    async () => {
       const run = withRun();
       agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-      const tip = turn(run);
+      const tip = await turn(run);
       const modules = join(run.admin, "modules");
       // Linux takes the name; a copy in it would not be found by the name Node reads.
       renameSync(join(modules, "lib"), Buffer.concat([Buffer.from(`${modules}/`), Buffer.from("lib-é", "latin1")]));
@@ -351,7 +351,7 @@ describe("onlyCopies", () => {
     },
   );
 
-  test("reads a partial clone's copy without fetching", () => {
+  test("reads a partial clone's copy without fetching", async () => {
     const run = withRun();
     // The checkout's own copy of `lib` is a partial clone: a read of an object it lacks would fetch it from its origin.
     const own = join(run.repo.dir, ".git", "modules", "lib");
@@ -367,7 +367,7 @@ describe("onlyCopies", () => {
       run.repo.git("--git-dir", own, "config", key ?? "", value ?? "");
     }
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
     const before = modified(join(own, "objects"));
 
     expect(run.git.onlyCopies(run.repo.dir, request).map((copy) => copy.commit)).toEqual([commit]);
@@ -375,12 +375,12 @@ describe("onlyCopies", () => {
     expect(modified(join(own, "objects"))).toEqual(before);
   });
 
-  test("lists a shallow copy's commit until a remote-tracking ref of it reaches the commit", () => {
+  test("lists a shallow copy's commit until a remote-tracking ref of it reaches the commit", async () => {
     const run = withRun({ shallow: true });
     const lib = join(run.path, "lib");
     expect(run.repo.git("-C", lib, "rev-parse", "--is-shallow-repository").trim()).toBe("true");
     const commit = agentCommit(run.repo, lib, "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
 
     // It tracks its origin's default branch only, so the push leaves its remote-tracking refs as they are.
     run.repo.git("-C", lib, "push", "--quiet", "origin", `${commit}:refs/heads/${BRANCH}`);
@@ -390,11 +390,11 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);
   });
 
-  test("names the copy's remote by the name its clone gave it", () => {
+  test("names the copy's remote by the name its clone gave it", async () => {
     const run = withRun({ config: ["-c", "clone.defaultRemoteName=upstream"] });
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
 
-    expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [turn(run)] })).toEqual([
+    expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [await turn(run)] })).toEqual([
       {
         path: "lib",
         commit,
@@ -405,14 +405,14 @@ describe("onlyCopies", () => {
     ]);
   });
 
-  test("lists every remote of a copy with several and none named origin, and the push and fetch to the first work", () => {
+  test("lists every remote of a copy with several and none named origin, and the push and fetch to the first work", async () => {
     const run = withRun({ config: ["-c", "clone.defaultRemoteName=upstream"] });
     const lib = join(run.path, "lib");
     const commit = agentCommit(run.repo, lib, "new", "agent\n");
     const fork = createFixtureRepo({ file: "fork\n" });
     onTestFinished(fork.cleanup);
     run.repo.git("-C", lib, "remote", "add", "fork", fork.dir);
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
 
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([
       {
@@ -429,7 +429,7 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request)).toEqual([]);
   });
 
-  test("finds the worktree's own git directory when a symbolic link above it no longer leads there", () => {
+  test("finds the worktree's own git directory when a symbolic link above it no longer leads there", async () => {
     const run = withRun({
       at: (stateHome) => {
         mkdirSync(join(stateHome, "real"));
@@ -438,7 +438,7 @@ describe("onlyCopies", () => {
       },
     });
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
     renameSync(join(run.repo.stateHome, "real"), join(run.repo.stateHome, "renamed"));
     expect(existsSync(run.path)).toBe(false);
 
@@ -447,7 +447,7 @@ describe("onlyCopies", () => {
     ]);
   });
 
-  test("reads the checked-out copy first, so a commit costs a few reads however many submodules there are", () => {
+  test("reads the checked-out copy first, so a commit costs a few reads however many submodules there are", async () => {
     const lib = createFixtureRepo({ file: "library\n" });
     onTestFinished(lib.cleanup);
     const repo = createFixtureRepo({ "README.md": "# app\n" });
@@ -461,7 +461,7 @@ describe("onlyCopies", () => {
     git.addWorktree(repo.dir, path, BRANCH, base);
     update(repo, path);
     const commit = agentCommit(repo, join(path, "lib5"), "new", "agent\n");
-    git.commitAll(path, "turn");
+    await git.commitAll(path, "turn");
     const tip = git.head(path);
     const trace = join(repo.stateHome, "trace");
 
@@ -477,10 +477,10 @@ describe("onlyCopies", () => {
     expect(reads.length).toBeLessThanOrEqual(6);
   });
 
-  test("reads the run's repositories with none of the object directories the environment names", () => {
+  test("reads the run's repositories with none of the object directories the environment names", async () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const tip = turn(run);
+    const tip = await turn(run);
     const elsewhere = createGit({ ...run.repo.env, GIT_OBJECT_DIRECTORY: join(run.lib.dir, ".git", "objects") });
 
     expect(
@@ -491,10 +491,10 @@ describe("onlyCopies", () => {
   });
 
   // Root reads every file whatever its mode, so the unreadable record cannot be made there.
-  test.skipIf(process.getuid?.() === 0)("throws when a record of a worktree cannot be read", () => {
+  test.skipIf(process.getuid?.() === 0)("throws when a record of a worktree cannot be read", async () => {
     const run = withRun();
     agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const tip = turn(run);
+    const tip = await turn(run);
     renameSync(run.path, `${run.path}-moved`);
     const record = join(run.admin, "gitdir");
     chmodSync(record, 0o000);
@@ -505,12 +505,12 @@ describe("onlyCopies", () => {
     );
   });
 
-  test("throws when a repository of the run is deeper than it reads", () => {
+  test("throws when a repository of the run is deeper than it reads", async () => {
     const run = withRun();
     const name = Array.from({ length: 40 }, (_, i) => `d${i}`).join("/");
     run.repo.git("-C", run.path, ...FILE, "submodule", "add", "--quiet", "--name", name, run.lib.dir, "deep");
     agentCommit(run.repo, join(run.path, "deep"), "new", "agent\n");
-    const tip = turn(run);
+    const tip = await turn(run);
     expect(existsSync(join(run.admin, "modules", ...name.split("/"), "HEAD"))).toBe(true);
     renameSync(run.path, `${run.path}-moved`);
 
@@ -519,7 +519,7 @@ describe("onlyCopies", () => {
     );
   });
 
-  test("lists a repository inside the worktree nested in a checkout whose git directory is elsewhere", () => {
+  test("lists a repository inside the worktree nested in a checkout whose git directory is elsewhere", async () => {
     const run = withRun();
     const lib = join(run.path, "lib");
     // `lib` is checked out with its git directory outside the worktree, so removing the worktree leaves it.
@@ -533,15 +533,15 @@ describe("onlyCopies", () => {
     agentCommit(run.repo, lib, "outer", "outer\n");
     expect(run.repo.git("-C", lib, "rev-parse", "HEAD:inner").trim()).toBe(commit);
 
-    expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [turn(run)] })).toEqual([
+    expect(run.git.onlyCopies(run.repo.dir, { worktree: run.path, base: run.base, tips: [await turn(run)] })).toEqual([
       { path: "lib/inner", commit, repository: join(inner, ".git"), checkout: inner, remotes: [] },
     ]);
   });
 
-  test("does not count the checkout's own repository when it reads the commit from the run's copy", () => {
+  test("does not count the checkout's own repository when it reads the commit from the run's copy", async () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
     const own = join(run.repo.dir, ".git", "modules", "lib");
     // It borrows the objects of the run's copy, which removing the worktree deletes, and keeps the commit under a ref.
     writeFileSync(join(own, "objects", "info", "alternates"), `${join(run.admin, "modules", "lib", "objects")}\n`);
@@ -550,10 +550,10 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request).map((copy) => copy.commit)).toEqual([commit]);
   });
 
-  test("does not count the checkout's own repository when its alternates entry is a symbolic link to the run's copy", () => {
+  test("does not count the checkout's own repository when its alternates entry is a symbolic link to the run's copy", async () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
     const own = join(run.repo.dir, ".git", "modules", "lib");
     // The entry names a link outside the worktree; the objects it leads to are the run's copy's, which go with it.
     const link = join(run.repo.stateHome, "borrowed");
@@ -565,10 +565,10 @@ describe("onlyCopies", () => {
     expect(run.git.onlyCopies(run.repo.dir, request).map((copy) => copy.commit)).toEqual([commit]);
   });
 
-  test("throws when an alternates file it follows holds a quoted entry, which git reads and it does not", () => {
+  test("throws when an alternates file it follows holds a quoted entry, which git reads and it does not", async () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
     const own = join(run.repo.dir, ".git", "modules", "lib");
     const copy = join(run.admin, "modules", "lib", "objects");
     // git decodes a C-quoted entry: the checkout's own repository borrows the run's copy's objects through it.
@@ -591,10 +591,10 @@ describe("onlyCopies", () => {
     );
   });
 
-  test("does not count the checkout's own repository whose detached HEAD alone has the commit", () => {
+  test("does not count the checkout's own repository whose detached HEAD alone has the commit", async () => {
     const run = withRun();
     const commit = agentCommit(run.repo, join(run.path, "lib"), "new", "agent\n");
-    const request = { worktree: run.path, base: run.base, tips: [turn(run)] };
+    const request = { worktree: run.path, base: run.base, tips: [await turn(run)] };
     const checkout = join(run.repo.dir, "lib");
     run.repo.git("-C", checkout, "fetch", "--quiet", join(run.path, "lib"), "HEAD");
     run.repo.git("-C", checkout, "checkout", "--quiet", "--detach", commit);

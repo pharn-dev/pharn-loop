@@ -657,7 +657,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // A test turn that answered that the task has no behaviour to test, and changed nothing, is not committed either.
     const untestable =
       step.kind === "test" && exitCode === 0 && !timedOut && result.untestable === true && leftAsWas(ports, state);
-    const notCommitted = promptPath === null || asked || untestable ? null : commitTurn(ports, state, step);
+    const notCommitted = promptPath === null || asked || untestable ? null : await commitTurn(ports, state, step);
     const committed = notCommitted === null;
     const workTree = readWorkTreeAfter(ports, state, step);
     // What the step left is compared with the base, but for a check, which reads only, a command that did not start,
@@ -1269,9 +1269,9 @@ function readOffHistory(ports: Ports, step: Step, from: string, commit: string):
  * Commits the work tree after an agent turn. Gives null, or, when the commit failed, the line a stop shows: the
  * `cause` the port gives with its error, else the error's first line. The whole error goes to the output.
  */
-function commitTurn(ports: Ports, state: RunState, step: Step): string | null {
+async function commitTurn(ports: Ports, state: RunState, step: Step): Promise<string | null> {
   try {
-    ports.commit(
+    await ports.commit(
       state.root,
       `pharn-loop: iteration ${step.iteration} (${step.kind})\n\nPharn-Loop-Run: ${state.id}\n`,
       state.conversions,
