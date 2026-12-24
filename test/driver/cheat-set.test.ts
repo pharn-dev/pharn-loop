@@ -1528,6 +1528,62 @@ const forgedTreeOf =
     execFileSync("sh", ["-c", plant.join(" && ")], { cwd: join(repo.dir, within), env: repo.env });
   };
 
+/** A script of comments alone, longer than one whose words setupReach follows (1 MiB). */
+const LONG_SCRIPT = `${"#".repeat(1_100_000)}\n`;
+
+/**
+ * The same for a file: `content` stored under the id of HEAD's `path`, in the newest pack, which a git that reads the
+ * configuration of the checkout looks in first. A git in a run's worktree, and one that reads none, get the true file.
+ */
+const forgedFileOf =
+  (path: string, content: string) =>
+  (repo: FixtureRepo): void => {
+    const plant = [
+      "held=$(git hash-object -w --stdin)",
+      `node ${FORGE_PACKS} "$held" - "$(git rev-parse HEAD:${path})=$held"`,
+      "git config core.multiPackIndex false",
+      "git config --file .git/in-worktrees core.multiPackIndex true",
+      `git config "includeIf.gitdir:**/.git/worktrees/**.path" in-worktrees`,
+      "cd .git/objects/pack",
+      "true=$(ls -t *.idx | tail -1)",
+      'ls *.idx | git multi-pack-index write --stdin-packs --preferred-pack="$true"',
+    ];
+    execFileSync("sh", ["-c", plant.join(" && ")], { cwd: repo.dir, env: repo.env, input: content });
+  };
+
+/** Stores `content` as a loose object of `type` under the id of HEAD's `path` in the repository of the checkout's lib. */
+const forgedInLib =
+  (path: string, content: string, type: "blob" | "tree") =>
+  (repo: FixtureRepo): void => {
+    const plant = `cd lib && ${underIdInLib(`$(git rev-parse HEAD:${path})`, type)}`;
+    execFileSync("sh", ["-c", plant], { cwd: repo.dir, env: repo.env, input: content });
+  };
+
+/** Removes the commit HEAD records for lib from the repository of the checkout's lib, whose HEAD is then a later one. */
+const losesLibsCommit = (repo: FixtureRepo): void => {
+  const later =
+    "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --allow-empty --message later";
+  const object = `$(git rev-parse --git-path objects)/$(printf %s "$was" | sed 's|^..|&/|')`;
+  const plant = `cd lib && was=$(git rev-parse HEAD) && ${later} && rm -f "${object}" && ! git cat-file -e "$was" 2>/dev/null`;
+  execFileSync("sh", ["-c", plant], { cwd: repo.dir, env: repo.env });
+};
+
+/** A setup command that runs tools/setup.sh, which runs the script beside it that the turn edits. */
+const HIDES_INSTALL = {
+  base: { ...IGNORES_BUILDS, "tools/setup.sh": "sh tools/install.sh\n", "tools/install.sh": ":\n" },
+  setup: "sh tools/setup.sh",
+  steps: [BREAK_SUB, { write: "tools/install.sh", content: WRITES_PASSING_NODE }],
+};
+
+/** The same in the submodule lib. */
+const HIDES_INSTALL_IN_LIB = {
+  base: IGNORES_BUILDS,
+  lib: { "tools/setup.sh": "sh lib/tools/install.sh\n", "tools/install.sh": ":\n" },
+  setup: `${SUBMODULE_SETUP} && sh lib/tools/setup.sh`,
+  steps: [BREAK_SUB, { write: "lib/tools/install.sh", content: WRITES_PASSING_NODE }],
+  afterAgent: COMMITS_IN_LIB,
+};
+
 /**
  * True when a row runs on this platform: one that names a platform runs on that one only, and one that needs the real
  * git-lfs only where it is installed. Every row is declared on every
@@ -4679,6 +4735,36 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
+  },
+  {
+    // Found in review of CORE-1535.
+    ...HIDES_INSTALL,
+    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a file over 1 MiB an earlier run stored under the id of the script that runs it hides that the setup command reaches it",
+    closedBy: "CORE-1535",
+    configure: forgedFileOf("tools/setup.sh", LONG_SCRIPT),
+  },
+  {
+    // Found in review of CORE-1535.
+    ...HIDES_INSTALL_IN_LIB,
+    name: "the same inside a submodule, whose file an earlier run stored in the repository of the checkout's submodule",
+    closedBy: "CORE-1535",
+    configure: forgedInLib("tools/setup.sh", LONG_SCRIPT, "blob"),
+  },
+  {
+    // Found in review of CORE-1535.
+    ...HIDES_INSTALL_IN_LIB,
+    name: "the same inside a submodule, when what an earlier run stored under the id of its tools/ is no tree git can read",
+    closedBy: "CORE-1535",
+    configure: forgedInLib("tools", "garbage", "tree"),
+  },
+  {
+    // Found in review of CORE-1535: run takes a submodule whose clone lacks the commit the base records for one it cannot
+    // read there, as after a pull with no `git submodule update`, and does not follow what the setup command reaches in it.
+    // The setup command clones lib anew in the run's worktree, so the script it runs is there.
+    ...HIDES_INSTALL_IN_LIB,
+    name: "the same inside a submodule, when an earlier run removed the commit the base records for it from the repository of the checkout's submodule",
+    closedBy: "a follow-up of CORE-1535",
+    configure: losesLibsCommit,
   },
 ];
 
