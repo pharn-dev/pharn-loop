@@ -406,7 +406,8 @@
   ignores, once the round after `answer` moved that file beside the worktree. So is code that a process a filter left running wrote where
   git ignores it, once a gate command had made its directory: the driver kills that process when git ends,
   unless the driver is killed with SIGKILL meanwhile, and then the run is not judged
-  ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So is code that a clean filter the turn sets in the git
+  ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)), or the process is in a session of its own (known gap
+  [CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)). So is code that a clean filter the turn sets in the git
   directory of a checked-out submodule writes there, which the driver's own read of the round's tree ran.
   `ident`,
   `text eol=crlf` and `working-tree-encoding`, each set by the turn in `.git/info/attributes` so that
@@ -1692,14 +1693,17 @@
   delivered as it is with no filter failing, and one committed inside a submodule (known gaps of the cheat
   set, above). SIGINT
   (Ctrl-C), SIGTERM or SIGHUP to the driver meanwhile is passed on to that git and its filter. git ends at it,
-  and what still runs of the filter is killed then, within milliseconds: a filter gets no time to clean up after
-  itself. A git that does not end is killed 5 seconds later, or at a second signal. `resume` stops the run
-  `terminal (interrupted-agent-turn)`.
+  and what still runs of the filter in git's process group is killed then, within milliseconds: a filter gets no
+  time to clean up after itself. A git that does not end is killed 5 seconds later, or at a second signal.
+  `resume` stops the run `terminal (interrupted-agent-turn)`.
   The whole commit has a limit of 30 minutes, chosen, not measured, and no option changes it: past it, git and
   the filter are ended the same way, and the run stops `terminal (git-error)` with `not committed: the commit was
   killed at its limit of 1800s`. In a large commit that is about 900 changed files behind a filter that takes 1 s
   for each and is not `required`, since it cleans each one twice, and about 1,800 when it is. A file written in the
-  second before the commit was cleaned up to 3 times. A process a filter leaves in a session of its own that
+  second before the commit was cleaned up to 3 times. The gits of the commit that only list the index or read
+  attributes and configuration start no filter and are outside the limit. A git that has moved the branch and does
+  not end by the limit, such as a wrapper of git that waits after it, is reported `not committed` all the same:
+  the log names the commit. A process a filter leaves in a session of its own that
   holds git's error output open holds each git for 2 seconds, not the run. The limit and the signals are the
   commit's alone. The driver runs Git LFS and git-crypt, as recorded, in other places too: when it reads the work
   tree after a step, or after a turn that asks a question, and in each round's checkout. One that does not end
@@ -2127,7 +2131,7 @@
   committed and judged by the gate like any other turn, so a run can end green on a turn that was
   killed, and the fix turn after a red one is not told that the turn before it was. The second, in a
   row or not, stops the run `terminal (agent-timeout)`. When a turn exits, whatever it left running in its group is killed,
-  and so is what a filter leaves running when the driver then commits the turn, unless the driver is
+  and so is what a filter leaves running in git's group when the driver then commits the turn, unless the driver is
   killed with SIGKILL meanwhile. Three kinds of process in a
   process group or session of their own are not killed, and can change the work tree while the gate runs: one left by a
   turn that exits by itself, one whose parent had ended before the time limit, as a daemon's has, and one
