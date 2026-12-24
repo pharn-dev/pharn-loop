@@ -2579,7 +2579,7 @@ export function createGit(
   const deleteBranch = (root: string, branch: string, at: string): void => {
     const others = leadTo(root, branch);
     if (others.length > 0)
-      throw new Error(`these lead to it, and would name no commit without it: ${others.join(", ")}`);
+      throw new Error(`these lead to it, and could name no commit without it: ${others.join(", ")}`);
     // Deleted only from `at`, so a branch that someone moved meanwhile is kept.
     write(
       root,

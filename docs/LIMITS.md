@@ -1928,8 +1928,9 @@
       name for it, or a link to its file, or HEAD of your checkout or of another worktree. A symbolic ref that is a
       worktree's own, such as one under its `refs/bisect/`, is not looked at.
     - removes, when it refuses after it made them, its worktree and its branch, and the branch only while it is at the base
-      and nothing else leads to it. Otherwise the branch stays, `run` says so and names what leads to it: your branch would
-      name no commit without it. What the program made of your branch stays as well: `run` does not know what it was.
+      and nothing else leads to it. Otherwise the branch stays, `run` says so and names what leads to it: your branch could
+      name no commit without it. What the program made of your branch stays as well, since `run` does not know what it was:
+      `git update-ref --no-deref refs/heads/<branch> <commit>` makes it a branch of its own again.
     - checks the base out from that copy as a round does, with no fetch and no filter but Git LFS and git-crypt
       as recorded. What the worktree held beside the base, such as an `.npmrc` that git ignores, is moved to
       `<worktree>.left-<n>` beside it and named, and no command removes it: `clean` names it, and you delete it. When

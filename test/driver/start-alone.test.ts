@@ -324,11 +324,14 @@ test.each([
     expect(ran.stderr).toContain(
       `a commit of the run would move more than its branch ${branch.slice("refs/heads/".length)}, to which these lead too: ${named}`,
     );
-    expect(ran.stderr).toContain("these lead to it, and would name no commit without it: ");
+    expect(ran.stderr).toContain("these lead to it, and could name no commit without it: ");
     // The refusal leaves what the program did, and takes nothing away: HEAD and main still name the commit they did.
     expect(repo.git("rev-parse", "main", "HEAD", branch).trim().split("\n")).toEqual([base, base, base]);
     expect(repo.git("status", "--porcelain")).toBe("");
     expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+    // What docs/LIMITS.md says to do then.
+    repo.git("update-ref", "--no-deref", "refs/heads/main", base);
+    expect(repo.git("for-each-ref", "--format=%(objectname)%(symref)", "refs/heads/main").trim()).toBe(base);
   },
 );
 

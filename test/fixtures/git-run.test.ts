@@ -382,7 +382,7 @@ describe("what else leads to the run's branch (CORE-1530)", () => {
     // HEAD of the checkout names main.
     expect(others.replace(/, HEAD of the worktree \S+$/, "")).toMatch(new RegExp(`^${named}`));
     expect(() => git.deleteBranch(repo.dir, BRANCH, base)).toThrow(
-      `these lead to it, and would name no commit without it: ${others}`,
+      `these lead to it, and could name no commit without it: ${others}`,
     );
     expect(repo.git("rev-parse", "main", "HEAD", BRANCH).trim().split("\n")).toEqual([base, base, base]);
     expect(repo.git("-C", theirs, "rev-parse", "HEAD").trim()).toBe(base);
@@ -410,7 +410,7 @@ describe("what else leads to the run's branch (CORE-1530)", () => {
     const git = createGit(repo.env);
     const base = git.head(repo.dir);
     expect(() => git.addWorktree(repo.dir, join(repo.stateHome, RUN), BRANCH, base)).toThrow(
-      `the branch ${BRANCH} is kept: these lead to it, and would name no commit without it: refs/heads/theirs`,
+      `the branch ${BRANCH} is kept: these lead to it, and could name no commit without it: refs/heads/theirs`,
     );
     expect(repo.git("rev-parse", "theirs", "HEAD").trim().split("\n")).toEqual([base, base]);
   });
