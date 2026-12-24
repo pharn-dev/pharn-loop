@@ -94,6 +94,10 @@ const DRIVER_CONFIG = [
   // checkouts write them as a clone does, whatever `core.autocrlf` says (CLONE_LINE_ENDS).
   "-c",
   "core.safecrlf=false",
+  // `true` marks each file git writes to the index unchanged, and git then stages none of them again, whatever is on disk:
+  // a commit would hold a file whose filter failed as it is (CORE-1546).
+  "-c",
+  "core.ignoreStat=false",
 ];
 
 /**

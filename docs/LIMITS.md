@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but sixteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -414,8 +414,8 @@
   the one without it, and when the commit's own `.gitattributes` convert both. So do a file the base keeps encrypted that the turn commits in plaintext, through
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. A file whose clean filter fails, which git would commit as it is on disk,
-  stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself
-  (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A smudge filter the turn sets in your global configuration, which adds
+  stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself,
+  or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A smudge filter the turn sets in your global configuration, which adds
   code to a file of a submodule's commit when the setup command checks it out, makes the setup command red
   (below), so the run stops at its cap. Code that works only with what such a filter writes is red in the
   gate when the turn sets it in the submodule's own git directory, since the setup command's
@@ -617,10 +617,6 @@
     the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
     letter for one. Whether a check should stop part of this is open:
     [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
-  - **A file whose clean filter fails, with `core.ignoreStat` set.** With that setting, which a turn or you can
-    set, git marks each file it stages unchanged, so it does not read the file again with its filter required
-    (below), and the commit holds it as it is on disk
-    ([CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
