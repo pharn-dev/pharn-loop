@@ -1891,6 +1891,8 @@
         as descriptor 3. A process that holds the file is git's. One that is less nice is not.
       - on Linux a limit on file locks that is this run's own number, which nothing raises again without root and the
         kernel does not enforce. A process with that number is git's. One with no limit is not.
+        Tested on Ubuntu 26.04, not on 24.04 or another Linux. `run` tries the mark on a process of its own first.
+        Where it does not hold there, `run` ends nothing and refuses beside each new process whose parent has ended.
 
       What is git's gets SIGTERM, and SIGKILL when it still runs a second after that. So the daemon of
       `git credential-cache` ends when a fetch of this `run` started it, and git asks for that password again.
