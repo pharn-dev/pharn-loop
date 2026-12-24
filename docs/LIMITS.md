@@ -1875,12 +1875,28 @@
     start of the next `run`**, which reads the base and makes its worktree with that configuration and a git
     that may fetch, as a partial clone needs. What it did there does not reach the gate
     ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). Once the worktree is made, `run`:
-    - kills what is left running in its own process group that was not there before its first git and that no
-      process there before started, and says how many. That is how it knows them, and it is not exact. A process
-      of another job in the same group whose parent has ended is taken for one: a second `run` that a script
-      started within those seconds from a shell that has ended, say. Start two at once, or each in a process
-      group of its own. The daemon of `git credential-cache`, when a fetch of `run`'s started it, is killed too,
-      so git asks for that password again.
+    - kills each process for which three things hold, and says how many. It reads the process table (`/proc`, or
+      `/bin/ps` where there is none) before its first git and again now, and never goes by a name:
+      1. it is in `run`'s own process group: the group in the table is that of `run`'s own entry;
+      2. it was not there before the first git: the first table has no entry with its id and its start time;
+      3. it descends from none in that group that was, `run` included, by the parents in the second table. Process
+         1 does not count as such a parent, since a process whose parent has ended gets it.
+
+      It looks again until nothing new is found. When one of the tables cannot be read, does not hold `run` itself or
+      gives another start time for it, when a process cannot be killed, or when there is something new 20 times,
+      `run` refuses to start. An id
+      that was used again has another start time, so it is a new process. macOS gives that time in whole seconds: one
+      that got the id of a process started in the same second would be taken for the old one, and stay. A process
+      that ends between the reading and the kill, and whose id a new one gets in that moment, would have that new
+      one killed.
+    - So in a group shared with other jobs of yours, those that run already stay, and so does what they start while
+      their process still runs: the `tee` of `pharn-loop run | tee log`, which the shell starts together with
+      `run`, or the other targets of a `make -j`. One is killed that starts after `run`'s first git and whose
+      parent then ends before the worktree is made, or is in another group, such as a second `run` that a script starts a second later from a
+      subshell. Start two at once, or each in a process group of its own. The daemon of `git credential-cache` is
+      killed when a fetch of this `run` started it, so git asks for that password again.
+    - The first gits are not started in a group of their own, which would name what they leave exactly: Ctrl-C
+      would not reach a fetch, and `ssh` could not ask for a passphrase on the terminal.
     - copies the base again from its objects' content, and refuses to start when what it read of the
       configuration, `package.json` and the files the setup command reaches is not what that copy holds. Such a
       program can also change the first copy, a file of the system's temporary directory.
@@ -1892,7 +1908,8 @@
     - This takes as long as a round's copy and checkout
       ([measured](../measurements/run-start.md)).
 
-    Not covered: a process in a process group or session of its own, or one that a git of another command or of a
+    Not covered: a process in a process group or session of its own, which is left alone since nothing here tells it
+    from one of yours, or one that a git of another command or of a
     `run` that did not start left ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)); what such a program
     writes outside the worktree. After a run of an agent you do not
     trust, read `.git/config` before you start another.

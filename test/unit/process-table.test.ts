@@ -45,11 +45,26 @@ describe("leftInGroup", () => {
   const left = (now: readonly ProcessEntry[], driver = 11, earlier: readonly ProcessEntry[] = before) =>
     leftInGroup(driver, earlier, now).map(({ pid }) => pid);
 
-  test("finds a process whose parent ended and what it started, and none of another job's, the driver's or another group", () => {
-    const orphan = [entry(21, 20, 10), entry(20, 1, 10)];
-    const others = [entry(31, 30, 10), entry(30, 12, 10), entry(32, 11, 10), entry(33, 1, 33)];
-    expect(left([...before, ...orphan, ...others])).toEqual([21, 20]);
+  // 20 was left by a program that has ended, and started 21.
+  const orphan = [entry(21, 20, 10), entry(20, 1, 10)];
+
+  test("finds a process whose parent ended, and what it started", () => {
     expect(left(before)).toEqual([]);
+    expect(left([...before, ...orphan])).toEqual([21, 20]);
+  });
+
+  test("finds none in another group, such as one in a session of its own", () => {
+    expect(left([...before, ...orphan, entry(33, 1, 33)])).toEqual([21, 20]);
+  });
+
+  test("finds none that ran before, also one whose parent had ended", () => {
+    const earlier = [...before, entry(13, 1, 10)];
+    expect(left([...earlier, ...orphan], 11, earlier)).toEqual([21, 20]);
+  });
+
+  test("finds none that descends from one that ran before: a new child of the shell, of its other job, or of the driver", () => {
+    const others = [entry(31, 30, 10), entry(30, 12, 10), entry(32, 11, 10), entry(34, 10, 10)];
+    expect(left([...before, ...orphan, ...others])).toEqual([21, 20]);
   });
 
   test("takes an id that was in use before for a new process when its start is another", () => {

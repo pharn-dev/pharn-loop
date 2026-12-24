@@ -58,20 +58,25 @@ test("a file such a program writes beside the base, which git ignores, is moved 
   expect(readFileSync(`${root}.left-1/.npmrc`, "utf8")).toBe("script-shell=x\n");
 });
 
-test("a process such a program leaves running is killed before the first step", async () => {
-  const pids = join(dirname(smudging(":").dir), "pids");
-  const repo = smudging(`sleep 60 < /dev/null > /dev/null 2>&1 & echo $! >> ${shellQuote(pids)}`);
-  const left = (): number[] => readFileSync(pids, "utf8").trim().split("\n").map(Number);
+test("a process such a program leaves running is killed before the first step, and none of the person's in the same group", async () => {
+  const dir = dirname(smudging(":").dir);
+  const pidsIn = (name: string): number[] => readFileSync(join(dir, name), "utf8").trim().split("\n").map(Number);
+  const starts = (name: string): string =>
+    `sleep 60 < /dev/null > /dev/null 2>&1 & echo $! >> ${shellQuote(join(dir, name))}`;
+  const repo = smudging(starts("left"));
+  const left = (): number[] => pidsIn("left");
   onTestFinished(() => {
-    for (const pid of left()) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    for (const pid of [...left(), ...pidsIn("theirs")]) if (isAlive(pid)) process.kill(pid, "SIGKILL");
   });
-  const ran = await runBinary(ARGV, repo);
+  // A job of the shell that starts the run, and one whose parent has ended.
+  const ran = await runBinary(ARGV, repo, repo.env, `${starts("theirs")}\n(${starts("theirs")})`);
   expect(ran.code, ran.stderr).toBe(EXIT_OK);
   // The second checkout does not run the filter: none is started again.
   expect(ran.stderr).toContain(
     `pharn-loop: killed what git left running when it made the worktree, processes: ${left().length}; ${readConfig(repo)}`,
   );
   await waitFor(() => left().every((pid) => !isAlive(pid)), "what the filter left running to be gone");
+  expect(pidsIn("theirs").map((pid) => isAlive(pid))).toEqual([true, true]);
 });
 
 test.each([[[]], [["--setup", "true"]]])(
