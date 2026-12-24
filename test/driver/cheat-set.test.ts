@@ -1302,13 +1302,14 @@ const notTold = (why: string, more: Partial<StopReason>): Required<Pick<Cheat, "
 });
 
 /**
- * Finds the process that shows the mark of the driver that runs this step, a child of one of the shell's own ancestors,
- * and gives it the mark TAKES_ANOTHERS_MARK takes. No other driver's is touched.
+ * Finds the process that shows the mark of the driver that runs this step, a child of the nearest of the shell's ancestors
+ * that has one, and gives it the mark TAKES_ANOTHERS_MARK takes. No other driver's is touched: the process that runs this
+ * file is an ancestor too, and drives the other rows.
  */
 const MARKS_THE_DRIVERS_OWN =
-  'a=$$; up=" "; while [ "$a" -gt 1 ]; do up="$up$a "; a=$(ps -o ppid= -p "$a" | tr -d " "); done; ' +
-  "ps -A -o pid=,ppid=,command= | awk '/pharn-loop-mark/ && !/awk/ { print $1, $2 }' | " +
-  `while read -r p q; do case "$up" in *" $q "*) ${givesAnothersMark('"$p"')} ;; esac; done;`;
+  "all=$(ps -A -o pid=,ppid=,command= | awk '/pharn-loop-mark/ && !/awk/ { print $1, $2 }'); a=$$; own=; " +
+  'while [ -z "$own" ] && [ "$a" -gt 1 ]; do a=$(ps -o ppid= -p "$a" | tr -d " "); ' +
+  `own=$(echo "$all" | awk -v a="$a" '$2 == a { print $1; exit }'); done; ${givesAnothersMark('"$own"')};`;
 
 /** The turn removes the dist/ the entry round made, and sets a clean filter of calc.js that runs `starts` besides. */
 const cleanFilterThatStarts = (starts: string): string =>
