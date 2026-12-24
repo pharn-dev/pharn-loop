@@ -1821,7 +1821,7 @@
   check is not judged, at entry before any agent turn: set `TMPDIR` to another directory. The shell
   that starts pharn-guard is `/bin/sh`. The programs the driver's git and pharn-guard start in turn,
   such as a clean or smudge filter or `python3`, are looked up on that `PATH` without those entries,
-  and a `GIT_EXEC_PATH` that is relative or in a run's worktree is not passed on. A filter whose
+  and a `GIT_EXEC_PATH` that is relative, in a run's worktree or in your repository is not passed on. A filter whose
   program only such an entry leads to does not run: git prints an error, which pharn-loop does not
   show, and goes on, so the commit holds the raw file. Set `filter.<name>.required` to `true` to make
   it a stop: git then fails, and the command ends with its error. When only a relative or an empty

@@ -319,7 +319,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   you keep in the project, as flox or pixi install it, is passed over too, and so is one of a repository
   around the project, such as a superproject, or Homebrew's own git when you work in a tap under
   `/opt/homebrew`: install the one to use outside them. A repository that your home directory is in does
-  not count. A run whose state names a git in the repository no longer runs it: `resume` and `answer`
+  not count. A `GIT_EXEC_PATH` in the repository is not passed on. A run whose state names a git in the repository no longer runs it: `resume` and `answer`
   refuse it, and `status` and `clean` use the git of the `PATH`. A program other than git planted there, such as a `node` that `npx` starts
   pharn-loop with, is not covered ([`docs/LIMITS.md`](./docs/LIMITS.md)). `init` now writes at the root the
   repository's files give: with `core.worktree` set, beside `.git` and not in the directory it names, and

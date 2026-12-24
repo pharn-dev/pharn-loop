@@ -654,6 +654,37 @@ describe("a git in the repository", () => {
     restore();
   });
 
+  test("a GIT_EXEC_PATH that leads into it is left out, with a PATH and with none, and one outside it stays", () => {
+    const { repo } = changed();
+    const inside = directory(join(repo.dir, "env/core"));
+    const outside = directory(join(repo.stateHome, "core"));
+    symlinkSync(inside, join(repo.stateHome, "link"));
+    const { PATH: _, ...noPath } = repo.env;
+    for (const base of [repo.env, noPath]) {
+      const passed = (GIT_EXEC_PATH: string): string | undefined => {
+        const env = { ...base, GIT_EXEC_PATH };
+        // Nothing is said: the git that judges the run is the same one.
+        expect(passOverRepository(env, placesOf(findRepository(repo.dir, env)))).toBeNull();
+        return judgeEnv(env).GIT_EXEC_PATH;
+      };
+      expect(passed(inside)).toBeUndefined();
+      expect(passed(`${outside}/../../repo/env/core`)).toBeUndefined();
+      expect(passed(join(repo.stateHome, "link"))).toBeUndefined();
+      expect(passed(outside)).toBe(outside);
+    }
+  });
+
+  test("run starts none in a GIT_EXEC_PATH of the checkout, which git starts its own programs from", async () => {
+    const { repo, gitIn, ran } = changed();
+    const core = directory(join(repo.dir, "env/core"));
+    const real = execFileSync(REAL, ["--exec-path"], { encoding: "utf8" }).trim();
+    for (const name of readdirSync(real)) if (name !== "git") symlinkSync(join(real, name), join(core, name));
+    gitIn(core);
+    const result = await runCli(RUN, repo, { ...repo.env, GIT_EXEC_PATH: core });
+    expect(result.stdout, result.stderr).toContain("blocked-at-entry");
+    expect(ran()).toEqual([]);
+  });
+
   test("a git that is a wrapper, which starts the next git of the PATH, does not start one planted there", () => {
     const { repo, gitIn, ran } = changed();
     const own = join(repo.stateHome, "wrapper");

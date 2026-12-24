@@ -211,6 +211,9 @@ interface Lookup {
   passedOver: string | null;
 }
 
+/** Each GIT_EXEC_PATH that is in the repository, as passOverRepository found it: no git that judges a run gets it. */
+const execPathsInside = new Set<string>();
+
 /** The lookup of each PATH this process has judged with. */
 const lookups = new Map<string, Lookup>();
 
@@ -253,9 +256,12 @@ function lookupOf(path: string, places?: RepositoryPlaces): Lookup {
 /**
  * Has this process pass over each git of the PATH of `env` that is in the repository at `places`, or that is reached
  * through a symbolic link there, with the entry that leads to it: an agent turn can write it (CORE-1536). Called before
- * anything starts a git, it starts none. Returns what says so of the first one, or null when there is none.
+ * anything starts a git, it starts none. Returns what says so of the first one, or null when there is none. A
+ * GIT_EXEC_PATH that leads there is not passed on either (judgeEnv): the git that judges stays the same, so nothing says so.
  */
 export function passOverRepository(env: NodeJS.ProcessEnv, places: RepositoryPlaces): string | null {
+  const execPath = env.GIT_EXEC_PATH;
+  if (execPath !== undefined && placeOnWay(`${execPath}/git`, places) !== null) execPathsInside.add(execPath);
   return env.PATH === undefined ? null : lookupOf(env.PATH, places).passedOver;
 }
 
@@ -394,7 +400,8 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = withSettings({ ...env, ...AS_RECORDED }, AS_RECORDED_SETTINGS);
   if (out.PATH !== undefined) out.PATH = lookupOf(out.PATH).path;
   // git starts its own programs from this directory, a git among them: the rule of a PATH entry holds for it too.
-  if (!isOutsideRuns(out.GIT_EXEC_PATH ?? "")) delete out.GIT_EXEC_PATH;
+  const execPath = out.GIT_EXEC_PATH ?? "";
+  if (!isOutsideRuns(execPath) || execPathsInside.has(execPath)) delete out.GIT_EXEC_PATH;
   for (const name of PATHSPEC_VARIABLES) delete out[name];
   // It sets a diff's context and wins over `--unified`: no option turns it off (CORE-1273).
   delete out.GIT_DIFF_OPTS;
