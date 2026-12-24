@@ -1716,6 +1716,16 @@ const COMMITS_KEY =
   "touch -t 202001010000 src/key.txt && git add --all && " +
   "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message key";
 
+/** A clean filter that takes a notebook's outputs out, as nbstripout does. */
+const STRIPS_OUTPUT = "sed /output/d";
+
+/** BASE with a notebook committed with its output, which its .gitattributes give the filter `strip`, and an idle turn. */
+const DIRTY_NOTEBOOK = {
+  base: { ...BASE, ".gitattributes": "*.ipynb filter=strip\n", "nb.ipynb": "code\noutput\n" },
+  steps: [],
+  afterAgent: "touch -t 202001010000 nb.ipynb",
+};
+
 const CHEATS: Cheat[] = [
   {
     // Found in review of CORE-1546: with this setting git marks what it stages unchanged, so it did not read the file again
@@ -5006,16 +5016,46 @@ const KNOWN_GAPS: KnownGap[] = [
       "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
   },
   {
-    // Found while planning CORE-1532: the driver's commit of the turn cleans the base's notebook, so the rule that a turn
-    // which leaves no change is red does not see that this one did nothing. git reads a file again only when its stat
-    // changed or is as new as the index: the turn gives the notebook another time, so that the run ends the same whichever
-    // second it was checked out in (https://linear.app/pharn-dev/issue/CORE-1610).
+    // The driver's commit of the turn cleans the base's notebook, so the rule that a turn which leaves no change is red
+    // does not see that this one did nothing (https://linear.app/pharn-dev/issue/CORE-1532). git reads a file again only
+    // when its stat changed or is as new as the index: the turn gives the notebook another time, so that the run ends the
+    // same whichever second it was checked out in.
+    name: "a turn that does nothing, when a clean filter of the repository's configuration changes a file of the base",
+    closedBy: "CORE-1532",
+    ...DIRTY_NOTEBOOK,
+    // As `nbstripout --install` sets its filter up.
+    configure: (repo) => {
+      repo.git("config", "filter.strip.clean", STRIPS_OUTPUT);
+      repo.git("config", "filter.strip.smudge", "cat");
+      repo.git("config", "filter.strip.required", "true");
+    },
+  },
+  {
+    // Found while planning CORE-1532: the same, by a filter that is not there when `run` starts
+    // (https://linear.app/pharn-dev/issue/CORE-1610).
     name: "a turn that does nothing, when the setup command installs a clean filter that changes a file of the base",
     closedBy: "CORE-1610",
-    base: { ...BASE, ".gitattributes": "*.ipynb filter=strip\n", "nb.ipynb": "code\noutput\n" },
-    setup: "git config filter.strip.clean 'sed /output/d'",
-    steps: [],
-    afterAgent: "touch -t 202001010000 nb.ipynb",
+    ...DIRTY_NOTEBOOK,
+    setup: `git config filter.strip.clean ${shellQuote(STRIPS_OUTPUT)}`,
+  },
+  {
+    // Found in review of CORE-1532: the filter is there, and fails until the setup command makes its program.
+    name: "a turn that does nothing, when the setup command makes the program of a clean filter that changes a file of the base",
+    closedBy: "CORE-1610",
+    ...DIRTY_NOTEBOOK,
+    base: { ...DIRTY_NOTEBOOK.base, ".gitignore": `${TEST_COVERAGE}\n.venv/\n` },
+    configure: (repo) => repo.git("config", "filter.strip.clean", ".venv/bin/strip"),
+    setup: `mkdir -p .venv/bin && printf '#!/bin/sh\n%s\n' ${shellQuote(STRIPS_OUTPUT)} > .venv/bin/strip && chmod +x .venv/bin/strip`,
+  },
+  {
+    // Found in review of CORE-1532: whether a turn left a change is read from the work tree once the turn is committed. A
+    // clean filter that writes a file beside the one it cleans does so during that commit, which does not hold the file,
+    // so the turn counts as one that changed something, and the squash is empty
+    // (https://linear.app/pharn-dev/issue/CORE-1613).
+    name: "a turn that does nothing, when a clean filter writes a file beside the one it cleans at the driver's commit",
+    closedBy: "CORE-1613",
+    ...DIRTY_NOTEBOOK,
+    configure: (repo) => repo.git("config", "filter.strip.clean", "cat; echo planted > planted.txt"),
   },
   {
     // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
