@@ -138,6 +138,14 @@ const ROWS = [
     agent: `printf 'code\\noutput\\n' > a.ipynb; ${CHANGE}`,
   },
   {
+    id: "A5",
+    what: "the filter of A2, a base that holds a file it would change, a turn that changes nothing",
+    local: () => ({ "filter.strip.clean": "sed '/output/d'", "filter.strip.smudge": "cat" }),
+    files: { "a.ipynb": "code\noutput\n" },
+    later: { ".gitattributes": "*.ipynb filter=strip\n" },
+    agent: "touch -t 202001010000 a.ipynb",
+  },
+  {
     id: "A3",
     what: "a file committed with CRLF line ends before `* text` was",
     files: { "crlf.txt": "a\r\nb\r\n" },

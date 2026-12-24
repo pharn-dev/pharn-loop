@@ -96,6 +96,6 @@ describe("the messages of a base run refuses (CORE-1370)", () => {
     expect(said).toMatch(
       /^git would record "f0", .*"f9" and 1 more otherwise than the base holds them once checked out: /,
     );
-    expect(said).toContain("git add --renormalize .");
+    expect(said).toContain("git add --renormalize :/ in the checkout, after git sparse-checkout disable");
   });
 });
