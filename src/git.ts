@@ -794,7 +794,11 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
     killSignal: call.timeout === undefined ? "SIGTERM" : "SIGKILL",
   });
   if (call.ownGroup === true) endGroupOf(result.pid);
-  return result.error === undefined ? result : { ...result, status: null };
+  if (result.error === undefined) return result;
+  // A git that fails before it has read all of its input closes the pipe: its status and what it said tell why (CORE-1546).
+  const { error, ...failed } = result;
+  if ((error as NodeJS.ErrnoException).code === "EPIPE" && (result.status ?? 0) !== 0) return failed;
+  return { ...result, status: null };
 }
 
 /**

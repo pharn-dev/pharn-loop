@@ -977,6 +977,18 @@ describe("commitAll", () => {
       expect(git.head(path)).toBe(base);
     });
 
+    test("names the file when git fails before it has read every path it is given", () => {
+      const { repo, git, path } = withFilter(UPPER);
+      repo.git("config", "filter.x.process", FAILS);
+      // More than a pipe holds: 300 paths of 600 bytes.
+      const deep = join(...["a", "b", "c"].map((name) => name.repeat(200)));
+      mkdirSync(join(path, deep), { recursive: true });
+      writeFileSync(join(path, ".gitignore"), "");
+      for (let at = 0; at < 300; at += 1) writeFileSync(join(path, deep, `${at}.key`), "secret\n");
+
+      expect(() => git.commitAll(path, "turn")).toThrow(/\.key: clean filter 'x' failed$/);
+    });
+
     test("that fails on a file the turn wrote again as it was stops nothing, once it works on what the turn changed", () => {
       const { repo, path, inPath, stageRaw } = withFilter(
         'text=$(cat); [ "$text" != BASE ] && echo "$text" | tr a-z A-Z',
