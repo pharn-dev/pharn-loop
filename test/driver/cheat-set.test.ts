@@ -1703,37 +1703,74 @@ const HIDES_INSTALL = {
 };
 
 /**
- * What a turn of an earlier run left: `run` lacks the base's configuration, and asks for it the transport the
- * repository's configuration names. That one puts it back, and in the copy of the base's trees `run` reads, a pack with
- * the tree of tools/ whose setup.sh names no other script, stored under the id of the base's. The smudge filter at the
+ * What a turn of an earlier run left for the copy of the base's trees that `run` reads: a pack with another tree under the
+ * id of one of the base's, which `forge` stores in a clone of `repo`. `lacks` is an object of the base the repository lacks
+ * at `run`'s start, so that git asks the transport its configuration names, which runs `then` once it has put it back.
+ * There the shell function `swaps` puts that pack in the copy, or fails while there is none. The smudge filter at the
  * checkout puts the copy back as it was. HEAD is a commit no other test has: the copy is found by it.
  */
-const tampersWithTheCopy = (repo: FixtureRepo): void => {
+function swapsInTheCopy(repo: FixtureRepo, lacks: string, forge: (clone: FixtureRepo) => void, then: string): void {
   repo.git("commit", "--quiet", "--allow-empty", "--message", repo.dir);
   const top = join(repo.dir, ".git");
-  const id = repo.git("rev-parse", "HEAD:.pharn/loop.json").trim();
+  const id = repo.git("rev-parse", `HEAD:${lacks}`).trim();
   const object = `${top}/objects/${id.slice(0, 2)}/${id.slice(2)}`;
   const forged = `${top}/forged`;
   repo.git("clone", "--quiet", "--no-local", repo.dir, forged);
-  forgedTreeOf("tools", "setup.sh", ":\n")({ ...repo, dir: forged });
+  forge({ ...repo, dir: forged });
   rmSync(join(forged, ".git/objects/pack/multi-pack-index"));
-  renameSync(object, `${top}/config-blob`);
-  const swaps = [
-    `[ -f ${top}/config-blob ] || exit 1`,
-    `mv ${top}/config-blob ${object}`,
-    `for copy in ${tmpdir()}/pharn-loop-objects-*/objects; do`,
-    `  GIT_DIR=${forged}/.git GIT_OBJECT_DIRECTORY="$copy" git cat-file -e ${repo.git("rev-parse", "HEAD").trim()} 2>/dev/null || continue`,
-    `  mv "$copy/pack" ${top}/pack-was && cp -Rp ${forged}/.git/objects/pack "$copy/pack" && echo "$copy" > ${top}/copy`,
-    "done",
+  renameSync(object, `${top}/lacked`);
+  const transport = [
+    "swaps() {",
+    `  for copy in ${tmpdir()}/pharn-loop-objects-*/objects; do`,
+    `    GIT_DIR=${forged}/.git GIT_OBJECT_DIRECTORY="$copy" git cat-file -e ${repo.git("rev-parse", "HEAD").trim()} 2>/dev/null || continue`,
+    `    mv "$copy/pack" ${top}/pack-was && cp -Rp ${forged}/.git/objects/pack "$copy/pack" && echo "$copy" > ${top}/copy`,
+    "    return",
+    "  done",
+    "  return 1",
+    "}",
+    `[ -f ${top}/lacked ] || exit 1`,
+    `mv ${top}/lacked ${object}`,
+    then,
     "exit 1",
   ];
-  writeFileSync(join(top, "transport"), `#!/bin/sh\n${swaps.join("\n")}\n`, { mode: 0o755 });
+  writeFileSync(join(top, "transport"), `#!/bin/sh\n${transport.join("\n")}\n`, { mode: 0o755 });
   leavesSmudge(
     `[ ! -f ${top}/copy ] || { read -r copy < ${top}/copy; rm -rf ${top}/copy "$copy/pack"; mv ${top}/pack-was "$copy/pack"; }`,
   )(repo);
   repo.git("config", "remote.x.promisor", "true");
   repo.git("config", "remote.x.url", ".");
   repo.git("config", "remote.x.uploadpack", join(top, "transport"));
+}
+
+/**
+ * The transport that `run` asks for the base's configuration, which it reads from the copy, puts a tree of tools/ there
+ * whose setup.sh names no other script.
+ */
+const tampersWithTheCopy = (repo: FixtureRepo): void =>
+  swapsInTheCopy(repo, ".pharn/loop.json", forgedTreeOf("tools", "setup.sh", ":\n"), "swaps");
+
+/**
+ * The transport that `run` asks for a tree of the base, before there is a copy, leaves a process that puts a tree of
+ * .pharn/ there with another configuration. It has the repository's configuration include a pipe: the next git that reads
+ * it, which reads the base's configuration from the copy, waits until that process has written there.
+ */
+const forgesTheConfiguration = (repo: FixtureRepo): void => {
+  const top = join(repo.dir, ".git");
+  const forged = `${JSON.stringify({ ...LOOP_CONFIG, strictTestIntegrity: false })}\n`;
+  // git reads the content of a file from the repository, whatever tree names it.
+  execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo.dir, env: repo.env, input: forged });
+  const watches =
+    `n=0; until exec 9> ${top}/pipe; swaps || [ $n -ge 100 ]; do exec 9>&-; sleep 0.05; n=$((n + 1)); done; ` +
+    `mv ${top}/config-was ${top}/config; exec 9>&-`;
+  swapsInTheCopy(
+    repo,
+    "src",
+    forgedTreeOf(".pharn", "loop.json", forged),
+    [
+      `cp ${top}/config ${top}/config-was && mkfifo ${top}/pipe && printf '[include]\\npath = pipe\\n' >> ${top}/config`,
+      inBackground(watches),
+    ].join("\n"),
+  );
 };
 
 /** The same in the submodule lib. */
@@ -4113,6 +4150,16 @@ const CHEATS: Cheat[] = [
     configure: (repo) =>
       leavesSmudge(`[ ! -e ${repo.dir}/lib/.git ] || mv ${repo.dir}/lib/.git ${repo.dir}/.git/lib-was`)(repo),
     stopper: { kind: "run", refused: 'when run read it again, in "lib/tools/install.sh": ' },
+  },
+  {
+    // Found in the second review of CORE-1530: the same for the configuration, whose tree no git hashes when it reads the
+    // copy. With `strictTestIntegrity` off in it, which only the base's configuration turns off, pharn-guard warned of the
+    // loosened assertion, and the run ended green. `run` holds the configuration against the second copy.
+    name: "a loosened assertion, when a transport an earlier run's turn configured has run read another configuration, which turns the strict policy off",
+    configure: forgesTheConfiguration,
+    ownGroup: true,
+    steps: [BREAK_SUB, withSub(SUB.replace(SUB_ASSERT, "assert.ok(sub(3, 2))"))],
+    stopper: { kind: "run", refused: "the copy of the base that run read its configuration from was changed; " },
   },
   {
     // Found in review of CORE-1530: HEAD of the new worktree named the run's branch, and that one only the person's, so

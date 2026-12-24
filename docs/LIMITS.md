@@ -1913,8 +1913,7 @@
       refuses to start `ps`, as Seatbelt does with a profile that allows everything, it looks as anywhere else.
     - copies the base again from its objects' content, and refuses to start when the configuration or the
       `package.json` it read is not what that copy holds: such a program can also change the first copy, a file of the
-      system's temporary directory. (By reasoning alone: no form tried got that far, since git itself refuses a top
-      tree that is not its id's.) What the setup command reaches is read again from the new copy. `run`
+      system's temporary directory. What the setup command reaches is read again from the new copy. `run`
       refuses to start when the answer is another, but for what a submodule adds that your checkout did not have at the
       first reading, such as one you check out while `run -` waits for its task. What either answer names is compared.
     - refuses to start when HEAD of the new worktree is not the base, or when a commit there would move another branch
