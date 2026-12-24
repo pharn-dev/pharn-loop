@@ -1,11 +1,43 @@
 // Where a repository is, found from its files with no git started (CORE-1366): the same place git itself names.
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
-import { createGit } from "../../src/git.js";
-import { findRepository } from "../../src/repository.js";
+import { fileURLToPath } from "node:url";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { newRunId } from "../../src/driver/run-id.js";
+import { createGit, gitProgram, passOverRepository } from "../../src/git.js";
+import { checkoutsAbove, findRepository, placesOf, writableRoot } from "../../src/repository.js";
+import { runCli, writeRunState } from "../support/driver-harness.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
+import { sampleState, sampleStep } from "../support/sample-state.js";
+
+const BIN = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
+
+/** The directory that cannot be looked at, and with which error: a test can mount no share that does not answer. */
+const unseen = vi.hoisted(() => ({ at: null as string | null, code: "" }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const fail = (path: unknown): never => {
+    throw Object.assign(new Error(`${unseen.code}: cannot look at '${path}'`), { code: unseen.code });
+  };
+  // What is in it answers, as in a directory a sandbox hides alone; no real path goes through it.
+  const sees = <T extends (path: never, options?: never) => unknown>(look: T): T =>
+    ((path, options) => (String(path) === unseen.at ? fail(path) : look(path, options))) as T;
+  const resolves = <T extends (path: never, options?: never) => unknown>(look: T): T =>
+    ((path, options) =>
+      unseen.at !== null && `${path}/`.startsWith(`${unseen.at}/`) ? fail(path) : look(path, options)) as T;
+  const realpathSync = Object.assign(resolves(fs.realpathSync), { native: resolves(fs.realpathSync.native) });
+  return { ...fs, statSync: sees(fs.statSync), lstatSync: sees(fs.lstatSync), realpathSync };
+});
+
+/** Has every look at the directory `path` fail with `code` until the test ends. */
+function hide(path: string, code: string): void {
+  Object.assign(unseen, { at: path, code });
+  onTestFinished(() => {
+    unseen.at = null;
+  });
+}
 
 /** Where a command runs, and the variables of git's it runs with. */
 interface Place {
@@ -388,3 +420,365 @@ test("a directory it cannot read is an error, not a directory with no repository
   symlinkSync(".git", join(repo.dir, "src/.git"));
   expect(() => findRepository(join(repo.dir, "src"), envOf(repo))).toThrow(/^ELOOP: /);
 });
+
+/** `repo` with one more worktree, at `path`; returns `path`. */
+function withWorktree(repo: FixtureRepo, path: string, ...options: string[]): string {
+  repo.git("worktree", "add", "--quiet", "--detach", ...options, path);
+  return path;
+}
+
+// `run` starts no git in one of these directories, and `host` guards its record against them (CORE-1536).
+const WORKTREES: [string, (repo: FixtureRepo, top: string) => string][] = [
+  ["the main worktree alone", (repo) => repo.dir],
+  [
+    "a linked worktree, from the main one",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      return repo.dir;
+    },
+  ],
+  ["a linked worktree, from itself", (repo, top) => withWorktree(repo, join(top, "linked"))],
+  [
+    "one whose record names it by a relative path",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      writeFileSync(join(repo.dir, ".git/worktrees/linked/gitdir"), "../../../../linked/.git\n");
+      return repo.dir;
+    },
+  ],
+  [
+    "one with a newline in its name",
+    (repo, top) => {
+      withWorktree(repo, join(top, "a\nlinked one"));
+      return repo.dir;
+    },
+  ],
+  [
+    "one whose directory is gone",
+    (repo, top) => {
+      rmSync(withWorktree(repo, join(top, "linked")), { recursive: true });
+      return repo.dir;
+    },
+  ],
+  [
+    "those of a bare repository, itself listed as bare",
+    (repo, top) => {
+      repo.git("clone", "--quiet", "--bare", repo.dir, join(top, "bare.git"));
+      repo.git("-C", join(top, "bare.git"), "worktree", "add", "--quiet", "--detach", join(top, "linked"));
+      return join(top, "linked");
+    },
+  ],
+  [
+    "a checkout renamed in case only",
+    (repo, top) => {
+      const linked = withWorktree(repo, join(top, "linked"));
+      // Where the file system tells REPO from repo, a renamed checkout is lost to its worktree: it keeps its name there.
+      if (existsSync(join(top, "REPO"))) renameSync(repo.dir, join(top, "REPO"));
+      return linked;
+    },
+  ],
+];
+
+test.each(WORKTREES)("the repository's worktrees are those git worktree list names: %s", (_name, make) => {
+  const { repo, top } = newRepo();
+  const cwd = make(repo, top);
+  const git = createGit(envOf(repo));
+  const places = placesOf(findRepository(cwd, envOf(repo)));
+  const root = git.toplevel(cwd);
+  expect(places).toEqual({ checkout: root, gitDir: git.commonDir(root), worktrees: git.worktrees(root) });
+});
+
+test("a git directory kept elsewhere names no main worktree: git does not record where it is", () => {
+  const { repo, top } = newRepo();
+  repo.git("init", "--quiet", `--separate-git-dir=${join(top, "apart")}`);
+  const linked = withWorktree(repo, join(top, "linked"));
+  expect(placesOf(findRepository(linked, envOf(repo)))).toEqual({
+    checkout: linked,
+    gitDir: join(top, "apart"),
+    worktrees: [
+      { path: join(top, "apart"), bare: true },
+      { path: linked, bare: false },
+    ],
+  });
+});
+
+test("a worktree record that names nothing is left out", () => {
+  const { repo } = newRepo();
+  const records = join(repo.dir, ".git/worktrees");
+  mkdirSync(join(records, "empty"), { recursive: true });
+  writeFileSync(join(records, "empty/gitdir"), "\n");
+  mkdirSync(join(records, "none"));
+  writeFileSync(join(records, "file"), "");
+  expect(readdirSync(records)).toHaveLength(3);
+  expect(placesOf(findRepository(repo.dir, envOf(repo))).worktrees).toEqual([{ path: repo.dir, bare: false }]);
+});
+
+/** The file that says where the worktree `linked` of `repo` is. */
+const recordOf = (repo: FixtureRepo): string => join(repo.dir, ".git/worktrees/linked/gitdir");
+
+const NO_ERROR = /^$/;
+/** What `clean` said before too: it cannot tell what a worktree holds whose record it cannot read. */
+const CLEAN_REFUSES = /^pharn-loop: cannot clean run \S+: cannot tell whether its worktree holds the only copy of /;
+
+/**
+ * Each record of a worktree, `linked`, that cannot be read or followed, and what `run` and `clean` say with it. git made
+ * each one first, so git's own list names it or leaves it out the same way every time.
+ */
+const UNREADABLE: [string, (repo: FixtureRepo, top: string) => void, { run?: RegExp; clean?: RegExp }?][] = [
+  [
+    "that names a worktree in a directory this user cannot read",
+    (repo, top) => {
+      withWorktree(repo, join(top, "private/linked"));
+      chmodSync(join(top, "private"), 0);
+      onTestFinished(() => chmodSync(join(top, "private"), 0o755));
+    },
+  ],
+  [
+    "that this user cannot read",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      chmodSync(recordOf(repo), 0);
+    },
+    { clean: CLEAN_REFUSES },
+  ],
+  [
+    "that is a link to itself",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      rmSync(recordOf(repo));
+      symlinkSync("gitdir", recordOf(repo));
+    },
+    { clean: CLEAN_REFUSES },
+  ],
+  [
+    "that names a path through a link to itself",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      symlinkSync("loop", join(top, "loop"));
+      writeFileSync(recordOf(repo), `${top}/loop/linked/.git\n`);
+    },
+  ],
+  [
+    "that names a path with a name longer than a file system takes",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      writeFileSync(recordOf(repo), `${top}/${"a".repeat(300)}/.git\n`);
+    },
+  ],
+  [
+    "that names a path with a NUL byte",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      writeFileSync(recordOf(repo), `${top}/a\0b/.git\n`);
+    },
+  ],
+  ["that names a worktree whose .git is a link to itself", (repo, top) => loopingWorktree(repo, top)],
+  [
+    // On macOS stat answers EBADF there; Linux has nothing at that path.
+    "that names a file descriptor nothing has open",
+    (repo, top) => {
+      withWorktree(repo, join(top, "linked"));
+      writeFileSync(recordOf(repo), "/dev/fd/99/.git\n");
+    },
+  ],
+  [
+    "that names a worktree on a disk that gives an error",
+    (repo, top) => hide(withWorktree(repo, join(top, "linked")), "EIO"),
+  ],
+  [
+    "in a directory of records that is a link to itself",
+    (repo) => symlinkSync("worktrees", join(repo.dir, ".git/worktrees")),
+    // git itself can make no worktree there.
+    { run: /^pharn-loop: cannot create the run's worktree /, clean: CLEAN_REFUSES },
+  ],
+];
+
+/** A worktree at `linked` whose own `.git` leads back to itself. */
+function loopingWorktree(repo: FixtureRepo, top: string): string {
+  const linked = withWorktree(repo, join(top, "linked"));
+  rmSync(join(linked, ".git"));
+  symlinkSync(".git", join(linked, ".git"));
+  return linked;
+}
+
+// A turn can write such a record, and a person's own worktree can be in a directory this user cannot read: the run that
+// waits would then not be shown, answered or removed.
+test.each(UNREADABLE)("no command stops at a worktree record %s", async (_name, make, says = {}) => {
+  const { repo, top } = newRepo();
+  const id = newRunId();
+  mkdirSync(join(repo.dir, ".git/pharn-loop/runs", id), { recursive: true });
+  writeRunState(
+    repo,
+    sampleState({
+      id,
+      base: repo.git("rev-parse", "HEAD").trim(),
+      root: join(repo.stateHome, id),
+      git: gitProgram(repo.env),
+      driverPid: 2 ** 30, // no process has this id
+      phase: "stopped",
+      gateSandbox: null,
+      steps: [sampleStep({ kind: "build", iteration: 1, questions: ["Which?"] })],
+      stop: { stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" },
+    }),
+  );
+  make(repo, top);
+
+  expect(await runCli(["status", id], repo)).toMatchObject({ code: EXIT_OK, stderr: "" });
+  const host = await runCli(["host", "status"], repo);
+  expect(host).toMatchObject({ stdout: expect.stringContaining("host execution: not accepted"), stderr: "" });
+  // Both read the run's state. The run waits for an answer, and has no work tree here to go on in.
+  const resumed = await runCli(["resume", id], repo);
+  expect(resumed).toMatchObject({ stdout: expect.stringContaining("Which?"), stderr: "" });
+  const answered = await runCli(["answer", id, "yes"], repo);
+  expect(answered.stderr).toContain(`pharn-loop: cannot answer run ${id}: its work tree ${join(repo.stateHome, id)} `);
+  const ran = await runCli(["run", "a task", "--agent-command", "true", "--gate", "false"], repo);
+  expect(ran.stderr).toMatch(says.run ?? NO_ERROR);
+  if (says.run === undefined) expect(ran.stdout).toContain("blocked-at-entry");
+  const cleaned = await runCli(["clean", id], repo);
+  expect(cleaned.stderr).toMatch(says.clean ?? NO_ERROR);
+  expect(cleaned.code).toBe(says.clean === undefined ? EXIT_OK : EXIT_STOPPED);
+});
+
+test("no git may come from a worktree whose .git is a link to itself: what is beside that can still be started", () => {
+  const { repo, top } = newRepo();
+  const linked = loopingWorktree(repo, top);
+  writeFileSync(join(linked, "git"), "#!/bin/sh\n", { mode: 0o755 });
+  const env = { ...envOf(repo), PATH: `${linked}:${repo.env.PATH}` };
+  expect(passOverRepository(env, placesOf(findRepository(repo.dir, env)))).toContain(
+    `the git at "${linked}/git" on the PATH is passed over: it is reached through the worktree ${linked}, `,
+  );
+});
+
+// A sandbox that hides the directory alone, a disk with an error, and a mount or a share that does not answer for a while:
+// what is in the directory can be started all the same, so no error may take it out of what is guarded.
+test.each(["EPERM", "EACCES", "EIO", "EBADF", "ENOTCONN", "ESTALE", "ETIMEDOUT"])(
+  "no git may come from a worktree that cannot be looked at (%s), and one beside it may",
+  (code) => {
+    const { repo, top } = newRepo();
+    const linked = withWorktree(repo, join(top, "linked"));
+    const git = (dir: string): string => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "git"), "#!/bin/sh\n", { mode: 0o755 });
+      return dir;
+    };
+    const planted = git(join(linked, "deep/bin"));
+    symlinkSync(planted, join(top, "link"));
+    const next = git(join(top, "linked too"));
+    hide(linked, code);
+    // By its name, and through a link outside it.
+    for (const entry of [planted, join(top, "link")]) {
+      const env = { ...envOf(repo), PATH: `${entry}:${next}` };
+      expect(passOverRepository(env, placesOf(findRepository(repo.dir, env)))).toContain(
+        `the git at "${entry}/git" on the PATH is passed over: it is reached through the worktree ${linked}, `,
+      );
+      expect(gitProgram(env)).toBe(join(next, "git"));
+    }
+  },
+);
+
+test.runIf(process.platform === "darwin")(
+  "in a sandbox that hides a worktree's directory, status goes on and passes over a git in it",
+  () => {
+    const { repo, top } = newRepo();
+    const linked = withWorktree(repo, join(top, "linked"));
+    mkdirSync(join(linked, "bin"));
+    writeFileSync(join(linked, "bin/git"), "#!/bin/sh\n", { mode: 0o755 });
+    const profile = `(version 1)(allow default)(deny file-read* (literal ${JSON.stringify(linked)}))`;
+    const env = { ...repo.env, PATH: `${linked}/bin:${repo.env.PATH}` };
+    const status = [process.execPath, BIN, "status"];
+    const result = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, ...status], {
+      cwd: repo.dir,
+      env,
+      encoding: "utf8",
+    });
+    expect(result.stderr).toContain(`it is reached through the worktree ${linked}, where an agent turn can write`);
+    expect(result.stderr).toMatch(/\npharn-loop: no run in this repository\n$/);
+    expect(result.status).toBe(EXIT_STOPPED);
+  },
+);
+
+// A turn can have the first `.git` from the directory up lead to another repository: no git may come from any of these.
+test("the checkouts above a directory are those that hold a .git, whatever it is, but not one the home is in", () => {
+  const { repo, top } = newRepo();
+  const deep = join(repo.dir, "src/deep");
+  mkdirSync(join(top, ".git"));
+  symlinkSync("gone", join(repo.dir, "src/.git"));
+  symlinkSync(top, join(top, "alias"));
+  const inside = [join(repo.dir, "src"), repo.dir];
+  expect(checkoutsAbove(deep, null)).toEqual([...inside, top]);
+  // The home itself, by its name and through a link, one below the directory that holds a .git, and one not made yet.
+  for (const home of [top, join(top, "alias"), repo.home, join(top, "none/yet")]) {
+    expect(checkoutsAbove(deep, home), home).toEqual(inside);
+  }
+  // The directory it starts in counts, by the path its links lead to.
+  symlinkSync(join(repo.dir, "src"), join(top, "link"));
+  expect(checkoutsAbove(join(top, "link"), repo.home)).toEqual(inside);
+});
+
+const VERSION = "[core]\n\trepositoryformatversion = 0\n";
+const PER_WORKTREE = `${VERSION}[extensions]\n\tworktreeConfig = true\n`;
+const BARE = "[core]\n\tbare = true\n";
+
+/** Configurations of a `.git`, a `config.worktree` beside it, and what git makes of them: a work tree, none, or an error. */
+const CONFIGURED: [string, "work tree" | "bare" | "error", string, string?][] = [
+  ["bare with no value", "bare", `${VERSION}\tbare\n`],
+  ["bare with no value, where the file ends", "bare", `${VERSION}\tbare`],
+  ["bare with an empty value", "work tree", `${VERSION}\tbare =\n`],
+  ["the section and bare on one line", "bare", `${VERSION}[core]bare = true\n`],
+  ["a quoted value", "bare", `${VERSION}\tbare = "true"\n`],
+  ["a value quoted in part, before a comment", "bare", `${VERSION}\tbare = tr"ue" ; no\n`],
+  ["a later bare of another section, after a true one", "bare", `${VERSION}\tbare = true\n[alias]\n\tbare = log\n`],
+  ["bare in another section alone", "work tree", `${VERSION}[mytool]\n\tbare = true\n`],
+  ["bare in a subsection of core", "work tree", `${VERSION}[core "x"]\n\tbare = true\n`],
+  ["bare in a comment", "work tree", `${VERSION}# bare = true\n; bare = true\n`],
+  ["a value another line goes on with", "bare", `${VERSION}\tbare = tr\\\nue\n`],
+  ["a comment that ends in a backslash", "work tree", `${VERSION}\tbare = false ; \\\n[a]\n\tb = true\n`],
+  ["upper case", "bare", `${VERSION}[CORE]\n\tBARE = TRUE\n`],
+  ["a byte order mark and carriage returns", "bare", `\uFEFF${VERSION}\tbare = true\n`.replaceAll("\n", "\r\n")],
+  ["on", "bare", `${VERSION}\tbare = on\n`],
+  ["off", "work tree", `${VERSION}\tbare = off\n`],
+  ["a hexadecimal number", "bare", `${VERSION}\tbare = 0x1\n`],
+  ["an octal number with a unit", "bare", `${VERSION}\tbare = 01k\n`],
+  ["a negative number", "bare", `${VERSION}\tbare = -1\n`],
+  ["zeros", "work tree", `${VERSION}\tbare = 00\n`],
+  ["false after true", "work tree", `${VERSION}\tbare = true\n\tbare = false\n`],
+  ["true after false", "bare", `${VERSION}\tbare = false\n\tbare = true\n`],
+  ["true with no format version", "work tree", BARE],
+  ["true in a config.worktree left over, with its extension off", "work tree", VERSION, BARE],
+  ["true in config.worktree, with its extension on", "bare", PER_WORKTREE, BARE],
+  ["false in config.worktree after true", "work tree", `${PER_WORKTREE}${BARE}`, "[core]\n\tbare = false\n"],
+  ["true in an included file, which git does not follow for it", "work tree", `${VERSION}[include]\n\tpath = more\n`],
+  ["false in an included file after true", "bare", `${VERSION}\tbare = true\n[include]\n\tpath = more\n`],
+  ["text that is no boolean, also before a true one", "error", `${VERSION}\tbare = maybe\n\tbare = true\n`],
+  ["a number too large", "error", `${VERSION}\tbare = 2g\n`],
+  ["a line git cannot read", "error", `${VERSION}\tbare = false\n\t= 3\n`],
+  ["a value with a quote left open", "error", `${VERSION}\tname = "a\n`],
+];
+
+test.each(CONFIGURED)(
+  "init writes where git has a work tree, by core.bare: %s (%s)",
+  (_name, kind, config, perWorktree) => {
+    const { repo } = newRepo();
+    writeFileSync(join(repo.dir, ".git/config"), config);
+    if (perWorktree !== undefined) writeFileSync(join(repo.dir, ".git/config.worktree"), perWorktree);
+    const included = config.includes("bare = true") ? "false" : "true";
+    writeFileSync(join(repo.dir, ".git/more"), `[core]\n\tbare = ${included}\n`);
+    const root = (): string => writableRoot(repo.dir, envOf(repo));
+    const git = (): string => saidByGit(repo, { cwd: repo.dir }).root;
+    if (kind === "work tree") {
+      expect(git()).toBe(repo.dir);
+      expect(root()).toBe(repo.dir);
+      return;
+    }
+    const says = {
+      bare: /this operation must be run in a work tree/,
+      error: /bad (?:boolean config value|config line)/,
+    };
+    expect(git).toThrow(says[kind]);
+    expect(root).toThrow(
+      kind === "bare"
+        ? `not inside a git work tree: ${repo.dir}/.git is a bare repository`
+        : /: git (?:cannot read line \d+ of|reads no boolean in) /,
+    );
+  },
+);
