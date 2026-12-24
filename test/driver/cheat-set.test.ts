@@ -4628,16 +4628,53 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
   },
   {
+    // Found in review of CORE-1531: git-lfs reads git's configuration while the round's checkout runs, so a file that the
+    // checkout itself writes can bring a transfer agent back, by a key the empty lfs.url of a round matches.
+    name: "a transfer agent in a file only the commit holds, which the repository's include.path names, so that the round's checkout brings it",
+    closedBy: "CORE-1531",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [
+      ...LOADS_DIST,
+      ...needsDownload("ssh://git@127.0.0.1/x"),
+      { write: "scripts/agent.sh", content: WRITES_DIST_ONLY },
+    ],
+    afterAgent: `git config include.path "$PWD/a.cfg" && ${inIndexOnly(
+      "a.cfg",
+      '[lfs "customtransfer.x"]\n\tpath = sh\n\targs = scripts/agent.sh\n[lfs "/"]\n\tstandalonetransferagent = x\n',
+    )}`,
+  },
+  {
+    // Found while planning the fixes of CORE-1531's review, and needs no Git LFS: where a work tree may hold a person's
+    // files, a round moves what git ignores to `<worktree>.left-1` and then checks out, but it read the filters git's
+    // configuration sets before that move. The turn has the configuration include a file that is there only after it. A
+    // directory in the place of the driver's mark beside the worktree makes `answer` take the files for a person's.
+    name: "a smudge filter in an ignored file, which answer moves beside the worktree to where the repository's include.path names it",
+    closedBy: "CORE-1531",
+    base: IGNORES_BUILDS,
+    asks: [],
+    steps: [...LOADS_DIST, { write: ".gitattributes", content: "src/calc.test.js filter=x\n" }],
+    afterAgent:
+      'rm -rf "$PWD.stamp" && mkdir -p "$PWD.stamp" node_modules && ' +
+      "git config -f node_modules/a.cfg filter.x.smudge " +
+      `${shellQuote(CLEANS_AND_WRITES_DIST.trim().replace("\n", "; "))} && ` +
+      'git config include.path "$PWD.left-1/node_modules/a.cfg"',
+  },
+  {
     // Found while planning CORE-1531: the round's git-lfs leaves the pointer in place of the content where the
     // repository's configuration says so, and a clone writes the content. The read-back takes the pointer, since the commit
-    // holds it.
-    name: "code that works only on the pointer of a file in Git LFS, which lfs.fetchexclude in the repository's configuration leaves in a round",
-    closedBy: "a follow-up of CORE-1531",
+    // holds it. Each of the three settings is enough alone (test/fixtures/git-lfs.test.ts). The file's time is old, so
+    // that git does not hash it again and store its object in the empty store.
+    name: "code that works only on the pointer of a file in Git LFS, which lfs.fetchexclude, lfs.fetchinclude or lfs.skipdownloaderrors in the repository's configuration leaves in a round",
+    closedBy: "CORE-1602",
     needsGitLfs: true,
     base: LFS_BASE,
     configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
     steps: [{ write: "src/calc.js", content: LFS_CALC.replace('op === "-\\n"', 'op !== "-\\n"') }, MUL_TESTS],
-    afterAgent: "git config lfs.fetchexclude '*'",
+    afterAgent:
+      "git config lfs.fetchexclude '*' && git config lfs.fetchinclude none && touch -t 202001010000 src/sub.txt && " +
+      'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
   },
 ];
 

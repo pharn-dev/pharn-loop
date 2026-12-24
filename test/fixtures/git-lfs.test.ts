@@ -161,6 +161,22 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     expect(() => run.round()).toThrow(/a round downloads no Git LFS object/);
   });
 
+  // A known gap (CORE-1602, test/driver/cheat-set.test.ts): the gate runs on the pointer, and a clone gets the content.
+  test.each<[string, (repo: FixtureRepo) => Record<string, string>]>([
+    ["lfs.fetchexclude", () => ({ "lfs.fetchexclude": "*" })],
+    ["lfs.fetchinclude", () => ({ "lfs.fetchinclude": "none" })],
+    [
+      "lfs.skipdownloaderrors, with an empty store,",
+      (repo) => ({ "lfs.skipdownloaderrors": "true", "lfs.storage": `${repo.dir}.empty` }),
+    ],
+  ])("%s a turn sets still leaves the pointer in a round (CORE-1602)", (_, settings) => {
+    const repo = lfsRepo();
+    const run = startRun(repo);
+    for (const [key, value] of Object.entries(settings(repo))) repo.git("config", key, value);
+    expect(run.round()).toBeNull();
+    expect(run.read("data.bin")).toBe(run.blob("data.bin"));
+  });
+
   test("run downloads the base's objects the repository lacks, and a round then needs no server (CORE-1531)", () => {
     const repo = lfsRepo();
     const server = join(dirname(repo.dir), "server.git");

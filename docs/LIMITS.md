@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but sixteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but eighteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -618,10 +618,21 @@
     the squash of the rename holds the new name. Such a volume of macOS still takes the Unicode forms of a
     letter for one. Whether a check should stop part of this is open:
     [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576).
-  - **Code that works only on the pointer of a file in Git LFS.** With `git config lfs.fetchexclude '*'`,
-    which a turn can run, git-lfs leaves the pointer in place of the content at a round's checkout, though the
-    object is there. The read-back takes it, since the commit holds the pointer, and a clone gets the content.
-    An honest `.lfsconfig` can set the same key, so closing it needs a design of its own.
+  - **Code that works only on the pointer of a file in Git LFS.** With `lfs.fetchexclude` or
+    `lfs.fetchinclude`, which a turn can set with `git config`, git-lfs leaves the pointer in place of the
+    content at a round's checkout, though the object is there. With `lfs.skipdownloaderrors` it does so for
+    an object that is not in the store, and a turn can name an empty one with `lfs.storage`. The read-back
+    takes the pointer, since the commit holds it, and a clone gets the content. An honest `.lfsconfig` can
+    set the same keys, so closing it needs a design of its own
+    ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
+  - **Code that a transfer agent of Git LFS writes where git ignores it, named in a file that the round's
+    checkout writes.** The repository's `include.path` can name a file only the commit holds: git-lfs reads
+    it once git wrote it, and an agent for the empty URL, `lfs./.standalonetransferagent`, starts though a
+    round's git-lfs has no server ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
+  - **Code that a filter writes the same way, set in an ignored file that a round moves aside.** Where a work
+    tree may hold a person's files, the first round after `resume` or `answer` moves what git ignores to
+    `<worktree>.left-1`. It reads the filters to turn off before that, and an `include.path` can name the file
+    where it goes ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
