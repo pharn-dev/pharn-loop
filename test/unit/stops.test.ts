@@ -234,9 +234,14 @@ describe("validateState", () => {
       /version is 27, not 30/,
     ],
     [
-      "version 28, from before a run recorded the repository's hooks and git settings",
+      "version 28, from before a run recorded the person's replace refs, which says what to do with the run",
       { version: 28 },
-      /version is 28, not 30/,
+      /version is 28, not 30: the pharn-loop that started the run can go on with it or clean it, or remove it by hand/,
+    ],
+    [
+      "version 29, from before a run recorded the repository's hooks and git settings",
+      { version: 29 },
+      /version is 29, not 30/,
     ],
     ["no conversions", { conversions: undefined }, /conversions is not an object/],
     ["conversions with no filters", { conversions: { files: {}, keys: {} } }, /conversions\.filters is not an object/],
@@ -547,6 +552,7 @@ describe("validateState", () => {
     ["a branch that is not a string", { branch: null }, /branch is not a string/],
     ["a setup that is not a string", { setup: 1 }, /setup is not a string/],
     ["the setup phase without a setup", { phase: "setup", setup: null }, /phase is setup/],
+    ["a replace ref's object that is not an id", { replacedBeforeTurns: { abc: "" } }, /not two ids: "abc"/],
     ["a squash that is not a string", { squash: 1 }, /squash is not a string/],
     ["a squash on a run that has not stopped", { squash: "abc" }, /did not stop green/],
     [

@@ -464,6 +464,12 @@ export interface RunState {
   /** What those that the last step changed were and are, a line for people each, as the `gitSettingChanges` port says it. */
   gitSettingChanges: string[];
   /**
+   * The objects of the base that a replace ref in the repository stood in for just before the run's first agent turn, each
+   * with the one git showed, as the `replacedObjects` port gave them; null until then. They are the person's: the look at
+   * the end finds only another (CORE-1534).
+   */
+  replacedBeforeTurns: Record<string, string> | null;
+  /**
    * The submodules whose directory held other files than the commit the work tree's commit would then record for them,
    * each with an id of that commit and what it held, as the `unrecordedSubmodules` port gave them just before the run's
    * first agent turn, against the tree that commit would hold; null until then. What the setup command left there is
@@ -645,7 +651,10 @@ export function parseState(text: string): RunState {
 export function validateState(value: unknown): RunState {
   const state = record(value, "the state");
   if (state.version !== STATE_VERSION) {
-    throw new StateError(`version is ${JSON.stringify(state.version)}, not ${STATE_VERSION}`);
+    throw new StateError(
+      `version is ${JSON.stringify(state.version)}, not ${STATE_VERSION}: the pharn-loop that started the run can go on ` +
+        "with it or clean it, or remove it by hand as docs/LIMITS.md says",
+    );
   }
   if (!isRunId(state.id)) throw new StateError("id is not a run id");
   for (const field of [
@@ -716,6 +725,13 @@ export function validateState(value: unknown): RunState {
   }
   if (!Array.isArray(state.gitSettingChanges)) throw new StateError("gitSettingChanges is not a list");
   for (const [index, line] of state.gitSettingChanges.entries()) text(line, `gitSettingChanges[${index}]`);
+  if (state.replacedBeforeTurns !== null) {
+    for (const [id, to] of Object.entries(record(state.replacedBeforeTurns, "replacedBeforeTurns"))) {
+      if (id === "" || typeof to !== "string" || to === "") {
+        throw new StateError(`replacedBeforeTurns has an entry that is not two ids: ${JSON.stringify(id)}`);
+      }
+    }
+  }
   for (const field of ["submodulesBeforeTurns", "alteredSubmodulesBeforeTurns"] as const) {
     if (state[field] === null) continue;
     for (const [path, id] of Object.entries(record(state[field], field))) {
@@ -1101,6 +1117,7 @@ function stop(value: unknown): void {
     throw new StateError(`stop.cause ${reason.cause} belongs to the stop ${CAUSES[reason.cause]}, not ${reason.stop}`);
   }
   text(reason.step, "stop.step");
+  if (reason.why !== undefined) text(reason.why, "stop.why");
 }
 
 /** True for an absolute path with no NUL: a file a process can be started from. */

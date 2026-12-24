@@ -21,8 +21,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368),
   [CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376),
   [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383),
+  [CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534),
   [CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)): a run that an earlier version started cannot
-  be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
+  be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
   anything over a directory that holds a file git does not ignore, the root of the run's worktree or any
@@ -138,7 +139,7 @@ All notable changes to pharn-loop are recorded here. The format follows
 - An agent turn, or a test, can no longer change what git runs or says in the setup and gate commands
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git
   ignores, and the gate ran on it; with a `core.whitespace` a gate command's `git diff --check` passed. The run now records the
-  repository's hooks, its git settings and `.git/info/attributes` just before its first agent turn. When an agent turn, a later setup
+  repository's hooks, its git settings, `.git/info/attributes` and `grafts` just before its first agent turn. When an agent turn, a later setup
   command or a gate command adds, changes or removes one, the run stops
   `needs-person (gate-command-changed)` before the next command starts, and a turn that did is not committed. The stop names it, and the summary and
   `status` say what it was and is and how to go on. Your own hooks and helpers run as before, and nothing in your repository is changed.
@@ -159,6 +160,30 @@ All notable changes to pharn-loop are recorded here. The format follows
     own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), a ref a gate command compares with
     ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)), and a file named in `.git/info/exclude`
     ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
+- A run is no longer green when git in your repository would show you other code than the gate judged
+  ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)). An agent turn could make an honest change and, beside it,
+  store other code under the id of a file it delivers, point a replace ref at that file or at the squash, give it another
+  place in a multi-pack-index, have git read another git directory through a file `commondir`, or give a tag the name of
+  the run's branch. The run was rightly green, but `git show`, a checkout or a merge in that repository gave the other code,
+  and your next push could carry it on. Such a run now stops `terminal (git-error)` after its check, and the stop names
+  the objects, the files, the replace refs or the commit the name leads to. The squash commit is now made before the look,
+  under a ref of the run (`refs/pharn-loop/runs/<id>/candidate`), and the run's branch moves to it only after the look.
+  `resume` and `clean` look too before they squash a run, and `pharn-loop resume <id>` looks again at a run the look
+  stopped: put right what the stop names first. The look writes nothing to your repository. It costs about
+  0.3 s once per green run, 2 s for a change of 5,000 files and about 5 s for a tree of 80,000 files and 1 GB
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/after-green.md)). Your own replace refs stop
+  no run. One added or changed on such an object
+  while the run goes on stops it, by you too. One that a turn of an earlier run left counts as yours, so the summary and
+  `status` name what each of them is on, in a line that starts `replace refs:`. No ref may have the squash's id for a
+  name either: `git push` takes a tag or a branch of that name before the id. The squash's message now ends with a random
+  trailer, `Pharn-Loop-Nonce`, so its id cannot be known before it is made. Take a green run by the id of its squash,
+  with `^0` after it: `git push <remote> <squash id>^0:refs/heads/<name>` ([limits](./docs/LIMITS.md#the-driver-today)).
+- The summary of a green run, in `run`, `resume` and `status`, now names the settings, attributes and hooks of the
+  repository's git directory that were written since the run's first agent turn, in a line that starts
+  `git directory:` ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)): read them before you run git there, a push
+  included. Most of what a turn, a setup command or a gate command writes there stops the run
+  (CORE-1577, above). The line is for the rest: what you wrote meanwhile, a file written again as it was, and what no
+  comparison holds, such as `info/sparse-checkout` and `rr-cache/`.
 - A program that an earlier run's turn left in the repository's configuration no longer shapes the next run's gate
   ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). git runs it at the start of `run`, as the transport of a
   fetch or as a filter: a gate file it wrote where git ignores it, such as an `.npmrc` that passes every script, was

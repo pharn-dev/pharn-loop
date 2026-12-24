@@ -574,8 +574,10 @@ describe("a squash that fails", () => {
     expect(result.code).toBe(EXIT_STOPPED);
     expect(
       result.stdout.endsWith(
-        `not squashed: pharn-loop resume ${id}\n${testIntegrityLines(state)}${gateSandboxLine(state)}` +
-          `${configLines(state)}${testFirstLines(state)}`,
+        `not squashed: pharn-loop resume ${id}\n` +
+          // `git branch -D` writes it.
+          "git directory: written since the run's first agent turn: config: read them before you run git here, a push included\n" +
+          `${testIntegrityLines(state)}${gateSandboxLine(state)}${configLines(state)}${testFirstLines(state)}`,
       ),
     ).toBe(true);
     expect(result.stderr).toContain(
@@ -719,13 +721,15 @@ describe("resume refuses", () => {
     expect(readFileSync(statePath(repo, id), "utf8")).toBe("{");
   });
 
-  // Version 28 has no new field: a record of version 27 names no submodule where git tracks other files than its commit
-  // holds, so every later round of a run whose setup command stages one there would be red (CORE-1383).
-  test("a run an earlier build started, whose state is version 27, and changes nothing", async () => {
+  // A state of version 28 does not say which replace refs are the person's, so the look at the end would stop the run on
+  // them (CORE-1534).
+  test("a run an earlier build started, whose state is version 28, and changes nothing", async () => {
     const { repo, id } = await startAndKill(3, "before-step");
-    writeRunState(repo, { ...readRunState(repo, id), version: 27 } as unknown as RunState);
+    writeRunState(repo, { ...readRunState(repo, id), version: 28 } as unknown as RunState);
     const before = readFileSync(statePath(repo, id), "utf8");
-    const reason = "cannot read its state: version is 27, not 30";
+    const reason =
+      "cannot read its state: version is 28, not 30: the pharn-loop that started the run can go on with it or clean it, " +
+      "or remove it by hand as docs/LIMITS.md says";
     expect(await resumeRun(id, fixturePorts(repo))).toEqual({ kind: "refused", reason });
     expect(await runCli(["resume", id], repo)).toEqual({
       code: EXIT_STOPPED,

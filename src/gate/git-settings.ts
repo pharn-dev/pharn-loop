@@ -423,7 +423,8 @@ async function readSettings(
     await readFile(`${dir}/config`, null);
     await readFile(`${dir}/config.worktree`, null);
     await addDirectory(`${dir}/hooks`, null);
-    files.set(`${dir}/info/attributes`, null);
+    // Attributes say what git converts and compares, and a graft which commit comes before another.
+    for (const name of ["attributes", "grafts"]) files.set(`${dir}/info/${name}`, null);
   };
   /** Adds each of `files`, which are named, with what is there. */
   const addFiles = (): void => {

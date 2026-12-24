@@ -9,16 +9,17 @@ import { CONFIG_KEYS, CONFIG_PATH, type FileOnlyValues, type RunFlag, type RunVa
 import {
   answerBlocker,
   answerRun,
+  deliver,
   lackedBy,
   resumeBlocker,
   resumeRun,
   settingsRefusal,
-  squashGreen,
   startRun,
+  stoppedByLook,
 } from "./driver/driver.js";
 import { GATE_TIMEOUT_FLOOR_MS } from "./driver/gate-timeout.js";
 import { stepName } from "./driver/machine.js";
-import { iterationsRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
+import { candidateRef, iterationsRef, type ObjectCopy, type Ports, runRefs } from "./driver/ports.js";
 import { MAX_CRITERIA, MAX_GATES } from "./driver/prompt.js";
 import { isRunId, newRunId } from "./driver/run-id.js";
 import { createStore, makeDirDurably, type Store } from "./driver/run-store.js";
@@ -61,6 +62,7 @@ import {
   sandboxRefusal,
 } from "./gate/sandbox.js";
 import { shellWord } from "./gate/shell.js";
+import { otherGitDir, readAsShown, replacedObjects, writtenSince } from "./gate/shown.js";
 import {
   createGateChangesPort,
   gateWatch,
@@ -218,7 +220,8 @@ Usage:
       Show a run's state, where its branch and worktree are, and how it stopped. Without an id,
       the latest run.
   pharn-loop resume <id>
-      Continue a run whose driver was killed.
+      Continue a run whose driver was killed, or look again at one whose check passed and that is
+      not squashed.
   pharn-loop answer <id> ("<answers>" | --answer-file <file> | -)
       Answer the questions of a run stopped on them, and go on with it.
   pharn-loop clean [<id>] [--dry-run]
@@ -1857,15 +1860,23 @@ async function cleanOne(
     // A green run is squashed first, as a resume would. One whose squash cannot be done, or whose git cannot judge it,
     // keeps its iterations under its ref, so its last commit stays reachable once its worktree is gone.
     if (green && notSquashing === null) {
-      state = squashGreen(state, ports(store, io, context, commonDir));
+      state = await deliver(state, ports(store, io, context, commonDir));
     } else if (notSquashing !== null) {
       io.stderr(
         `pharn-loop: cannot squash the iterations of run ${id}: ${escapeControlCharacters(notSquashing.why)}\n`,
       );
-      const tip = state.steps.at(-1)?.commit ?? null;
+    }
+    if (stoppedByLook(state))
+      io.stderr(`pharn-loop: the iterations of run ${id} are not squashed: ${stopText(state)}\n`);
+    // Also a run the look stopped, now or before: the gate passed its last commit, and a turn may have left the branch.
+    const unsquashed = state.squash === null && (green || stoppedByLook(state));
+    const tip = state.steps.at(-1)?.commit ?? null;
+    if (unsquashed) {
+      // The iterations alone: a squash that was not delivered goes, as nothing says any more that it was not. So does any
+      // other ref with the run's name, first: git writes no ref where one is above or below it.
+      git.deleteRefs(root, runRefs(id), iterationsRef(id));
       if (tip !== null) git.keepIterations(commonDir, iterationsRef(id), tip);
     }
-    const unsquashed = state.stop?.stop === "green" && state.squash === null;
     if (state.squash !== null && unfinished.squashed !== state.squash) {
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
     }
@@ -1873,8 +1884,8 @@ async function cleanOne(
     removeStamp(state.root);
     io.stdout(`removed the worktree ${state.root}\n`);
     if (unsquashed) {
-      const tip = state.steps.at(-1)?.commit ?? "none";
-      io.stdout(`kept the refs under ${runRefs(id)}: the run is green and not squashed; its last commit is ${tip}\n`);
+      const how = state.stop?.stop === "green" ? "the run is green and" : "the run passed its last check and is";
+      io.stdout(`kept the refs under ${runRefs(id)}: ${how} not squashed; its last commit is ${tip ?? "none"}\n`);
     } else {
       const refs = git.deleteRefs(root, runRefs(id));
       io.stdout(`removed ${refs.length} ${refs.length === 1 ? "ref" : "refs"} under ${runRefs(id)}\n`);
@@ -2092,7 +2103,11 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     markIdle: ({ root }) => markIdle(root),
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
     descends: ({ ancestor, commit }) => git.isAncestor(commonDir, ancestor, commit),
+    squashCommit: (request) => git.squashCommit(commonDir, request),
     squash: (request) => git.squash(commonDir, request),
+    readAsShown: (request) => readAsShown(env, commonDir, request),
+    otherGitDir: () => otherGitDir(commonDir),
+    replacedObjects: ({ base }) => replacedObjects(env, commonDir, base),
     head: (root) => git.head(root),
     tree: (root, conversions) => git.tree(root, conversions),
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
@@ -2147,7 +2162,13 @@ function whereLines(state: RunState, git: Git, root: string): string {
   let lines = `branch: ${state.branch}\nworktree: ${state.root}\n${placeLines(state)}`;
   if (state.stop?.stop === "green") {
     lines += state.squash === null ? `not squashed: pharn-loop resume ${state.id}\n` : `squash: ${state.squash}\n`;
+    lines += replacedLine(state) + gitDirLine(state, git, root);
   } else if (state.stop !== null) {
+    if (stoppedByLook(state)) {
+      lines += `not squashed: put right what the stop names, then pharn-loop resume ${state.id} looks again\n`;
+      lines += notDeliveredLine(state, git, root);
+      lines += replacedLine(state) + gitDirLine(state, git, root);
+    }
     const last = state.steps.at(-1);
     if ((last?.kind === "check" || last?.kind === "check-tests") && last.report !== null) {
       lines += `check report: ${last.report}\n`;
@@ -2162,6 +2183,66 @@ function whereLines(state: RunState, git: Git, root: string): string {
     gateSandboxLine(state.gateSandbox, state.base) +
     configLines(state, git, root) +
     testFirstLines(state, git, root)
+  );
+}
+
+/**
+ * The line that names the ref of the squash the look stopped, when there is one: it was made to be looked at, and the look
+ * did not pass it, so it is not the run's result.
+ */
+function notDeliveredLine(state: RunState, git: Git, root: string): string {
+  const ref = candidateRef(state.id);
+  if (!git.holdsCommit(root, ref)) return "";
+  return (
+    `not delivered: ${ref} is the squash that look did not pass: do not push or merge it; ` +
+    `a resume makes it anew, and pharn-loop clean ${state.id} removes it\n`
+  );
+}
+
+/** The most files of the git directory, and the most replaced objects, a summary names; past it, how many more. */
+const MAX_NAMED_FILES = 20;
+
+/** `names` as a summary lists them, as text, up to MAX_NAMED_FILES of them. */
+function fewNamed(names: readonly string[]): string {
+  const named = names.slice(0, MAX_NAMED_FILES).map((name) => escapeControlCharacters(name));
+  if (names.length > MAX_NAMED_FILES) named.push(`and ${names.length - MAX_NAMED_FILES} more`);
+  return named.join(", ");
+}
+
+/**
+ * The line that names the objects of the base that a replace ref stood in for before the run's first agent turn. They count
+ * as the person's and stop no run, but a turn of an earlier run can have left one, and nothing tells the two apart
+ * (CORE-1611). None when there are none.
+ */
+function replacedLine(state: RunState): string {
+  const ids = Object.keys(state.replacedBeforeTurns ?? {});
+  if (ids.length === 0) return "";
+  return (
+    `replace refs: there before the run's first agent turn, on ${fewNamed(ids)} of the base: git here shows something ` +
+    "else for these than the gate judged; git replace -d removes one that is not yours\n"
+  );
+}
+
+/**
+ * The line of a run's summary that names the settings, attributes and hooks of the repository's git directory written since
+ * the run's first agent turn started. One that a turn or a command changed has stopped the run (CORE-1577), so for a green one
+ * they are what a person wrote since, what was written again as it was, and what no comparison holds; git a person runs
+ * there reads them, a push included, and the gate judged none (CORE-1534). None when there are none. Never throws: the
+ * lines after it say what the run delivers.
+ */
+function gitDirLine(state: RunState, git: Git, root: string): string {
+  const first = state.steps.find((step) => isAgentTurn(step.kind));
+  if (first === undefined) return "";
+  let written: string[];
+  try {
+    written = writtenSince(git.commonDir(root), Date.parse(first.startedAt), state.id);
+  } catch (error) {
+    written = [`(cannot be read: ${messageOf(error)})`];
+  }
+  if (written.length === 0) return "";
+  return (
+    `git directory: written since the run's first agent turn: ${fewNamed(written)}: ` +
+    "read them before you run git here, a push included\n"
   );
 }
 
@@ -2215,7 +2296,7 @@ function settingLines(state: RunState): string {
   if (state.stop === null || state.gitSettingChanges.length === 0) return "";
   const turn = isAgentTurn(state.steps.at(-1)?.kind ?? "entry");
   const work = turn
-    ? "The turn's work is in the worktree above, not committed"
+    ? "The turn's work is in the worktree above, as it left it"
     : "The branch above holds the turn's work";
   const asked = state.stop.cause === "task-unclear";
   return (
@@ -2549,7 +2630,13 @@ function questionLines(state: RunState): string {
 function stopLine(state: RunState): string {
   const stop = state.stop;
   if (stop === null) return "stop: none\n";
-  return `stop: ${stop.stop} (${stop.cause}): ${escapeControlCharacters(stop.step)}\n`;
+  return `stop: ${stop.stop} (${stop.cause}): ${stopText(state)}\n`;
+}
+
+/** Where the run stopped, and why the driver could not go on there when it recorded that, as text. */
+function stopText({ stop }: RunState): string {
+  if (stop === null) return "";
+  return escapeControlCharacters(stop.why === undefined ? stop.step : `${stop.step}: ${stop.why}`);
 }
 
 function refuse(io: Io, message: string): number {

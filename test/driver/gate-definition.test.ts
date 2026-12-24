@@ -833,7 +833,7 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
       '  git hook ".git/hooks/pre-commit": was not there; is a file of 1 byte, sha256 2d711642b726, mode 644\n' +
       '  git setting "core.hookspath": was "hooks" in ".git/config"; is "x\\u001b" in ".git/config"\n' +
       "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes the " +
-      "rest as yours. The turn's work is in the worktree above, not committed\n";
+      "rest as yours. The turn's work is in the worktree above, as it left it\n";
     expect(ran.stdout).toContain(says);
     expect((await runCli(["status", ran.state.id], repo)).stdout).toContain(says);
     expect(readFileSync(join(ran.state.root, "../setups"), "utf8")).toBe("ran\n");

@@ -864,10 +864,10 @@ describe("a file of the base that a clean filter would change and no turn did (C
       { stop: "green", cause: "gate-passed", step: "gate (iteration 2)" },
     ],
     [
-      "converts the file, whose filter that turn sets up",
+      "that sets the file's filter up stops it, and is not committed",
       (repo) => repo.git("config", "--remove-section", "filter.strip"),
-      "code\n",
-      // The setting itself stops the run since CORE-1577: the turn's commit holds the file converted.
+      OUTPUTS,
+      // The setting itself stops the run since CORE-1577. test/fixtures/git-run.test.ts holds that a commit converts the file.
       {
         stop: "needs-person",
         cause: "gate-command-changed",

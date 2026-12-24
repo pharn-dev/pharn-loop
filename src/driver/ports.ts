@@ -68,6 +68,42 @@ export interface AgentPort {
   unsupported: (request: Pick<AgentRequest, "adapter" | "cwd" | "output">) => Promise<string | null>;
 }
 
+export interface ShownRequest {
+  /** The run's branch. */
+  branch: string;
+  base: string;
+  /** The commit the last check judged. */
+  tip: string;
+  /** The commit the run delivers, on the base with the tree of `tip`, or `tip` when there is none to deliver. */
+  commit: string;
+  /** A copy that `copyTrees` made of the three commits. */
+  objects: string;
+  /** What `replacedObjects` gave before the first agent turn: these replace refs count as the person's. */
+  replaced: Record<string, string>;
+}
+
+/** An object that a replace ref stands in for: its path in the base or the commit, "" for the root, null for a commit. */
+export interface ReplacedObject {
+  id: string;
+  path: string | null;
+}
+
+/** What a person's git shows otherwise than it is recorded: nothing when all of them are empty. The first found is given. */
+export interface Shown {
+  /** The ids of the objects of the two trees that git there can find with other content, whichever copy it reads. */
+  mismatched: string[];
+  /** The objects of the two trees that a replace ref stands in for, but those a person's own did before the first turn. */
+  replaced: ReplacedObject[];
+  /** The parents git gives the commit, with a space between them, when they are not the ones it records; null when they are. */
+  parents: string | null;
+  /** The commit the branch's name leads to, when it does not lead to the branch; null when it does. */
+  name: string | null;
+  /** The refs that git takes the commit's id for, or a short form of it: a push of the id sends what they lead to. */
+  taken: string[];
+  /** The changed files whose mode, id or content is another. */
+  files: string[];
+}
+
 /** What a squash needs: the run's branch, its base, the last commit of its iterations and the ref that keeps them. */
 export interface SquashRequest {
   /** The branch as a short name, `pharn-loop/<slug>-<suffix>`. */
@@ -77,12 +113,19 @@ export interface SquashRequest {
   tip: string;
   /** The ref that keeps the iteration commits reachable after the squash. */
   ref: string;
+  /** The ref that keeps the squash commit until the branch moves to it: a person's `git gc` could remove it meanwhile. */
+  candidate: string;
   message: string;
 }
 
 /** The ref that keeps the iteration commits of run `id` reachable once its branch is squashed. */
 export function iterationsRef(id: string): string {
   return `${runRefs(id)}iterations`;
+}
+
+/** The ref of the commit that run `id` is to deliver, while the driver looks at it, and after a look that stopped the run. */
+export function candidateRef(id: string): string {
+  return `${runRefs(id)}candidate`;
 }
 
 /** The prefix of every ref of run `id`. `clean` deletes the refs under it. */
@@ -340,11 +383,34 @@ export interface Ports {
    */
   descends: (request: { ancestor: string; commit: string }) => boolean;
   /**
-   * Replaces the branch's iterations with one commit holding the last iteration's tree, keeps the iterations under
-   * `ref`, and returns the new commit. Done again after it was done, it returns the same commit. Throws when it cannot,
-   * with the iterations kept under `ref` all the same. It needs the repository only, not the run's worktree.
+   * The commit that `squash` is to put in the place of the branch's iterations: it holds the last iteration's tree, and
+   * only `candidate` leads to it yet. The one the branch is at when it was squashed before, null when the branch is at neither. Throws
+   * when it cannot be made.
    */
-  squash: (request: SquashRequest) => string;
+  squashCommit: (request: SquashRequest) => string | null;
+  /**
+   * Moves the branch from its last iteration to `commit`, which `squashCommit` gave and `readAsShown` read, and keeps the
+   * iterations under `ref`. Done again after it was done, it changes nothing. Throws when it cannot, with the iterations
+   * kept under `ref` all the same. It needs the repository only, not the run's worktree.
+   */
+  squash: (request: SquashRequest & { commit: string | null }) => void;
+  /**
+   * What git in the repository shows a person of the change `base..commit`, where it is not what `objects` records
+   * (CORE-1534). Read once the last check has passed, and before each squash: a turn can write to the git directory beside
+   * an honest change. It writes nothing there, runs no program the repository names and fetches nothing. Rejects when git
+   * cannot read what a person's would.
+   */
+  readAsShown: (request: ShownRequest) => Promise<Shown>;
+  /**
+   * The git directory that git in the repository, or in a linked worktree of it, takes for the shared one in its place, as
+   * a file `commondir` there names it, or null when it takes the repository's own. Throws when it cannot be read.
+   */
+  otherGitDir: () => string | null;
+  /**
+   * The objects of the commit `base` that a replace ref in the repository stands in for, each with the one git shows, or
+   * the id of zeros when git shows none. Rejects when git cannot read them.
+   */
+  replacedObjects: (request: { base: string }) => Promise<Record<string, string>>;
   /** HEAD of the work tree at `root`. Throws when it cannot be read. */
   head: (root: string) => string;
   /**
