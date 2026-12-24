@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but eighteen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but sixteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -400,8 +400,10 @@
   turn rewrites, also as a Git LFS extension, a Python module it adds that `python3 -m nbstripout` loads, or
   a `git-lfs` it puts first on the `PATH`. So is code that a program git-lfs would start to download a
   missing object writes there ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)): a script of the
-  repository that your global `core.sshCommand` runs, or, for a `file://` server, a `git-lfs` the turn puts
-  first on the `PATH`. So is code that a process a filter left running wrote where
+  repository that your global `core.sshCommand` runs, for a `file://` server a `git-lfs` the turn puts
+  first on the `PATH`, or a transfer agent named in a file that only the commit holds, which the repository's
+  `include.path` names. So is code that a filter writes there which such an `include.path` names in a file git
+  ignores, once the round after `answer` moved that file beside the worktree. So is code that a process a filter left running wrote where
   git ignores it, once a gate command had made its directory: the driver kills that process when git ends,
   unless the driver is stopped meanwhile, and then the run is not judged
   ([CORE-1379](https://linear.app/pharn-dev/issue/CORE-1379)). So is code that a clean filter the turn sets in the git
@@ -625,14 +627,6 @@
     takes the pointer, since the commit holds it, and a clone gets the content. An honest `.lfsconfig` can
     set the same keys, so closing it needs a design of its own
     ([CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
-  - **Code that a transfer agent of Git LFS writes where git ignores it, named in a file that the round's
-    checkout writes.** The repository's `include.path` can name a file only the commit holds: git-lfs reads
-    it once git wrote it, and an agent for the empty URL, `lfs./.standalonetransferagent`, starts though a
-    round's git-lfs has no server ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
-  - **Code that a filter writes the same way, set in an ignored file that a round moves aside.** Where a work
-    tree may hold a person's files, the first round after `resume` or `answer` moves what git ignores to
-    `<worktree>.left-1`. It reads the filters to turn off before that, and an `include.path` can name the file
-    where it goes ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
@@ -963,12 +957,25 @@
        and the round checks that out.
 
        Git LFS starts programs of its own settings too, and a turn can write those
-       ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), or change what they run. At a round's
-       checkout and when the driver reads a tree id, an extension (`lfs.extension.*`) copies its input,
-       whatever configuration names it, and git-lfs has no server and no transfer agent, so a round
-       downloads no object ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)) and starts nothing to
-       do it with: no `ssh`, credential helper, askpass or transfer agent, and no `git-lfs` of the `PATH`,
-       whatever names the server or the program. `run` downloads the base's objects before the first step,
+       ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), or change what they run. So at a round's
+       checkout and when the driver reads a tree id, git-lfs does not read git's configuration
+       ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)). It reads a file the driver wrote just
+       before, in a temporary directory that goes once the call ends. That file holds an empty `lfs.url`,
+       and `lfs.storage`, `lfs.fetchinclude`, `lfs.fetchexclude`, `lfs.skipdownloaderrors` and
+       `core.sharedRepository` as git's configuration sets them then, the `fetch` ones and
+       `skipdownloaderrors` also as the commit's own `.lfsconfig` does. So git-lfs knows no extension,
+       server, transfer agent, `ssh` or credential helper, also when a file that the checkout itself writes
+       names one, and downloads no object. The driver asks git each time whether it reads that file, and
+       stops the run when it does not.
+
+       One of these five settings with a line break in its value, or a byte that is not UTF-8, stops the run
+       too: a git-lfs before 3.8.1 takes what follows a line break for a setting of its own. Only git-lfs
+       3.8.1 was run. What older ones do was read in their source, not run: they get their settings from
+       `git config` as well, so they read the same file. It also keeps from git-lfs up to 2.13.3 a transfer
+       agent that your global configuration names for one server, which that version looks up by the remote's
+       URL.
+
+       `run` downloads the base's objects before the first step,
        with your whole configuration, and Git LFS keeps what a turn commits. An object missing at a round
        fails its checkout, and the run stops `terminal (git-error)`, naming the file. That stops an honest
        run in three rare cases: when a person deletes the objects during the run, such as with

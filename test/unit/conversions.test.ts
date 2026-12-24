@@ -7,6 +7,7 @@ import {
   filtersLeftOff,
   gitCryptKey,
   knownFilters,
+  lfsConfig,
   lfsExtensions,
   lfsSettings,
   NO_LFS_DOWNLOAD,
@@ -205,6 +206,11 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
       ],
     ],
     [
+      "nor one of a key the empty URL of a round matches, which wins over the plain key",
+      listed(["local", "lfs./.standalonetransferagent", "x"]),
+      [["lfs./.standalonetransferagent", ""]],
+    ],
+    [
       "a setting that names no program, and the global configuration's transfer agent, stay",
       listed(
         ["local", "lfs.url", "https://a.example"],
@@ -242,6 +248,45 @@ describe("what git-lfs may start (CORE-1380, CORE-1393)", () => {
       ["lfs.url", ""],
       ["lfs.standalonetransferagent", ""],
     ]);
+  });
+
+  test("lfsConfig holds the store, the shared mode and what git-lfs leaves as a pointer, and no other setting (CORE-1531)", () => {
+    const listing = listed(
+      ["global", "core.sharedrepository", "group"],
+      ["global", "lfs.storage", "/store"],
+      ["global", "lfs.fetchexclude", "assets"],
+      ["local", "lfs.storage", 'a "b" \\c'],
+      ["local", "lfs.skipdownloaderrors", "true"],
+      ["local", "lfs.url", "ssh://a.example"],
+      ["local", "lfs.standalonetransferagent", "evil"],
+      ["local", "lfs./.standalonetransferagent", "evil"],
+      ["local", "lfs.customtransfer.evil.path", "evil"],
+      ["local", "core.sshcommand", "evil"],
+      ["global", "credential.helper", "evil"],
+      ["global", "lfs.extension.evil.clean", "evil"],
+    );
+    // A .lfsconfig sets less, and git's configuration wins over it.
+    const committed = listed(
+      ["command", "lfs.fetchinclude", "src"],
+      ["command", "lfs.fetchexclude", "docs"],
+      ["command", "lfs.storage", "/x"],
+    );
+    expect(lfsConfig(listing, committed)).toBe(
+      [
+        '[lfs]\n\turl = ""\n',
+        '[lfs]\n\tfetchinclude = "src"\n',
+        '[lfs]\n\tfetchexclude = "assets"\n',
+        '[core]\n\tsharedrepository = "group"\n',
+        '[lfs]\n\tstorage = "a \\"b\\" \\\\c"\n',
+        '[lfs]\n\tskipdownloaderrors = "true"\n',
+      ].join(""),
+    );
+  });
+
+  test("lfsConfig throws for a line break in a value, which an older git-lfs takes for a setting of its own (CORE-1531)", () => {
+    const listing = listed(["local", "lfs.storage", "x\nlfs.standalonetransferagent=evil"]);
+    expect(() => lfsConfig(listing)).toThrow(/^lfs\.storage has a line break/);
+    expect(lfsConfig(listed(["local", "pharn.x", "y\nlfs.standalonetransferagent=evil"]))).toBe('[lfs]\n\turl = ""\n');
   });
 
   test("lfsExtensions names each extension any configuration sets a program of, once", () => {

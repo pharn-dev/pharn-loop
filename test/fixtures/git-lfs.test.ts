@@ -1,6 +1,6 @@
 // A run on a project whose own configuration sets Git LFS up, with the real git-lfs: git runs its `process` filter
 // (CORE-1369), and no round runs an extension of Git LFS (CORE-1393), or a program that only the repository's configuration
-// has git-lfs start (CORE-1380), or downloads an object (CORE-1531).
+// has git-lfs start (CORE-1380), or downloads an object (CORE-1531): git-lfs reads its settings from the driver's file.
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -11,6 +11,14 @@ import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js"
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
 
 const CONTENT = "the content Git LFS keeps\n";
+
+/** What `git lfs install` sets in the global configuration. */
+const globalLfs = {
+  "filter.lfs.clean": "git-lfs clean -- %f",
+  "filter.lfs.smudge": "git-lfs smudge -- %f",
+  "filter.lfs.process": "git-lfs filter-process",
+  "filter.lfs.required": "true",
+};
 
 function lfsRepo(): FixtureRepo {
   const repo = createFixtureRepo({ "code.txt": "ok\n", ".gitattributes": "*.bin filter=lfs -text\n" });
@@ -108,6 +116,14 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
       ],
     ],
     [
+      // The empty URL of a round matches such a key, which wins over lfs.standalonetransferagent.
+      "a custom transfer agent for a server with no address",
+      (path) => [
+        ["lfs.customtransfer.evil.path", path],
+        ["lfs./.standalonetransferagent", "evil"],
+      ],
+    ],
+    [
       "an ssh",
       (path) => [
         ["lfs.url", "ssh://git@127.0.0.1:1/x"],
@@ -175,6 +191,60 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
     for (const [key, value] of Object.entries(settings(repo))) repo.git("config", key, value);
     expect(run.round()).toBeNull();
     expect(run.read("data.bin")).toBe(run.blob("data.bin"));
+  });
+
+  test("git-lfs reads no setting from a file the checkout itself writes, also for a submodule the run moved (CORE-1531)", () => {
+    const lib = lfsRepo();
+    const repo = createFixtureRepo({ "code.txt": "ok\n" });
+    onTestFinished(repo.cleanup);
+    setGlobally(repo, { ...globalLfs, "protocol.file.allow": "always" });
+    repo.git("submodule", "add", "--quiet", `file://${lib.dir}`, "lib");
+    repo.git("commit", "--quiet", "--message", "lib");
+    const { path, ran } = program(repo);
+    const run = startRun(repo);
+    const inLib = (...args: string[]): string => repo.git("-C", join(run.root, "lib"), ...args);
+    repo.git("-C", run.root, "submodule", "update", "--quiet", "--init");
+    run.write(
+      "lib/a.cfg",
+      `[lfs "customtransfer.evil"]\n\tpath = ${path}\n[lfs "/"]\n\tstandalonetransferagent = evil\n`,
+    );
+    inLib("add", "a.cfg");
+    inLib("commit", "--quiet", "--message", "a.cfg");
+    run.commit();
+    rmSync(join(run.root, "lib/a.cfg"));
+    inLib("config", "include.path", join(run.root, "lib/a.cfg"));
+    rmSync(join(inLib("rev-parse", "--absolute-git-dir").trim(), "lfs"), { recursive: true });
+    expect(() => run.round()).toThrow(/data\.bin/);
+    expect(ran()).toBe(false);
+  });
+
+  test("a commit's .lfsconfig holds in a round for a file git writes before it too, and none of its own configuration is changed (CORE-1531)", () => {
+    const repo = createFixtureRepo({
+      ".gitattributes": "*.bin filter=lfs -text\n",
+      ".lfsconfig": "[lfs]\n\tfetchexclude = (app)\n",
+      "(app)/a.txt": "a\n",
+    });
+    onTestFinished(repo.cleanup);
+    installGitLfs(repo, { "(app)/x.bin": CONTENT });
+    const run = startRun(repo);
+    rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
+    const config = readFileSync(join(repo.dir, ".git/config"), "utf8");
+    expect(run.round()).toBeNull();
+    expect(run.read("(app)/x.bin")).toBe(run.blob("(app)/x.bin"));
+    expect(readFileSync(join(repo.dir, ".git/config"), "utf8")).toBe(config);
+  });
+
+  test("run refuses a git that does not give git-lfs the driver's file: git-lfs would read a turn's settings (CORE-1531)", () => {
+    const repo = lfsRepo();
+    const bin = join(dirname(repo.dir), "other-git");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nunset GIT_CONFIG\nexec '${repo.git("--exec-path").trim()}/git' "$@"\n`,
+      { mode: 0o755 },
+    );
+    repo.env.PATH = `${bin}${delimiter}${repo.env.PATH}`;
+    expect(() => startRun(repo)).toThrow(/^git does not read its settings from the file GIT_CONFIG names/);
   });
 
   test("run downloads the base's objects the repository lacks, and a round then needs no server (CORE-1531)", () => {

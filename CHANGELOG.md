@@ -197,6 +197,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   your global configuration, or an `ssh` or `git-lfs` of the `PATH`, and a turn can change what these run: such a program
   could write code where git ignores it, and the run ended green on it. `run` still downloads the base's objects at its
   start, with your configuration. An object missing in a round stops the run `terminal (git-error)`, naming the file.
+  git-lfs reads its settings in a round from a file the driver writes, so a setting that a turn hides in another's value,
+  or that a file the checkout writes brings, starts nothing. A line break in a setting that file takes from git's
+  configuration, such as `lfs.storage`, stops the run.
+- The first round after `resume` or `answer` no longer runs a filter that is set in a file it moved beside the worktree,
+  where an `include.path` of the repository's configuration can name it
+  ([CORE-1531](https://linear.app/pharn-dev/issue/CORE-1531)).
 - `run` names the filter when it refuses a base whose Git LFS is set up in the repository's configuration with a command
   no round runs. It said to commit the output of `git add --renormalize .`, which changed nothing.
 - An agent turn that removes or rewrites the base round's coverage report, which the check at entry keeps

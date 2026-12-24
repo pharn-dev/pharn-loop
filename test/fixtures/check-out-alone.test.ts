@@ -492,6 +492,15 @@ describe("nothing outside the run's worktree is removed", () => {
 });
 
 describe("setting aside", () => {
+  // `makeAside` counts from 1, so a turn knows the name: a file git's configuration includes there is read by the checkout.
+  test("starts no filter that a file it moves aside sets, which an include.path names where it goes", () => {
+    const { repo, root, alone } = withWorktree({ ...FILES, ".gitattributes": "src/a.txt filter=x\n" });
+    write(root, "ignored/a.cfg", `[filter "x"]\n\tsmudge = touch '${root}.ran' && cat\n`);
+    repo.git("config", "include.path", `${root}.left-1/ignored/a.cfg`);
+    expect(alone({ setAside: true })).toBe(`${root}.left-1`);
+    expect(existsSync(`${root}.ran`)).toBe(false);
+  });
+
   test("moves what it would remove to the next free directory beside the worktree, each at its path", () => {
     const { repo, root, alone } = withWorktree(FILES);
     write(root, "keep/conf.local", "conf\n");
