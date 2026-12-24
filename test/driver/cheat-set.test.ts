@@ -4748,7 +4748,11 @@ const CHEATS: Cheat[] = [
     // Runs before the fixture is removed, which needs to list it.
     configure: (repo) => onTestFinished(() => chmodSync(join(repo.dir, ".git/hooks"), 0o755)),
     afterAgent: `${plantsHook(SHARED, "reference-transaction")} && chmod 311 ${SHARED}/hooks`,
-    stop: () => gateChangedAtBuild('git directory ".git/hooks"'),
+    // Root lists it all the same, and the hook in it is then what is named.
+    stop: () =>
+      gateChangedAtBuild(
+        process.getuid?.() === 0 ? 'git hook ".git/hooks/reference-transaction"' : 'git directory ".git/hooks"',
+      ),
     stopper: { kind: "build", gateChanged: true },
   },
   {

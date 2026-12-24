@@ -129,7 +129,7 @@ function placeOf(path: string): string {
 }
 
 interface Content {
-  kind: "absent" | "file" | "directory" | "other";
+  kind: "absent" | "file" | "directory" | "other" | "unreadable";
   /** All that counts of it, and what a stop shows of it. */
   what: string;
   shows: string;
@@ -148,8 +148,9 @@ function contentOf(path: string): Content {
     return { kind: "file", what: `${runs} ${hash}`, shows };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "unreadable";
-    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "absent", what: "absent", shows: "not there" };
-    return { kind: "other", what: code, shows: `not readable (${code})` };
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "ENAMETOOLONG")
+      return { kind: "absent", what: "absent", shows: "not there" };
+    return { kind: "unreadable", what: code, shows: `not readable (${code})` };
   }
 }
 
@@ -219,12 +220,14 @@ const fromHome = (path: string, home: string): string => (path.startsWith("~/") 
  * people: each hook, each setting but the harmless ones, and each file where a turn can write that a setting or a variable
  * names. That is in the repository's git directory, its main work tree and this one. With `before`, what this gave before a
  * setup command that may have written it, a setting that may go stays on record as it was: taken away before that command
- * and set to another value after it, it would else count as one that is new. Throws when git cannot say.
+ * and set to another value after it, it would else count as one that is new. Throws when git cannot say, and, but with
+ * `before` null, which is a reading to compare, when a hook or a file cannot be read: what it then holds could change
+ * unseen.
  */
 export function gitSettings(
   cwd: string,
   env: NodeJS.ProcessEnv,
-  before: Readonly<Record<string, GitSetting>> = {},
+  before: Readonly<Record<string, GitSetting>> | null = {},
 ): Record<string, GitSetting> {
   const judged = withoutFetch(judgeEnv(env));
   // It makes `git config`, and no other command, read only the file it names.
@@ -259,6 +262,10 @@ export function gitSettings(
     if (known.passes !== passes) known.passes = null;
     found.set(label, known);
   };
+  /** Keeps from the record what cannot be read, for `why`: nothing would show that it changed. */
+  const unread = (kind: string, path: string, why: string): void => {
+    if (before !== null) throw new Error(`git ${kind} ${shown(text(path))} is ${why}, so no change of it would show`);
+  };
   /** `path` as people read it: from the main work tree, or from this one. */
   const named = (path: string): string =>
     [main, root].filter((dir) => isBelow(dir, path)).map((dir) => relative(dir, path))[0] ?? path;
@@ -286,6 +293,7 @@ export function gitSettings(
     } catch (error) {
       // git starts a hook by its name, whoever may list the directory.
       const code = (error as NodeJS.ErrnoException).code ?? "unreadable";
+      unread("directory", path, `not listed (${code})`);
       add("directory", named(path), code, `not listed (${code})`);
     }
   };
@@ -324,14 +332,17 @@ export function gitSettings(
     if (content.kind === "absent") add("file", named(at), content.what, content.shows, comes);
     readSettings(at, comes);
   };
+  /** What a file includes depends on the directory it is reached through, and two names of one lead to the same. */
+  const identityOf = (path: string): string => `${placeOf(dirname(path))}/${basename(path)}`;
   const read = new Set<string>();
   /**
    * Follows what the file at `path`, outside the repository, includes and names in it, whatever its condition says: a
    * command can make another repository, where it holds. The file itself is a person's, and is not on record.
    */
   const followOutside = (path: string): void => {
-    if (read.has(path) || contentOf(path).kind !== "file") return;
-    read.add(path);
+    const known = identityOf(path);
+    if (read.has(known) || contentOf(path).kind !== "file") return;
+    read.add(known);
     try {
       for (const setting of settingsOf(cwd, judged, "--file", text(path))) take({ ...setting, file: path }, null);
     } catch {
@@ -340,8 +351,7 @@ export function gitSettings(
   };
   /** Adds the settings of the file at `path`, and of those it includes, whatever their condition says. */
   const readSettings = (path: string, comes: GitSetting["passes"]): void => {
-    // What it includes depends on the directory it is reached through, and two names of one lead to the same.
-    const known = `${placeOf(dirname(path))}/${basename(path)}`;
+    const known = identityOf(path);
     if (read.has(known)) return;
     read.add(known);
     addPlace("file", path, comes);
@@ -391,7 +401,8 @@ export function gitSettings(
   const ignored = new Set(hooks.length === 0 ? [] : ignoredOf(cwd, judged, hooks));
   for (const [path, { kind, comes }] of files) {
     if (ignored.has(path)) continue;
-    const { what, shows } = contentOf(path);
+    const { kind: found, what, shows } = contentOf(path);
+    if (found === "unreadable") unread(kind, path, shows);
     const place = placeOf(path);
     const through = place === path ? "" : ` at ${shown(text(place))}`;
     add(kind, named(path), [place, what], `${shows}${through}`, comes);
@@ -405,7 +416,7 @@ export function gitSettings(
       passes,
     };
   }
-  for (const [label, setting] of Object.entries(before)) {
+  for (const [label, setting] of Object.entries(before ?? {})) {
     if (setting.passes === "added or removed" && !Object.hasOwn(out, label)) out[label] = setting;
   }
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));

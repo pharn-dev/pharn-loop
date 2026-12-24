@@ -431,7 +431,7 @@ const inRepository = (body: () => void) => (): void => {
 };
 /** What differs from `recorded` now, with what it was and is. */
 const changes = (recorded: Record<string, GitSetting>): SettingChange[] =>
-  settingChanges(recorded, gitSettings(tree, env));
+  settingChanges(recorded, gitSettings(tree, env, null));
 /** The names of what differs from `recorded` now. */
 const since = (recorded: Record<string, GitSetting>): string[] => changes(recorded).map(({ name }) => name);
 
@@ -469,6 +469,39 @@ describe("what a turn adds or changes is named", () => {
       expect(since(recorded)).toContain('git directory ".git/hooks"');
       rmSync(join(git, "hooks"));
       renameSync(join(git, "was"), join(git, "hooks"));
+    }),
+  );
+
+  test.skipIf(process.getuid?.() === 0)(
+    "no record is made of a hooks directory nobody may list or a hook nobody may read, whose change would not show",
+    inRepository(() => {
+      harmless(join(git, "hooks/pre-commit"));
+      chmodSync(join(git, "hooks/pre-commit"), 0o311);
+      expect(() => gitSettings(tree, env)).toThrow(
+        /pre-commit" is not readable \(EACCES\), so no change of it would show/,
+      );
+      chmodSync(join(git, "hooks/pre-commit"), 0o755);
+      chmodSync(join(git, "hooks"), 0o311);
+      expect(() => gitSettings(tree, env)).toThrow(/hooks" is not listed \(EACCES\), so no change of it would show/);
+    }),
+  );
+
+  test(
+    "files outside the repository that include each other by many names are each read once",
+    inRepository(() => {
+      const chain = join(top, "chain");
+      for (const dir of ["a", "b"]) mkdirSync(join(chain, dir), { recursive: true });
+      for (let n = 0; n < 30; n += 1) {
+        const next = n === 29 ? join(git, "more") : "";
+        const both = ["a", "b"].map((dir) => `\tpath = ${next || `${dir}/../${n + 1}.cfg`}\n`).join("");
+        writeFileSync(join(chain, `${n}.cfg`), `[include]\n${both}`);
+      }
+      writeFileSync(join(git, "more"), "");
+      globally(`[includeIf "gitdir:**/gen/other/.git"]\n\tpath = ${join(chain, "0.cfg")}\n`);
+      const recorded = gitSettings(tree, env);
+      writeFileSync(join(git, "more"), fsmonitor());
+      expect(since(recorded)).toEqual(['git setting "core.fsmonitor"']);
+      rmSync(chain, { recursive: true });
     }),
   );
 

@@ -2097,7 +2097,7 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
     gitSettings: ({ root, before }) => gitSettings(root, env, before ?? {}),
-    gitSettingChanges: ({ root, before }) => settingChanges(before, gitSettings(root, env)),
+    gitSettingChanges: ({ root, before }) => settingChanges(before, gitSettings(root, env, null)),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),

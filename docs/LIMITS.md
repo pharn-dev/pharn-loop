@@ -1471,7 +1471,9 @@
     removes that one. Nothing is turned off, and nothing in your repository is written: your hooks and helpers run in
     these commands as they do for you.
     - **When.** They are recorded just before the run's first agent turn, after the entry's setup and gate commands, and
-      compared right after each agent turn and each gate command, before anything else starts. After each later setup command
+      compared right after each agent turn, once the driver has committed it, and right after each gate command, before
+      the next setup or gate command starts. So a clean filter that a turn sets still runs when the driver commits that turn.
+      A hook or a hooks directory that nobody may read when it is recorded stops the run `terminal (git-error)`. After each later setup command
       they are recorded again, and not compared: so what is written between a record and the next comparison is a turn's
       or a gate command's and stops the run, and what a setup command writes is its own and stops nothing, a
       `core.hooksPath` that husky sets again each round or a hook with a time in it included. `resume` and `answer`

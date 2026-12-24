@@ -140,7 +140,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   ignores, and the gate ran on it; with a `core.whitespace` a gate command's `git diff --check` passed. The run now records the
   repository's hooks, its git settings and `.git/info/attributes` just before its first agent turn, and again after each later setup
   command. When an agent turn or a gate command adds, changes or removes one, the run stops
-  `needs-person (gate-command-changed)` before the next command starts. The stop names it, and the summary and `status` say what it was
+  `needs-person (gate-command-changed)` before the next setup or gate command starts. The stop names it, and the summary and `status` say what it was
   and is and how to go on. Your own hooks and helpers run as before, and nothing in your repository is changed.
   - **These commands of a turn now stop a run**: the first install of husky, lefthook, pre-commit, Git LFS, git-crypt or nbstripout in the repository;
     `git config` of nearly anything but an identity; `git push -u` or `--set-upstream-to` on the run's own branch, and `git switch -c`
