@@ -13,7 +13,7 @@ import { type GitDir, makeGitDir, readThroughCopy } from "./git-dir.js";
 import { isAncestor } from "./git-read.js";
 import { hiddenFiles } from "./hidden-text.js";
 import { shellWord } from "./shell.js";
-import { type StaleFile, staleCoverage } from "./stale-coverage.js";
+import { type StaleFile, staleCoverage, tooLargeToCompare } from "./stale-coverage.js";
 
 // The check after a green round of gate commands: pharn-guard, called as its published command at the version this
 // package pins as a dependency, never imported (its packages other than the command are private). It is started with
@@ -196,7 +196,18 @@ export function createCheckPort(
       return notJudged(notHeld);
     }
     // At entry, the digest of the report kept for later checks: every result from here on carries it to the driver.
-    const kept = request.entry ? keepBaseCoverage(coverage, request.baseCoverage) : null;
+    let kept: string | null = null;
+    if (request.entry) {
+      const bytes = readFileSync(coverage);
+      // No later round could be held against such a report, so the run ends here, before any agent turn.
+      const large = tooLargeToCompare(bytes);
+      if (large !== null) {
+        const why = `cannot hold a later round's coverage report against the base round's, ${JSON.stringify(request.coverage)}: ${large}`;
+        request.output(`pharn-loop: ${why}\n`);
+        return notJudged(why);
+      }
+      kept = keepBaseCoverage(bytes, request.baseCoverage);
+    }
     const done = (result: CheckResult): CheckResult => (kept === null ? result : { ...result, keptCoverage: kept });
     if (!request.entry) {
       // The kept report is under the git directory, which an agent turn can write: only the one the check at entry kept,
@@ -656,11 +667,10 @@ export function failsForNoChangeOnly(path: string): boolean {
 }
 
 /**
- * Keeps a copy of the base round's coverage report, at `coverage`, in `kept`, readable by the run's user only: what
+ * Keeps a copy of the base round's coverage report, `bytes`, in `kept`, readable by the run's user only: what
  * `staleCoverage` holds a later round's report against. Returns the SHA-256 digest of the bytes it wrote, as hex.
  */
-function keepBaseCoverage(coverage: string, kept: string): string {
-  const bytes = readFileSync(coverage);
+function keepBaseCoverage(bytes: Buffer, kept: string): string {
   writeFileSync(kept, bytes, { mode: FILE_MODE });
   chmodSync(kept, FILE_MODE);
   return createHash("sha256").update(bytes).digest("hex");

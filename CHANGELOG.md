@@ -163,6 +163,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   base's is still a new one. Still open: a copy with a function or branch record or a line's checksum made up, one that
   names other files than the base's report, and any copy when the base sets `coverage.root`
   ([limits](./docs/LIMITS.md#the-driver-today)).
+- A very large lcov report no longer ends pharn-loop with a crash for lack of memory where it compares the report with the
+  base's ([CORE-1622](https://linear.app/pharn-dev/issue/CORE-1622)). One larger than 64 MB stops the run
+  `terminal (check-error)` with the report's size, before any agent turn when the base's own is that large: have the
+  test command measure less of the project ([limits](./docs/LIMITS.md#the-driver-today)).
 - A program that an earlier run's turn left in the repository's configuration no longer shapes the next run's gate
   ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). git runs it at the start of `run`, as the transport of a
   fetch or as a filter: a gate file it wrote where git ignores it, such as an `.npmrc` that passes every script, was

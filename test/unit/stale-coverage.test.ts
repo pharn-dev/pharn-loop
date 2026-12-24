@@ -36,7 +36,7 @@ describe("parseLcov", () => {
       [ROOT],
     );
     expect([...(records?.keys() ?? [])]).toEqual(["src/a.ts", "src/b.ts", "lib/c.js"]);
-    expect([...(records?.get("src/a.ts")?.lines ?? [])]).toEqual([2, 3]);
+    expect([...(records?.get("src/a.ts")?.hits.keys() ?? [])]).toEqual([2, 3]);
     // The whole record is kept to compare, its hits and function records included.
     expect(records?.get("src/a.ts")?.text).toBe("FN:1,a\nDA:2,3\nDA:3,0");
   });
@@ -51,12 +51,12 @@ describe("parseLcov", () => {
 
   test("reads a record with a bad line number or hit count as no line record", () => {
     const records = parseLcov("SF:a.js\nDA:0,1\nDA:x,1\nDA:2,-1\nDA:3,1\nend_of_record\n", [ROOT]);
-    expect([...(records?.get("a.js")?.lines ?? [])]).toEqual([3]);
+    expect([...(records?.get("a.js")?.hits.keys() ?? [])]).toEqual([3]);
   });
 
   test("adds the records of a file named twice", () => {
     const records = parseLcov("SF:a.js\nDA:1,1\nend_of_record\nSF:a.js\nDA:5,0\nend_of_record\n", [ROOT]);
-    expect([...(records?.get("a.js")?.lines ?? [])]).toEqual([1, 5]);
+    expect([...(records?.get("a.js")?.hits.keys() ?? [])]).toEqual([1, 5]);
   });
 
   test("reads the hits of each line, the most for a line recorded twice", () => {

@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createCheckPort, STALE_HINT } from "../../src/gate/pharn-guard.js";
-import { staleCoverage } from "../../src/gate/stale-coverage.js";
+import { MAX_LCOV_BYTES, staleCoverage } from "../../src/gate/stale-coverage.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
@@ -514,6 +514,27 @@ function digestOf(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/** `report` with blank lines after it, up to one byte more than the largest lcov report the check compares. */
+function tooLarge(report: string): string {
+  return report + "\n".repeat(MAX_LCOV_BYTES + 1 - Buffer.byteLength(report));
+}
+
+/** What the check says of a report `tooLarge` made. */
+const TOO_LARGE = "it is 65 MB, and pharn-loop compares lcov reports of up to 64 MB";
+
+describe("a report too large to compare", () => {
+  test("throws, whichever of the two it is", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    expect(() => stale(tooLarge(BASE_LCOV))).toThrow(TOO_LARGE);
+    expect(() => stale(BASE_LCOV, tooLarge(BASE_LCOV))).toThrow(TOO_LARGE);
+  });
+
+  test("one that is not lcov is not compared, so its size does not count", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    expect(stale(tooLarge('<?xml version="1.0"?><coverage></coverage>'))).toEqual([]);
+  });
+});
+
 describe("the check port", () => {
   /** A check's request, with the digest of the report kept at `baseCoverage` when there is one, as the run's state holds it. */
   function request(repo: FixtureRepo, base: string, entry: boolean, baseCoverage: string) {
@@ -550,6 +571,30 @@ describe("the check port", () => {
     expect(readFileSync(kept, "utf8")).toBe(BASE_LCOV);
     expect(statSync(kept).mode & 0o777).toBe(0o600);
     expect(fake.calls()).toHaveLength(1);
+  });
+
+  test.each([
+    ["at entry", true, "cannot hold a later round's coverage report against the base round's, \"lcov.info\": "],
+    ["after a round", false, 'cannot tell whether the coverage report "lcov.info" was written for the run\'s change: '],
+  ])("%s does not judge a run whose coverage report is too large to compare, and says so", async (_, entry, why) => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    writeFileSync(join(repo.dir, "lcov.info"), tooLarge(BASE_LCOV));
+    const kept = join(scratchDir(), "base-coverage");
+    if (!entry) writeFileSync(kept, BASE_LCOV);
+    let output = "";
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run({
+      ...request(repo, base, entry, kept),
+      output: (chunk: string) => (output += chunk),
+    });
+
+    expect(result).toMatchObject({ spawnError: `${why}${TOO_LARGE}`, coverageMissing: false, coverageStale: false });
+    expect("exitCode" in result).toBe(false);
+    expect(output).toBe(`pharn-loop: ${why}${TOO_LARGE}\n`);
+    expect(fake.calls()).toEqual([]);
+    expect(existsSync(kept)).toBe(!entry);
   });
 
   test.each([

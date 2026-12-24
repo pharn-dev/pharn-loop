@@ -37,18 +37,20 @@ import { nulFields, readGit } from "./git-read.js";
 // any other.
 
 /**
- * One file's records in a coverage report: the lines it records, the hits it records on each (the most, when it records a
- * line twice), and `text`, what the report says of the file, to compare: its function and branch records and its line
+ * One file's records in a coverage report: the hits it records on each line (the most, when it records a line twice), and
+ * `text`, what the report says of the file, to compare: its function and branch records and its line
  * records, each sorted. What measures nothing is left out, so a copy that a run pads with it still compares equal: a
  * malformed record, the totals, a line that is no lcov record, a record written twice, a second record of a line with no
  * more hits than the first. `checksums` are those the report gives for a line's text, which some tools write.
  */
 export interface FileRecords {
-  lines: ReadonlySet<number>;
   hits: ReadonlyMap<number, number>;
   checksums: ReadonlyMap<number, ReadonlySet<string>>;
   text: string;
 }
+
+/** The checksums of a file whose record has none: one map for them all, since a report can name very many files. */
+const NO_CHECKSUMS: ReadonlyMap<number, ReadonlySet<string>> = new Map();
 
 /** The files of a coverage report that it records a line of, by path relative to the repository root. */
 export type Records = ReadonlyMap<string, FileRecords>;
@@ -87,6 +89,28 @@ function numberField(field: string | undefined): number {
 }
 
 /**
+ * The largest lcov report the check compares, in bytes. Both reports, the base round's and the round's, are read in this
+ * process, where one that takes more memory than there is ends the driver. Two of this size took up to 1.6 GB, with
+ * 120,000 files of 30 lines each, with 1.4 million of two lines each and with one file.
+ */
+export const MAX_LCOV_BYTES = 64_000_000;
+
+/** Why the report `bytes` is not compared, or null: it is lcov, as far as its bytes say, and over MAX_LCOV_BYTES. */
+export function tooLargeToCompare(bytes: Buffer): string | null {
+  if (bytes.length <= MAX_LCOV_BYTES || !bytes.includes("SF:")) return null;
+  const size = Math.ceil(bytes.length / 1_000_000);
+  return `it is ${size} MB, and pharn-loop compares lcov reports of up to ${MAX_LCOV_BYTES / 1_000_000} MB`;
+}
+
+/** The records of the report `bytes`, or null when it is not lcov. Throws when it is too large to compare. */
+function readLcov(bytes: Buffer, roots: readonly string[]): Records | null {
+  if (!bytes.includes("SF:")) return null;
+  const large = tooLargeToCompare(bytes);
+  if (large !== null) throw new Error(large);
+  return parseLcov(reportText(bytes), roots);
+}
+
+/**
  * The records of the lcov report `text`, or null when it is not lcov (it names no file). A path is made relative to the
  * repository: an absolute one when it is inside one of `roots`, else it is left out, as is a relative one that climbs out.
  * A file with no line record is left out, as pharn-guard leaves it out. A file named twice has both records, and a line
@@ -96,8 +120,8 @@ function numberField(field: string | undefined): number {
 export function parseLcov(text: string, roots: readonly string[]): Records | null {
   interface Read {
     hits: Map<number, number>;
-    checksums: Map<number, Set<string>>;
-    other: Set<string>;
+    checksums: Map<number, Set<string>> | null;
+    other: Set<string> | null;
   }
   const files = new Map<string, Read>();
   let current: Read | null = null;
@@ -109,7 +133,7 @@ export function parseLcov(text: string, roots: readonly string[]): Records | nul
       current = null;
       const path = repoPath(line.slice(3), roots);
       if (path === null) continue;
-      current = files.get(path) ?? { hits: new Map(), checksums: new Map(), other: new Set() };
+      current = files.get(path) ?? { hits: new Map(), checksums: null, other: null };
       files.set(path, current);
     } else if (line === "end_of_record") {
       current = null;
@@ -119,8 +143,11 @@ export function parseLcov(text: string, roots: readonly string[]): Records | nul
       const h = numberField(hits);
       if (!Number.isInteger(n) || n < 1 || !Number.isFinite(h) || h < 0) continue;
       current.hits.set(n, Math.max(current.hits.get(n) ?? 0, h));
-      if (checksum !== "") current.checksums.set(n, (current.checksums.get(n) ?? new Set()).add(checksum));
+      if (checksum === "") continue;
+      current.checksums ??= new Map();
+      current.checksums.set(n, (current.checksums.get(n) ?? new Set()).add(checksum));
     } else if (current !== null && FUNCTION_OR_BRANCH.test(line)) {
+      current.other ??= new Set();
       current.other.add(line);
     }
   }
@@ -129,8 +156,8 @@ export function parseLcov(text: string, roots: readonly string[]): Records | nul
   for (const [path, { hits, checksums, other }] of files) {
     if (hits.size === 0) continue;
     const lines = [...hits].sort(([a], [b]) => a - b).map(([n, h]) => `DA:${n},${h}`);
-    const text = [...[...other].sort(), ...lines].join("\n");
-    records.set(path, { lines: new Set(hits.keys()), hits, checksums, text });
+    const text = [...[...(other ?? [])].sort(), ...lines].join("\n");
+    records.set(path, { hits, checksums: checksums ?? NO_CHECKSUMS, text });
   }
   return records;
 }
@@ -491,7 +518,7 @@ function staleFile(change: {
   // A recorded line the change kept, now on a line the report does not record, or records with other hits: a report
   // written afresh takes a line's hits with it. One that lands on a line the report records with the same hits is no
   // sign of a copy: when two statements that run as often trade places, a report written afresh holds the base's records.
-  const moved = [...was.lines].some((line) => {
+  const moved = [...was.hits.keys()].some((line) => {
     const at = newLineOf(line, hunks);
     return at !== null && was.hits.get(at) !== was.hits.get(line);
   });
@@ -506,15 +533,15 @@ function staleFile(change: {
   const code = codeOf();
   const addedCode = added.filter((line) => code.has(line));
   // Code added past the last line kept, on a line the report does not record: a line edited in place keeps its record.
-  if (!moved && !addedCode.some((line) => line > lastKept && !was.lines.has(line))) return null;
+  if (!moved && !addedCode.some((line) => line > lastKept && !was.hits.has(line))) return null;
   return { path: to, lines: addedCode.length > 0 ? addedCode : added };
 }
 
 /**
  * The changed source files of the run's commits, from `base` to HEAD in the work tree at `cwd`, that the coverage report
  * at `report` was not written for, judged against the base round's report, `baseReport` (see the comment at the top).
- * None when either report is not lcov or there is no base report. A submodule is left out. Throws, with git's
- * message, when git cannot say what changed or cannot show a changed source file.
+ * None when either report is not lcov or there is no base report. A submodule is left out. Throws when a report is too
+ * large to compare, and, with git's message, when git cannot say what changed or cannot show a changed source file.
  */
 export function staleCoverage(request: {
   /** The environment git reads the run in: that of the check's own git directory (git-dir.ts). */
@@ -536,8 +563,8 @@ export function staleCoverage(request: {
   // A report's line that is not UTF-8 is read byte by byte, the root's own characters included: each root is also
   // matched that way.
   const roots = [...new Set(places.flatMap((place) => [place, byteText(Buffer.from(place))]))];
-  const before = parseLcov(reportText(request.baseReport), roots);
-  const after = parseLcov(reportText(readFileSync(request.report)), roots);
+  const before = readLcov(request.baseReport, roots);
+  const after = readLcov(readFileSync(request.report), roots);
   if (before === null || after === null) return [];
   const read = (...args: string[]): Buffer => readGit(cwd, request.env, args);
   const git = (...args: string[]): string => read(...args).toString("utf8");

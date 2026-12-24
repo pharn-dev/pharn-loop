@@ -321,6 +321,13 @@
   its path is not the one the check at entry kept
   ([CORE-1367](https://linear.app/pharn-dev/issue/CORE-1367)).
 
+  An lcov report larger than 64 MB is not compared, since both reports are read in pharn-loop's own
+  process, which ends when they take more memory than it has. pharn-guard does not start then: the run
+  stops `terminal (check-error)`, on the base before any agent turn, and the output gives the report's
+  size. A real report of 1,312 files is 0.85 MB. When yours is too large, have the test command measure
+  less of the project. A report just under the limit takes up to 1.6 GB of memory, more when nearly every
+  record in it is of a file with one line.
+
   When git cannot say what the run changed, or cannot show a changed source file the rules must
   read, the check cannot tell whether the report was written for the change, and does not pass:
   pharn-guard does not start, the run stops `terminal (check-error)`, and the output says
