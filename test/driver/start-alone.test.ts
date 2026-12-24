@@ -45,7 +45,8 @@ const readConfig = (repo: FixtureRepo): string =>
 
 test("a file such a program writes beside the base, which git ignores, is moved beside the worktree and named, and clean names it too", async () => {
   const repo = smudging("echo script-shell=x > .npmrc");
-  const ran = await runCli(ARGV, repo);
+  // A GIT_DIR relative to the checkout names nothing from the worktree, where the driver's git runs.
+  const ran = await runCli(ARGV, repo, { ...repo.env, GIT_DIR: ".git" });
   expect(ran.code, ran.stderr).toBe(EXIT_OK);
   const id = printedRunId(ran.stdout);
   const { root, ignoredGateFiles } = readRunState(repo, id);
@@ -79,9 +80,14 @@ test("a process such a program leaves running is killed before the first step, a
   expect(pidsIn("theirs").map((pid) => isAlive(pid))).toEqual([true, true]);
 });
 
-test.each([[[]], [["--setup", "true"]]])(
-  "a run whose new worktree's HEAD such a program moved is refused, and leaves its branch alone: %j",
-  async (setup) => {
+test.each([
+  [[], "no GIT_DIR"],
+  [["--setup", "true"], "no GIT_DIR"],
+  // The HEAD of the checkout is still the base.
+  [[], "a GIT_DIR that names the checkout"],
+])(
+  "a run whose new worktree's HEAD such a program moved is refused, and leaves its branch alone: %j, with %s",
+  async (setup, named) => {
     const repo = smudging(":");
     // A transport runs after the checkout too, which writes HEAD: git starts it to fetch the tree `attr.tree` names.
     const other = repo.git("commit-tree", "-p", "HEAD", "-m", "other", "HEAD^{tree}").trim();
@@ -93,7 +99,10 @@ test.each([[[]], [["--setup", "true"]]])(
     repo.git("config", "remote.x.uploadpack", transport);
     repo.git("config", "attr.tree", "d".repeat(40));
     const base = repo.git("rev-parse", "HEAD").trim();
-    const ran = await runCli([...ARGV, ...setup], repo);
+    const ran = await runCli([...ARGV, ...setup], repo, {
+      ...repo.env,
+      ...(named !== "no GIT_DIR" && { GIT_DIR: join(repo.dir, ".git") }),
+    });
     expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
     expect(ran.stderr).toContain(
       `pharn-loop: cannot start from the base ${base} alone: HEAD of the new worktree was moved`,

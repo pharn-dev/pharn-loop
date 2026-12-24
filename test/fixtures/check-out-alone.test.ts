@@ -98,6 +98,18 @@ const ALLOW = ["-c", "protocol.file.allow=always"];
 /** An identity for a commit in a repository the fixture did not make, which has none of its own. */
 const AS = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
 
+test("a record of another worktree that cannot be read stops nothing: only the run's own is read", () => {
+  const { repo, root, alone } = withWorktree(FILES);
+  repo.git("worktree", "add", "--quiet", "--detach", join(dirname(repo.dir), "linked"));
+  const record = join(repo.dir, ".git/worktrees/linked/gitdir");
+  rmSync(record);
+  symlinkSync("gitdir", record);
+  write(root, "left.txt");
+  alone();
+  expect(existsSync(join(root, "left.txt"))).toBe(false);
+  expect(readFileSync(join(root, "src/a.txt"), "utf8")).toBe("a\n");
+});
+
 test("a checkout that fails for another reason says nothing of Git LFS, though the run recorded it (CORE-1531)", () => {
   const { repo, common, alone } = withWorktree(FILES, { "filter.lfs.smudge": "cat", "filter.lfs.clean": "cat" });
   const id = repo.git("rev-parse", "HEAD:src/a.txt").trim();

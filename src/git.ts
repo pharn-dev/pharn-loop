@@ -2566,16 +2566,21 @@ export function createGit(
     const named = readFileSync(dotGit, "utf8").match(/^gitdir: (.+?)\n*$/s)?.[1];
     const real = named === undefined ? undefined : realpathIfPresent(resolve(path, named));
     const commonDir = pathFrom(root, git(root, "rev-parse", "--git-common-dir"));
-    // Its record must name this very path: ownGitDirs also takes one that only shares the run id's name, which a turn
-    // could make elsewhere with `git worktree add` and name in the `.git` here.
+    // Its record must name this very path: a turn could make one elsewhere with `git worktree add` and name it in the
+    // `.git` here. No other record is read: one of another worktree that this user cannot read stops nothing.
     const target = placeOf(path);
     const pointsHere = (dir: string): boolean => {
       const recorded = readIfThere(join(dir, "gitdir"))?.trim() ?? "";
       return recorded !== "" && placeOf(dirname(resolve(dir, recorded))) === target;
     };
-    const own = ownGitDirs(commonDir, path).find(
-      (dir) => real !== undefined && realpathIfPresent(dir) === real && pointsHere(dir),
-    );
+    const isNamed = (dir: string): boolean => {
+      try {
+        return realpathSync(dir) === real;
+      } catch {
+        return false;
+      }
+    };
+    const own = recordDirs(commonDir).find((dir) => isNamed(dir) && pointsHere(dir));
     if (own === undefined) throw new Error(`${path} is not the worktree git records there: its .git names another`);
     // A round writes and removes files there: a link could lead to another directory (CORE-1375).
     if (lstatIfPresent(own)?.isDirectory() !== true) {
@@ -3982,29 +3987,30 @@ function readIfThere(path: string): string | null {
  * read: it may be the worktree's.
  */
 function ownGitDirs(common: string, worktree: string): string[] {
-  const dir = join(common, "worktrees");
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch (error) {
-    if (isMissing(error)) return [];
-    throw error;
-  }
   // Compared as removeWorktree finds the run's record: a symbolic link above the worktree is followed, even when its
   // target is gone, and one at the worktree's own path is not.
   const target = placeOf(worktree);
   const name = basename(resolve(worktree));
-  return names
-    .map((entry) => join(dir, entry))
-    .filter((own) => {
-      const recorded = readIfThere(join(own, "gitdir"))?.trim() ?? "";
-      if (recorded === "") return false;
-      const at = dirname(resolve(own, recorded));
-      // A run's worktree is named by its run id, which no other worktree has. The name alone still matches when a
-      // directory above the worktree moved, or a symbolic link above it now names another directory, so the two paths
-      // no longer compare.
-      return placeOf(at) === target || basename(at) === name;
-    });
+  return recordDirs(common).filter((own) => {
+    const recorded = readIfThere(join(own, "gitdir"))?.trim() ?? "";
+    if (recorded === "") return false;
+    const at = dirname(resolve(own, recorded));
+    // A run's worktree is named by its run id, which no other worktree has. The name alone still matches when a
+    // directory above the worktree moved, or a symbolic link above it now names another directory, so the two paths
+    // no longer compare.
+    return placeOf(at) === target || basename(at) === name;
+  });
+}
+
+/** The directories of git's records of the worktrees whose repository has the git directory `common`. */
+function recordDirs(common: string): string[] {
+  const dir = join(common, "worktrees");
+  try {
+    return readdirSync(dir).map((entry) => join(dir, entry));
+  } catch (error) {
+    if (isMissing(error)) return [];
+    throw error;
+  }
 }
 
 /**

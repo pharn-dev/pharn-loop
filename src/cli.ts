@@ -796,7 +796,7 @@ async function runFrom(
     // For what is left to do here, once the driver has run agent turns too: `git` is not used below.
     const later = createGit(context.env);
     try {
-      await startAlone(later, context.env, io, from, { path, conversions }, (copy) => {
+      await startAlone(context.env, io, from, { path, conversions }, (copy) => {
         const read = (file: string): string | null => later.showFile(root, base, file, copy);
         return (
           read(CONFIG_PATH) === text &&
@@ -2359,12 +2359,11 @@ function undoStart(
  * run whose turn wrote it: a transport or a filter it names could write there a gate file git ignores, which every round
  * would keep, leave a process running that writes in a later round, or change the copy of the base `run` read. What is
  * left running is killed first. Then the base is copied again, and `isAsRead` says whether what `run` read of it is what
- * this copy holds. `git`, which fetches nothing, checks that copy out and runs no filter but those `conversions` records.
+ * this copy holds. A git that fetches nothing checks that copy out and runs no filter but those `conversions` records.
  * What the worktree held beside the base is moved beside it. addWorktree has held git's checkout against the base's trees
  * already: that says when git reads another tree under an id of the base's, and not what another program wrote.
  */
 async function startAlone(
-  git: Git,
   env: NodeJS.ProcessEnv,
   io: Io,
   { commonDir, base, running }: RunBase,
@@ -2375,6 +2374,8 @@ async function startAlone(
   const say = (what: string): void => io.stderr(`pharn-loop: ${escapeControlCharacters(`${what}; ${named}`)}\n`);
   const killed = endLeftInGroup(running);
   if (killed > 0) say(`killed what git left running when it made the worktree, processes: ${killed}`);
+  // As the driver's own: a GIT_DIR of `env` names the checkout, and would have the HEAD of that read here.
+  const git = createGit(worktreeEnv(env));
   const head = git.head(path);
   if (head !== base) throw new Error(`HEAD of the new worktree was moved to ${head}; ${named}`);
   const copy = await copyRepositoryObjects(env, commonDir, [base]);

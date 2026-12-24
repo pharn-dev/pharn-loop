@@ -16,8 +16,8 @@ about 2.5 KB in each directory. With no setup command; with one, `run` also read
 
 | Files | Directories | Runs | Start before | Start now | More |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 300 | 30 | 9 | 0.99 s (0.98–1.02) | 1.40 s (1.36–1.46) | 0.4 s |
-| 12,000 | 1,200 | 3 | 3.59 s (3.33–4.74) | 6.39 s (6.33–6.39) | 2.8 s |
+| 300 | 30 | 9 | 0.89 s (0.88–0.92) | 1.29 s (1.25–1.35) | 0.4 s |
+| 12,000 | 1,200 | 5 | 3.26 s (3.23–4.74) | 6.50 s (6.10–6.58) | 3.2 s |
 
 It is paid once a run. A round after an agent turn already makes the same copy and checkout
 ([copy](./object-copy.md), [checkout](./clean-rounds.md)).

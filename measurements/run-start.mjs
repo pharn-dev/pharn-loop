@@ -5,7 +5,7 @@
 // account's home of the runs included. Run: node measurements/run-start.mjs <files> <times> <dist>...
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const [files, times, ...dists] = process.argv.slice(2);
@@ -13,7 +13,12 @@ if (dists.length === 0) throw new Error("usage: run-start.mjs <files> <times> <d
 const top = realpathSync(mkdtempSync(join(tmpdir(), "run-start-")));
 const repo = join(top, "repo");
 const home = join(top, "home");
-const noGit = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+// Without the person's git configuration, whose ignore rules could leave the generated files out of the commit.
+const noGit = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_NOSYSTEM: "1",
+};
 const env = {
   ...noGit,
   GITHUB_ACTIONS: "true",

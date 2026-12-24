@@ -138,9 +138,12 @@ All notable changes to pharn-loop are recorded here. The format follows
   does, and says what it found. What the worktree held beside the base is moved to `<worktree>.left-<n>`, and `clean`
   names it. A process of another job in `run`'s process group whose parent ended while `run` starts is killed too
   ([limits](./docs/LIMITS.md)). The start takes 0.4 s longer for
-  300 files and 2.8 s for 12,000
+  300 files and 3.2 s for 12,000
   ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/run-start.md)). Not covered: a process in a
   process group or session of its own ([CORE-1533](https://linear.app/pharn-dev/issue/CORE-1533)).
+- A record of another worktree that cannot be read, such as one on a disk this user cannot reach, no longer stops a run
+  `terminal (git-error)` at the first round after an agent turn
+  ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
