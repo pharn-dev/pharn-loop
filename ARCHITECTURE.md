@@ -50,7 +50,10 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
    git directory and read once, here. Without either nothing is made and no agent starts, and the
    driver too refuses such a run before it writes its state. Where it executes, whether it is
    unattended and who accepted the host go into the run's state, `status` and the summary, and
-   nothing reads them again. The driver records the base commit, creates a git worktree and a branch for the run,
+   nothing reads them again. `run` reads the configuration, `package.json` and what the setup command reaches from a
+   copy of the base's commit and trees that git wrote from their content, not as the repository's objects show them,
+   which a turn of an earlier run can have written, and refuses a base whose new worktree does not hold what that copy
+   says. The driver records the base commit, creates a git worktree and a branch for the run,
    reads the checkout back, and records the settings of Git LFS and git-crypt, when the base's own
    `.gitattributes` name them or git's global or system configuration defines them, and the files git-crypt converts. A base with a file git's configuration converts in any other way, or would record otherwise from
    there, is refused with what to do, and nothing is left of the run. It then

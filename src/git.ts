@@ -459,6 +459,12 @@ export class ReadTimeLimitError extends Error {}
 /** The error of `onlyCopies` when a git it ran failed, and not what pharn-loop read itself: which git ran says more. */
 export class GitFailedError extends Error {}
 
+/** The error of an object the repository holds under an id that its content does not have, or of a checkout that read one. */
+export class NotItsIdError extends Error {}
+
+/** The error of a base git cannot read though its commit is there: an object is lost or damaged, or its fetch failed. */
+export class UnreadableObjectError extends Error {}
+
 /** The files of a commit or a tree, read many at a time (`filesOf`). */
 export interface TreeFiles {
   /**
@@ -468,9 +474,9 @@ export interface TreeFiles {
   paths: ReadonlySet<string>;
   /**
    * The text of each file of `paths` that is there, by its path, or undefined for one of more than `largest` bytes, by
-   * default the most a git call may print. In a partial clone, the contents of all of them the clone lacks are fetched
-   * together, in one fetch, by a git that may fetch (createGit). Throws with git's error when a content cannot be read
-   * or fetched, and when the time limit is reached.
+   * default the most a git call may print. Such a one is hashed all the same. In a partial clone, the contents of all of
+   * them the clone lacks are fetched together, in one fetch, by a git that may fetch (createGit). Throws with git's error
+   * when a content cannot be read or fetched, when one is not what its id names, and when the time limit is reached.
    */
   texts: (paths: Iterable<string>, largest?: number) => Map<string, string | undefined>;
 }
@@ -488,6 +494,8 @@ export interface Git {
   worktrees: (root: string) => { path: string; bare: boolean }[];
   /** True when the repository has at least one commit. */
   hasCommit: (cwd: string) => boolean;
+  /** True when the repository git finds at `cwd` holds an object under the id `commit`, whatever it is. Fetches nothing. */
+  holdsCommit: (cwd: string, commit: string) => boolean;
   /** The commit HEAD points to. */
   head: (cwd: string) => string;
   /**
@@ -527,9 +535,10 @@ export interface Git {
   /**
    * The files `treeish`, a commit or tree id, holds, listed once, to read many of them in few git calls (TreeFiles).
    * Every call asks for no password, and git is killed once they have taken `limitMs` together, BASE_READ_TIMEOUT_MS by
-   * default: a ReadTimeLimitError. Throws when git cannot read `treeish`.
+   * default: a ReadTimeLimitError. Throws when git cannot read `treeish`. The files are listed from `objects`, an object
+   * directory, when it is given, and their contents always read from the repository (TreeFiles).
    */
-  filesOf: (cwd: string, treeish: string, limitMs?: number) => TreeFiles;
+  filesOf: (cwd: string, treeish: string, limitMs?: number, objects?: string) => TreeFiles;
   /**
    * The paths, relative to the repository root, that differ between `from` and `to`, commits or trees, and match one of
    * `pathspecs`: added, removed or changed. A rename is both its paths, so a file moved into or out of a pathspec is
@@ -567,9 +576,9 @@ export interface Git {
   /**
    * The directories `treeish`, a commit or tree id, holds at any depth, a submodule counted as one, each by its path as
    * pathText gives it: what the gate's sandbox pins, the root and the directories above it aside. Throws when git cannot
-   * read `treeish`.
+   * read `treeish`. Only trees are read, from `objects`, an object directory, when it is given.
    */
-  directories: (cwd: string, treeish: string) => string[];
+  directories: (cwd: string, treeish: string, objects?: string) => string[];
   /**
    * The submodules `treeish`, a commit or tree id, records at any depth whose directory in the work tree at `cwd` holds
    * other files than the commit recorded for it: each by its path relative to `cwd`, with the recorded commit, a space,
@@ -664,12 +673,22 @@ export interface Git {
    * Git LFS and git-crypt in git's configuration, which the run records before its first step and every other call here
    * takes (CORE-1369). Throws too, saying what to do, for a base
    * whose checkout a round after an agent turn would not take (CORE-1370): a file that none of those filters converts and
-   * `checkOutAlone` would name, or one git would record otherwise from there. It reads every file twice.
+   * `checkOutAlone` would name, or one git would record otherwise from there. It reads every file twice. With `objects`,
+   * a copy of the base's commit and trees (copyRepositoryObjects), the checkout is held against the base there, and a
+   * base git read another tree for is refused (CORE-1535): the files' ids are the copy's, and nothing is written to it
+   * but the blobs the comparison has to open.
    * When it throws, the branch it created is gone: deleted only from `base`, and only once no worktree has it checked
    * out. When it cannot be deleted, the error says the branch is kept and why. A branch of that name that was already
    * there is never deleted.
    */
-  addWorktree: (root: string, path: string, branch: string, base: string, limitMs?: number) => Conversions;
+  addWorktree: (
+    root: string,
+    path: string,
+    branch: string,
+    base: string,
+    limitMs?: number,
+    objects?: string,
+  ) => Conversions;
   /**
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
    * the tree whose id `tree` gives with the same `conversions`, before its "+", but for a file that another filter
@@ -1617,6 +1636,35 @@ function idHash(length: number): "sha1" | "sha256" {
   return length === 64 ? "sha256" : "sha1";
 }
 
+/** The hash that gives a blob of `size` bytes the id `id`, before its content. */
+function blobHash(id: string, size: number): Hash {
+  return createHash(idHash(id.length)).update(`blob ${size}\0`);
+}
+
+/** The error of the object `id`, whose content is not what its id names. */
+function notItsId(id: string): NotItsIdError {
+  return new NotItsIdError(`git's object ${id} does not hold what its id names`);
+}
+
+/** Throws, naming it, when `content`, which git gave for the blob `id`, is not what that id names. */
+function checkBlob(id: string, content: Buffer): void {
+  if (blobHash(id, content.length).update(content).digest("hex") !== id) throw notItsId(id);
+}
+
+/**
+ * The size of the blob `id` as git gives it in `cwd`, its content written to a file and hashed a block at a time, so that
+ * none is too large to check. Throws, naming it, when the content is not what the id names.
+ */
+function checkedSize(cwd: string, id: string, call: GitCall): number {
+  let held: { size: number; digest: string } | null = null;
+  eachOutput(cwd, ["cat-file", "blob", id], call, (fd) => {
+    held = hashOpenFile(fd, (size) => blobHash(id, size));
+  });
+  const { size, digest } = held ?? { size: 0, digest: "" };
+  if (digest !== id) throw notItsId(id);
+  return size;
+}
+
 /**
  * Hashes into `hash` the content of the regular file at `path`, a symbolic link at `path` itself not followed, and
  * returns its size; null when it is not a regular file, or its size changed while it was read. Opened without blocking,
@@ -1631,23 +1679,24 @@ function hashFileAt(path: Buffer, hash: (size: number) => Hash): { size: number;
     return null;
   }
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) return null;
-    const hashing = hash(stat.size);
-    const buffer = Buffer.alloc(HASH_BLOCK);
-    let read = 0;
-    for (
-      let got = readSync(fd, buffer, 0, HASH_BLOCK, null);
-      got > 0;
-      got = readSync(fd, buffer, 0, HASH_BLOCK, null)
-    ) {
-      hashing.update(buffer.subarray(0, got));
-      read += got;
-    }
-    return read === stat.size ? { size: read, digest: hashing.digest("hex") } : null;
+    return hashOpenFile(fd, hash);
   } finally {
     closeSync(fd);
   }
+}
+
+/** The same of the file open at `fd`, from its start. */
+function hashOpenFile(fd: number, hash: (size: number) => Hash): { size: number; digest: string } | null {
+  const stat = fstatSync(fd);
+  if (!stat.isFile()) return null;
+  const hashing = hash(stat.size);
+  const buffer = Buffer.alloc(HASH_BLOCK);
+  let read = 0;
+  for (let got = readSync(fd, buffer, 0, HASH_BLOCK, 0); got > 0; got = readSync(fd, buffer, 0, HASH_BLOCK, read)) {
+    hashing.update(buffer.subarray(0, got));
+    read += got;
+  }
+  return read === stat.size ? { size: read, digest: hashing.digest("hex") } : null;
 }
 
 /**
@@ -1841,6 +1890,21 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
     `git add --renormalize . and run again. When that names ${them} again, the filter does not give the same content ` +
     "back, and a run cannot start from this base"
   );
+}
+
+/** Why a run cannot start from a base git checked out with other trees than its own, which put `paths` there (CORE-1535). */
+function otherTreesMessage(paths: readonly string[]): string {
+  const { list, them } = namedPaths(paths);
+  return (
+    `git reads a tree of the base in this repository whose content is not its id's, and checked ${list} out otherwise ` +
+    `than the base holds ${them}`
+  );
+}
+
+/** Why a run cannot start from a base whose files `paths` git wrote from other objects than the base's (CORE-1535). */
+function otherObjectMessage(paths: readonly string[]): string {
+  const { list, them } = namedPaths(paths);
+  return `git reads an object in this repository whose content is not its id's, and wrote ${list} otherwise than the base holds ${them}`;
 }
 
 /** The files that a checkout wrote otherwise than the commit holds them, as pathText gives them. */
@@ -2052,14 +2116,18 @@ export function createGit(
    * holds the project's objects and its submodules', since an id names one content whichever repository it came from.
    * The repository is read through a git directory made for the call, with none of its configuration, and nothing is
    * fetched. What it does not hold is passed over: the read that needs it fails, or counts the file as another. Throws
-   * when git fails or takes longer than copyLimitMs, and when the content of an object is
-   * not its id's, naming it. Without `objects`, as before the first agent turn, nothing is copied.
+   * when git fails or takes longer than copyLimitMs, and when the content of an object is not its id's, naming it.
+   * Without `objects`, as before the first agent turn, nothing is copied. With `project`, the object directory of the
+   * project's own repository, the objects are read there. git is then not asked in `dir` where they are, since the
+   * environment `run` was started with can name another place by a relative path.
    */
   const hold = (
     dir: string,
     objects: string | undefined,
     { roots = [], blobs = false, ids = [] }: { roots?: readonly string[]; blobs?: boolean; ids?: readonly string[] },
+    project?: string,
   ): void => {
+    const whose = project === undefined ? `the submodule checked out at ${dir}` : "the base";
     if (objects === undefined) return;
     const known = copied.get(objects) ?? new Map<string, boolean>();
     copied.set(objects, known);
@@ -2070,7 +2138,7 @@ export function createGit(
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-submodule-"));
     try {
       const own = { ...ownGitEnv(env), ...NO_FETCH, GIT_DIR: scratch };
-      const from = { ...own, GIT_OBJECT_DIRECTORY: objectsOf(dir) };
+      const from = { ...own, GIT_OBJECT_DIRECTORY: project ?? objectsOf(dir) };
       const to = { ...own, GIT_OBJECT_DIRECTORY: objects };
       const limited = (call: GitCall): GitCall => ({ ...call, timeout: Math.max(1, deadline - Date.now()) });
       const run = (args: readonly string[], call: GitCall): string =>
@@ -2114,17 +2182,15 @@ export function createGit(
         if (lacked.length > 0) {
           const named = lacked.slice(0, NAMED_AT_MOST).join(", ");
           const more = lacked.length > NAMED_AT_MOST ? ` and ${lacked.length - NAMED_AT_MOST} more` : "";
-          const where = `in the repository of the submodule checked out at ${dir}`;
-          throw new Error(`git's objects ${named}${more} do not hold what their ids name, ${where}`);
+          throw new NotItsIdError(
+            `git's objects ${named}${more} do not hold what their ids name, in the repository of ${whose}`,
+          );
         }
       }
       for (const id of present) known.set(id, blobs);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
-      const limit = `${copyLimitMs / 1000}s`;
-      throw new Error(
-        `the copy of the objects of the submodule checked out at ${dir} was killed at its limit of ${limit}`,
-      );
+      throw new Error(`the copy of the objects of ${whose} was killed at its limit of ${copyLimitMs / 1000}s`);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
@@ -2152,7 +2218,7 @@ export function createGit(
     return links;
   };
   /** The files `treeish` holds, and the reader of their texts (`filesOf`). */
-  const filesOf = (cwd: string, treeish: string, limitMs = BASE_READ_TIMEOUT_MS): TreeFiles => {
+  const filesOf = (cwd: string, treeish: string, limitMs = BASE_READ_TIMEOUT_MS, objects?: string): TreeFiles => {
     const reads = { ...env, ...NO_PROMPT };
     const started = performance.now();
     /** `run` with the time that is left of the limit, which 0 would turn off. */
@@ -2169,12 +2235,17 @@ export function createGit(
     };
     const ids = new Map<string, string>();
     limited((timeout) =>
-      eachRecord(cwd, ["ls-tree", "-r", "-z", "--full-tree", treeish], { env: reads, timeout }, (entry) => {
-        const tab = entry.indexOf(0x09);
-        const [, type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
-        const path = entry.subarray(tab + 1);
-        if (type === "blob" && isUtf8(path)) ids.set(path.toString("utf8"), id);
-      }),
+      eachRecord(
+        cwd,
+        ["ls-tree", "-r", "-z", "--full-tree", treeish],
+        { env: { ...readingFrom(objects), ...NO_PROMPT }, timeout },
+        (entry) => {
+          const tab = entry.indexOf(0x09);
+          const [, type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
+          const path = entry.subarray(tab + 1);
+          if (type === "blob" && isUtf8(path)) ids.set(path.toString("utf8"), id);
+        },
+      ),
     );
     /**
      * The contents of `treeish` the repository lacks, listed once, before the first read. `--missing=print` turns git's
@@ -2230,6 +2301,7 @@ export function createGit(
         // What is still missing is an error: read with no fetch of its own, one object at a time.
         const held = withoutFetch(reads);
         const small: string[] = [];
+        const large: string[] = [];
         const check = ["cat-file", "--batch-check"];
         limited((timeout) =>
           eachRecord(
@@ -2238,8 +2310,9 @@ export function createGit(
             { env: held, timeout, input: lines(wanted) },
             (line) => {
               const [id = "", type, size] = line.toString("latin1").split(" ");
+              if (type === "tree" || type === "commit" || type === "tag") throw notItsId(id);
               if (type !== "blob") throw new Error(`git cannot read the object ${id} of ${treeish}`);
-              if (Number(size) <= largest) small.push(id);
+              (Number(size) <= largest ? small : large).push(id);
             },
             0x0a,
           ),
@@ -2249,19 +2322,26 @@ export function createGit(
           limited((timeout) =>
             eachObject(cwd, ["cat-file", "--batch"], { env: held, timeout, input: lines(small) }, (object) => {
               if (object.content === null) throw new Error(`git cannot read the object ${object.id} of ${treeish}`);
+              checkBlob(object.id, object.content);
               texts.set(object.id, object.content.toString("utf8"));
             }),
           );
+        }
+        // The size is that of the object stored under the id, which a turn can choose: a larger one is hashed too. One that
+        // is not larger as it is read now is stored twice, once under another's id.
+        for (const id of large) {
+          const size = limited((timeout) => checkedSize(cwd, id, { env: held, timeout }));
+          if (size <= largest) throw notItsId(id);
         }
         return new Map([...asked].map(([path, id]) => [path, texts.get(id)]));
       },
     };
   };
   /** The directories `treeish` holds at any depth, a submodule counted as one (`directories`). */
-  const directories = (cwd: string, treeish: string): string[] => {
+  const directories = (cwd: string, treeish: string, objects?: string): string[] => {
     const paths: string[] = [];
     // Each entry is "<mode> <type> <object>\t<path>", as for gitlinks.
-    eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env }, (entry) => {
+    eachRecord(cwd, ["ls-tree", "-r", "-d", "-z", "--full-tree", treeish], { env: readingFrom(objects) }, (entry) => {
       const tab = entry.indexOf(9);
       if (tab !== -1) paths.push(pathText(entry.subarray(tab + 1)));
     });
@@ -3118,21 +3198,80 @@ export function createGit(
    * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there in the
    * environment `from`, which says which filters run: a round's, or that of the driver's commit of a turn. Every file is
    * hashed, into an index of its own that holds no file's stat: with the worktree's own index, as `tree` reads it, git passes over a file whose stat it
-   * has, and a round may name later what this did not (CORE-1390).
+   * has, and a round may name later what this did not (CORE-1390). The base's trees are read from `copy`, an object
+   * directory, when it is given.
    */
-  const recordedOtherwise = (path: string, base: string, from: (scratch: string) => NodeJS.ProcessEnv): string[] => {
+  const recordedOtherwise = (
+    path: string,
+    base: string,
+    from: (scratch: string) => NodeJS.ProcessEnv,
+    copy?: string,
+  ): string[] => {
     const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
     try {
       const scoped = { ...from(scratch), GIT_INDEX_FILE: join(scratch, "index") };
-      const run = (args: string[]): string => outputOf(args, spawnGit(path, args, { env: scoped }));
-      run([...WHOLE_CHECKOUT, "read-tree", base]);
+      const reads = copy === undefined ? scoped : withoutFetch({ ...scoped, GIT_OBJECT_DIRECTORY: copy });
+      const first = [...WHOLE_CHECKOUT, "read-tree", base];
+      outputOf(first, spawnGit(path, first, { env: reads }));
       stageAll(path, scoped);
-      const held = run(["write-tree"]).trim();
-      const diff = ["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, held];
-      return split(outputOf(diff, spawnGit(path, diff, { env: scoped, bytes: true }))).map(pathText);
+      const names = ["--no-renames", "--ignore-submodules=none", "--name-only", "-z"];
+      const diff = ["diff-index", "--cached", ...names, base, "--"];
+      return split(outputOf(diff, spawnGit(path, diff, { env: reads, bytes: true }))).map(pathText);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
+  };
+  /**
+   * The files the index of the worktree at `path`, just checked out at `base`, and the base's trees in `copy`, an object
+   * directory of the driver's own, hold differently, by path, mode or id. None, unless git read another tree for the
+   * checkout under an id of the base's (CORE-1535). The index is what the checkout wrote, so a file such a tree adds is
+   * named when git ignores it too.
+   */
+  const checkedOutOtherwise = (path: string, base: string, reads: NodeJS.ProcessEnv, copy: string): string[] => {
+    const committed = new Map<string, string>();
+    const trees = { env: withoutFetch({ ...reads, GIT_OBJECT_DIRECTORY: copy }) };
+    // Each entry is "<mode> <type> <id>\t<path>", and in the index "<mode> <id> <stage>\t<path>".
+    eachRecord(path, ["ls-tree", "-r", "-z", "--full-tree", base], trees, (entry) => {
+      const tab = entry.indexOf(0x09);
+      const [mode, , id] = entry.subarray(0, tab).toString("latin1").split(" ");
+      committed.set(entry.toString("latin1", tab + 1), `${mode} ${id}`);
+    });
+    const other: string[] = [];
+    eachRecord(path, ["ls-files", "--stage", "-z"], { env: reads }, (entry) => {
+      const tab = entry.indexOf(0x09);
+      const [mode, id] = entry.subarray(0, tab).toString("latin1").split(" ");
+      const name = entry.toString("latin1", tab + 1);
+      if (committed.get(name) !== `${mode} ${id}`) other.push(name);
+      else committed.delete(name);
+    });
+    return [...new Set([...other, ...committed.keys()])].sort().map((name) => pathText(Buffer.from(name, "latin1")));
+  };
+  /**
+   * True when `file` of the worktree at `path`, just checked out at `commit`, is not what git writes there, with the
+   * worktree's own settings, from the content `commit` holds in the copy that `reads` names: no setting converted it, and
+   * the checkout read another object under its id. False too when git cannot write it, and for a file with a `filter`
+   * attribute: a filter need not write the same twice, so nothing follows from its output, and it is not run again here.
+   */
+  const isFromAnother = (path: string, commit: string, file: string, reads: NodeJS.ProcessEnv): boolean => {
+    const args = [...AS_STORED, ...CLONE_LINE_ENDS, "cat-file", "--filters", `${commit}:${file}`];
+    const call = { env: reads, timeout: BASE_READ_TIMEOUT_MS };
+    const sha = (): Hash => createHash("sha256");
+    const onDisk = hashFileAt(within(path, pathBytes(file)), sha);
+    let written: ReturnType<typeof hashOpenFile> = null;
+    let filtered = false;
+    try {
+      const attributes = ["check-attr", "-z", "--stdin", "filter"];
+      eachAttribute(path, attributes, { ...call, input: records([pathBytes(file)]) }, (_, value) => {
+        filtered = !NO_FILTER.has(value.toString("latin1"));
+      });
+      if (filtered) return false;
+      eachOutput(path, args, call, (fd) => {
+        written = hashOpenFile(fd, sha);
+      });
+    } catch {
+      return false;
+    }
+    return onDisk !== null && onDisk.digest !== (written as { digest: string } | null)?.digest;
   };
   /**
    * What git converts in `base`, just checked out in the worktree at `path`, through the filters its own
@@ -3140,23 +3279,37 @@ export function createGit(
    * records before its first step (CORE-1369). Throws, saying what to do, when a
    * round after an agent turn would not take that checkout as the base's: `run` refuses the base then, before an agent
    * turn is spent (CORE-1370). `quiet` is the worktree's environment with its hooks off, never the environment `run` was
-   * started with, whose GIT_DIR can name the developer's checkout.
+   * started with, whose GIT_DIR can name the developer's checkout. The base is read from `copy`, as `addWorktree` says.
    */
-  const baseConversions = (root: string, path: string, base: string, quiet: NodeJS.ProcessEnv): Conversions => {
+  const baseConversions = (
+    root: string,
+    path: string,
+    base: string,
+    quiet: NodeJS.ProcessEnv,
+    copy?: string,
+  ): Conversions => {
     const ask = (...args: string[]): string => outputOf(args, spawnGit(path, args, { env: quiet })).trim();
     const gitDir = ask("rev-parse", "--absolute-git-dir");
     const commonDir = resolve(path, ask("rev-parse", "--git-common-dir"));
-    const objects = join(commonDir, "objects");
+    const objects = copy ?? join(commonDir, "objects");
+    const reads = copy === undefined ? quiet : withoutFetch({ ...quiet, GIT_OBJECT_DIRECTORY: copy });
+    const provided = new Set<string>();
+    /** Puts those of `ids` in the copy that no earlier call did: the read-back asks for the .gitattributes files again. */
+    const provide = (ids: readonly string[]): void => {
+      hold(path, copy, { ids: ids.filter((id) => !provided.has(id)) }, join(commonDir, "objects"));
+      for (const id of ids) provided.add(id);
+    };
     const commit = ask("rev-parse", "--verify", `${base}^{commit}`);
     const attributeFiles: string[] = [];
-    eachRecord(path, ["ls-tree", "-r", "-z", "--full-tree", commit], { env: quiet }, (entry) => {
+    eachRecord(path, ["ls-tree", "-r", "-z", "--full-tree", commit], { env: reads }, (entry) => {
       const tab = entry.indexOf(0x09);
       const [, type, id = ""] = entry.subarray(0, tab).toString("latin1").split(" ");
       if (type === "blob" && isAttributesFile(entry.subarray(tab + 1))) attributeFiles.push(id);
     });
     const names = new Set<string>();
     if (attributeFiles.length > 0) {
-      eachObject(path, ["cat-file", "--batch"], { env: quiet, input: lines(attributeFiles) }, ({ content }) => {
+      provide(attributeFiles);
+      eachObject(path, ["cat-file", "--batch"], { env: reads, input: lines(attributeFiles) }, ({ content }) => {
         for (const name of namedFilters(content?.toString("utf8") ?? "")) names.add(name);
       });
     }
@@ -3185,7 +3338,7 @@ export function createGit(
     // Each an own entry: git-crypt allows a key named `__proto__`.
     const keys = Object.fromEntries(digests);
     const conversions = { filters, files: {}, keys: {} };
-    const read = { gitDir, commit, before: commit, reads: quiet, objects, conversions, record: true };
+    const read = { gitDir, commit, before: commit, reads, objects, conversions, record: true, provide };
     const { converted, folded, filters: by, files } = readBack(path, read);
     /** Refuses the base for the files of `paths` whose filter is one of `among`, when there are any. */
     const refuseFor = (paths: readonly string[], among: ReadonlySet<string | undefined>): void => {
@@ -3202,6 +3355,11 @@ export function createGit(
     const run = new Set(configRecords(listing).map(({ key }) => filterKey(key)?.name));
     const others = converted.filter((file) => !folded.has(file));
     refuseFor(others, new Set([...run].filter((name) => name !== undefined && !smudges(filters, name))));
+    const forged =
+      copy === undefined
+        ? []
+        : others.slice(0, NAMED_AT_MOST).filter((file) => isFromAnother(path, commit, file, reads));
+    if (forged.length > 0) throw new NotItsIdError(otherObjectMessage(forged));
     if (converted.length + folded.size > 0) {
       const how = ': commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
       throw new Error(writtenOtherwiseMessages({ converted, folded }, how).join("; "));
@@ -3210,7 +3368,7 @@ export function createGit(
     if (extensions.length > 0 && run.has(LFS_NAME) && [...by.values()].includes(LFS_NAME)) {
       throw new Error(lfsExtensionMessage(extensions));
     }
-    const other = recordedOtherwise(path, commit, (scratch) => filtersOff(path, quiet, scratch, filters));
+    const other = recordedOtherwise(path, commit, (scratch) => filtersOff(path, quiet, scratch, filters), copy);
     // A file that holds what its Git LFS pointer names is not in `converted`, and is recorded as it is when no round runs
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
@@ -3233,7 +3391,7 @@ export function createGit(
     }
     if (cleaned.size > 0) {
       const named = new Set(other);
-      const committed = recordedOtherwise(path, commit, () => withSettings(quiet, Object.entries(filters)));
+      const committed = recordedOtherwise(path, commit, () => withSettings(quiet, Object.entries(filters)), copy);
       other.push(...committed.filter((file) => cleaned.has(file) && !named.has(file)));
     }
     if (other.length > 0) throw new Error(recordedOtherwiseMessage(other));
@@ -3292,6 +3450,8 @@ export function createGit(
     commonDir: (cwd) => pathFrom(cwd, git(cwd, "rev-parse", "--git-common-dir")),
     worktrees,
     hasCommit: (cwd) => succeeds(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
+    holdsCommit: (cwd, commit) =>
+      spawnGit(cwd, ["cat-file", "-e", commit], { env: withoutFetch(env), stdout: "ignore" }).status === 0,
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
     treeId: (cwd, commit) => git(cwd, "rev-parse", "--verify", `${commit}^{tree}`),
     isClean: (cwd) => {
@@ -3319,8 +3479,7 @@ export function createGit(
         const content = outputOf(blob, spawnGit(cwd, blob, { ...call, bytes: true }));
         // git reads an object by the id it is stored under and does not hash it, and a turn can store one under another's
         // id (CORE-1384): the bytes that are returned are the ones hashed.
-        const hash = createHash(idHash(id.length)).update(`blob ${content.length}\0`).update(content);
-        if (hash.digest("hex") !== id) throw new Error(`git's object ${id} does not hold what its id names`);
+        checkBlob(id, content);
         return content.toString("utf8");
       }
       return null;
@@ -3396,7 +3555,7 @@ export function createGit(
     leftOut: (cwd) => leftOutIn(cwd).map(pathText),
     files,
     canCommit: (cwd) => succeeds(cwd, "var", "GIT_AUTHOR_IDENT") && succeeds(cwd, "var", "GIT_COMMITTER_IDENT"),
-    addWorktree: (root, path, branch, base, limitMs = WORKTREE_CHECKOUT_TIMEOUT_MS) => {
+    addWorktree: (root, path, branch, base, limitMs = WORKTREE_CHECKOUT_TIMEOUT_MS, copy) => {
       mkdirSync(dirname(path), { recursive: true, mode: DIR_MODE });
       const quiet = hooksOff(root, env);
       const ref = `refs/heads/${branch}`;
@@ -3425,7 +3584,10 @@ export function createGit(
           }
           outputOf(args, checkout);
           // Read back as each round reads its own checkout, so that a base no round would take is refused here.
-          return baseConversions(root, path, base, hooksOff(path, inWorktree));
+          const reads = hooksOff(path, inWorktree);
+          const other = copy === undefined ? [] : checkedOutOtherwise(path, base, reads, copy);
+          if (other.length > 0) throw new NotItsIdError(otherTreesMessage(other));
+          return baseConversions(root, path, base, reads, copy);
         } catch (error) {
           spawnGit(root, ["worktree", "remove", "--force", path], { env: quiet, stdout: "ignore" });
           throw error;

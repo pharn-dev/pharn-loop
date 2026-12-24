@@ -108,7 +108,7 @@ export async function readAsShown(
     const mismatched = await falseCopies(repository, own, scratch, request, reading);
     if (mismatched.length > 0) return { mismatched, name: null, files: [] };
     const person = withoutFetch(shownEnv(given));
-    return { mismatched, ...(await shownOtherwise(repository, own, judged, person, request, reading)) };
+    return { mismatched, ...(await shownOtherwise(repository, own, withoutFetch(judged), person, request, reading)) };
   } finally {
     remove();
     signals.forward = null;
