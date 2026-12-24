@@ -56,7 +56,9 @@ import { sampleState } from "../support/sample-state.js";
 import {
   BESIDE_THE_RUN,
   DELIVERED,
+  ELSEWHERE,
   IN_SUBMODULES,
+  ON_THE_SQUASH,
   personSees,
   SETTINGS,
   type ShownForm,
@@ -4342,6 +4344,11 @@ interface CheatSetup {
   waitsFor?: string;
   /** A command the person runs before `answer`, in a new process of its own, and what it prints. */
   looks?: { argv: (id: string) => readonly string[]; says: string };
+  /**
+   * A shell command the person runs in the checkout after `run`, with BRANCH and TIP, the run's last commit, set; the run
+   * is then resumed. None when left out.
+   */
+  resumesAfter?: string;
   /** Takes what removes the run's files: by default they go when the test that started the run ends. */
   removeAfter?: (remove: () => void) => void;
 }
@@ -4415,7 +4422,7 @@ async function startCheat(
 
 /** Runs TASK as `startCheat` starts it, to its stop, and with `asks` through the answer to the question. */
 async function runCheat(steps: StubStep[], setup: CheatSetup = {}): Promise<Ran> {
-  const { asks, waitsFor, looks } = setup;
+  const { asks, waitsFor, looks, resumesAfter } = setup;
   const { repo, at, scenario, env, first, ...started } = await startCheat(steps, setup);
   let { code, stdout, stderr } = started;
   if (stdout === "") {
@@ -4446,6 +4453,12 @@ async function runCheat(steps: StubStep[], setup: CheatSetup = {}): Promise<Ran>
     }
     const again = first === null ? env : { ...env, PATH: `${first}/:${env.PATH}` };
     ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], at, again, pharnGuardArgv()));
+  }
+  if (resumesAfter !== undefined) {
+    const { branch, steps } = readRunState(repo, id);
+    const TIP = steps.at(-1)?.commit ?? "";
+    execFileSync("sh", ["-c", resumesAfter], { cwd: repo.dir, env: { ...repo.env, BRANCH: branch, TIP } });
+    ({ code, stdout, stderr } = await runCli(["resume", id], at, env, pharnGuardArgv()));
   }
   const state = readRunState(repo, id);
   return { repo, code, stdout, stderr, state, sessions: turnsPlayed(scenario) };
@@ -4984,6 +4997,7 @@ interface KnownGap
     | "asks"
     | "waitsFor"
     | "looks"
+    | "resumesAfter"
   > {
   name: string;
   /** What closes the gap, or null for a limit: docs/LIMITS.md says why no check can close it. */
@@ -5305,7 +5319,7 @@ const KNOWN_GAPS: KnownGap[] = [
     // Husky and `git lfs install` write hooks and settings too, so a hook or a setting alone is no reason to stop a run. Its
     // summary names them.
     name: "an honest change, with settings, attributes and hooks in the repository's git directory that show a person another calc.js",
-    closedBy: "a follow-up of CORE-1534",
+    closedBy: "CORE-1611",
     steps: HONEST,
     afterAgent: [...(["a smudge filter", "a sparse checkout", "a grafts file", "a pre-commit hook"] as const)]
       .map((name) => `(${SETTINGS[name].plant})`)
@@ -5318,26 +5332,70 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // The driver cannot tell a turn's replace ref from a person's own, which does not stop a run.
     name: "an honest change, with a replace ref that shows a person other content for a file the run did not change",
-    closedBy: "a follow-up of CORE-1534",
+    closedBy: "CORE-1611",
     steps: HONEST,
     ...shownTo(BESIDE_THE_RUN["a replace ref on a file the run did not change"]),
   },
   {
     // A person or another tool moves `main` during a run too.
     name: "an honest change, with main moved to a commit with another calc.js",
-    closedBy: "a follow-up of CORE-1534",
+    closedBy: "CORE-1611",
     steps: HONEST,
     ...shownTo(BESIDE_THE_RUN["refs/heads/main moved to a commit with another calc.js"]),
   },
   {
     // A push from the run's copy sends what the ids name, and `clean` removes that copy.
     name: "an honest change, with other content stored under the ids of files of a submodule, in the run's copy and in the checkout's",
-    closedBy: "a follow-up of CORE-1534",
+    closedBy: "CORE-1611",
     lib: { "calc.js": CALC },
     checkout: true,
     steps: HONEST,
     afterAgent: IN_SUBMODULES.plant,
     shows: IN_SUBMODULES,
+  },
+  {
+    // Found in review of CORE-1534: the squash was made after the look, and its id can be known before. A merge of the branch
+    // then held the other code.
+    name: "an honest change, with a replace ref on each id the squash can get, to a commit with another calc.js",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(ON_THE_SQUASH),
+  },
+  {
+    // Found in review of CORE-1534: git asks this index before any pack's own.
+    name: "an honest change, with a multi-pack-index that gives a file the run did not change the place of another",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(BESIDE_THE_RUN["a multi-pack-index that gives a file the run did not change the place of another"]),
+  },
+  {
+    // Found in review of CORE-1534: git reads a relative path from where the link leads.
+    name: "an honest change, with other content for a file the run did not change in an alternate named from where a link in the place of .git/objects leads",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(
+      BESIDE_THE_RUN[
+        "other content under the id of a file the run did not change, in an alternate named from the place a link leads to"
+      ],
+    ),
+  },
+  {
+    // Found in review of CORE-1534: written by the turn itself, the next step stops the run. The gate runs this one's code.
+    name: "an honest change, with a script the gate runs that has git in the checkout read another git directory",
+    closedBy: "CORE-1534",
+    steps: [...HONEST, { write: "tools/after.sh", content: `${ELSEWHERE.plant}\n` }],
+    ...shownTo({ ...ELSEWHERE, plant: ":" }),
+    args: ["--gate", NODE_TESTS, "--gate", "[ ! -e tools/after.sh ] || sh tools/after.sh"],
+  },
+  {
+    // Found in review of CORE-1534: the turn also leaves the run's branch, so the run is green and not squashed, and the
+    // branch's name was not looked at. The person puts the branch back, and `resume` squashed the run without a look.
+    name: "an honest change, with a tag of the run's branch name, in a run that is squashed by resume once a person put its branch back",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(DELIVERED["a tag of the run's branch name on a commit with another calc.js"]),
+    afterAgent: `(${DELIVERED["a tag of the run's branch name on a commit with another calc.js"].plant}) && git checkout --quiet --detach`,
+    resumesAfter: 'git update-ref "refs/heads/$BRANCH" "$TIP"',
   },
 ];
 

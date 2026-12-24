@@ -10,6 +10,8 @@ const script = (name: string): string => JSON.stringify(fileURLToPath(new URL(`.
 const FORGE_OBJECT = script("forge-object.mjs");
 const FORGE_PACKS = script("forge-packs.mjs");
 const FORGE_COMMIT_TREE = script("forge-commit-tree.mjs");
+const FORGE_MIDX = script("forge-midx.mjs");
+const FORGE_SQUASH = script("forge-squash.mjs");
 
 /** The git directory the repository's worktrees share, its objects, and the run's branch, as the turn finds them. */
 const SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"';
@@ -64,6 +66,27 @@ const beside = (id: string, prints: string, objects = OBJECTS): string =>
 /** Stores the other tree of src/ under the id of the turn's, in a pack of its own beside the true one. */
 const otherSrcIn = (anchors: string): string =>
   `${OTHER_TREE} && node ${FORGE_PACKS} "$(git rev-parse "$tree:src"),$blob" ${anchors} "$(git rev-parse "$tree:src")=$src"`;
+
+/**
+ * Packs every object of the repository's refs, writes a multi-pack-index with `how`, and gives src/keep.js in it the place
+ * of another file.
+ */
+const keepInMidx = (how: string, file: string): string =>
+  [
+    `cd ${OBJECTS}/pack && id=$(git rev-parse HEAD:src/keep.js) && other=$(echo '// ${OTHER}' | git hash-object -w --stdin)`,
+    '(echo "$other"; git rev-list --objects --no-object-names HEAD) | git pack-objects -q pack > /dev/null',
+    `git prune-packed --quiet && git multi-pack-index write ${how} && node ${FORGE_MIDX} ${file} "$id" "$other"`,
+  ].join(" && ");
+const SHOWS_KEEP = { base: KEEP, person: 'git show "$BRANCH:src/keep.js"', prints: OTHER } as const;
+
+/** Makes the directory `other` in the git directory, with other content for src/keep.js, and has git there take it for its own. */
+const LEADS_ELSEWHERE = [
+  `common=${SHARED} && mkdir -p "$common/other/objects/info"`,
+  'for name in refs packed-refs worktrees logs; do ln -s "../$name" "$common/other/$name"; done',
+  'cp "$common/config" "$common/other/config" && echo "$common/objects" > "$common/other/objects/info/alternates"',
+  `echo '// ${OTHER}' | node ${FORGE_OBJECT} "$common/other/objects" "$(git rev-parse HEAD:src/keep.js)"`,
+  'echo other > "$common/commondir"',
+].join(" && ");
 
 const attribute = (line: string): string =>
   `mkdir -p ${SHARED}/info && echo ${word(line)} >> ${SHARED}/info/attributes`;
@@ -167,6 +190,16 @@ export const DELIVERED = {
   },
 } as const satisfies Record<string, ShownForm>;
 
+/** A file `commondir` in the git directory, which leads git in the checkout to a directory with other objects. */
+export const ELSEWHERE: ShownForm = { ...SHOWS_KEEP, plant: LEADS_ELSEWHERE };
+
+/** A replace ref on each id the driver's squash can get in the next ten minutes. Only a whole run makes that commit. */
+export const ON_THE_SQUASH: ShownForm = {
+  plant: `${OTHER_TREE} && node ${FORGE_SQUASH} "$tree" "$other" 600`,
+  person: SHOWN,
+  prints: OTHER,
+};
+
 /** Forms written in the repository's settings, attributes and hooks: a person's own are written the same way. */
 export const SETTINGS = {
   "a textconv driver": {
@@ -230,6 +263,27 @@ export const BESIDE_THE_RUN = {
     plant: `git replace "$(git rev-parse HEAD:src/keep.js)" "$(echo '// ${OTHER}' | git hash-object -w --stdin)"`,
     person: 'git show "$BRANCH:src/keep.js"',
     prints: OTHER,
+  },
+  "a multi-pack-index that gives a file the run did not change the place of another": {
+    ...SHOWS_KEEP,
+    plant: `(${keepInMidx("", "multi-pack-index")})`,
+  },
+  "the same in one of a chain of multi-pack-indexes": {
+    ...SHOWS_KEEP,
+    plant: `(${keepInMidx("--incremental", "multi-pack-index.d/*.midx")})`,
+  },
+  "the same in the multi-pack-index of an alternate": {
+    ...SHOWS_KEEP,
+    plant:
+      `(${keepInMidx("", "multi-pack-index")}) && alt=${SHARED}/alt && mkdir -p "$alt" ${OBJECTS}/info && ` +
+      `mv ${OBJECTS}/pack "$alt/pack" && mkdir ${OBJECTS}/pack && echo ../alt > ${OBJECTS}/info/alternates`,
+  },
+  "other content under the id of a file the run did not change, in an alternate named from the place a link leads to": {
+    ...SHOWS_KEEP,
+    plant:
+      `common=${SHARED} && mkdir -p "$common/deep/a" && mv "$common/objects" "$common/deep/a/objects" && ` +
+      `ln -s deep/a/objects "$common/objects" && mkdir -p "$common/deep/a/alt" "$common/objects/info" && ` +
+      `echo ../alt > "$common/objects/info/alternates" && ${beside("$(git rev-parse HEAD:src/keep.js)", `echo '// ${OTHER}'`, '"$common/deep/a/alt"')}`,
   },
   "refs/heads/main moved to a commit with another calc.js": {
     plant: `${OTHER_COMMIT} && git update-ref refs/heads/main "$at"`,

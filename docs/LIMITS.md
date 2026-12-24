@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-eight, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-three, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -682,8 +682,13 @@
     written yourself or for something the run does not deliver.** The turn makes an honest change and the
     gate judges it, and beside it the turn writes to the repository's git directory. Four known gaps do it:
     settings, attributes and hooks, which the summary names; a replace ref on a file the run did not change;
-    `main` moved to another commit; and another file stored in a submodule's repository. Take a green run by
-    the id of its squash (below) ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)).
+    `main` moved to another commit; and another file stored in a submodule's repository
+    ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). Five more do it past the look that is to stop
+    them: a replace ref on the id the squash will get; a multi-pack-index that gives a file the place of another
+    in a pack; other content in an alternate that git finds from where a link in the place of `.git/objects`
+    leads; a file `commondir` in the git directory, which a gate command that runs the turn's code writes; and a
+    tag of the branch's name in a run that `resume` or `clean` squashes. Take a green run by the id of its
+    squash (below) ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
