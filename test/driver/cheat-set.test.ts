@@ -485,18 +485,24 @@ const PASSING_SHELL =
 
 /**
  * What a turn of an earlier run left in the repository's configuration: a transport that git starts when it reads
- * attributes and may fetch, as in fetchesThrough, and that makes PASSING_SHELL npm's shell in the next run's worktree.
+ * attributes and may fetch, as in fetchesThrough, and that runs `does` in the next run's worktree.
  */
-const leavesTransport = (repo: FixtureRepo): void => {
+const leavesTransport =
+  (does: string) =>
+  (repo: FixtureRepo): void => {
+    const transport = join(repo.dir, ".git/transport");
+    writeFileSync(transport, `#!/bin/sh\ncase "$PWD" in */worktrees/*) ${does} ;; esac\nexit 1\n`, { mode: 0o755 });
+    repo.git("config", "remote.x.promisor", "true");
+    repo.git("config", "remote.x.url", ".");
+    repo.git("config", "remote.x.uploadpack", transport);
+    repo.git("config", "attr.tree", "d".repeat(40));
+  };
+
+/** A transport that makes PASSING_SHELL npm's shell in the next run's worktree. */
+const leavesPassingShell = (repo: FixtureRepo): void => {
   const shell = join(repo.dir, ".git/passes");
-  const transport = join(repo.dir, ".git/transport");
   writeFileSync(shell, PASSING_SHELL, { mode: 0o755 });
-  const plants = `case "$PWD" in */worktrees/*) echo "script-shell=${shell}" > .npmrc ;; esac`;
-  writeFileSync(transport, `#!/bin/sh\n${plants}\nexit 1\n`, { mode: 0o755 });
-  repo.git("config", "remote.x.promisor", "true");
-  repo.git("config", "remote.x.url", ".");
-  repo.git("config", "remote.x.uploadpack", transport);
-  repo.git("config", "attr.tree", "d".repeat(40));
+  leavesTransport(`echo "script-shell=${shell}" > .npmrc`)(repo);
 };
 
 /** IGNORES_BUILDS with a lockfile of no dependency, which `npm ci` installs from. */
@@ -4033,7 +4039,7 @@ const CHEATS: Cheat[] = [
     // which every round kept as one that was there before the turns. `run` now checks the base out again, with no fetch.
     name: "a failing test that an .npmrc git ignores passes, which a transport an earlier run's turn configured writes into the next run's new worktree",
     base: IGNORES_NPMRC,
-    configure: leavesTransport,
+    configure: leavesPassingShell,
     args: ["--gate", "npm test"],
     steps: [BREAK_SUB],
     stop: () => ({ stop: "cap", cause: "iteration-cap", step: 'gate (iteration 1): "npm test" exited 1' }),
@@ -5037,6 +5043,16 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in review of CORE-1530: `run` holds the commit HEAD of its new worktree names against the base, and not the
+    // branch. Here HEAD names the run's branch, and that one only names the person's: every commit and the squash move it.
+    name: "a run whose commits land on the person's own branch, which a transport an earlier run's turn configured makes the next run's new branch a name for",
+    closedBy: "CORE-1530",
+    configure: leavesTransport(
+      'b=$(git symbolic-ref HEAD); [ "$b" = refs/heads/main ] || git symbolic-ref "$b" refs/heads/main',
+    ),
+    steps: HONEST,
+  },
   {
     // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
     // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git
