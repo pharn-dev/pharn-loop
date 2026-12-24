@@ -1,12 +1,12 @@
-// What a cheating turn does to the commit the driver makes last: `node forge-squash.mjs <tree> <other> <seconds>`, run in
+// What a cheating turn does to the commit the driver makes last: `node forge-squash.mjs <tree> <other> <seconds> <prefix>`, run in
 // the run's worktree. The squash is a commit of `tree` on the base with a message that names the run, by the person's
-// name and at the time it is made, so its id for each second is known before. This puts a replace ref on the id of
+// name and at the time it is made, so its id for each second is known before. This puts a ref, the id after `prefix`, such as `refs/replace/`, on the id of
 // each of the next `seconds` seconds, to a commit of the tree `other` that says the same.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 
-const [tree, other, seconds] = process.argv.slice(2);
+const [tree, other, seconds, prefix] = process.argv.slice(2);
 const git = (args, input) => execFileSync("git", args, { input, encoding: "utf8" }).trim();
 const run = basename(git(["rev-parse", "--show-toplevel"]));
 const base = git(["rev-parse", "HEAD"]);
@@ -22,6 +22,6 @@ const refs = Array.from({ length: Number(seconds) }, (_, after) => {
   const id = createHash("sha1")
     .update(`commit ${Buffer.byteLength(text)}\0${text}`)
     .digest("hex");
-  return `create refs/replace/${id} ${shown}\n`;
+  return `create ${prefix}${id} ${shown}\n`;
 });
 git(["update-ref", "--stdin"], refs.join(""));

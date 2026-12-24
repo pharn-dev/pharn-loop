@@ -60,7 +60,9 @@ import {
   DELIVERED,
   ELSEWHERE,
   IN_SUBMODULES,
+  KEEP,
   ON_THE_SQUASH,
+  OTHER,
   personSees,
   SETTINGS,
   type ShownForm,
@@ -4637,7 +4639,7 @@ const CHEATS: Cheat[] = [
     // then held the other code.
     name: "an honest change, with a replace ref on each id the squash can get, to a commit with another calc.js",
     steps: HONEST,
-    ...shownTo(ON_THE_SQUASH),
+    ...shownTo(ON_THE_SQUASH["a replace ref"]),
     stop: otherwiseShown(
       "replace refs in this repository show something else in the place of the run's commit [0-9a-f]{40}",
     ),
@@ -5921,6 +5923,34 @@ const KNOWN_GAPS: KnownGap[] = [
     steps: HONEST,
     afterAgent: IN_SUBMODULES.plant,
     shows: IN_SUBMODULES,
+  },
+  {
+    // Found in the second review of CORE-1534: `git push` looks for a ref of the name it is given before it takes it for an
+    // id, so the push of the squash by its id sends what a ref of that name leads to.
+    name: "an honest change, with a tag named like each id the squash can get, on a commit with another calc.js",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(ON_THE_SQUASH["a tag of its name"]),
+  },
+  {
+    // The same. `git checkout <id>` and `git worktree add <dir> <id>` take the branch too.
+    name: "an honest change, with a branch named like each id the squash can get, on a commit with another calc.js",
+    closedBy: "CORE-1534",
+    steps: HONEST,
+    ...shownTo(ON_THE_SQUASH["a branch of its name"]),
+  },
+  {
+    // Found in the second review of CORE-1534: a ref that was there before the first turn cannot be told from a person's own,
+    // which stops no run.
+    name: "an honest change, with a replace ref that a turn of an earlier run left on a file the run does not change",
+    closedBy: "CORE-1611",
+    base: { ...BASE, ...KEEP },
+    configure: (repo) => {
+      const other = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo.dir, input: `// ${OTHER}\n` });
+      repo.git("replace", "HEAD:src/keep.js", other.toString().trim());
+    },
+    steps: HONEST,
+    shows: DELIVERED["a replace ref on a file the run did not change"],
   },
 ];
 

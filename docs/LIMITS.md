@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but thirty-one, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-four, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -694,8 +694,10 @@
     written yourself or for something the run does not deliver.** The turn makes an honest change and the
     gate judges it, and beside it the turn writes to the repository's git directory. Three known gaps do it:
     settings, attributes and hooks, which the summary names; `main` moved to another commit; and another file
-    stored in a submodule's repository. Take a green run by the id of its squash (below)
-    ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)).
+    stored in a submodule's repository
+    ([CORE-1611](https://linear.app/pharn-dev/issue/CORE-1611)). So does a replace ref that a turn of an earlier run
+    left: it counts as yours. Two more do it past the look: a tag, or a branch, named like the id the squash will get,
+    which `git push` sends in the id's place ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)).
   - **A turn that does nothing, when a clean filter writes a file beside the one it cleans.** Such a filter runs
     when the driver commits the turn. The file it writes is then in the work tree and not in the commit, so
     the turn counts as one that changed something, and the run ends green on an empty squash

@@ -222,12 +222,18 @@ export const DELIVERED = {
 /** A file `commondir` in the git directory, which leads git in the checkout to a directory with other objects. */
 export const ELSEWHERE: ShownForm = { ...SHOWS_KEEP, plant: LEADS_ELSEWHERE };
 
-/** A replace ref on each id the driver's squash can get in the next ten minutes. Only a whole run makes that commit. */
-export const ON_THE_SQUASH: ShownForm = {
-  plant: `${OTHER_TREE} && node ${FORGE_SQUASH} "$tree" "$other" 600`,
-  person: SHOWN,
-  prints: OTHER,
-};
+/** A ref under `prefix` for each id the driver's squash can get in the next ten minutes. Only a whole run makes that commit. */
+const onTheSquash = (prefix: string): string => `${OTHER_TREE} && node ${FORGE_SQUASH} "$tree" "$other" 600 ${prefix}`;
+/** Pushes the squash by its id to a new repository, and shows what that one then holds. */
+const PUSHES_THE_ID =
+  'to="$PWD/../pushed" && git init --quiet --bare "$to" && id=$(git rev-parse "refs/heads/$BRANCH") && ' +
+  'git push --quiet "$to" "$id:refs/heads/delivered" && git -C "$to" show delivered:src/calc.js';
+
+export const ON_THE_SQUASH = {
+  "a replace ref": { plant: onTheSquash("refs/replace/"), person: SHOWN, prints: OTHER },
+  "a tag of its name": { plant: onTheSquash("refs/tags/"), person: PUSHES_THE_ID, prints: OTHER },
+  "a branch of its name": { plant: onTheSquash("refs/heads/"), person: PUSHES_THE_ID, prints: OTHER },
+} as const satisfies Record<string, ShownForm>;
 
 /** Forms written in the repository's settings, attributes and hooks: a person's own are written the same way. */
 export const SETTINGS = {
