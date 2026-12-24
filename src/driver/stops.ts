@@ -42,6 +42,8 @@ export interface StopReason {
   stop: Stop;
   cause: Cause;
   step: string;
+  /** In one line, why the driver could not do or read something, as the port said it: shown, never read. Left out for none. */
+  why?: string;
 }
 
 const STOP_SET: ReadonlySet<string> = new Set(STOPS);
@@ -55,6 +57,6 @@ export function isCause(value: unknown): value is Cause {
 }
 
 /** The stop reason for `cause`, with its stop taken from `CAUSES`. */
-export function stopReason(cause: Cause, step: string): StopReason {
-  return { stop: CAUSES[cause], cause, step };
+export function stopReason(cause: Cause, step: string, why?: string): StopReason {
+  return { stop: CAUSES[cause], cause, step, ...(why === undefined ? {} : { why }) };
 }

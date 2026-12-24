@@ -438,6 +438,22 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
+/**
+ * `env` for the one read that is to give what a person's git gives (src/gate/shown.ts): as judgeEnv, but with the
+ * commit-graph, whatever the configuration says: a setting a turn wrote can turn it off, and on again once the run's branch
+ * is checked out (`includeIf.onbranch`). Without replace refs, which are looked up by their names, and the grafts file: git
+ * reads no commit-graph where there is one of either.
+ */
+export function shownEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return withSettings(judgeEnv(env), [["core.commitGraph", "true"]]);
+}
+
+/** `env` for a git that is to follow replace refs as a person's does, whatever the configuration says: as judgeEnv, but for them. */
+export function replacingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { GIT_NO_REPLACE_OBJECTS: _, ...out } = withSettings(judgeEnv(env), [["core.useReplaceRefs", "true"]]);
+  return out;
+}
+
 /** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
 export class ReadTimeLimitError extends Error {}
 
@@ -757,13 +773,19 @@ export interface Git {
    */
   holdsOnly: (cwd: string, commit: string, conversions?: Conversions) => boolean;
   /**
-   * Replaces the branch's iterations, `base..tip`, with one commit that holds the tree of `tip`, and points `ref` at
-   * `tip`. Returns the new commit. Done again after it was done, it changes nothing and returns the same commit; on a
-   * branch that is not at `tip` and not squashed from it, it points `ref` at `tip` all the same and throws. `repo` is
-   * any directory of the repository, its git directory included: the squash reads and writes refs only, so it needs no
-   * worktree.
+   * The commit that `squash` is to put in the place of the branch's iterations, `base..tip`: a new one on `base` that holds
+   * the tree of `tip` and the request's message, which ends with a trailer, with one more trailer, a random one, so its id
+   * cannot be known beforehand; `candidate` keeps it. Or the one the branch is at when it was squashed before. Null on a
+   * branch that is not at `tip` and not squashed from it. `repo` is any directory of the repository, its git directory
+   * included.
    */
-  squash: (repo: string, request: SquashRequest) => string;
+  squashCommit: (repo: string, request: SquashRequest) => string | null;
+  /**
+   * Moves the branch from `tip` to `commit`, what `squashCommit` gave, and points `ref` at `tip`. Done again after it was
+   * done, it changes nothing; on a branch that is at neither, it points `ref` at `tip` all the same and throws. `repo` is
+   * any directory of the repository, its git directory included: it writes refs only, so it needs no worktree.
+   */
+  squash: (repo: string, request: SquashRequest & { commit: string | null }) => void;
   /**
    * True when `ancestor` is `commit` or in its history, false when it is not, read from the repository at `repo`, any
    * directory of it, its git directory included. Each commit's parents are read as it records them: no replace ref,
@@ -800,8 +822,11 @@ export interface Git {
    * afterwards.
    */
   removeWorktree: (root: string, path: string) => void;
-  /** Deletes every ref under `prefix`, which ends with a slash, and returns their names. */
-  deleteRefs: (root: string, prefix: string) => string[];
+  /**
+   * Deletes every ref under `prefix`, which ends with a slash, and one in its place, but `keep`, and returns their names. One that leads to
+   * another ref is deleted itself, not what it leads to.
+   */
+  deleteRefs: (root: string, prefix: string, keep?: string) => string[];
   /**
    * The submodule commits that `tips` record, at any depth, and `base` does not, whose only copy is in a repository that
    * removing the run's worktree at `worktree` deletes: a submodule's git directory under the worktree's own git
@@ -4010,27 +4035,41 @@ export function createGit(
       const other = [...args, commit, held];
       return outputOf(other, spawnGit(cwd, other, { env })) === "";
     },
-    squash: (root, { branch, base, tip, ref, message }) => {
-      const head = `refs/heads/${branch}`;
-      const quiet = hooksOff(root, env);
-      const current = commitOf(root, head);
+    squashCommit: (root, { branch, base, tip, ref, candidate, message }) => {
+      const current = commitOf(root, `refs/heads/${branch}`);
       if (current === tip) {
-        // The iterations are kept first: a squash cut short leaves them reachable, and the branch at `tip`.
-        write(root, quiet, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
-        const squashed = write(root, quiet, "commit-tree", `${tip}^{tree}`, "-p", base, "-m", message);
-        // Moved only from `tip`: a branch that moved meanwhile is left as it is, and the call throws.
-        write(root, quiet, "update-ref", "-m", "pharn-loop: squash the iterations", head, squashed, tip);
-        return squashed;
+        const quiet = hooksOff(root, env);
+        // A trailer from the system's random source, so that the same change squashed again has another id, on purpose: with
+        // the rest of the commit a turn could work the id out beforehand, and plant refs of that name.
+        const trailed = `${message}Pharn-Loop-Nonce: ${randomBytes(8).toString("hex")}\n`;
+        const made = write(root, quiet, "commit-tree", `${tip}^{tree}`, "-p", base, "-m", trailed);
+        const why = "pharn-loop: the squash, not delivered yet";
+        // The run's own ref, as every write of one here: a turn can have made it lead to a branch of the person's.
+        write(root, quiet, "update-ref", "--no-deref", "-m", why, candidate, made);
+        return made;
       }
       if (current !== null && commitOf(root, ref) === tip) {
         const parents = git(root, "rev-list", "--parents", "-n", "1", current).split(" ").slice(1);
         const sameTree = git(root, "rev-parse", `${current}^{tree}`) === git(root, "rev-parse", `${tip}^{tree}`);
         if (parents.length === 1 && parents[0] === base && sameTree) return current;
       }
-      // Kept all the same: the run's last commit stays reachable whatever the branch holds, even once its worktree, and
-      // with it a detached HEAD that held the commit, is removed.
-      write(root, quiet, "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
-      throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
+      return null;
+    },
+    squash: (root, { branch, tip, ref, candidate, commit }) => {
+      const head = `refs/heads/${branch}`;
+      const quiet = hooksOff(root, env);
+      const current = commitOf(root, head);
+      // The iterations are kept first: a squash cut short leaves them reachable, and the branch at `tip`. Kept also when the
+      // branch holds something else: the run's last commit stays reachable, even once its worktree, and with it a detached
+      // HEAD that held the commit, is removed.
+      write(root, quiet, "update-ref", "--no-deref", "-m", "pharn-loop: keep the iterations", ref, tip);
+      if (commit === null || (current !== tip && current !== commit)) {
+        throw new Error(`the branch ${branch} is at ${current ?? "no commit"}, not at the run's last commit ${tip}`);
+      }
+      // Moved only from `tip`: a branch that moved meanwhile is left as it is, and the call throws.
+      if (current === tip)
+        write(root, quiet, "update-ref", "-m", "pharn-loop: squash the iterations", head, commit, tip);
+      write(root, quiet, "update-ref", "--no-deref", "-d", candidate);
     },
     isAncestor: (repo, ancestor, commit) => {
       const args = ["merge-base", "--is-ancestor", ancestor, commit];
@@ -4041,7 +4080,7 @@ export function createGit(
       return true;
     },
     keepIterations: (root, ref, tip) => {
-      write(root, hooksOff(root, env), "update-ref", "-m", "pharn-loop: keep the iterations", ref, tip);
+      write(root, hooksOff(root, env), "update-ref", "--no-deref", "-m", "pharn-loop: keep the iterations", ref, tip);
     },
     leadTo,
     deleteBranch,
@@ -4132,13 +4171,14 @@ export function createGit(
       // A worktree git still records is not removed, whatever the steps above returned.
       if (record() !== undefined) throw new Error(`git still records the worktree ${path} after removing it`);
     },
-    deleteRefs: (root, prefix) => {
+    deleteRefs: (root, prefix, keep) => {
       if (!prefix.endsWith("/")) throw new Error(`not a ref prefix: ${prefix}`);
-      const refs = git(root, "for-each-ref", "--format=%(refname)", prefix)
+      // With a ref in the place of the directory, which is no ref of anyone's either.
+      const refs = git(root, "for-each-ref", "--format=%(refname)", prefix, prefix.slice(0, -1))
         .split("\n")
-        .filter((name) => name !== "");
+        .filter((name) => name !== "" && name !== keep);
       const quiet = hooksOff(root, env);
-      for (const name of refs) write(root, quiet, "update-ref", "-d", name);
+      for (const name of refs) write(root, quiet, "update-ref", "--no-deref", "-d", name);
       return refs;
     },
     onlyCopies: (root, request) => onlyCopiesOf(env, root, request),

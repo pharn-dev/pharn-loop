@@ -22,10 +22,11 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { isAlive } from "../../src/command-ports.js";
+import type { SquashRequest } from "../../src/driver/ports.js";
 import type { Conversions } from "../../src/driver/state.js";
 import { clearJunit } from "../../src/gate/junit.js";
 import { clearCoverage } from "../../src/gate/pharn-guard.js";
-import { createGit, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
+import { createGit, type Git, gitProgram, LOCATION_VARIABLES, worktreeEnv } from "../../src/git.js";
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
 import { createFixtureRepo, expectParkedIntact, type FixtureRepo, parkedWorktree } from "../support/fixture-repo.js";
 import { HOOK_EVENTS, logHooks } from "../support/hook-log.js";
@@ -55,6 +56,14 @@ function withWorktree(): Setup {
   const path = join(within, RUN);
   git.addWorktree(repo.dir, path, BRANCH, base);
   return { repo, git, base, within, path };
+}
+
+/** Makes the squash commit and moves the branch to it, as the driver does once it looked at that commit. */
+function squash(git: Git, dir: string, given: Omit<SquashRequest, "candidate">): string | null {
+  const request = { ...given, candidate: `${dirname(REF)}/candidate` };
+  const commit = git.squashCommit(dir, request);
+  git.squash(dir, { ...request, commit });
+  return commit;
 }
 
 /** A hook that would leave a mark when git runs it. */
@@ -1610,22 +1619,73 @@ describe("squash", () => {
 
   test("leaves one commit on the base with the last iteration's tree, and keeps the iterations under the ref", async () => {
     const { repo, git, base, path, tip } = await iterated();
-    const squashed = git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
+    const squashed = squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
 
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
     expect(git.head(path)).toBe(squashed);
-    expect(repo.git("rev-list", "--parents", "-n", "1", squashed).trim()).toBe(`${squashed} ${base}`);
+    expect(repo.git("rev-list", "--parents", "-n", "1", `${squashed}`).trim()).toBe(`${squashed} ${base}`);
     expect(repo.git("rev-parse", `${squashed}^{tree}`)).toBe(repo.git("rev-parse", `${tip}^{tree}`));
     expect(repo.git("rev-parse", REF).trim()).toBe(tip);
+    expect(repo.git("for-each-ref", "--format=%(refname)", dirname(REF))).toBe(`${REF}\n`);
     expect(repo.git("rev-list", "--count", `${base}..${REF}`).trim()).toBe("2");
     expect(repo.git("-C", path, "status", "--porcelain")).toBe("");
+  });
+
+  test("writes the run's own refs alone, when a turn made them lead to a branch of the person's", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    const candidate = `${dirname(REF)}/candidate`;
+    const main = repo.git("rev-parse", "main");
+    for (const ref of [REF, candidate]) repo.git("symbolic-ref", ref, "refs/heads/main");
+    const request = { branch: BRANCH, base, tip, ref: REF, candidate, message: "pharn-loop: squashed" };
+    const commit = git.squashCommit(path, request);
+    // The squash is kept, and nothing else moved yet.
+    expect(repo.git("rev-parse", candidate).trim()).toBe(commit);
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(tip);
+    git.squash(path, { ...request, commit });
+    expect(repo.git("rev-parse", REF).trim()).toBe(tip);
+    repo.git("symbolic-ref", candidate, "refs/heads/main");
+    // What clean removes: with the iterations kept, and then all of them.
+    expect(git.deleteRefs(repo.dir, `${dirname(REF)}/`, REF)).toEqual([candidate]);
+    repo.git("symbolic-ref", REF, "refs/heads/main");
+    expect(git.deleteRefs(repo.dir, `${dirname(REF)}/`)).toEqual([REF]);
+    expect(repo.git("rev-parse", "main")).toBe(main);
+  });
+
+  test("has another id each time it is made, by a random trailer after those it is given", async () => {
+    const { repo, git, base, path, tip } = await iterated();
+    const candidate = `${dirname(REF)}/candidate`;
+    const request = { branch: BRANCH, base, tip, ref: REF, candidate, message: "squashed\n\nPharn-Loop-Run: x\n" };
+    const env = { ...repo.env, GIT_AUTHOR_DATE: "2026-12-24T10:00:00Z", GIT_COMMITTER_DATE: "2026-12-24T10:00:00Z" };
+    // At the same second, with all else the same.
+    const made = [createGit(env), createGit(env)].map((one) => one.squashCommit(path, request) ?? "");
+    expect(new Set(made).size).toBe(2);
+    const nonces = made.map((id) =>
+      repo.git("log", "-1", "--format=%(trailers:key=Pharn-Loop-Nonce,valueonly)", id).trim(),
+    );
+    for (const nonce of nonces) expect(nonce).toMatch(/^[0-9a-f]{16}$/);
+    expect(new Set(nonces).size).toBe(2);
+    git.squash(path, { ...request, commit: made[1] ?? "" });
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(made[1]);
+  });
+
+  test("leaves a branch that moves between the check and the write where it is", async () => {
+    const { repo, base, path, tip } = await iterated();
+    const real = execFileSync("sh", ["-c", "command -v git"], { env: repo.env, encoding: "utf8" }).trim();
+    const bin = mkdtempSync(join(repo.stateHome, "bin-"));
+    // The person moves the branch just before git is to move it to the squash.
+    const moves = `case "$*" in *"squash the iterations"*) ${real} -C "${repo.dir}" update-ref refs/heads/${BRANCH} ${base} ;; esac`;
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n${moves}\nexec ${real} "$@"\n`, { mode: 0o755 });
+    const git = createGit({ ...repo.env, PATH: `${bin}${delimiter}${repo.env.PATH}` });
+    expect(() => squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "m\n" })).toThrow("update-ref");
+    expect(repo.git("rev-parse", BRANCH).trim()).toBe(base);
+    expect(repo.git("rev-parse", REF).trim()).toBe(tip);
   });
 
   test("done again, changes nothing and returns the same commit", async () => {
     const { git, base, path, tip } = await iterated();
     const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" };
-    const squashed = git.squash(path, request);
-    expect(git.squash(path, request)).toBe(squashed);
+    const squashed = squash(git, path, request);
+    expect(squash(git, path, request)).toBe(squashed);
   });
 
   test("throws on a branch that moved from the last iteration, leaves it as it is and keeps the iterations", async () => {
@@ -1633,7 +1693,7 @@ describe("squash", () => {
     writeFileSync(join(path, "c.txt"), "c\n");
     await git.commitAll(path, "someone else");
     const moved = git.head(path);
-    expect(() => git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow(
+    expect(() => squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow(
       `the branch ${BRANCH} is at ${moved}, not at the run's last commit ${tip}`,
     );
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(moved);
@@ -1643,9 +1703,9 @@ describe("squash", () => {
   test("needs no worktree: it runs from the git directory, with the run's worktree gone", async () => {
     const { repo, git, base, path, tip } = await iterated();
     rmSync(path, { recursive: true, force: true });
-    const squashed = git.squash(join(repo.dir, ".git"), { branch: BRANCH, base, tip, ref: REF, message: "m" });
+    const squashed = squash(git, join(repo.dir, ".git"), { branch: BRANCH, base, tip, ref: REF, message: "m" });
     expect(repo.git("rev-parse", BRANCH).trim()).toBe(squashed);
-    expect(repo.git("rev-list", "--parents", "-n", "1", squashed).trim()).toBe(`${squashed} ${base}`);
+    expect(repo.git("rev-list", "--parents", "-n", "1", `${squashed}`).trim()).toBe(`${squashed} ${base}`);
     expect(repo.git("rev-parse", REF).trim()).toBe(tip);
   });
 
@@ -1653,7 +1713,7 @@ describe("squash", () => {
     const { repo, git, base, path, tip } = await iterated();
     repo.git("-C", path, "checkout", "--quiet", "--detach");
     repo.git("branch", "-D", BRANCH);
-    expect(() => git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow("is at no commit");
+    expect(() => squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "m" })).toThrow("is at no commit");
   });
 });
 
@@ -2270,15 +2330,15 @@ describe("what an agent turn can put in place of what the commits record", () =>
     const git = createGit(asking(repo, grafts));
     const request = { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" };
 
-    const squashed = git.squash(path, request);
+    const squashed = squash(git, path, request);
     repo.git("replace", "--delete", tip);
     expect(repo.git("show", `${squashed}:a.txt`)).toBe("judged\n");
 
     // Done again, it reads the squash's parent: a grafts file that gives it another changes nothing.
     mkdirSync(dirname(grafts), { recursive: true });
     writeFileSync(grafts, `${squashed} ${tip}\n`);
-    expect(repo.git("rev-list", "--parents", "-n", "1", squashed).trim()).toBe(`${squashed} ${tip}`);
-    expect(git.squash(path, request)).toBe(squashed);
+    expect(repo.git("rev-list", "--parents", "-n", "1", `${squashed}`).trim()).toBe(`${squashed} ${tip}`);
+    expect(squash(git, path, request)).toBe(squashed);
   });
 });
 
@@ -2466,7 +2526,7 @@ describe("hooks", () => {
     await git.commitAll(path, "pharn-loop: iteration 2 (fix)");
     expect(git.isClean(path)).toBe(true);
     const tip = git.head(path);
-    const squashed = git.squash(path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
+    const squashed = squash(git, path, { branch: BRANCH, base, tip, ref: REF, message: "pharn-loop: squashed" });
 
     expect(hooks.lines()).toEqual(own);
     expect(repo.git("rev-list", "--parents", "-n", "1", BRANCH).trim()).toBe(`${squashed} ${base}`);
@@ -2476,7 +2536,7 @@ describe("hooks", () => {
     // What clean writes: the worktree and its record, the run's refs, the branch.
     git.removeWorktree(repo.dir, path);
     expect(git.deleteRefs(repo.dir, "refs/pharn-loop/")).toEqual([REF]);
-    git.deleteBranch(repo.dir, BRANCH, squashed);
+    git.deleteBranch(repo.dir, BRANCH, `${squashed}`);
     expect(hooks.lines()).toEqual(own);
     expect(hooks.files()).toEqual(before);
 

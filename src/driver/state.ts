@@ -5,7 +5,7 @@ import { CAUSES, isCause, isStop, type StopReason } from "./stops.js";
 // The state of one run: one JSON file under the git directory, the only record the driver keeps besides its log. The
 // driver resumes from it, so it is validated field by field before anything is read from it.
 
-export const STATE_VERSION = 28;
+export const STATE_VERSION = 29;
 
 /**
  * The most questions a build turn's reply holds, and the most characters of each: `maxItems` and `maxLength` in
@@ -433,6 +433,12 @@ export interface RunState {
    */
   ignoredGateFiles: Record<string, string> | null;
   /**
+   * The objects of the base that a replace ref in the repository stood in for just before the run's first agent turn, each
+   * with the one git showed, as the `replacedObjects` port gave them; null until then. They are the person's: the look at
+   * the end finds only another (CORE-1534).
+   */
+  replacedBeforeTurns: Record<string, string> | null;
+  /**
    * The submodules whose directory held other files than the commit the work tree's commit would then record for them,
    * each with an id of that commit and what it held, as the `unrecordedSubmodules` port gave them just before the run's
    * first agent turn, against the tree that commit would hold; null until then. What the setup command left there is
@@ -614,7 +620,10 @@ export function parseState(text: string): RunState {
 export function validateState(value: unknown): RunState {
   const state = record(value, "the state");
   if (state.version !== STATE_VERSION) {
-    throw new StateError(`version is ${JSON.stringify(state.version)}, not ${STATE_VERSION}`);
+    throw new StateError(
+      `version is ${JSON.stringify(state.version)}, not ${STATE_VERSION}: the pharn-loop that started the run can go on ` +
+        "with it or clean it, or remove it by hand as docs/LIMITS.md says",
+    );
   }
   if (!isRunId(state.id)) throw new StateError("id is not a run id");
   for (const field of [
@@ -674,6 +683,13 @@ export function validateState(value: unknown): RunState {
     for (const [path, hash] of Object.entries(ignored)) {
       if (path === "" || [...path].some((char) => char === "\0") || typeof hash !== "string" || hash === "") {
         throw new StateError(`ignoredGateFiles has an entry that is not a path and a hash: ${JSON.stringify(path)}`);
+      }
+    }
+  }
+  if (state.replacedBeforeTurns !== null) {
+    for (const [id, to] of Object.entries(record(state.replacedBeforeTurns, "replacedBeforeTurns"))) {
+      if (id === "" || typeof to !== "string" || to === "") {
+        throw new StateError(`replacedBeforeTurns has an entry that is not two ids: ${JSON.stringify(id)}`);
       }
     }
   }
@@ -1049,6 +1065,7 @@ function stop(value: unknown): void {
     throw new StateError(`stop.cause ${reason.cause} belongs to the stop ${CAUSES[reason.cause]}, not ${reason.stop}`);
   }
   text(reason.step, "stop.step");
+  if (reason.why !== undefined) text(reason.why, "stop.why");
 }
 
 /** True for an absolute path with no NUL: a file a process can be started from. */

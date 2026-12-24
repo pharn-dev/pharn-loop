@@ -97,7 +97,10 @@ and reads `status`.
   pharn-guard starts; `hidden-text.ts` names the changed files whose text git did not show pharn-guard,
   when it passes; `git-dir.ts` makes the git directory pharn-guard and both of these read the run
   through, so nothing an agent turn wrote to the repository's shapes what they read; `git-read.ts` is
-  how the two read git.
+  how the two read git; `shown.ts` says, before a run's branch moves to its squash, whether git in the person's
+  repository shows that commit as it is recorded, says which objects of the base a person's own replace refs stand in
+  for before the first agent turn, names the settings, attributes and hooks written there since that turn, and writes
+  nothing there.
 - `src/driver/`: the driver core: the state machine (`machine.ts`), the closed lists of stops and
   causes (`stops.ts`), the run state and its store, the two prompt templates (`prompt.ts`, whose byte
   budget `test/unit/prompt.test.ts` holds), and the loop (`driver.ts`). It imports no
