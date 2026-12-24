@@ -66,6 +66,42 @@ describe("parseLcov", () => {
     ]);
   });
 
+  // What pharn-guard counts nothing of cannot make a copy of the base's report look like one written for the change.
+  const COPIED = "SF:a.js\nFN:1,f\nFNDA:1,f\nDA:2,1\nDA:3,0\nLF:2\nLH:1\nend_of_record\n";
+  test.each([
+    ["a record with no hit count", COPIED.replace("LF", "DA:5,\nLF")],
+    ["a record with a blank hit count and a checksum", COPIED.replace("LF", "DA:5, ,c2hh\nLF")],
+    ["a record with no comma", COPIED.replace("LF", "DA:5\nLF")],
+    ["a record with no line number", COPIED.replace("LF", "DA:\nDA:,0\nLF")],
+    ["a negative hit count", COPIED.replace("LF", "DA:5,-1\nLF")],
+    ["a hit count that is not a number", COPIED.replace("LF", "DA:5,x\nDA:5,NaN\nDA:5,Infinity\nLF")],
+    ["a line number that is not one", COPIED.replace("LF", "DA:0,0\nDA:5.5,1\nDA:x,1\nLF")],
+    ["other totals", COPIED.replace("LF:2\nLH:1", "LF:9\nLH:9\nFNF:9\nFNH:9\nBRF:9\nBRH:9")],
+    ["no totals", COPIED.replace("LF:2\nLH:1\n", "")],
+    ["no end_of_record", COPIED.replace("end_of_record\n", "")],
+    ["a line that is no lcov record", COPIED.replace("LF", "# DA:5,1\nXX:5\nLF")],
+    ["a checksum, and a number written another way", COPIED.replace("DA:2,1", "DA:02,1.0,c2hh")],
+    ["its line records in another order", COPIED.replace("DA:2,1\nDA:3,0", "DA:3,0\nDA:2,1")],
+    ["the record twice", `${COPIED}${COPIED}`],
+    ["the record twice, the second with its line records only", `${COPIED}SF:./a.js\nDA:2,1\nDA:3,0\nend_of_record\n`],
+    ["a second record with nothing pharn-guard counts", `${COPIED}SF:a.js\nDA:5,\nLF:0\nend_of_record\n`],
+    ["the file's record in two parts", COPIED.replace("DA:3", "end_of_record\nSF:a.js\nDA:3")],
+    ["a record of another file with no hit count", `${COPIED}SF:b.js\nDA:2,\nend_of_record\n`],
+  ])("a copy padded with %s says what the report it copies says", (_, padded) => {
+    expect(parseLcov(padded, [ROOT])).toEqual(parseLcov(COPIED, [ROOT]));
+  });
+
+  test.each([
+    ["a line's hits", COPIED.replace("DA:3,0", "DA:3,1")],
+    ["a line more", COPIED.replace("LF", "DA:5,0\nLF")],
+    ["a function more, with no line record of its own", COPIED.replace("DA:2", "FN:5,g\nDA:2")],
+    ["a branch more", COPIED.replace("LF", "BRDA:2,0,0,1\nLF")],
+    ["other hits of a line in a second record", `${COPIED}SF:a.js\nDA:2,4\nend_of_record\n`],
+    ["another file", `${COPIED}SF:b.js\nDA:2,1\nend_of_record\n`],
+  ])("a report with %s says something else", (_, report) => {
+    expect(parseLcov(report, [ROOT])).not.toEqual(parseLcov(COPIED, [ROOT]));
+  });
+
   test("is null for a report that names no file: not lcov", () => {
     expect(parseLcov('<?xml version="1.0"?><coverage></coverage>', [ROOT])).toBeNull();
   });
@@ -97,7 +133,7 @@ describe("reportText", () => {
   });
 });
 
-describe("source files, as pharn-guard 0.16.0 names them", () => {
+describe("source files, as pharn-guard 0.17.0 names them", () => {
   test.each([
     ["src/a.ts", "ts"],
     ["src/a.tsx", "ts"],

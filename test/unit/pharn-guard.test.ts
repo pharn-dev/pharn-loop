@@ -72,7 +72,7 @@ describe("checkArgs", () => {
 });
 
 describe("the strict policy", () => {
-  // pharn-guard's examples/policy-strict.json at v0.16.0, its test-integrity part: the package does not ship the file.
+  // pharn-guard's examples/policy-strict.json at v0.17.0, its test-integrity part: the package does not ship the file.
   test("is the test-integrity part of pharn-guard's strict example policy", () => {
     expect(STRICT_POLICY).toEqual({
       version: 1,

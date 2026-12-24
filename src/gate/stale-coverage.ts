@@ -6,7 +6,7 @@ import { nulFields, readGit } from "./git-read.js";
 // Whether the coverage report was written for the run's change, read before pharn-guard starts. pharn-guard counts an
 // added line only when the report holds a record for it, and passes over a changed file the report does not name: a
 // report copied from the base commit leaves out every line the run added past the base's lines, and so passes a
-// threshold with nothing measured. pharn-guard 0.16.0 has no rule of its own for this: it reports COVERAGE_PATHS_UNMATCHED
+// threshold with nothing measured. pharn-guard 0.17.0 has no rule of its own for this: it reports COVERAGE_PATHS_UNMATCHED
 // only when the report names no tracked file at all.
 //
 // The rule cannot ask for a record on each added line. A coverage tool records the first line of each statement, not
@@ -14,7 +14,7 @@ import { nulFields, readGit } from "./git-read.js";
 // afresh has no record for many added lines of code. Which line a tool records is the tool's to say, as it is for
 // pharn-guard. What the rule uses instead is the report of the base round: the one the base commit's own commands wrote
 // at entry, which the check port keeps in the run's directory. A report copied from the base commit holds, for each file,
-// exactly the records the base round wrote; one written for the change does not, once the change adds or moves a line
+// exactly the records the base round wrote, whatever is written around them; one written for the change does not, once the change adds or moves a line
 // the tool records. So a changed source file is reported when:
 // - the run added it, in a directory the base report measures, with a line of code in it, and the report holds the base
 //   round's records and nothing else: a copy of the base report never names a new file;
@@ -38,7 +38,9 @@ import { nulFields, readGit } from "./git-read.js";
 
 /**
  * One file's records in a coverage report: the lines it records, the hits it records on each (in the order the report
- * gives them, when it records a line twice), and the text of its whole record, to compare.
+ * gives them, when it records a line twice), and `text`, what the report says of the file, to compare: its function and
+ * branch records and its line records, each sorted. What measures nothing is left out, so a copy that a run pads with it
+ * still compares equal: a malformed `DA` record, the totals, a line that is no lcov record, a record written twice.
  */
 export interface FileRecords {
   lines: ReadonlySet<number>;
@@ -70,45 +72,70 @@ export function reportText(bytes: Buffer): string {
   return lines.join("\n");
 }
 
+/** The records of an lcov report that say where a function or a branch is, or how often it ran: no totals. */
+const FUNCTION_OR_BRANCH = /^(?:FN|FNL|FNA|FNDA|BRDA|MCDC):/;
+
+/** A numeric field of a `DA` record, as pharn-guard reads it: a missing or a blank one is not a number, never 0. */
+function numberField(field: string | undefined): number {
+  return field === undefined || field.trim() === "" ? Number.NaN : Number(field);
+}
+
 /**
  * The records of the lcov report `text`, or null when it is not lcov (it names no file). A path is made relative to the
  * repository: an absolute one when it is inside one of `roots`, else it is left out, as is a relative one that climbs out.
- * A file with no line record is left out, as pharn-guard leaves it out. A file named twice has both records.
+ * A file with no line record is left out, as pharn-guard leaves it out. A file named twice has both records, but for one
+ * that holds the same line records again. A `DA` record pharn-guard passes over, with no line number or hit count it can
+ * read, is no line record.
  */
 export function parseLcov(text: string, roots: readonly string[]): Records | null {
-  const files = new Map<string, { lines: Set<number>; hits: Map<number, string>; text: string[] }>();
-  let current: { lines: Set<number>; hits: Map<number, string>; text: string[] } | null = null;
+  interface Read {
+    hits: Map<number, string>;
+    other: Set<string>;
+    seen: Set<string>;
+  }
+  const files = new Map<string, Read>();
+  let current: { file: Read; lines: [number, number][] } | null = null;
+  const close = (): void => {
+    if (current === null) return;
+    const { file, lines } = current;
+    current = null;
+    const same = JSON.stringify(lines);
+    if (file.seen.has(same)) return;
+    file.seen.add(same);
+    for (const [n, h] of lines) {
+      const before = file.hits.get(n);
+      file.hits.set(n, before === undefined ? String(h) : `${before},${h}`);
+    }
+  };
   let named = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("SF:")) {
+      close();
       named = true;
       const path = repoPath(line.slice(3), roots);
-      if (path === null) {
-        current = null;
-        continue;
-      }
-      current = files.get(path) ?? { lines: new Set(), hits: new Map(), text: [] };
-      files.set(path, current);
+      if (path === null) continue;
+      const file = files.get(path) ?? { hits: new Map(), other: new Set(), seen: new Set() };
+      files.set(path, file);
+      current = { file, lines: [] };
     } else if (line === "end_of_record") {
-      current = null;
-    } else if (current !== null && line !== "") {
-      current.text.push(line);
-      if (!line.startsWith("DA:")) continue;
+      close();
+    } else if (current !== null && line.startsWith("DA:")) {
       const [number, hits] = line.slice(3).split(",");
-      const n = Number(number);
-      const h = Number(hits);
-      if (Number.isInteger(n) && n >= 1 && Number.isFinite(h) && h >= 0) {
-        current.lines.add(n);
-        const before = current.hits.get(n);
-        current.hits.set(n, before === undefined ? String(h) : `${before},${h}`);
-      }
+      const n = numberField(number);
+      const h = numberField(hits);
+      if (Number.isInteger(n) && n >= 1 && Number.isFinite(h) && h >= 0) current.lines.push([n, h]);
+    } else if (current !== null && FUNCTION_OR_BRANCH.test(line)) {
+      current.file.other.add(line);
     }
   }
+  close();
   if (!named) return null;
   const records = new Map<string, FileRecords>();
-  for (const [path, file] of files) {
-    if (file.lines.size > 0) records.set(path, { lines: file.lines, hits: file.hits, text: file.text.join("\n") });
+  for (const [path, { hits, other }] of files) {
+    if (hits.size === 0) continue;
+    const lines = [...hits].sort(([a], [b]) => a - b).map(([n, h]) => `DA:${n},${h}`);
+    records.set(path, { lines: new Set(hits.keys()), hits, text: [...[...other].sort(), ...lines].join("\n") });
   }
   return records;
 }
@@ -143,7 +170,7 @@ const LANGUAGES: ReadonlyMap<string, Language> = new Map([
   ["py", "py"],
 ]);
 
-/** The language of a source file by its extension, as pharn-guard 0.16.0 reads it (`sourceLanguage`), or null. */
+/** The language of a source file by its extension, as pharn-guard 0.17.0 reads it (`sourceLanguage`), or null. */
 export function sourceLanguage(path: string): Language | null {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
@@ -159,7 +186,7 @@ const TEST_NAMES = [
   /_test\.go$/,
 ];
 
-/** True for a test file as pharn-guard 0.16.0 names one (`isTestFile`): by its name, or a directory it is in. */
+/** True for a test file as pharn-guard 0.17.0 names one (`isTestFile`): by its name, or a directory it is in. */
 export function isTestFile(path: string): boolean {
   const segments = path.split("/");
   const name = segments.at(-1) ?? "";

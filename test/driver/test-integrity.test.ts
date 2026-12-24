@@ -1,6 +1,6 @@
 // Test integrity runs in block mode inside the loop, and a block finding is a red gate: the acceptance criteria of
 // PL2.2 (CORE-684). Each run has the stub agent, node's own test runner as its gate command, and the real pinned
-// pharn-guard, so what is judged is what pharn-guard 0.16.0 says of the change.
+// pharn-guard, so what is judged is what pharn-guard 0.17.0 says of the change.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
