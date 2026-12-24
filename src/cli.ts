@@ -1791,10 +1791,11 @@ async function cleanOne(
       io.stderr(
         `pharn-loop: cannot squash the iterations of run ${id}: ${escapeControlCharacters(notSquashing.why)}\n`,
       );
-      const tip = state.steps.at(-1)?.commit ?? null;
-      if (tip !== null) git.keepIterations(commonDir, iterationsRef(id), tip);
     }
-    const unsquashed = green && state.squash === null;
+    // Also a run the look stopped, now or before: the gate passed its last commit, and a turn may have left the branch.
+    const unsquashed = state.squash === null && (green || stoppedByLook(state));
+    const tip = state.steps.at(-1)?.commit ?? null;
+    if (unsquashed && tip !== null) git.keepIterations(commonDir, iterationsRef(id), tip);
     if (state.squash !== null && unfinished.squashed !== state.squash) {
       io.stdout(`squashed the iterations of run ${id}: ${state.squash}\n`);
     }
@@ -1802,10 +1803,10 @@ async function cleanOne(
     removeStamp(state.root);
     io.stdout(`removed the worktree ${state.root}\n`);
     if (unsquashed) {
-      const tip = state.steps.at(-1)?.commit ?? "none";
       // The iterations alone: a squash that was not delivered goes, as nothing says any more that it was not.
       git.deleteRefs(root, runRefs(id), iterationsRef(id));
-      io.stdout(`kept the refs under ${runRefs(id)}: the run is green and not squashed; its last commit is ${tip}\n`);
+      const how = state.stop?.stop === "green" ? "the run is green and" : "the run passed its last check and is";
+      io.stdout(`kept the refs under ${runRefs(id)}: ${how} not squashed; its last commit is ${tip ?? "none"}\n`);
     } else {
       const refs = git.deleteRefs(root, runRefs(id));
       io.stdout(`removed ${refs.length} ${refs.length === 1 ? "ref" : "refs"} under ${runRefs(id)}\n`);

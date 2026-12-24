@@ -1956,8 +1956,10 @@
     and `reference-transaction`. `--no-verify` still runs the second, `-c core.hooksPath=/dev/null` still runs a hook
     that git 2.54 reads from the configuration, and a setting can start a program (`remote.<name>.receivepack`,
     `core.sshCommand`) or send the push elsewhere (`url.<base>.insteadOf`). A push from a git directory of its own
-    reads none of the repository's hooks and settings: `git init --bare <new directory>`, then
-    `GIT_DIR=<new directory> GIT_OBJECT_DIRECTORY=<repository>/.git/objects git push <url> <squash id>:refs/heads/<name>`.
+    reads none of the repository's hooks and settings: `git init --bare <new directory>`, with
+    `--object-format=sha256` for a repository with SHA-256 ids, then
+    `GIT_DIR=<new directory> GIT_OBJECT_DIRECTORY=<repository>/.git/objects git push <url> <squash id>:refs/heads/<name>`,
+    where `<repository>` is the main checkout, not a linked worktree.
   - Once the last check has passed, the driver makes the squash commit and keeps it under
     `refs/pharn-loop/runs/<id>/candidate`, a ref of the run's own. It then looks at that commit, and only after that
     does the run's branch move to it. The look hashes every copy your repository stores of an object of the base's
@@ -1968,7 +1970,8 @@
   - After such a stop, the squash that was not delivered stays under the `candidate` ref, and the summary names that
     ref. It is not a result: the look did not pass it, or could not read it, so do not push or merge it. The ref is
     there so that `git gc` does not remove the commit while the driver looks at it. A `resume` makes the squash anew,
-    the delivery of a run removes the ref, and `pharn-loop clean <id>` removes it, also when it keeps the iterations.
+    the delivery of a run removes the ref, and `pharn-loop clean <id>` removes it. `clean` keeps the last commit that
+    the gate passed under the run's `iterations` ref, since the run is not squashed.
   - Put right what the stop names, such as `git replace -d <id>` or `git tag -d <name>`, and `pharn-loop resume <id>`
     looks again and squashes the run. It does so too when the look could not read something or took more than 10
     minutes, and when the squash could not be made. `resume` and `clean` look before they squash any run.
@@ -1977,7 +1980,8 @@
     tree of 80,000 files and 1 GB. After 10 minutes it is ended, and the run stops `terminal (git-error)`. What the
     driver writes around it are the squash commit and the `candidate` ref before it, and after it, once it found
     nothing, the run's state, the `iterations` ref, the branch, and the removal of the `candidate` ref.
-  - Your own replace refs stop no run. The run records those on objects of the base before its first agent turn and
+  - Your own replace refs stop no run, unless two of them name one object, which every git command there fails on. The
+    run records those on objects of the base before its first agent turn and
     names them once. One added or changed after that, by you too, stops the run when it is on an object of the base
     or of the change. So does one of yours on an object of older history that the run brings back. Your grafts,
     attributes, textconv drivers and external diffs stop none.

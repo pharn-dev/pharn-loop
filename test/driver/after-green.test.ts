@@ -108,6 +108,8 @@ describe("a run the look stopped, or that was green and not squashed, is looked 
 
   test("by clean, which keeps its iterations instead", async () => {
     const { repo, id, branch, tip } = await leftUnsquashed();
+    // As after a driver killed once the run was green and before it moved a ref: nothing keeps the iterations yet.
+    repo.git("update-ref", "-d", `refs/pharn-loop/runs/${id}/iterations`);
     const cleaned = await runCli(["clean", id], repo);
     expect(cleaned.stderr).toMatch(/^pharn-loop: the iterations of run .* are not squashed: .* takes the name /m);
     expect(cleaned.stdout).toContain(`kept the refs under refs/pharn-loop/runs/${id}/`);

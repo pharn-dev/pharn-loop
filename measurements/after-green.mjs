@@ -84,12 +84,13 @@ function repository(name, files) {
 
 /** What the driver finds, and the seconds of the copy it makes for it and of the look. */
 async function look(dir, base, commit) {
+  const gitDir = git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
   const from = performance.now();
-  const copy = await copyRepositoryObjects(env, join(dir, ".git"), [base, commit], [], undefined, false);
+  const copy = await copyRepositoryObjects(env, gitDir, [base, commit], [], undefined, false);
   const copied = performance.now();
   try {
     const request = { branch: BRANCH, base, tip: commit, commit, objects: copy.objects, replaced: {} };
-    const shown = await readAsShown(env, join(dir, ".git"), request);
+    const shown = await readAsShown(env, gitDir, request);
     return { shown, copy: (copied - from) / 1000, look: (performance.now() - copied) / 1000 };
   } finally {
     copy.remove();

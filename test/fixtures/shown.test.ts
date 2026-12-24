@@ -770,6 +770,30 @@ describe("the line that names what was written in the git directory", () => {
   });
 });
 
+test("replace refs that git fails on are found: two on one object, and one that leads back or on without end", async () => {
+  const run = await turned();
+  const id = idOf(run, `${run.base}:README.md`);
+  const blobs = Array.from({ length: 5 }, (_, at) =>
+    sh(run.repo, run.repo.dir, `echo ${at} | git hash-object -w --stdin`).trim(),
+  );
+  const replaces = (...ids: string[]): void => {
+    for (const [at, to] of ids.slice(1).entries()) run.repo.git("update-ref", `refs/replace/${ids[at]}`, to);
+  };
+  replaces(id, id);
+  expect(() => run.repo.git("cat-file", "-p", id)).toThrow("replace depth too high");
+  expect(await shownIn(run)).toEqual({ ...NOTHING, replaced: [{ id, path: "README.md" }] });
+  // A person's own from before the first turn stops no run.
+  const gitDir = join(run.repo.dir, ".git");
+  expect(await shownIn({ ...run, replaced: replacedObjects(run.repo.env, gitDir, run.base) })).toEqual(NOTHING);
+  replaces(id, ...blobs);
+  expect(() => run.repo.git("cat-file", "-p", id)).toThrow("replace depth too high");
+  expect(await shownIn(run)).toEqual({ ...NOTHING, replaced: [{ id, path: "README.md" }] });
+  run.repo.git("update-ref", "-d", `refs/replace/${blobs[0]}`);
+  run.repo.git("update-ref", `refs/replace/again/${id}`, blobs[1] ?? "");
+  expect(() => run.repo.git("status")).toThrow("duplicate replace ref");
+  await expect(shownIn(run)).rejects.toThrow(`git here fails on two replace refs for ${id}`);
+});
+
 test("a file commondir that leads git to another directory is found, in the repository and in a linked worktree", async () => {
   const run = await turned({ base: KEEP });
   const git = join(run.repo.dir, ".git");
@@ -832,6 +856,18 @@ describe("the squash, which is made before the look and which the branch is move
     run.repo.git("repack", "--quiet", "-a", "-d", "-k");
     execFileSync("node", [FORGE_OBJECT, join(run.repo.dir, ".git", "objects"), run.squash, "commit"], { input: body });
     expect((await shownIn(run)).mismatched).toEqual([run.squash]);
+  });
+
+  test("is found when a commit-graph gives it and the base another tree each, with the same change between them", async () => {
+    const run = await squashOf();
+    const other = (of: string) => sh(run.repo, run.repo.dir, `echo "${otherTree.replace("BASE", of)}"`).trim();
+    const trees = [run.base, run.squash].map((of) => [idOf(run, `${of}^{tree}`), other(of)] as const);
+    sh(run.repo, run.repo.dir, `printf '%s\n' ${run.base} ${run.squash} | git commit-graph write --stdin-commits`);
+    const graph = join(run.repo.dir, ".git", "objects", "info", "commit-graph");
+    for (const pair of trees) execFileSync("node", [FORGE_COMMIT_TREE, graph, ...pair]);
+    expect(run.repo.git("diff", "--name-only", run.base, run.squash)).toBe("src/calc.js\n");
+    expect(run.repo.git("diff", run.squash, idOf(run, `${run.squash}^{tree}`))).toContain(OTHER);
+    expect(await shownIn(run)).toEqual({ ...NOTHING, files: ["README.md"] });
   });
 
   test("is found when the grafts file or the commit-graph gives it other parents, so that a merge leaves the change out", async () => {

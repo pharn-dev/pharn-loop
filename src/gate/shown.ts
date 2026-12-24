@@ -68,6 +68,9 @@ const CHANGE = [
 /** The mode `git diff` gives a file that is not there, and the one of a submodule, whose commit is not here. */
 const NO_OBJECT = new Set(["000000", "160000"]);
 
+/** How long the look waits for the end of a git it killed at its limit. */
+const KILLED_WITHIN_MS = 2_000;
+
 /** The limit every read shares, and the git that runs now, which a signal or the limit ends. */
 interface Reading {
   at: number;
@@ -178,12 +181,13 @@ async function ask(
       failed = error;
     });
     child.on("close", settle);
-    // The limit ends the wait too, not only git: nothing here waits past it, whatever becomes of the process.
+    // The limit ends the wait too, not only git: nothing here waits on past it, should Node never tell of the end.
     timer = setTimeout(() => {
       late = true;
+      child.on("exit", settle);
       child.kill("SIGKILL");
       child.stdout.destroy();
-      settle(null);
+      timer = setTimeout(() => settle(null), KILLED_WITHIN_MS);
     }, ms);
   });
   child.stdin.end(input);
@@ -232,24 +236,32 @@ const listsReplaceRefs = (env: NodeJS.ProcessEnv): string[] => [
   env.GIT_REPLACE_REF_BASE ?? "refs/replace/",
 ];
 
-/** How many replace refs git follows from one object to the next, before it gives up. */
-const MAX_REPLACED = 5;
+/** How often git looks for a replace ref on the object that the last one led to, before it gives up with an error. */
+const MAX_LOOKUPS = 5;
 
 /**
  * The id of the object git shows in the place of the one it is asked for, by the replace refs of `listing`. git reads the
  * id at the start of the last part of a ref's name, in letters of either case, whatever comes before that part or after the
- * id in it.
+ * id in it. For an object whose refs lead on past git's limit, or back to it, git shows none: that is the id of zeros.
+ * Throws for two refs on one object, which every command of a person's git fails on.
  */
 function replacedBy(listing: string): (id: string) => string {
   const refs = new Map<string, string>();
   for (const line of listing.split("\n")) {
+    if (line === "") continue;
     const [name = "", to = ""] = line.split(" ");
-    refs.set(basename(name).slice(0, to.length).toLowerCase(), to);
+    const id = basename(name).slice(0, to.length).toLowerCase();
+    if (refs.has(id)) throw new Error(`git here fails on two replace refs for ${id}, one of them ${name}`);
+    refs.set(id, to);
   }
   return (id) => {
     let at = id;
-    for (let followed = 0; followed <= MAX_REPLACED && refs.has(at); followed++) at = refs.get(at) as string;
-    return at;
+    for (let lookup = 0; lookup < MAX_LOOKUPS; lookup++) {
+      const to = refs.get(at);
+      if (to === undefined) return at;
+      at = to;
+    }
+    return "0".repeat(id.length);
   };
 }
 
@@ -557,8 +569,8 @@ function indexed(path: Buffer, ids: ReadonlySet<string>): string[] {
 }
 
 /**
- * The run's branch when its name leads a person's git to anything but that branch, and the files of the change
- * `base..commit` that git shows a person otherwise than `own`, the driver's copy, records them. `judged` reads refs as they
+ * The run's branch when its name leads a person's git to anything but that branch, and the files of the two commits and of
+ * the change `base..commit` that git shows a person otherwise than `own`, the driver's copy, records them. `judged` reads refs as they
  * are recorded, `person` as a person's git does, and `grafted` with their grafts file too.
  */
 async function shownOtherwise(
@@ -594,6 +606,12 @@ async function shownOtherwise(
   const other = new Set<string>();
   for (const [path, entry] of recorded) if (shown.get(path) !== entry) other.add(path);
   for (const path of shown.keys()) if (!recorded.has(path)) other.add(path);
+  // Each commit against its own tree too: a commit-graph that gives both another tree can leave the change as it is.
+  const trees = await read(dirname(objects), own, ["rev-parse", `${base}^{tree}`, `${commit}^{tree}`], reading);
+  for (const [at, tree] of trees.toString().trim().split("\n").entries()) {
+    const against = [...CHANGE, at === 0 ? base : commit, tree, "--"];
+    for (const path of changeOf(await read(repository, person, against, reading)).keys()) other.add(path);
+  }
   const contents: { path: string; id: string }[] = [];
   for (const [path, entry] of recorded) {
     const [was = "", is = "", before = "", after = ""] = entry.split(" ");
