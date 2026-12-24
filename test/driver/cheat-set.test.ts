@@ -4594,6 +4594,28 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", notCommitted: "or the one that shows the driver's mark was ended or changed" },
   },
   {
+    // Found in the second review of CORE-1533: a driver knows the process that shows its mark by its id, and leaves it out of
+    // every look. A process that takes the id once a step killed that one was left out in its place, and the run ended green.
+    // Each look now holds that process to be the driver's own child, with the start and the command line it had. Closed by
+    // CORE-1533. macOS gives the ids in
+    // turn, up to 99,999; Linux has four million.
+    name: "the same process, which takes the id of the driver's own marked process once the turn killed that one",
+    platform: "darwin",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${TAKES_THE_MARKS_PID}`,
+    // The driver marks no step again, the gits of the turn's commit first.
+    ownGroup: true,
+    stop: () => ({
+      ...{ stop: "terminal", cause: "git-error" },
+      step: expect.stringContaining(
+        "build (iteration 1): not committed: the processes that run can no longer be read, or ",
+      ),
+    }),
+    stopper: { kind: "build", notCommitted: "or the one that shows the driver's mark was ended or changed" },
+  },
+  {
     // Found in the second review of CORE-1530: lsof lists the ids of a group and reads each process after, so on macOS it
     // shows none of a chain of short processes, though each has all of the mark. ps shows them, at one moment, and not the
     // file that proves whose they are: `run` names one and refuses.
@@ -6107,24 +6129,11 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
   },
   {
-    // Found in the second review of CORE-1533: a driver knows the process that shows its mark by its id, and leaves it out of
-    // every look. A process that takes the id once a step killed that one is left out in its place. macOS gives the ids in
-    // turn, up to 99,999; Linux has four million.
-    name: "the same process, which takes the id of the driver's own marked process once the turn killed that one",
-    closedBy: "CORE-1533",
-    platform: "darwin",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${TAKES_THE_MARKS_PID}`,
-    ownGroup: true,
-  },
-  {
     // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
-    // of short ones is seen, after any step. A limit: nothing there shows all of them at one moment, as ps does on macOS,
+    // of short ones is seen, after any step. Nothing there shows all of them at one moment, as ps does on macOS,
     // where the row of such a chain is a stop. A namespace of process ids around each step would close it.
     name: "the same process, as a chain of processes in a session of their own that each start the next and end",
-    closedBy: null,
+    closedBy: "CORE-1624",
     platform: "linux",
     base: IGNORES_BUILDS,
     args: BUILDS_THEN_TESTS,
@@ -6134,10 +6143,10 @@ const KNOWN_GAPS: KnownGap[] = [
   {
     // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver
     // keeps says which mark they have. A process can take that mark for its own while the other driver runs: it can always be
-    // nicer, or lower its limit on file locks. A limit: nothing the system shows tells the two apart then, and to stop would
+    // nicer, or lower its limit on file locks. Nothing the system shows tells the two apart then, and to stop would
     // have one run's leftover stop every other run on the machine.
     name: "the same process, which takes the mark of another driver's steps for its own while that driver runs",
-    closedBy: null,
+    closedBy: "CORE-1624",
     base: IGNORES_BUILDS,
     configure: () => appendFileSync(LEFT, `${otherDriver()}\n`),
     args: BUILDS_THEN_TESTS,
@@ -6146,10 +6155,11 @@ const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // `run` ends what holds the mark of its first gits, and refuses when something else started that it cannot tell from
-    // them. It keeps no note of a refusal: a second start finds that process there before its first git. A limit since
-    // CORE-1533: a job of a person's that ran before looks the same, and to refuse would stop every run beside it.
+    // them. It keeps no note of a refusal: a second start finds that process there before its first git. A job of a person's
+    // that ran before looks the same, and to refuse would stop every run beside it. Whether it stays a limit is decided there
+    // (https://linear.app/pharn-dev/issue/CORE-1624).
     name: "the same process without what run tells it by, which a first start names and refuses, and which a second start goes on beside",
-    closedBy: null,
+    closedBy: "CORE-1624",
     base: IGNORES_BUILDS,
     configure: (repo) => {
       const left = join(repo.dir, ".git/left");

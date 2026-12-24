@@ -99,8 +99,10 @@ export interface Marking {
   value: number;
   /** Why no process of the driver's gets what lasts, as in a sandbox that refuses it: null when each does. */
   unmarked: string | null;
-  /** This driver's process that shows its mark. */
+  /** This driver's process that shows its mark, by its id. */
   shows: number | undefined;
+  /** The same by its name, which holds its start where the list gives that: undefined until the driver saw it. */
+  showsAs?: string | undefined;
   /** The command line and the start of each of `pids` that still runs. */
   commands: (pids: readonly number[]) => ReadonlyMap<number, Command>;
   /** The ids of the jobs of the system's own service: none of them is a step's. */
@@ -119,14 +121,30 @@ const excused = new Set<string>();
 const namesOf = (seen: readonly { name: string }[]): ReadonlySet<string> => new Set(seen.map(({ name }) => name));
 
 /**
- * Every process, or null when they cannot be read, as in a sandbox that hides them. So too when the process that shows the
- * driver's mark is not among them with that mark: any process of the user can end it, or change what it has.
+ * True when the process that shows the driver's mark is among `all` and is still the one the driver started, with that
+ * mark. Any process of the user can end it, change what it has, and take its id. None can become a child of the driver in
+ * the driver's process group, which is what tells it for certain; its start and its command line have to be the same too.
  */
-function look({ list, shows, value, unmarked }: Marking): Seen[] | null {
-  const all = list();
-  const own = all?.find(({ pid }) => pid === shows);
-  const holds = unmarked === null ? own?.value === value : own !== undefined;
-  const whole = holds && all?.some(({ pid }) => pid === process.pid) === true;
+export function showsStill(marking: Marking, all: readonly Seen[]): boolean {
+  const { shows, showsAs, value, unmarked, commands } = marking;
+  const [driver, own] = [process.pid, shows].map((id) => all.find(({ pid }) => pid === id));
+  if (shows === undefined || driver === undefined || own === undefined) return false;
+  if (own.parent !== driver.pid || own.group !== driver.group || own.name !== (showsAs ?? own.name)) return false;
+  if (unmarked !== null) return true;
+  const said = commands([shows]).get(shows);
+  // Where another sandbox does not let ps start, no command line can be read, and there is no start with it.
+  const says = said !== undefined && (said.start === "" || said.command.endsWith(` ${SHOWS} ${value}`));
+  return says && own.value === value;
+}
+
+/**
+ * Every process, or null when they cannot be read, as in a sandbox that hides them. So too when the process that shows the
+ * driver's mark is not the one it was: each look leaves that one out.
+ */
+function look(marking: Marking): Seen[] | null {
+  const all = marking.list();
+  const whole = all !== null && showsStill(marking, all);
+  if (whole) marking.showsAs ??= all.find(({ pid }) => pid === marking.shows)?.name;
   lastSeen = whole ? namesOf(all) : null;
   sees ||= whole;
   return whole ? all : null;
@@ -416,13 +434,16 @@ function listByPs(): Listed[] | null {
   return ps.status === 0 ? parseList(ps.stdout) : null;
 }
 
-/** ps's lines, but for the processes that have ended: null when one is not as it should be. The start is five words. */
+/**
+ * ps's lines, but for the processes that have ended: null when one is not as it should be. The start is five words, and
+ * macOS writes the user `nobody` as -2.
+ */
 export function parseList(text: string): Listed[] | null {
   const listed: Listed[] = [];
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
     const [, pid, parent, group, uid, value, state = "", start] =
-      line.match(/^ *(\d+) +(\d+) +(\d+) +(\d+) +(-?\d+) +(\S+) +(\S+ +\S+ +\S+ +\S+ +\S+) *$/) ?? [];
+      line.match(/^ *(\d+) +(\d+) +(\d+) +(-?\d+) +(-?\d+) +(\S+) +(\S+ +\S+ +\S+ +\S+ +\S+) *$/) ?? [];
     if (pid === undefined) return null;
     if (state.startsWith("Z")) continue;
     const ids = { pid: Number(pid), parent: Number(parent), group: Number(group), uid: Number(uid) };

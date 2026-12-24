@@ -14,6 +14,7 @@ import {
   parseLsof,
   type Seen,
   shownByOthers,
+  showsStill,
   told,
 } from "../../src/left-running.js";
 import { hasEnded } from "../../src/process-table.js";
@@ -111,6 +112,14 @@ describe("parseList", () => {
     ]);
   });
 
+  test("reads a process of the user nobody, whose id macOS writes as -2, and the others with it", () => {
+    const text = `${LINE}\n  866     1   866    -2  0 Ss   Sat Dec 12 08:11:43 2026\n`;
+    expect(parseList(text)?.map(({ pid, uid }) => [pid, uid])).toEqual([
+      [865, 501],
+      [866, -2],
+    ]);
+  });
+
   test.each([
     ["one that lacks a field", "  866   865   501 17 SN   Sat Dec 12 08:11:43 2026"],
     ["one with more after the start, as the name of a program", `${LINE} a\rb`],
@@ -171,6 +180,44 @@ describe("shownByOthers", () => {
   test("takes nothing from the driver's own", () => {
     const own = markingWith({ 2: `${SHOWS} 15` });
     expect(shownByOthers(own, [DRIVERS[0] as Seen, seen(2, 15, { parent: DRIVER, group: DRIVER })])).toEqual([]);
+  });
+});
+
+describe("showsStill", () => {
+  const own = seen(2, 6, { parent: DRIVER, group: DRIVER });
+  const still = (one: Partial<Seen>, command = `${SHOWS} 6`, start = "then") =>
+    showsStill(
+      {
+        ...markingWith({}),
+        showsAs: own.name,
+        commands: (pids) => new Map(pids.map((pid) => [pid, { command, start }])),
+      },
+      [DRIVERS[0] as Seen, { ...own, ...one }],
+    );
+
+  test("takes the process that shows the driver's mark for itself while nothing of it changed", () => {
+    expect(still({})).toBe(true);
+    // Where ps does not start there is no command line to read.
+    expect(still({}, "sh", "")).toBe(true);
+  });
+
+  test.each<[string, Partial<Seen>, string?]>([
+    // Each is enough alone. One that takes the id cannot have the first three as they were.
+    ["started later", { name: "2 later" }],
+    ["is no child of the driver", { parent: 1 }],
+    ["is in another process group", { group: 2 }],
+    ["says another command line", {}, "perl -e x"],
+    ["says another value", {}, `${SHOWS} 7`],
+    ["has another value", { value: 7 }],
+  ])("does not take one with its id for it that %s", (_, one, command) => {
+    expect(still(one, command)).toBe(false);
+  });
+
+  test("says no when it is gone, or the driver is not in the list", () => {
+    const marking = { ...markingWith({ 2: `${SHOWS} 6` }), showsAs: own.name };
+    expect(showsStill(marking, DRIVERS)).toBe(true);
+    expect(showsStill(marking, [DRIVERS[0] as Seen])).toBe(false);
+    expect(showsStill(marking, [own])).toBe(false);
   });
 });
 

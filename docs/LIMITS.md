@@ -371,7 +371,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but forty, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but thirty-nine, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -624,17 +624,19 @@
   - **Code that a process an earlier start of `run` named and refused to start beside writes where git ignores it,
     while the gate runs.** `run` ends what its first gits left running when it can show that they started it. When
     such a process took off what shows it, `run` names it and refuses to start. It keeps no note of that: a second
-    start finds the process there before its first git, and goes on beside it. This is a limit: a job of yours that ran
-    before looks the same, on macOS any one started with `nice`, and to refuse would stop every run beside it. So end the
+    start finds the process there before its first git, and goes on beside it: a job of yours that ran
+    before looks the same, on macOS any one started with `nice`, and to refuse would stop every run beside it. Whether it
+    stays so is to be decided ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)). So end the
     process that the message names before you start again.
   - **The same code, written by a process that took the mark of another run's steps for its own while that run goes
     on.** What a step of another pharn-loop leaves is that run's to end, so it does not stop yours. A process can
     always be nicer, or lower its limit on file locks, to the value the other run gives its steps (item on what a step
-    leaves running, below). It has to be one that such a run gives: a value the turn makes up stops the run. This is a limit: nothing the system shows tells the two apart then, and to stop would have what one run leaves stop every
+    leaves running, below). It has to be one that such a run gives: a value the turn makes up stops the run. Whether it stays so is to be decided ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing the system shows tells the two apart then, and to stop would have what one run leaves stop every
     other run on the machine.
   - **The same code, written on Linux by a chain of processes that each start the next and end within a millisecond or
     two.** Linux lists the ids of the processes first and each is read after, so a look sees none of the chain, after any
-    step. This is a limit: nothing there shows all of them at one moment, as `ps` does on macOS, where such a chain stops
+    step. Whether it stays so is to be decided
+    ([CORE-1624](https://linear.app/pharn-dev/issue/CORE-1624)): nothing there shows all of them at one moment, as `ps` does on macOS, where such a chain stops
     the run. A namespace of process ids around each step would close it.
   - **The same code, where another sandbox on macOS hides the processes of the machine from `run`.** `run` then
     says that it cannot look for what git left running, and goes on
@@ -2491,8 +2493,9 @@
     from this one's, also after that run has ended, when it was there for 5 seconds before. On Linux each driver has numbers
     of its own. There are 15 values for drivers at nice 0, 10 at nice 5 and one at nice 19: of more drivers at once than that
     two share one, and then what a step of one started can stop the other. So can what a driver killed with SIGKILL left.
-  - A step that ends the driver's own `pharn-loop-mark` process or changes its nice value or its limit does not count, and
-    nor does any step after it.
+  - A step that ends the driver's own `pharn-loop-mark` process, changes its nice value or its limit, or has another process
+    take its id does not count, and nor does any step after it. No process gets a signal for that. Each look holds the
+    process with that id to be the driver's child, in its process group, with the start, the command line and the value it had.
   - **A run does not start where its steps cannot be marked**, and says why before any model is paid: at nice 20 on macOS,
     where no process can be nicer (at 19 and below it starts), in a sandbox that refuses to make a process nicer, and on
     Linux where the limit on file locks is below 2^41 already or `/bin/sh` cannot set it. `resume` and `answer` refuse the same way.
