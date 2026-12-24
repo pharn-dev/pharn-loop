@@ -843,12 +843,17 @@ export function endGroupOf(leader: number): void {
   }
 }
 
-/** The standard output of `result`, git's run of `args`; throws with what git said when it failed. */
+/**
+ * The standard output of `result`, git's run of `args`; throws with what git said when it failed. The error's `cause` is
+ * the one line of it that says why: the one git starts with `fatal: `, else the first.
+ */
 function outputOf<Output extends string | Buffer>(args: readonly string[], result: SpawnSyncReturns<Output>): Output {
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) {
     const said = result.stderr.toString().trim() || `git exited with ${result.status ?? result.signal}`;
-    throw new Error(`git ${args.join(" ")} failed: ${said}`);
+    const lines = said.split("\n");
+    const cause = lines.find((line) => line.startsWith("fatal: "))?.slice("fatal: ".length) ?? lines[0];
+    throw new Error(`git ${args.join(" ")} failed: ${said}`, { cause });
   }
   return result.stdout;
 }

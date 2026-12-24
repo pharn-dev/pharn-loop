@@ -1266,9 +1266,8 @@ function readOffHistory(ports: Ports, step: Step, from: string, commit: string):
 }
 
 /**
- * Commits the work tree after an agent turn. Gives null, or, when the commit failed, the line of the error a stop shows:
- * the one git starts with `fatal: `, which names the file a filter failed on, else the first of what git said, else the
- * first of the error. All of it goes to the output.
+ * Commits the work tree after an agent turn. Gives null, or, when the commit failed, the line a stop shows: the
+ * `cause` the port gives with its error, else the error's first line. The whole error goes to the output.
  */
 function commitTurn(ports: Ports, state: RunState, step: Step): string | null {
   try {
@@ -1282,9 +1281,8 @@ function commitTurn(ports: Ports, state: RunState, step: Step): string | null {
   } catch (error) {
     const why = message(error);
     ports.output(`pharn-loop: cannot commit ${stepName(step)}: ${why}\n`);
-    // The error of a git that failed starts with its arguments, and the message of the commit among them has more lines.
-    const said = /(?:^| failed: )fatal: (.+)$/m.exec(why) ?? / failed: (.+)$/m.exec(why);
-    return said?.[1] ?? why.split("\n", 1)[0] ?? "";
+    if (error instanceof Error && typeof error.cause === "string") return error.cause;
+    return why.split("\n", 1)[0] ?? "";
   }
 }
 

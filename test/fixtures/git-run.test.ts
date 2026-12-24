@@ -914,14 +914,14 @@ describe("commitAll", () => {
       configure(repo);
       writeFileSync(join(path, "base.key"), "secret\n");
 
-      let thrown = "";
+      let thrown: unknown;
       try {
         git.commitAll(path, "turn");
       } catch (error) {
-        thrown = String(error);
+        thrown = error;
       }
-      expect(thrown).toContain("base.key: clean filter 'x' failed");
-      expect(thrown).toMatch(said);
+      expect(String(thrown)).toMatch(said);
+      expect(thrown).toMatchObject({ cause: "base.key: clean filter 'x' failed" });
       expect(git.head(path)).toBe(base);
     });
 
