@@ -54,7 +54,8 @@ and reads `status`.
   `submodule-repositories.ts` makes the git directories of a run's submodules again before a later setup
   command, as git clones them, and says which directories are the run's own,
   `conversions.ts` says which filters a base's `.gitattributes` name and which of them a run may record and
-  run in its rounds, those Git LFS and git-crypt set up themselves, and which programs git-lfs may not start there,
+  run in its rounds, those Git LFS and git-crypt set up themselves, and which settings git-lfs reads
+  there in place of git's configuration, so that it starts no program and downloads nothing,
   `process.ts` starts every process a run runs (held until its process id is recorded; an agent in a
   process group of its own, killed at its time limit),
   `process-table.ts` finds what a killed process started outside its group,
