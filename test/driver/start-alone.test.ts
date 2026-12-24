@@ -366,3 +366,23 @@ test.each([
     expect(existsSync(join(repo.dir, ".git/pharn-loop/runs"))).toBe(false);
   },
 );
+
+test.each([
+  ["HEAD itself", "git symbolic-ref HEAD refs/heads/main"],
+  [
+    "the run's branch, which HEAD names",
+    'b=$(git symbolic-ref HEAD); [ "$b" = refs/heads/main ] || git symbolic-ref "$b" refs/heads/main',
+  ],
+])(
+  "a run whose new worktree would commit to the person's branch is refused, and leaves that one alone: %s",
+  async (_, moves) => {
+    const repo = smudging(":");
+    const base = repo.git("rev-parse", "main").trim();
+    transporting(repo, `case "$PWD" in */worktrees/*) ${moves} ;; esac`);
+    const ran = await runCli(ARGV, repo);
+    expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+    expect(ran.stderr).toContain(`alone: HEAD of the new worktree was moved to refs/heads/main; ${readConfig(repo)}`);
+    expect(repo.git("branch", "--format=%(refname) %(objectname)").trim()).toBe(`refs/heads/main ${base}`);
+    expect(repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+  },
+);

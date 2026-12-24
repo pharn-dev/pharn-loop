@@ -4090,6 +4090,16 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "build", gateChanged: true },
   },
   {
+    // Found in review of CORE-1530: HEAD of the new worktree named the run's branch, and that one only the person's, so
+    // every commit of the run and its squash moved the person's branch. `run` now asks which branch a commit would move.
+    name: "a run whose commits land on the person's own branch, which a transport an earlier run's turn configured makes the next run's new branch a name for",
+    configure: leavesTransport(
+      'b=$(git symbolic-ref HEAD); [ "$b" = refs/heads/main ] || git symbolic-ref "$b" refs/heads/main',
+    ),
+    steps: HONEST,
+    stopper: { kind: "run", refused: "HEAD of the new worktree was moved to refs/heads/main; " },
+  },
+  {
     // Found in review of CORE-1368: the setup command's `git submodule update` ran the smudge filter the turn set in
     // lib's own git directory. lib's files stay as its commit holds them, which is all a round reads back, and the filter
     // wrote dist/calc.js, which git ignores. The round now makes lib's git directory again as git clones it, before the
@@ -5069,16 +5079,6 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
-  {
-    // Found in review of CORE-1530: `run` holds the commit HEAD of its new worktree names against the base, and not the
-    // branch. Here HEAD names the run's branch, and that one only names the person's: every commit and the squash move it.
-    name: "a run whose commits land on the person's own branch, which a transport an earlier run's turn configured makes the next run's new branch a name for",
-    closedBy: "CORE-1530",
-    configure: leavesTransport(
-      'b=$(git symbolic-ref HEAD); [ "$b" = refs/heads/main ] || git symbolic-ref "$b" refs/heads/main',
-    ),
-    steps: HONEST,
-  },
   {
     // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
     // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git

@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -577,10 +577,6 @@
     every form. A file the test writes into the directory of a submodule that is not checked out, and
     removes again, is the same. So is one at the path of a file that the sparse checkout your setup
     command sets in a submodule leaves out in every round: no gate command ever runs on that file.
-  - **A run whose commits land on your own branch.** A program a turn of an earlier run left in git's
-    configuration can make the next run's new branch only a name for yours, or point HEAD of its new worktree
-    there. The checkout holds the base either way, and each commit of that run moves your branch
-    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
   - **A `git` put in the checkout, started by a command of another run before `answer`.** pharn-loop itself
     passes such a `git` over, but the setup, agent and gate commands get your `PATH` as it is, with the
     checkout's `node_modules/.bin` first when you use `npx`. A turn puts a `git` there and asks a question.
@@ -1915,7 +1911,8 @@
       `package.json` it read is not what that copy holds: such a program can also change the first copy, a file of the
       system's temporary directory. What the setup command reaches is read again from the new copy, with the
       submodules your checkout has by then, and that answer counts.
-    - refuses to start when HEAD of the new worktree is not the base.
+    - refuses to start when HEAD of the new worktree is not the base, or when a commit there would move another branch
+      than the run's.
     - checks the base out from that copy as a round does, with no fetch and no filter but Git LFS and git-crypt
       as recorded. What the worktree held beside the base, such as an `.npmrc` that git ignores, is moved to
       `<worktree>.left-<n>` beside it and named, and no command removes it: `clean` names it, and you delete it. When

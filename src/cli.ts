@@ -826,7 +826,7 @@ async function runFrom(
     // For what is left to do here, once the driver has run agent turns too: `git` is not used below.
     const later = createGit(context.env);
     try {
-      await startAlone(context.env, io, from, { path, conversions }, (copy) => {
+      await startAlone(context.env, io, from, { path, branch, conversions }, (copy) => {
         const read = (file: string): string | null => later.showFile(root, base, file, copy);
         if (read(CONFIG_PATH) !== text || read("package.json") !== manifest) {
           throw new Error("the copy of the base that run read its configuration from was changed meanwhile");
@@ -2421,7 +2421,7 @@ async function startAlone(
   env: NodeJS.ProcessEnv,
   io: Io,
   { commonDir, base, mark }: RunBase,
-  { path, conversions }: { path: string; conversions: Conversions },
+  { path, branch, conversions }: { path: string; branch: string; conversions: Conversions },
   readAgain: (copy: string) => void,
 ): Promise<void> {
   const named = startsPrograms(commonDir);
@@ -2430,6 +2430,11 @@ async function startAlone(
   const git = createGit(worktreeEnv(env));
   const head = git.head(path);
   if (head !== base) throw new Error(`HEAD of the new worktree was moved to ${head}; ${named}`);
+  // A commit there moves the branch HEAD names, also through a branch that only names another.
+  const ref = git.headRef(path);
+  if (ref !== `refs/heads/${branch}`) {
+    throw new Error(`HEAD of the new worktree was moved to ${ref ?? "no branch"}; ${named}`);
+  }
   const copy = await copyRepositoryObjects(env, commonDir, [base]);
   try {
     const lacks = lackedBy(copy, "that the base names");

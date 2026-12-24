@@ -482,6 +482,8 @@ export interface Git {
   holdsCommit: (cwd: string, commit: string) => boolean;
   /** The commit HEAD points to. */
   head: (cwd: string) => string;
+  /** The full name of the branch a commit in the work tree at `cwd` would move, or null when HEAD names none. */
+  headRef: (cwd: string) => string | null;
   /**
    * The id of the tree of `commit` in the repository at `cwd`, read as git finds it there: git hashes a commit whose tree
    * it is asked for, and not the trees and files below it. Throws when git cannot read it.
@@ -2558,6 +2560,8 @@ export function createGit(
       "update-ref",
       "-m",
       "pharn-loop: the run did not start",
+      // Itself: a program git started can have made it a name for another branch, a person's.
+      "--no-deref",
       "-d",
       `refs/heads/${branch}`,
       at,
@@ -3463,6 +3467,10 @@ export function createGit(
     holdsCommit: (cwd, commit) =>
       spawnGit(cwd, ["cat-file", "-e", commit], { env: withoutFetch(env), stdout: "ignore" }).status === 0,
     head: (cwd) => git(cwd, "rev-parse", "HEAD"),
+    headRef: (cwd) => {
+      const result = spawnGit(cwd, ["symbolic-ref", "--quiet", "HEAD"], { env });
+      return result.status === 0 ? result.stdout.trimEnd() : null;
+    },
     treeId: (cwd, commit) => git(cwd, "rev-parse", "--verify", `${commit}^{tree}`),
     isClean: (cwd) => {
       let clean = true;
