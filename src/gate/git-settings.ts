@@ -1,0 +1,582 @@
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import type { GitSetting } from "../driver/state.js";
+import { type InTime, pathBytes, placeOnWay, type ReadGit, readAsJudge, withSettings } from "../git.js";
+import { followed, placesOf } from "../repository.js";
+import { shown } from "../text.js";
+
+// What the git that the setup and gate commands start reads of the repository and no commit holds: its hooks and its
+// configuration, with the files they name (CORE-1577). They are part of what judges a run, as a test runner's settings are,
+// and an agent turn or a test can write them. So the run records them once, just before its first agent turn, when the
+// entry's setup and gate commands have run, and holds them against that record after each agent turn, each later setup
+// command and each gate command: a difference stops it `gate-command-changed`, by name, before any command runs with it.
+// Nothing is turned off, and nothing in the repository is written. The gits that read here are the judge's (readAsJudge).
+//
+// Every setting counts but those of HARMLESS: a list of the settings that name a program is never whole, and one that
+// names none can also change what a gate command's git says, as `core.whitespace` does for `git diff --check`.
+
+/**
+ * The settings whose change stops no run. Each says why its value names no program, no file that runs and no place code is
+ * taken from, and why no gate command's git says anything else for it. What is unsure is not here: the run then stops, and
+ * a person decides. git gives the first and the last part of a key in lower case.
+ */
+const HARMLESS: readonly { key: RegExp; value?: RegExp }[] = [
+  // Text that git writes into a commit it makes, which a turn may give any commit of its own.
+  { key: /^user\.(?:name|email)$/ },
+  // Text for a person, which `git format-patch` puts into a cover letter.
+  { key: /^branch\..+\.description$/s },
+  // The name of a branch or a number that an editor or a hosting tool keeps for itself, as `vscode-merge-base` and
+  // `gh-merge-base`: git reads none of them. No setting of git's own has a hyphen (test/unit/git-settings.test.ts).
+  { key: /^branch\..+\.[a-z0-9]+(?:-[a-z0-9]+)+$/s },
+  // git-lfs writes these two by itself: the one version of its settings there is, and which sign-in a server asks for, by
+  // its name. A `=` in the URL is not taken: see FORGED_LINE.
+  { key: /^lfs\.repositoryformatversion$/, value: /^0$/ },
+  { key: /^lfs\.[^=]+\.access$/s, value: /^(?:none|private|basic|negotiate|ntlm)$/ },
+];
+
+/**
+ * A line of a value that a git-lfs before 3.8.1 takes for a setting of its own: it reads git's listing line by line, each
+ * cut at its first `=`.
+ */
+const FORGED_LINE = /\n\s*[a-z0-9-]+\.[^\n=]*=/i;
+
+/** True when a change of the setting `key`, of value `value`, stops no run. */
+export const isHarmless = (key: string, value: string): boolean =>
+  !FORGED_LINE.test(value) &&
+  HARMLESS.some((harmless) => harmless.key.test(key) && (harmless.value?.test(value) ?? true));
+
+/** The name of the git directory that all the others are read from: when it is another, nothing else says more. */
+const GIT_DIRECTORY = "git directory of the worktree";
+
+const INCLUDE = /^include(?:if\..*)?\.path$/s;
+/** The settings and the variables that name a directory git takes hooks or programs from. */
+const DIRECTORIES = /^(?:core\.hookspath|init\.templatedir|GIT_TEMPLATE_DIR|GIT_EXEC_PATH)$/;
+/** The variables that can name a program: not one that names a configuration, which is read as one, or a trace git writes. */
+const VARIABLES = /^(?:GIT_(?!CONFIG|TRACE)\w+|SSH_ASKPASS|EDITOR|VISUAL|PAGER)$/;
+/** The settings that name no file but a trace git writes, another after each command, or none at all, and can be many. */
+const NAME_NO_FILE = /^(?:trace2\.|branch\.|remote\..*\.fetch$)/s;
+
+/** git's paths and values are bytes: a string holds one character for each here. */
+const bytes = (path: string): Buffer => Buffer.from(path, "latin1");
+const latin = (path: string): string => Buffer.from(path, "utf8").toString("latin1");
+const text = (path: string): string => bytes(path).toString("utf8");
+
+/** `path` from `base`, with every `..` left in: the system follows a link before one, which `resolve` does not. */
+const from = (base: string, path: string): string => (isAbsolute(path) ? path : `${base}/${path}`);
+
+/** True when `path` is `dir` or below it, by their names. */
+const isBelow = (dir: string, path: string): boolean => !/^\.\.(?:\/|$)/.test(relative(dir, path));
+
+/**
+ * Where `path` leads, its symbolic links resolved: of one that is not there, where the deepest directory above it that is
+ * does, and the target of a link that leads nowhere.
+ */
+function placeOf(path: string): string {
+  try {
+    return realpathSync.native(bytes(path), { encoding: "buffer" }).toString("latin1");
+  } catch {
+    const above = dirname(path);
+    if (above === path) return path;
+    try {
+      const target = readlinkSync(bytes(path), { encoding: "buffer" }).toString("latin1");
+      return `${placeOf(above)}/${basename(path)} -> ${target}`;
+    } catch {
+      return `${placeOf(above)}/${basename(path)}`;
+    }
+  }
+}
+
+interface Content {
+  kind: "absent" | "file" | "directory" | "other" | "unreadable";
+  /** All that counts of it, and what a stop shows of it. */
+  what: string;
+  shows: string;
+}
+
+/** What is at `path`: for a file, its bytes and who may execute it. One that cannot be read counts by the reason. */
+function contentOf(path: string): Content {
+  try {
+    const stats = statSync(bytes(path));
+    if (stats.isDirectory()) return { kind: "directory", what: "directory", shows: "a directory" };
+    if (!stats.isFile()) return { kind: "other", what: "other", shows: "neither a file nor a directory" };
+    const held = readFileSync(bytes(path));
+    const hash = createHash("sha256").update(held).digest("hex");
+    const runs = stats.mode & 0o111;
+    const shows = `a file of ${held.length} byte${held.length === 1 ? "" : "s"}, sha256 ${hash.slice(0, 12)}, mode ${(stats.mode & 0o777).toString(8)}`;
+    return { kind: "file", what: `${runs} ${hash}`, shows };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unreadable";
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "ENAMETOOLONG")
+      return { kind: "absent", what: "absent", shows: "not there" };
+    return { kind: "unreadable", what: code, shows: `not readable (${code})` };
+  }
+}
+
+/**
+ * The keys and the values that may hold a secret, as the token of an HTTP header or the password of a proxy: neither a stop
+ * nor the record says the value.
+ */
+const SECRET_KEY = /^credential\.|extraheader|cookie|proxy$|(?<!ask)pass|token|secret|key|auth|smtpuser/i;
+const SECRET_VALUE = /authorization|bearer|passw|sshpass|token|secret|\bgh[a-z]_|\S:\S+@|\s(?:-u|--user)\b/i;
+/** `text` without the user, the password and the query of each URL in it, which can hold a key. */
+const withoutCredentials = (text: string): string =>
+  text.replace(/\/\/\S*@/g, "//").replace(/(:\/\/[^\s?]*)\?[^\s'"]*/g, "$1?…");
+const SHOWN_AT_MOST = 200;
+
+/** What a stop shows of the value of the setting `key`, as text. */
+function valueShown(key: string, value: string): string {
+  const cut = withoutCredentials(text(value));
+  if (SECRET_KEY.test(key) || SECRET_VALUE.test(cut)) return "(value not shown)";
+  return shown(cut.length > SHOWN_AT_MOST ? `${cut.slice(0, SHOWN_AT_MOST)}…` : cut);
+}
+
+interface Setting {
+  /** The file it is in, null when it is in none. */
+  file: string | null;
+  key: string;
+  value: string;
+}
+
+/** What git lists of its configuration in the work tree `root` with `args`. */
+async function settingsOf(git: ReadGit, root: string, ...args: string[]): Promise<Setting[]> {
+  const listed = await git(["config", "--null", "--show-origin", ...args, "--list"]);
+  const fields = listed.toString("latin1").split("\0");
+  const found: Setting[] = [];
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const [origin = "", record = ""] = fields.slice(at, at + 2);
+    const line = record.indexOf("\n");
+    const [key, value] = line === -1 ? [record, "true"] : [record.slice(0, line), record.slice(line + 1)];
+    found.push({ file: origin.startsWith("file:") ? from(root, origin.slice(5)) : null, key, value });
+  }
+  return found;
+}
+
+const fromHome = (path: string, home: string): string => (path.startsWith("~/") ? `${home}${path.slice(1)}` : path);
+
+/**
+ * The words of the command `value` that may name a file: as a shell takes them, and split at each quote and operator too,
+ * for a command inside another; and `value` whole, for a program that no shell starts. A name alone at its start is one a
+ * shell looks for on the PATH.
+ */
+function wordsOf(value: string, home: string): string[] {
+  const command = value.replace(/^\s*!/, "").replace(/\$(?:HOME\b|\{HOME\})/g, () => home);
+  const quoted = command.match(/(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\;&|()<>])+/gs) ?? [];
+  const lists = [
+    [command.trim()],
+    quoted.map((word) =>
+      word.replace(/'([^']*)'|\\(.)|"/gs, (_, literal?: string, next?: string) => literal ?? next ?? ""),
+    ),
+    command.split(/[\s'"`;&|(){}<>=]+/),
+  ];
+  const words = lists.flatMap((list) => list.filter((word, index) => word !== "" && (index > 0 || word.includes("/"))));
+  return [...new Set(words.map((word) => fromHome(word, home)))];
+}
+
+/** What follows a command or a variable in the words of `value`, as `/x.sh` in `"$(git rev-parse --git-common-dir)/x.sh"`. */
+const endsOf = (value: string): string[] =>
+  [...value.matchAll(/(?:\)|`|\$\w+|\})["']?(\/[^\s'"`;&|(){}<>=$]+)/g)].map(([, end = ""]) => end);
+
+/** How a reading takes what it cannot read, and whose hooks and settings it takes. */
+export interface ReadingOptions {
+  /**
+   * True for the record: a hook or a file that cannot be read has it fail, since nothing would show that it changed. A
+   * reading to compare names it.
+   */
+  record?: boolean;
+  /**
+   * The repository's, or those of the git directories of the submodules checked out in the run's worktree, which a round
+   * makes again and a gate command can write.
+   */
+  of?: "repository" | "submodules";
+  /** The files of the work tree that a round's start leaves, though git ignores them, as pathText gives them. */
+  keep?: readonly string[];
+  /** The record that this reading is held against: each worktree it names counts still, whatever became of git's record. */
+  before?: Readonly<Record<string, GitSetting>>;
+}
+
+/** What the name of a linked worktree starts with in the record. That one comes or goes stops no run by itself. */
+const WORKTREE = "git worktree ";
+
+/** How long a reading may take: a file that git opens and nobody writes, as a pipe, would hold it forever. */
+const READING_LIMIT_MS = 2 * 60_000;
+
+/**
+ * What a git started in the work tree at `cwd` with `env` reads of the repository and no commit holds, each by a name for
+ * people: each hook, each setting but the harmless ones, and each file where a turn can write that a setting or a variable
+ * names. That is in the repository's git directory and in each of its work trees. Rejects when git cannot say.
+ */
+export async function gitSettings(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  options: ReadingOptions = {},
+): Promise<Record<string, GitSetting>> {
+  if (options.of === "submodules") {
+    // Most worktrees check out none: no git is started for those.
+    const own = followed(join(cwd, ".git"));
+    if (own !== null && !existsSync(join(own, "modules"))) return {};
+  }
+  const about = { what: "the reading of the repository's git settings", limitMs: READING_LIMIT_MS };
+  return await readAsJudge(cwd, env, about, (git, inTime) => readSettings(git, inTime, cwd, env, options));
+}
+
+type Passes = GitSetting["passes"];
+type Goes = GitSetting["goes"];
+
+async function readSettings(
+  git: ReadGit,
+  inTime: InTime,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  { record = false, of = "repository", keep = [], before = {} }: ReadingOptions,
+): Promise<Record<string, GitSetting>> {
+  const asked = ["--git-common-dir", "--absolute-git-dir"];
+  const answers = (await git(["rev-parse", "--path-format=absolute", ...asked])).toString("latin1").split("\n");
+  const [common = "", own = ""] = answers;
+  if (answers.length !== 3) throw new Error("the path of the git directory has a line break");
+  const root = latin(cwd);
+  const home = latin(env.HOME ?? "");
+  const main = dirname(common);
+  // Each worktree of the repository: `run` can be started from a linked one, which is a person's as the main one is. A turn
+  // can move git's record of one away, or the worktree itself, and what a setting names there would no longer be looked at.
+  const registered = placesOf({ root: cwd, commonDir: text(common) });
+  const recorded = Object.keys(before).filter((name) => name.startsWith(WORKTREE));
+  const worktrees = recorded.map((name): string => JSON.parse(name.slice(WORKTREE.length)));
+  const places = {
+    ...registered,
+    worktrees: [...registered.worktrees, ...worktrees.map((path) => ({ path, bare: false }))],
+  };
+  const reached = new Map<string, boolean>();
+  const inReach = (path: string): boolean => {
+    const reach =
+      reached.get(path) ??
+      (placeOnWay(text(path), places) !== null || worktrees.some((dir) => isBelow(latin(dir), path)));
+    reached.set(path, reach);
+    return reach;
+  };
+  // Within one reading a directory leads to one place.
+  const known = new Map<string, string>();
+  const leadsTo = (path: string): string => {
+    const place = known.get(path) ?? placeOf(path);
+    known.set(path, place);
+    return place;
+  };
+  /** True for a path in this work tree that no link leads out of: a file there is the commit's, or goes at a round's start. */
+  const inTree = (path: string): boolean => isBelow(root, path) && isBelow(leadsTo(root), placeOf(path));
+  const ignored = new Map<string, Promise<ReadonlySet<string>>>();
+  /** The files that git ignores and does not track in `top`, a directory or a file of this work tree. */
+  const ignoredIn = (top: string): Promise<ReadonlySet<string>> => {
+    const listing =
+      ignored.get(top) ??
+      git([
+        ...["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--"],
+        `:(top,literal)${text(relative(root, top))}`,
+      ]).then(
+        (listed) =>
+          new Set(
+            listed
+              .toString("latin1")
+              .split("\0")
+              .filter(Boolean)
+              .map((path) => from(root, path)),
+          ),
+      );
+    ignored.set(top, listing);
+    return listing;
+  };
+  const kept = new Set(keep.map((path) => from(root, pathBytes(path).toString("latin1"))));
+  /** Whether a round's start removes `path`, in or at `top`: git ignores it, or a link above it, or it is not there. */
+  const goesFrom = async (top: string, path: string, there: boolean): Promise<boolean> => {
+    if (!inTree(top) || kept.has(path)) return false;
+    if (!there) return true;
+    const listing = await ignoredIn(top);
+    for (let at = path; isBelow(top, at); at = dirname(at)) if (listing.has(at)) return true;
+    return false;
+  };
+
+  /** Whose hooks and settings are read: nobody's for the repository's own, the submodule's by its git directory's name. */
+  let owner = "";
+  const found = new Map<string, { what: unknown[]; shows: string[]; passes: Passes; goes: Goes }>();
+  const add = (
+    kind: string,
+    name: string,
+    { what, shows, passes = null, goes = null }: { what: unknown; shows: string; passes?: Passes; goes?: Goes },
+  ): void => {
+    const label = `git ${kind}${owner} ${shown(text(name))}`;
+    const already = found.get(label) ?? { what: [], shows: [], passes, goes };
+    already.what.push(what);
+    already.shows.push(shows);
+    // One that is there twice may change, and goes, only as both do.
+    if (already.passes !== passes) already.passes = null;
+    if (already.goes !== goes) already.goes = null;
+    found.set(label, already);
+  };
+  /** Keeps from the record what cannot be read, for `why`: nothing would show that it changed. */
+  const unread = (kind: string, path: string, why: string): void => {
+    if (record) throw new Error(`git ${kind} ${shown(text(path))} is ${why}, so no change of it would show`);
+  };
+  /** `path` as people read it: from the main work tree, or from this one. */
+  const named = (path: string): string =>
+    [main, root].filter((dir) => isBelow(dir, path)).map((dir) => relative(dir, path) || ".")[0] ?? path;
+  /**
+   * Adds where `path` leads, which is the same whether something is there or not, unless a symbolic link is on the way. One
+   * that a setting names may come and go with it: the setting counts itself.
+   */
+  const addPlace = (kind: string, path: string, passes: Passes, goes: Goes = null): void => {
+    const place = placeOf(path);
+    add(kind, named(path), { what: place, shows: `at ${shown(text(place))}`, passes, goes });
+  };
+
+  const files = new Map<string, Passes>();
+  const listed = new Set<string>();
+  /** Adds what is at `path`, a hook in the hooks directory `top`. */
+  const addHook = async (top: string, path: string): Promise<void> => {
+    inTime();
+    const { kind, what, shows } = contentOf(path);
+    if (kind === "unreadable") unread("hook", path, shows);
+    const place = placeOf(path);
+    const through = place === path ? "" : ` at ${shown(text(place))}`;
+    const goes = await goesFrom(top, path, true);
+    // git runs no `.sample`, and copies its own there. One on record counts: a hook of a person's can source it.
+    const passes = path.endsWith(".sample") ? "added or removed" : goes ? "removed" : null;
+    add("hook", named(path), { what: [place, what], shows: `${shows}${through}`, passes, goes: goes ? "hook" : null });
+  };
+  /** Adds the files of the hooks directory `path`, at any depth and through links. `top` is the one git is told. */
+  const addDirectory = async (path: string, passes: Passes, top = path): Promise<void> => {
+    const { kind, what, shows } = contentOf(path);
+    if (path === top || !inTree(top)) addPlace("directory", path, passes);
+    // Of a directory below one in the work tree, git tracks the files alone. A link in its place is a file.
+    else if (leadsTo(path) !== `${leadsTo(dirname(path))}/${basename(path)}`) await addHook(top, path);
+    // A person can turn hooks off with a file or /dev/null in the directory's place.
+    if (kind !== "directory" && kind !== "absent") add("directory", named(path), { what, shows });
+    if (kind !== "directory" || listed.has(leadsTo(path))) return;
+    listed.add(leadsTo(path));
+    let names: string[] = [];
+    try {
+      names = readdirSync(bytes(path), { encoding: "buffer" }).map((name) => name.toString("latin1"));
+    } catch (error) {
+      // git starts a hook by its name, whoever may list the directory.
+      const code = (error as NodeJS.ErrnoException).code ?? "unreadable";
+      unread("directory", path, `not listed (${code})`);
+      add("directory", named(path), { what: code, shows: `not listed (${code})` });
+    }
+    for (const name of names) {
+      const at = `${path}/${name}`;
+      if (contentOf(at).kind === "directory") await addDirectory(at, null, top);
+      else await addHook(top, at);
+    }
+  };
+
+  const directories = new Map<string, Passes>();
+  /** Keeps what `value`, of the setting or variable `name`, names where a turn can write. `comes` is as take says. */
+  const follow = (name: string, value: string, comes: Passes): void => {
+    if (NAME_NO_FILE.test(name)) return;
+    if (DIRECTORIES.test(name)) {
+      const path = from(root, fromHome(value, home));
+      if (value !== "" && inReach(path) && directories.get(path) !== null) directories.set(path, comes);
+      return;
+    }
+    const ends = endsOf(value)
+      .flatMap((end) => [common, own, main].map((dir) => `${dir}${end}`))
+      .filter((path) => contentOf(path).kind !== "absent");
+    // One that is not there counts as that: a turn could make it.
+    for (const path of [...wordsOf(value, home).map((word) => from(root, word)), ...ends]) {
+      if (inTree(path) || !inReach(path) || files.get(path) === null) continue;
+      // A directory starts nothing. For a setting on record it says that no file was there.
+      if (comes === null && contentOf(path).kind === "directory") continue;
+      files.set(path, comes);
+    }
+  };
+  /**
+   * Follows an include, or any other setting. What a setting on record names may come and go with it, and so may what a
+   * variable names, which no turn sets; what one of a person's own configuration names may not, since nothing says that a
+   * turn did not set it there: `comes`.
+   */
+  const take = async ({ file, key, value }: Setting, comes: Passes): Promise<void> => {
+    if (!INCLUDE.test(key)) {
+      follow(key, value, comes);
+      return;
+    }
+    const at = from(file === null ? root : dirname(file), fromHome(value, home));
+    if (inReach(at)) await readFile(at, comes);
+    else await followOutside(at);
+  };
+  /** What a file includes depends on the directory it is reached through, and two names of one lead to the same. */
+  const identityOf = (path: string): string => `${leadsTo(dirname(path))}/${basename(path)}`;
+  const read = new Set<string>();
+  /**
+   * Follows what the file at `path`, outside the repository, includes and names in it, whatever its condition says: a
+   * command can make another repository, where it holds. The file itself is a person's, and is not on record.
+   */
+  const followOutside = async (path: string): Promise<void> => {
+    const id = identityOf(path);
+    if (read.has(id) || contentOf(path).kind !== "file") return;
+    read.add(id);
+    // One that git cannot parse names nothing that runs.
+    const settings = await settingsOf(git, root, "--file", text(path)).catch(() => []);
+    for (const setting of settings) await take({ ...setting, file: path }, null);
+  };
+  /** Adds the settings of the file at `path`, and of those it includes, whatever their condition says. */
+  const readFile = async (path: string, comes: Passes): Promise<void> => {
+    const id = identityOf(path);
+    if (read.has(id)) return;
+    read.add(id);
+    const { kind, what, shows } = contentOf(path);
+    const goes = (await goesFrom(path, path, kind !== "absent")) ? "file" : null;
+    addPlace("file", path, comes, goes);
+    // One that a setting names and that is not there now can be once a command runs.
+    if (kind === "absent" && comes !== null) add("file", named(path), { what, shows, passes: comes, goes });
+    if (kind === "absent") return;
+    let settings: Setting[] = [];
+    try {
+      if (kind === "file") settings = await settingsOf(git, root, "--file", text(path));
+      else add("file", named(path), { what, shows, goes });
+    } catch {
+      // git cannot parse it: it counts as a whole.
+      add("file", named(path), { what, shows, goes });
+    }
+    for (const { key, value } of settings) {
+      if (isHarmless(key, value)) continue;
+      const says = `${valueShown(key, value)} in ${shown(text(named(path)))}`;
+      const label = latin(withoutCredentials(text(key)));
+      add("setting", label, { what: [key, leadsTo(path), value], shows: says, goes });
+      await take({ file: path, key, value }, "added or removed");
+    }
+  };
+  /** Adds the hooks and the settings of the git directory `dir`. */
+  const readGitDirectory = async (dir: string): Promise<void> => {
+    await readFile(`${dir}/config`, null);
+    await readFile(`${dir}/config.worktree`, null);
+    await addDirectory(`${dir}/hooks`, null);
+    // Attributes say what git converts and compares, and a graft which commit comes before another.
+    for (const name of ["attributes", "grafts"]) files.set(`${dir}/info/${name}`, null);
+  };
+  /** Adds each of `files`, which are named, with what is there. */
+  const addFiles = (): void => {
+    for (const [path, comes] of files) {
+      const { kind, what, shows } = contentOf(path);
+      if (kind === "unreadable") unread("file", path, shows);
+      const place = placeOf(path);
+      const through = place === path ? "" : ` at ${shown(text(place))}`;
+      add("file", named(path), { what: [place, what], shows: `${shows}${through}`, passes: comes });
+    }
+    files.clear();
+  };
+
+  if (of === "submodules") {
+    for (const { dir, linked } of repositoriesBelow(`${own}/modules`, inTime)) {
+      owner = ` of the submodule ${shown(text(relative(`${own}/modules`, dir)))}`;
+      if (linked) addPlace("directory", dir, null);
+      if (!isRepository(dir)) continue;
+      await readGitDirectory(dir);
+      for (const [path, comes] of directories) await addDirectory(path, comes);
+      directories.clear();
+      addFiles();
+    }
+  } else {
+    const shared = placeOf(common);
+    const shows = [`at ${shown(text(shared))}`];
+    found.set(GIT_DIRECTORY, { what: [shared], shows, passes: null, goes: null });
+    for (const { path } of registered.worktrees.slice(1)) {
+      if (path !== cwd) add("worktree", latin(path), { what: "", shows: "", passes: "added or removed" });
+    }
+    await readGitDirectory(common);
+    await readFile(`${own}/config.worktree`, null);
+    // A person's own configuration counts by what it names where a turn can write, unless it is there itself.
+    for (const setting of await settingsOf(git, root)) {
+      if (setting.file !== null && inReach(setting.file)) await readFile(setting.file, null);
+      else await take(setting, null);
+    }
+    for (const [name, value] of Object.entries(env)) {
+      if (VARIABLES.test(name)) follow(name, latin(value ?? ""), "added or removed");
+    }
+    for (const [path, comes] of directories) await addDirectory(path, comes);
+    addFiles();
+  }
+  return Object.fromEntries(
+    [...found]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([label, { what, shows, passes, goes }]) => {
+        const hash = createHash("sha256").update(JSON.stringify(what)).digest("hex");
+        return [label, { hash, shows: shows.join(", "), passes, goes }];
+      }),
+  );
+}
+
+/** True for a git directory: one that holds the file HEAD, which a submodule named HEAD has as a directory. */
+const isRepository = (dir: string): boolean => contentOf(`${dir}/HEAD`).kind === "file";
+
+/**
+ * The git directories below `dir`, at any depth: a submodule's name can hold a `/`, and one holds its own submodules'. A
+ * symbolic link is given as one and not followed: git makes none there, and it can lead anywhere. Throws where a directory
+ * cannot be listed, since git goes into one all the same.
+ */
+function repositoriesBelow(dir: string, inTime: InTime): { dir: string; linked: boolean }[] {
+  inTime();
+  let entries: { name: string; path: string; linked: boolean }[];
+  try {
+    entries = readdirSync(bytes(dir), { encoding: "buffer", withFileTypes: true })
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .map((entry) => {
+        const name = entry.name.toString("latin1");
+        return { name, path: `${dir}/${name}`, linked: entry.isSymbolicLink() };
+      });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw new Error(`git directory ${shown(text(dir))} is not listed (${code}), so no change in it would show`);
+  }
+  const below = isRepository(dir) ? entries.filter(({ name }) => name === "modules") : entries;
+  return [
+    ...(isRepository(dir) ? [{ dir, linked: false }] : []),
+    ...below.flatMap(({ path, linked }) => (linked ? [{ dir: path, linked }] : repositoriesBelow(path, inTime))),
+  ];
+}
+
+/** One of a repository's hooks or settings that is not as it was, by its name, and what it was and is, for people. */
+export interface SettingChange {
+  name: string;
+  says: string;
+}
+
+/**
+ * What of `after` is not as `before` holds it, by name. A round's start removes some of it (GitSetting.goes): `leaves` says
+ * what of that is left out, "hooks" once a turn has ended that a round follows, and "all" where one was started.
+ */
+export function settingChanges(
+  before: Readonly<Record<string, GitSetting>>,
+  after: Readonly<Record<string, GitSetting>>,
+  leaves: "nothing" | "hooks" | "all" = "nothing",
+): SettingChange[] {
+  const another = before[GIT_DIRECTORY]?.hash !== after[GIT_DIRECTORY]?.hash;
+  const names = another ? [GIT_DIRECTORY] : [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  // The hooks that are gone with a directory that is another, or that nobody may list now, say nothing more than its name.
+  const elsewhere = names
+    .filter((name) => name.startsWith("git directory ") && before[name]?.hash !== after[name]?.hash)
+    .map((name) => name.replace("directory", "hook").replace(/"$/, "/"));
+  return names.flatMap((name) => {
+    const was = before[name];
+    const is = after[name];
+    if (was?.hash === is?.hash) return [];
+    if (is === undefined && elsewhere.some((dir) => name.startsWith(dir))) return [];
+    // One that goes and is then there for good, as a file that git no longer ignores, does not go any more.
+    const goes = was === undefined ? is?.goes : is === undefined || is.goes === was.goes ? was.goes : null;
+    if (leaves === "all" && goes) return [];
+    if (leaves === "hooks" && goes === "hook") return [];
+    if (was === undefined && is?.passes === "added or removed") return [];
+    if (is === undefined && was?.passes) return [];
+    return [{ name, says: `${name}: was ${was?.shows ?? "not there"}; is ${is?.shows ?? "not there"}` }];
+  });
+}
+
+/**
+ * `env` in which git runs no command that an `ext::` URL names, wherever the URL is written: in `.gitmodules`, in any
+ * configuration or in a submodule's. git allows that transport only where a setting or GIT_ALLOW_PROTOCOL says so.
+ */
+export function withoutCommandUrls(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const list = env.GIT_ALLOW_PROTOCOL?.split(":");
+  const out = list?.includes("ext")
+    ? { ...env, GIT_ALLOW_PROTOCOL: list.filter((name) => name !== "ext").join(":") }
+    : env;
+  return withSettings(out, [["protocol.ext.allow", "never"]]);
+}

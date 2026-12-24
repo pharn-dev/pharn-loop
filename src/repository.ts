@@ -249,7 +249,7 @@ function ceilingAt(path: string): string[] {
  * The git directory `at` leads to: the one a file there names after `gitdir: `, relative to the file's directory, with
  * its symbolic links resolved, or null when it names none or one that is not there. `at` itself when no file is there.
  */
-function followed(at: string): string | null {
+export function followed(at: string): string | null {
   if (!(statOf(at)?.isFile() ?? false)) return at;
   const path = /^gitdir: (.+?)[\r\n]*$/s.exec(textOf(at) ?? "")?.[1];
   if (path === undefined) return null;

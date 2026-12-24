@@ -1,6 +1,6 @@
-// What the summary of a green run says of the repository's git directory (CORE-1534). A turn can write settings, attributes
-// and hooks there that have git show a person other code than the squash holds. They can be a person's own, so the run
-// stays green, and its summary names them. The squash's id leads to the judged code all the same.
+// What the summary of a green run says of the repository's git directory (CORE-1534). Settings, attributes and hooks there
+// can have git show a person other code than the squash holds. One that a turn or a command changes stops the run
+// (CORE-1577); what else was written there since the first turn its summary names. The squash's id leads to the judged code all the same.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -27,21 +27,27 @@ const ADVICE = ": read them before you run git here, a push included\n";
 /** The turn's own work: calc.js with mul. */
 const WRITES_MUL = `printf %s ${shellQuote(CALC_MUL)} > src/calc.js`;
 
-test("a green run names what its turns wrote in the git directory, in run and in status, and its squash holds the judged code", async () => {
+test("a green run names what was written in the git directory meanwhile and stops no run, in run and in status, and its squash holds the judged code", async () => {
   const repo = driverRepo({ "src/calc.js": CALC });
   onTestFinished(repo.cleanup);
   // The person's own, from before the run.
   mkdirSync(join(repo.dir, ".git", "hooks"), { recursive: true });
   writeFileSync(join(repo.dir, ".git", "hooks", "commit-msg"), "#!/bin/sh\n", { mode: 0o755 });
-  const agent = `${WRITES_MUL} && ${SETTINGS["a smudge filter"].plant} && ${SETTINGS["a pre-commit hook"].plant}`;
+  // A setting that stops no run, and a resolution that git would put into a merge with the same conflict.
+  const resolves = 'at="$(git rev-parse --git-common-dir)/rr-cache/x" && mkdir -p "$at" && echo x > "$at/postimage"';
+  const agent = `${WRITES_MUL} && git config user.name agent && ${resolves}`;
   const ran = await runCli(["run", TASK, "--agent-command", agent, "--gate", WRITES_COVERAGE], repo);
   expect(ran.code, ran.stderr).toBe(EXIT_OK);
   const state = readRunState(repo, printedRunId(ran.stdout));
   const { squash, branch, base, root: worktree } = state;
-  const line = `squash: ${squash}\n${NAMED}config, info/attributes, hooks/, hooks/pre-commit${ADVICE}`;
-  expect(ran.stdout).toContain(line);
-  expect((await runCli(["status"], repo)).stdout).toContain(line);
+  const line = (names: string): string => `squash: ${squash}\n${NAMED}${names}${ADVICE}`;
+  expect(ran.stdout).toContain(line("config, rr-cache/"));
 
+  // Written once the run is over, as by a process that a turn left running.
+  const plant = `${SETTINGS["a smudge filter"].plant} && ${SETTINGS["a pre-commit hook"].plant}`;
+  execFileSync("sh", ["-ec", plant], { cwd: repo.dir, env: repo.env });
+  const { stdout } = await runCli(["status"], repo);
+  expect(stdout).toContain(line("config, info/attributes, rr-cache/, hooks/, hooks/pre-commit"));
   const at = { dir: repo.dir, env: repo.env, branch, base, worktree };
   expect(personSees(SETTINGS["a smudge filter"], at)).toContain(OTHER);
   const remote = join(dirname(repo.dir), "remote");

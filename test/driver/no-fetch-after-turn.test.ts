@@ -115,7 +115,11 @@ test("a run whose turn removes the run's state is taken back with a git that fet
   expect(after.filter((call) => !fetchesNothing(call))).toEqual([]);
 });
 
-test("the final report runs no transport the turn configured, for a base commit the turn removed", async () => {
+test.each([
+  // The turn's own setting of it stops the run first (CORE-1577).
+  ["the turn configured", false, { stop: "needs-person", cause: "gate-command-changed" }],
+  ["a person configured", true, { stop: "terminal", cause: "git-error" }],
+])("the final report runs no transport %s, for a base commit the turn removed", async (_, before, stop) => {
   const repo = newRepo();
   const top = dirname(repo.dir);
   const ran = join(top, "ran");
@@ -123,15 +127,16 @@ test("the final report runs no transport the turn configured, for a base commit 
   writeFileSync(program, `#!/bin/sh\ntouch '${ran}'\nexit 1\n`, { mode: 0o755 });
   const base = repo.git("rev-parse", "HEAD").trim();
   const settings = { promisor: "true", url: ".", uploadpack: program };
+  if (before) for (const [key, value] of Object.entries(settings)) repo.git("config", `remote.x.${key}`, value);
   const agent = [
-    ...Object.entries(settings).map(([key, value]) => `git config remote.x.${key} '${value}'`),
+    ...(before ? [] : Object.entries(settings).map(([key, value]) => `git config remote.x.${key} '${value}'`)),
     `rm -f '${join(repo.dir, ".git", "objects", base.slice(0, 2), base.slice(2))}'`,
     WRITES_FEATURE,
   ].join(" && ");
   const { code, stdout } = await start(repo, agent);
 
   expect(code).toBe(EXIT_STOPPED);
-  expect(readRunState(repo, printedRunId(stdout)).stop).toMatchObject({ stop: "terminal", cause: "git-error" });
+  expect(readRunState(repo, printedRunId(stdout)).stop).toMatchObject(stop);
   // The report read the commit, and git said it is not there.
   expect(stdout).toContain(`config: cannot be read at ${base}`);
   expect(existsSync(ran)).toBe(false);

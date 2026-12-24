@@ -15,6 +15,7 @@ import type { Ports } from "../../src/driver/ports.js";
 import { newRunId } from "../../src/driver/run-id.js";
 import { createStore, runsDir, type Store } from "../../src/driver/run-store.js";
 import { type GateSandbox, isAgentTurn, parseState, type RunState, type StepRecord } from "../../src/driver/state.js";
+import { gitSettings, settingChanges } from "../../src/gate/git-settings.js";
 import { clearJunit, readJunit } from "../../src/gate/junit.js";
 import {
   checkCommand,
@@ -251,6 +252,9 @@ export function fixturePorts(
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
+    gitSettings: ({ root, of, keep }) => gitSettings(root, env, { of, keep, record: true }),
+    gitSettingChanges: async ({ root, of, keep, before, leaves }) =>
+      settingChanges(before, await gitSettings(root, env, { of, keep, before }), leaves),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),

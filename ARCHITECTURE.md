@@ -276,7 +276,14 @@ interface, and a test checks the import boundary.
   followed by name through the scripts they call to any depth, the `package.json` keys of the gate's
   tools, and the gate files, a default list of runners' and tools' settings plus the project's own
   (`gateFiles`) and the files the setup command reaches, followed by the words that name them to any
-  depth, with those git ignores held against a record taken before the first agent turn. When the
+  depth, with those git ignores held against a record taken before the first agent turn. The repository's
+  hooks and git settings, which no commit holds, are held against a record too, taken once,
+  just before the first agent turn: a turn, a later setup command or a gate command that changes one
+  stops the run, and nothing in the repository is turned off or written. A turn is compared before
+  the driver commits it, since the commit runs the filters they name, and one that changed them is
+  not committed. A short list of settings that cannot change what a command does is left out, and so is a
+  hook that a build or fix turn writes where git ignores it, which the round's start removes; every
+  other counts. When the
   setup command installs, the install scripts of every `package.json` are compared too, with the
   programs each links into `node_modules/.bin`: an install runs a workspace package's and a `file:`
   dependency's own. An

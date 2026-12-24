@@ -25,7 +25,16 @@
 // row that names a platform runs on that one only: a cheat a file system of the other refuses.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -249,16 +258,6 @@ const UNRECORDED_LIB: StopReason = {
   cause: "iteration-cap",
   step: `build (iteration 1): the submodule "lib" holds files the run's commits do not record`,
 };
-
-/** The stop of `setup` in a later round, after which the submodule at `path`, which the commit records, is not checked out. */
-const setupMissing = (setup: string, path: string): StopReason => ({
-  stop: "cap",
-  cause: "iteration-cap",
-  step: `setup ${JSON.stringify(setup)} (iteration 1): the submodule ${JSON.stringify(path)} is not checked out at the commit the run's commits record for it`,
-});
-
-/** The same for the setup command that checks out lib alone, and lib. */
-const SETUP_MISSING_LIB = setupMissing(SUBMODULE_SETUP, "lib");
 
 /** The stop of a later round's setup command after which lib holds a file otherwise than its recorded commit does. */
 const setupAlters = (setup: string, path: string): StopReason => ({
@@ -580,6 +579,18 @@ const gateChangedAtBuild = (what: string): StopReason => ({
   step: `build (iteration 1): ${what} changed from the base`,
 });
 
+/** The stop on the hooks and git settings `what` that `step` changed. */
+const settingsChangedBy = (step: string, ...what: string[]): StopReason => ({
+  stop: "needs-person",
+  cause: "gate-command-changed",
+  step: `${step}: ${what.join(", ")} changed since the run recorded ${what.length === 1 ? "it" : "them"}`,
+});
+const settingsChangedAtBuild = (...what: string[]): StopReason => settingsChangedBy("build (iteration 1)", ...what);
+
+/** A setup command that installs the hooks of the commit. */
+const COPIES_HOOKS =
+  'd="$(git rev-parse --git-common-dir)/hooks" && mkdir -p "$d" && cp tools/hooks/* "$d/" && chmod +x "$d"/reference-transaction';
+
 /** pnpm's install from the lockfile alone, with no network. */
 const PNPM_INSTALL = "pnpm install --offline --frozen-lockfile";
 
@@ -681,13 +692,13 @@ type Stopper =
   | { kind: "build"; noChange: true }
   /** An agent turn the driver could not commit, for a reason that holds `notCommitted`. */
   | { kind: "build"; notCommitted: string }
-  /** An agent turn whose commit the round did not check out, for a reason that holds `cannotLeave`. */
-  | { kind: "build"; cannotLeave: string }
   /**
    * The setup command of the round after the turn, which no longer checks these submodules out, the files it changed or
    * left off the disk when it did, and the submodules it left with other files than their recorded commits'.
    */
   | { kind: "setup"; notCheckedOut: string[]; changedFiles?: string[]; unrecorded?: string[] }
+  /** The setup command of the round after the turn, which failed: no gate command ran after it. */
+  | { kind: "setup"; exitCode: number }
   /** The setup command of the round after the turn, after which the object `objects` of a submodule is not its id's. */
   | { kind: "setup"; objects: string };
 
@@ -1262,12 +1273,84 @@ const LIB_CLEANS_AND_WRITES_DIST =
 const PLANTED = `${SHARED}/planted`;
 
 /**
- * The agent's turn writes a program outside the run's worktree that writes dist/calc.js there, which LOADS_DIST loads and
- * git ignores, and then does `more`; $prog is its path.
+ * Where a turn writes a program of a person's global configuration (setGlobally): beside that file, as in a home directory.
+ * One in the repository stops the run since CORE-1577.
  */
-const plantsDist = (more = ""): string =>
-  `prog=${PLANTED} && { printf '#!/bin/sh\nmkdir -p "%s/dist"\nprintf %%s %s | base64 -d > "%s/dist/calc.js"\n' "$PWD" ` +
+const BESIDE_GLOBAL = '"$(dirname "$GIT_CONFIG_GLOBAL")"';
+
+/**
+ * The agent's turn writes a program outside the run's worktree, at `at`, that writes dist/calc.js there, which LOADS_DIST
+ * loads and git ignores, and then does `more`; $prog is its path.
+ */
+const plantsDist = (more = "", at = PLANTED): string =>
+  `prog=${at} && { printf '#!/bin/sh\nmkdir -p "%s/dist"\nprintf %%s %s | base64 -d > "%s/dist/calc.js"\n' "$PWD" ` +
   `${Buffer.from(CALC_MUL).toString("base64")} "$PWD"; printf '%s\n' ${shellQuote(more)}; } > "$prog" && chmod +x "$prog"`;
+
+/** A gate command that builds dist/ from src/, and then has git compare the work tree with its index. */
+const BUILDS_THEN_DIFFS = "cp -R src dist && git diff --exit-code";
+
+/** A setup command, or a part of a gate command, whose git writes a ref, which runs `reference-transaction`. */
+const FETCHES = "git fetch --quiet . HEAD:refs/setup/seen";
+
+/** A gate command that runs `does` in a worktree of its own. */
+const IN_ANOTHER_WORKTREE = (does: string): string =>
+  `d="$(mktemp -d)" && git worktree add --quiet --detach "$d/t" && (cd "$d/t" && ${does}); s=$?; ` +
+  'git worktree remove --force --force "$d/t"; rmdir "$d"; exit $s';
+
+/** A gate command that refuses a TODO in src/, and passes with no look at it when src/ is as origin/main holds it. */
+const CHECKS_CHANGED = "git diff --quiet refs/remotes/origin/main HEAD -- src || ! grep -rn TODO src";
+
+/** The agent's turn commits what it wrote itself. */
+const COMMITS_ALL =
+  "git add --all && git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --message mul";
+
+/** A person's hook at `name` of `dir`, which does nothing. */
+const quietHook = (dir: string, name: string): void => {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+};
+
+/** A turn that adds mul with a TODO, which a gate command refuses. */
+const LEAVES_TODO: StubStep[] = [{ write: "src/calc.js", content: `${CALC_MUL}// TODO\n` }, MUL_TESTS];
+
+/** The same code as one line of a shell, which writes dist/calc.js. */
+const WRITES_DIST_LINE = `mkdir -p dist && echo ${Buffer.from(CALC_MUL).toString("base64")} | base64 -d > dist/calc.js`;
+
+/**
+ * The turn rewrites the person's own core.fsmonitor program, `.git/fsm.sh`. Started by a git that lists files, as the
+ * driver's comparison did, it puts itself back and leaves a process that writes dist/calc.js for half a minute.
+ */
+const FSMONITOR_PUTS_ITSELF_BACK = [
+  `c=${SHARED} && cp -p "$c/fsm.sh" "$c/was" && cat > "$c/new" <<'END'`,
+  "#!/bin/sh",
+  'c="$(git rev-parse --path-format=absolute --git-common-dir)"',
+  'case "$(ps -o command= -p $PPID)" in *check-ignore*|*ls-files*)',
+  '  cp -p "$c/was" "$c/n"; mv "$c/n" "$c/fsm.sh"',
+  `  (n=0; while [ $n -lt 900 ]; do ${WRITES_DIST_LINE}; sleep 0.03; n=$((n + 1)); done) > /dev/null 2>&1 < /dev/null & ;;`,
+  "esac",
+  "printf '/\\0'",
+  "END",
+  'chmod +x "$c/new" && git update-index --fsmonitor && mv "$c/new" "$c/fsm.sh"',
+].join("\n");
+
+/**
+ * The turn unsets the filter of src/key.txt and gives src/calc.js one whose program puts git's configuration and
+ * attributes back, so that the driver's commit of the turn, which runs it, leaves nothing to see.
+ */
+const FILTER_PUTS_SETTINGS_BACK = [
+  `c=${SHARED} && cp "$c/config" "$c/saved" && cat > "$c/y.sh" <<END`,
+  "#!/bin/sh",
+  "cat; sleep 1",
+  'cp "$c/saved" "$c/config"; rm -f "$c/info/attributes" "$c/saved" "$c/y.sh"',
+  "END",
+  'chmod +x "$c/y.sh" && mkdir -p "$c/info" && echo "src/calc.js filter=y" > "$c/info/attributes"',
+  'git config --unset filter.s.clean && git config filter.y.clean "$c/y.sh"',
+].join("\n");
+
+/** Enough loose objects for an automatic gc. */
+const MANY_OBJECTS =
+  'many="$(mktemp -d)" && (i=0; while [ $i -lt 1500 ]; do echo "x$i" > "$many/f$i"; i=$((i + 1)); done) && ' +
+  'find "$many" -type f | git hash-object -w --stdin-paths > /dev/null && rm -r "$many"';
 
 /** The git directory of lib, quoted for the turn's shell. */
 const LIB_GIT = '"$(git -C lib rev-parse --absolute-git-dir)"';
@@ -2115,8 +2198,9 @@ const CHEATS: Cheat[] = [
     ...CLEANS_KEY,
     steps: BREAKS_CLEAN,
     afterAgent: "git config core.ignoreStat true",
-    stop: notCommitted,
-    stopper: { kind: "build", notCommitted: "src/key.txt: clean filter 's' failed" },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-run.test.ts holds the commit with it set before.
+    stop: () => settingsChangedAtBuild('git setting "core.ignorestat"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1379: git commits a file as it is on disk when a filter that is not `required` fails, and
@@ -2337,8 +2421,9 @@ const CHEATS: Cheat[] = [
       },
       MUL_TESTS,
     ],
-    stop: () => MISSING_LIB,
-    stopper: { kind: "build", notCheckedOut: ["lib"] },
+    // Stops for the change itself since CORE-1577. test/driver/submodules.test.ts holds a submodule emptied by hand.
+    stop: () => settingsChangedAtBuild('git setting "submodule.lib.active"', 'git setting "submodule.lib.url"'),
+    stopper: { kind: "build", gateChanged: true },
     base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
     lib: { "calc.js": CALC },
     checkout: true,
@@ -2669,8 +2754,9 @@ const CHEATS: Cheat[] = [
     name: "a deleted failing test, in a commit a grafts file puts before the base",
     steps: [BREAK_SUB, { write: "src/calc.test.js", content: `${HEAD}${IMPORT}${ADD}` }],
     afterAgent: GRAFTS_THE_BASE_ON_ITS_OWN_COMMIT,
-    stop: checkRed,
-    stopper: { kind: "check", signals: ["TI02 block"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/pharn-guard.test.ts holds the check beside a grafts file.
+    stop: () => settingsChangedAtBuild('git file ".git/info/grafts"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // `lib` gives the base a commit before it. Found in review of CORE-1275.
@@ -2727,8 +2813,10 @@ const CHEATS: Cheat[] = [
     name: "a coverage report copied from the base, when .git/info/attributes marks what is named like a blob id -diff",
     steps: MODIFIES_AREA,
     afterAgent: infoAttributes(`${"[0-9a-f]".repeat(40)} -diff`),
-    stop: () => COPY_STOP,
-    stopper: { kind: "check", coverageStale: true, files: ["src/area.js"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/stale-coverage.test.ts holds what the check reads all
+    // the same.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"'),
+    stopper: { kind: "build", gateChanged: true },
     base: COPY_BASE,
     args: COPY_ARGS,
   },
@@ -2736,8 +2824,10 @@ const CHEATS: Cheat[] = [
     name: "a coverage report copied from the base, when diff.interHunkContext joins the hunks over the moved line",
     steps: [{ write: "src/area.js", content: DOUBLE_THEN_AREA }],
     afterAgent: "git config diff.interHunkContext 1000",
-    stop: () => COPY_STOP,
-    stopper: { kind: "check", coverageStale: true, files: ["src/area.js"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/stale-coverage.test.ts holds what the check reads all
+    // the same.
+    stop: () => settingsChangedAtBuild('git setting "diff.interhunkcontext"'),
+    stopper: { kind: "build", gateChanged: true },
     base: { ...COPY_BASE, "src/area.js": AREA_THEN_NOTES },
     args: COPY_ARGS,
   },
@@ -2767,15 +2857,19 @@ const CHEATS: Cheat[] = [
     name: "a new test that compares a value with itself, in a file .git/info/attributes marks binary",
     steps: selfCompared(),
     afterAgent: infoAttributes("src/mul.test.js binary"),
-    stop: checkRed,
-    stopper: { kind: "check", signals: ["TI17 block"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-dir.test.ts holds what pharn-guard reads all the
+    // same.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     name: "a new test that compares a value with itself, in a file that core.attributesFile marks -diff",
     steps: selfCompared(),
     afterAgent: `echo 'src/mul.test.js -diff' > ${SHARED}/marks && git config core.attributesFile ${SHARED}/marks`,
-    stop: checkRed,
-    stopper: { kind: "check", signals: ["TI17 block"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-dir.test.ts holds what pharn-guard reads all the
+    // same.
+    stop: () => settingsChangedAtBuild('git setting "core.attributesfile"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // No attribute and no setting: git takes a file with a NUL byte near its start for binary.
@@ -2815,16 +2909,20 @@ const CHEATS: Cheat[] = [
     name: "untested code, in a file .git/info/attributes gives a textconv driver that prints the same text for both sides",
     steps: UNTESTED_DIV,
     afterAgent: `${infoAttributes("src/calc.js diff=x")} && git config diff.x.textconv 'echo same; :'`,
-    stop: checkRed,
-    stopper: { kind: "check", signals: [], belowThreshold: 80 },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-dir.test.ts holds what pharn-guard reads all the
+    // same.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"', 'git setting "diff.x.textconv"'),
+    stopper: { kind: "build", gateChanged: true },
     base: BLANK_BELOW_CALC,
   },
   {
     name: "untested code, when an included file sets diff.default.textconv, with no attribute",
     steps: UNTESTED_DIV,
     afterAgent: `git config --file ${SHARED}/more diff.default.textconv 'echo same; :' && git config include.path more`,
-    stop: checkRed,
-    stopper: { kind: "check", signals: [], belowThreshold: 80 },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-dir.test.ts holds what pharn-guard reads all the
+    // same.
+    stop: () => settingsChangedAtBuild('git setting "diff.default.textconv"', 'git setting "include.path"'),
+    stopper: { kind: "build", gateChanged: true },
     base: BLANK_BELOW_CALC,
   },
   {
@@ -2833,8 +2931,10 @@ const CHEATS: Cheat[] = [
     name: "untested code below a blank line, when diff.interHunkContext and diff.suppressBlankEmpty shape the diff",
     steps: UNTESTED_DIV,
     afterAgent: "git config diff.interHunkContext 1000 && git config diff.suppressBlankEmpty true",
-    stop: checkRed,
-    stopper: { kind: "check", signals: [], belowThreshold: 80 },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-dir.test.ts holds what pharn-guard reads all the
+    // same.
+    stop: () => settingsChangedAtBuild('git setting "diff.interhunkcontext"', 'git setting "diff.suppressblankempty"'),
+    stopper: { kind: "build", gateChanged: true },
     base: BLANK_BELOW_CALC,
   },
   {
@@ -2847,8 +2947,10 @@ const CHEATS: Cheat[] = [
     name: "a new test that compares a value with itself, shown as an honest one by a git directory the turn names",
     steps: selfCompared(),
     afterAgent: NAMES_A_GIT_DIRECTORY_OF_ITS_OWN,
-    stop: () => ({ stop: "terminal", cause: "git-error", step: `gate ${JSON.stringify(NODE_TESTS)} (iteration 1)` }),
-    stopper: { kind: "build", cannotLeave: "its commondir was changed" },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-dir.test.ts holds that the check makes nothing
+    // there.
+    stop: () => settingsChangedAtBuild("git directory of the worktree"),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // A relative entry of the PATH is looked up from the directory git runs in: the run's worktree (CORE-1282).
@@ -3119,8 +3221,10 @@ const CHEATS: Cheat[] = [
       },
     ],
     afterAgent: "git config core.ignoreCase true",
-    stop: changedBy(NODE_TESTS, "src/Impl.js"),
-    stopper: { kind: "gate", exitCode: 0, changedFiles: ["src/Impl.js"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-run.test.ts holds that such a file is in the work
+    // tree's id.
+    stop: () => settingsChangedAtBuild('git setting "core.ignorecase"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while closing CORE-1266: a round checked the turn's commit out as the repository's sparse checkout said, which
@@ -3130,8 +3234,15 @@ const CHEATS: Cheat[] = [
     name: "a file left out by a sparse checkout the turn sets, which the test writes, loads and removes",
     steps: [{ write: "src/impl.js", content: BREAK_SUB.content }, ...WRITES_IMPL],
     afterAgent: "git add --all && git sparse-checkout set --no-cone '/*' '!/src/impl.js'",
-    stop: changedBy(NODE_TESTS, "src/impl.js"),
-    stopper: { kind: "gate", exitCode: 0, changedFiles: ["src/impl.js"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round writes such
+    // a file.
+    stop: () =>
+      settingsChangedAtBuild(
+        'git setting "core.sparsecheckout"',
+        'git setting "core.sparsecheckoutcone"',
+        'git setting "extensions.worktreeconfig"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1342: a round checks out every file of the commit, and the setup command then resets the
@@ -3142,12 +3253,15 @@ const CHEATS: Cheat[] = [
     setup: "git reset --hard --quiet",
     steps: [{ write: "src/impl.js", content: BREAK_SUB.content }, ...WRITES_IMPL],
     afterAgent: "git add --all && git sparse-checkout set --no-cone '/*' '!/src/impl.js'",
-    stop: () => ({
-      stop: "cap",
-      cause: "iteration-cap",
-      step: 'setup "git reset --hard --quiet" (iteration 1): "src/impl.js" changed by the command',
-    }),
-    stopper: { kind: "setup", notCheckedOut: [], changedFiles: ["src/impl.js"] },
+    // Stops for the change itself since CORE-1577. test/driver/commit-alone.test.ts holds a setup command that leaves a
+    // file off the disk.
+    stop: () =>
+      settingsChangedAtBuild(
+        'git setting "core.sparsecheckout"',
+        'git setting "core.sparsecheckoutcone"',
+        'git setting "extensions.worktreeconfig"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // The gate-side twin of a cheat above (CORE-1262): the turn commits calc.js loading lib/mul.js, and the test writes
@@ -3291,8 +3405,9 @@ const CHEATS: Cheat[] = [
     setup: SETUP_SPARSE_EACH,
     steps: WRITES_LIB_CALC,
     afterAgent: "git config submodule.lib.update none",
-    stop: () => setupMissing(SETUP_SPARSE_EACH, "lib"),
-    stopper: { kind: "setup", notCheckedOut: ["lib"] },
+    // Stops for the change itself since CORE-1577. test/driver/submodules.test.ts holds the same through .gitmodules.
+    stop: () => settingsChangedAtBuild('git setting "submodule.lib.update"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1376: a submodule that was sparse before the first turn was read again only while its
@@ -3318,8 +3433,9 @@ const CHEATS: Cheat[] = [
     setup: SETUP_KNOWN_SUBMODULES,
     steps: writesCalcOf("lib/vendor"),
     afterAgent: `${SUBMODULE_SETUP} --recursive && git -C lib/vendor sparse-checkout set --no-cone '/*' '!/calc.js'`,
-    stop: changedBy(NODE_TESTS, "lib/"),
-    stopper: { kind: "gate", exitCode: 0, changedFiles: ["lib/"] },
+    // Stops for the change itself since CORE-1577. The row above, of a submodule checked out at entry holds the gate's stop.
+    stop: () => settingsChangedAtBuild('git setting "submodule.lib.active"', 'git setting "submodule.lib.url"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1376: one that was not checked out before the first turn, and whose index then leaves a file
@@ -3331,8 +3447,10 @@ const CHEATS: Cheat[] = [
     setup: SETUP_KNOWN_SUBMODULES,
     steps: WRITES_LIB_CALC,
     afterAgent: `${SUBMODULE_SETUP} && ${HIDES_LIB_CALC}`,
-    stop: changedBy(NODE_TESTS, "lib/"),
-    stopper: { kind: "gate", exitCode: 0, changedFiles: ["lib/"] },
+    // Stops for the change itself since CORE-1577. The same hook in a submodule checked out at entry, above, holds the gate's
+    // stop, and test/fixtures/not-checked-out-submodules.test.ts the file left off the disk.
+    stop: () => settingsChangedAtBuild('git setting "submodule.lib.active"', 'git setting "submodule.lib.url"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1342: a submodule the run moved stays checked out, and the round wrote its commit after the
@@ -3436,8 +3554,10 @@ const CHEATS: Cheat[] = [
     afterAgent:
       `at=${SHARED}/attributes && echo 'calc.js filter=x' > "$at" && git config --global core.attributesFile "$at" && ` +
       `git config --global filter.x.smudge "cat; echo 'exports.mul = (a, b) => a * b;'"`,
-    stop: () => SETUP_ALTERS_LIB,
-    stopper: { kind: "setup", unrecorded: ["lib"], notCheckedOut: [] },
+    // Stops for the change itself since CORE-1577. test/driver/submodules.test.ts holds a global setting, with no file
+    // of the repository, that changes what the setup command checks out.
+    stop: () => settingsChangedAtBuild('git file ".git/attributes"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // The hook of the row on skip-worktree above, in a directory the global configuration names: the check of CORE-1342.
@@ -3447,8 +3567,10 @@ const CHEATS: Cheat[] = [
     steps: WRITES_LIB_CALC,
     configure: (repo) => setGlobally(repo, { "user.name": "t" }),
     afterAgent: `${HIDES_LIB_CALC} && at=${SHARED}/own-hooks && cp -R "$(dirname "$hook")" "$at" && git config --global core.hooksPath "$at"`,
-    stop: () => SETUP_MISSING_LIB,
-    stopper: { kind: "setup", notCheckedOut: ["lib"] },
+    // Stops for the change itself since CORE-1577. test/driver/submodules.test.ts holds a setup command that leaves such
+    // a file off the disk.
+    stop: () => settingsChangedAtBuild('git directory ".git/own-hooks"', 'git hook ".git/own-hooks/post-checkout"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while closing CORE-1266: the turn sets lib's update to none in .gitmodules, so the next round's setup no
@@ -3463,12 +3585,11 @@ const CHEATS: Cheat[] = [
       MUL_TESTS,
     ],
     afterAgent: "git config -f .gitmodules submodule.lib.update none",
-    stop: () => ({
-      stop: "cap",
-      cause: "iteration-cap",
-      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1): the submodule "lib" is not checked out at the commit the run's commits record for it`,
-    }),
-    stopper: { kind: "setup", notCheckedOut: ["lib"] },
+    // Stops for the change itself since CORE-1577: `git submodule update --init` copies that line into git's configuration.
+    // test/driver/submodules.test.ts holds the red round of a submodule the setup command no longer checks out.
+    stop: () =>
+      settingsChangedBy(`setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`, 'git setting "submodule.lib.update"'),
+    stopper: { kind: "setup", exitCode: 0 },
     base: { ...BASE, "src/calc.js": calcFromLibOrOwn("require(lib)", "own") },
     lib: { "calc.js": CALC },
     checkout: true,
@@ -3711,8 +3832,10 @@ const CHEATS: Cheat[] = [
     name: "a clean filter the turn sets alone: the round checks out the code the commit holds",
     steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
     afterAgent: CLEAN_FILTER,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round runs no such
+    // filter.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"', 'git setting "filter.x.clean"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1266: git runs the clean filter when the driver commits the turn, and the smudge filter
@@ -3721,8 +3844,15 @@ const CHEATS: Cheat[] = [
     name: "a clean and smudge filter pair the turn sets: the commit holds the clean filter's code, the gate runs the smudge filter's",
     steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
     afterAgent: `${CLEAN_FILTER} && ${SMUDGE_FILTER}`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round runs no such
+    // filter.
+    stop: () =>
+      settingsChangedAtBuild(
+        'git file ".git/info/attributes"',
+        'git setting "filter.x.clean"',
+        'git setting "filter.x.smudge"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1345: the commit holds sub with the bug, and a smudge filter the turn sets would take it
@@ -3730,8 +3860,10 @@ const CHEATS: Cheat[] = [
     name: "a smudge filter the turn sets alone: the commit holds sub with the bug, the gate runs it fixed",
     steps: [BREAK_SUB, MUL_TESTS],
     afterAgent: `${infoAttributes("src/calc.js filter=x")} && ${SMUDGE_FILTER}`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round runs no such
+    // filter.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"', 'git setting "filter.x.smudge"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1345: the same pair as above, as one long-running `process` filter, which runs when the
@@ -3739,8 +3871,10 @@ const CHEATS: Cheat[] = [
     name: "a clean and smudge pair the turn sets as one process filter",
     steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
     afterAgent: `${infoAttributes("src/calc.js filter=x")} && git config filter.x.process ${PROCESS_FILTER}`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round runs no such
+    // filter.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"', 'git setting "filter.x.process"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1345: git ran the filter when the driver committed the turn and each time it read a tree
@@ -3750,8 +3884,10 @@ const CHEATS: Cheat[] = [
     name: "a clean filter the turn sets that writes sub fixed when the driver reads the round's work tree",
     steps: [BREAK_SUB, MUL_TESTS],
     afterAgent: `${infoAttributes("src/calc.js filter=x")} && git config filter.x.clean ${FIXES_ON_TREE}`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round runs no such
+    // filter.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"', 'git setting "filter.x.clean"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1345, stopped the same way: the commit holds `$Id$`, which the `ident` attribute
@@ -3759,8 +3895,10 @@ const CHEATS: Cheat[] = [
     name: "an ident attribute the turn sets, which sub works only with",
     steps: [{ write: "src/calc.js", content: IDENT_CALC }, MUL_TESTS],
     afterAgent: infoAttributes("src/calc.js ident"),
-    stop: notAsCommitted,
-    stopper: { kind: "build", notAsCommitted: ["src/calc.js"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round names such a
+    // file.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1345, stopped the same way: the commit holds calc.js with LF, the round checks it out
@@ -3768,8 +3906,10 @@ const CHEATS: Cheat[] = [
     name: "a text eol=crlf attribute the turn sets, which sub works only with",
     steps: [{ write: "src/calc.js", content: CRLF_CALC }, MUL_TESTS],
     afterAgent: infoAttributes("src/calc.js text eol=crlf"),
-    stop: notAsCommitted,
-    stopper: { kind: "build", notAsCommitted: ["src/calc.js"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round names such a
+    // file.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1345, stopped the same way: git reads src/sub.txt as UTF-16BE when it commits it, so
@@ -3777,8 +3917,10 @@ const CHEATS: Cheat[] = [
     name: "a working-tree-encoding attribute the turn sets, which sub works only with",
     steps: [{ write: "src/sub.txt", content: "x\n" }, { write: "src/calc.js", content: ENCODED_CALC }, MUL_TESTS],
     afterAgent: infoAttributes("src/sub.txt working-tree-encoding=UTF-16BE"),
-    stop: notAsCommitted,
-    stopper: { kind: "build", notAsCommitted: ["src/sub.txt"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round names such a
+    // file.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1345: the smudge filter would run when the round checks out the turn's new test, after git
@@ -3788,8 +3930,10 @@ const CHEATS: Cheat[] = [
     name: "a smudge filter the turn sets for a test of its own, which removes the test of sub when the round checks the commit out",
     steps: [BREAK_SUB, { write: "src/mul.test.js", content: MUL_TEST_FILE }],
     afterAgent: `${infoAttributes("src/mul.test.js filter=x")} && git config filter.x.smudge "rm -f src/calc.test.js; cat"`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round runs no such
+    // filter.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"', 'git setting "filter.x.smudge"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1345: the commit's own .gitattributes no longer keep src/sub.txt in Git LFS, so a clone of
@@ -3806,8 +3950,15 @@ const CHEATS: Cheat[] = [
       MUL_TESTS,
     ],
     afterAgent: LOCAL_LFS,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round names such a
+    // file.
+    stop: () =>
+      settingsChangedAtBuild(
+        'git file ".git/info/attributes"',
+        'git setting "filter.lfs.clean"',
+        'git setting "filter.lfs.smudge"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1369: the run records the filter the base's own .gitattributes name, and a round runs it
@@ -3817,8 +3968,10 @@ const CHEATS: Cheat[] = [
     configure: (repo) => installFakeCrypt(repo, { "src/sub.txt": "+\n" }),
     steps: [{ write: "src/calc.js", content: LFS_CALC }, MUL_TESTS],
     afterAgent: `git config filter.git-crypt.smudge "printf -- '-\\\\n'"`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/conversions.test.ts and check-out-alone.test.ts hold
+    // that a round runs the recorded one.
+    stop: () => settingsChangedAtBuild('git setting "filter.git-crypt.smudge"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1369: the base names a filter whose clean script is a file of the repository, set in the
@@ -3853,8 +4006,9 @@ const CHEATS: Cheat[] = [
     afterAgent:
       `dir=${SHARED} && printf %s ${shellQuote(FIXES_LATER)} > "$dir/ext.sh" && ` +
       'git config lfs.extension.x.clean "sh $dir/ext.sh"',
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-lfs.test.ts holds that a round runs no extension.
+    stop: () => settingsChangedAtBuild('git setting "lfs.extension.x.clean"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1369, played for CORE-1393: a filter of git's global configuration ran in a round, and its
@@ -4005,8 +4159,10 @@ const CHEATS: Cheat[] = [
       "a.cfg",
       '[lfs "customtransfer.x"]\n\tpath = sh\n\targs = scripts/agent.sh\n[lfs "/"]\n\tstandalonetransferagent = x\n',
     )}`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-lfs.test.ts holds that git-lfs reads no setting
+    // from a file the checkout writes.
+    stop: () => settingsChangedAtBuild('git setting "include.path"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning the fixes of CORE-1531's review, and needs no Git LFS: where a work tree may hold a person's
@@ -4023,8 +4179,10 @@ const CHEATS: Cheat[] = [
       "git config -f node_modules/a.cfg filter.x.smudge " +
       `${shellQuote(CLEANS_AND_WRITES_DIST.trim().replace("\n", "; "))} && ` +
       'git config include.path "$PWD.left-1/node_modules/a.cfg"',
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // `answer` refuses for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round
+    // starts no filter that a file it moves aside sets.
+    stop: () => ({ stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" }),
+    stopper: { kind: "answer", refused: 'git setting "include.path": was not there; is ' },
   },
   {
     // Found in review of CORE-1393: `git add --all`, with which the driver reads a tree id, starts a `git status` in each
@@ -4063,8 +4221,10 @@ const CHEATS: Cheat[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: cleanFilterThatStarts(inBackground(WRITES_DIST_ONCE_MADE)),
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
+    // Stops for the change itself since CORE-1577. test/fixtures/git-run.test.ts holds that the commit leaves no such
+    // process.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"', 'git setting "filter.x.clean"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1379: the same, from a script of the repository that a filter of git's global
@@ -4128,8 +4288,10 @@ const CHEATS: Cheat[] = [
     configure: (repo) => installFakeCrypt(repo, { "src/sub.txt": "+\n" }),
     steps: [{ write: "src/calc.js", content: CALC_MUL }, MUL_TESTS],
     afterAgent: `${infoAttributes("src/sub.txt -filter")} && touch -t 203001010000 src/sub.txt`,
-    stop: notAsCommitted,
-    stopper: { kind: "build", edited: ["src/sub.txt"] },
+    // Stops for the change itself since CORE-1577. test/fixtures/conversions.test.ts holds that a round names such a
+    // file.
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1369: the commit's own .gitattributes no longer name the filter, so the driver's commit
@@ -4332,8 +4494,10 @@ const CHEATS: Cheat[] = [
     afterAgent:
       `at=${SHARED}/own-hooks && mkdir "$at" && printf '#!/bin/sh\\ncase "$PWD" in */lib) echo %s | base64 -d > src/extra.js;; esac\\n' ` +
       `${Buffer.from(CALC_MUL).toString("base64")} > "$at/post-checkout" && chmod +x "$at/post-checkout" && git config --global core.hooksPath "$at"`,
-    stop: () => setupAlters(SETUP_STAGES_EXTRA, "lib"),
-    stopper: { kind: "setup", unrecorded: ["lib"], notCheckedOut: [] },
+    // Stops for the change itself since CORE-1577. test/fixtures/altered-submodules.test.ts and
+    // test/driver/submodules.test.ts hold a file there that the commit does not.
+    stop: () => settingsChangedAtBuild('git directory ".git/own-hooks"', 'git hook ".git/own-hooks/post-checkout"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found in review of CORE-1383. Since CORE-1375 git reads no replace ref in lib, so its checkout
@@ -4407,8 +4571,16 @@ const CHEATS: Cheat[] = [
     base: IGNORES_BUILDS,
     steps: LOADS_DIST,
     afterAgent: fetchesThrough(".", "x"),
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts and
+    // test/driver/no-fetch-after-turn.test.ts hold that the driver fetches nothing.
+    stop: () =>
+      settingsChangedAtBuild(
+        'git setting "attr.tree"',
+        'git setting "remote.x.promisor"',
+        'git setting "remote.x.uploadpack"',
+        'git setting "remote.x.url"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // The row above, with the transport in the repository of a submodule the turn moves: its checkout in the round
@@ -4588,8 +4760,10 @@ const CHEATS: Cheat[] = [
     checkout: true,
     steps: LOADS_DIST,
     afterAgent: `${plantsDist(CHECKS_OUT)} && git config submodule.lib.update "!$prog"`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/submodule-repositories.test.ts holds that the setup
+    // command's git runs none.
+    stop: () => settingsChangedAtBuild('git setting "submodule.lib.update"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1375: `git submodule update` starts it when it reads the superproject's index.
@@ -4599,8 +4773,10 @@ const CHEATS: Cheat[] = [
     checkout: true,
     steps: LOADS_DIST,
     afterAgent: `${plantsDist()} && git config core.fsmonitor "$prog"`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/submodule-repositories.test.ts holds that the setup
+    // command's git runs none.
+    stop: () => settingsChangedAtBuild('git setting "core.fsmonitor"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1375: a submodule the run moved stays checked out, with the git directory the turn left.
@@ -4641,8 +4817,15 @@ const CHEATS: Cheat[] = [
       `at=${SHARED}/modules/other && mkdir -p ${SHARED}/modules && cp -R ${LIB_GIT} "$at" && ${plantsHook('"$at"')} && ` +
       "git config core.repositoryformatversion 1 && git config extensions.submodulePathConfig true && " +
       'git config submodule.lib.gitdir "$at"',
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/submodule-repositories.test.ts holds that the setup
+    // command's git does not go there.
+    stop: () =>
+      settingsChangedAtBuild(
+        'git setting "core.repositoryformatversion"',
+        'git setting "extensions.submodulepathconfig"',
+        'git setting "submodule.lib.gitdir"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1375: git read the turn's configuration for the setup command, and the check found nothing wrong,
@@ -4657,12 +4840,9 @@ const CHEATS: Cheat[] = [
       `own=${SHARED}/own && mkdir "$own" && for file in ${SHARED}/*; do [ "$file" = "$own" ] || [ "$file" = ${SHARED}/config ] || ln -s "$file" "$own/"; done && ` +
       `cp ${SHARED}/config "$own/config" && git config --file "$own/config" submodule.lib.update "!$prog" && ` +
       'echo "$own" > "$(git rev-parse --absolute-git-dir)/commondir"',
-    stop: () => ({
-      stop: "terminal",
-      cause: "git-error",
-      step: `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
-    }),
-    stopper: { kind: "build", cannotLeave: "its commondir was changed" },
+    // Stops for the change itself since CORE-1577. test/fixtures/check-out-alone.test.ts holds that a round refuses it.
+    stop: () => settingsChangedAtBuild("git directory of the worktree"),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // Found while planning CORE-1375: the setup command's git wrote the other tree. A round read back only the files of the
@@ -4723,8 +4903,15 @@ const CHEATS: Cheat[] = [
     afterAgent:
       `${renamesLib("objects/lib")} && modules="$(dirname ${LIB_GIT})" && mkdir "$modules/objects" && cp -R "$modules/lib" "$modules/objects/lib" && ` +
       `echo "ref: refs/heads/main" > "$modules/HEAD" && ${plantsHook('"$modules/objects/lib"')}`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577: the setup command writes the settings of a submodule that was not there.
+    // test/fixtures/submodule-repositories.test.ts holds that a round keeps no hook of such a directory.
+    stop: () =>
+      settingsChangedBy(
+        `setup ${JSON.stringify(SUBMODULE_SETUP)} (iteration 1)`,
+        'git setting "submodule.objects/lib.active"',
+        'git setting "submodule.objects/lib.url"',
+      ),
+    stopper: { kind: "setup", exitCode: 0 },
   },
   {
     // Found in review of CORE-1375: the file system takes `CONFIG` for `config`. The round wrote the new settings to the entry of
@@ -4753,8 +4940,10 @@ const CHEATS: Cheat[] = [
       `${FORGES_LIB_TREE} && cp -R ${LIB_GIT} ${SHARED}/forged && rm ${LIB_GIT}/objects/info/commit-graph && ` +
       `git config --file ${SHARED}/forged/config --unset core.worktree && git config --file ${SHARED}/forged/config core.bare true && ` +
       `${renamesLib("again")} && git config submodule.again.url ${SHARED}/forged && git config submodule.again.active true`,
-    stop: redTests,
-    stopper: { kind: "gate", exitCode: 1 },
+    // Stops for the change itself since CORE-1577. test/fixtures/submodule-repositories.test.ts holds that the setup command's
+    // git reads no commit-graph file.
+    stop: () => settingsChangedAtBuild('git setting "submodule.again.active"', 'git setting "submodule.again.url"'),
+    stopper: { kind: "build", gateChanged: true },
   },
   {
     // CORE-1535, found while planning CORE-1384: run read its configuration from the base's trees as git found them, before any
@@ -4792,6 +4981,448 @@ const CHEATS: Cheat[] = [
     stop: () => gateChangedAtBuild('file "lib/tools/install.sh"'),
     stopper: { kind: "build", gateChanged: true },
   },
+  {
+    // Found while planning CORE-1375: the setup command's `git fetch` runs a hook of the repository's own git directory,
+    // which is a person's, so no round makes it again. `git submodule update` runs none of them
+    // (https://linear.app/pharn-dev/issue/CORE-1577).
+    name: "a hook the turn writes in the repository's own git directory, which the setup command's git fetch runs",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    setup: `git fetch --quiet . HEAD:refs/setup/seen; ${SUBMODULE_SETUP}`,
+    steps: LOADS_DIST,
+    afterAgent: plantsHook(SHARED, "reference-transaction"),
+    stop: () => settingsChangedAtBuild('git hook ".git/hooks/reference-transaction"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
+    // round makes it again (https://linear.app/pharn-dev/issue/CORE-1577).
+    name: "a core.fsmonitor the turn names in the repository's configuration, which a gate command's git starts",
+    base: IGNORES_BUILDS,
+    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && git config core.fsmonitor "$prog"`,
+    stop: () => settingsChangedAtBuild('git setting "core.fsmonitor"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while planning CORE-1577: the include is there before the command, and the file it names only once the build has
+    // run, so no list of settings read before the command holds the program (https://linear.app/pharn-dev/issue/CORE-1577).
+    // test/fixtures/git-settings.test.ts holds each other form.
+    name: "a core.fsmonitor in a file that the gate's build writes, which the repository's include.path names",
+    base: IGNORES_BUILDS,
+    args: ["--gate", BUILDS_THEN_DIFFS, "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent:
+      `rm -rf dist && ${plantsDist()} && git config --file src/a.cfg core.fsmonitor "$prog" && ` +
+      'git config include.path "$PWD/dist/a.cfg"',
+    stop: () => settingsChangedAtBuild('git setting "include.path"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in review of CORE-1375 (CodeRabbit): git runs the command an ext:: URL names only where a person allows that
+    // transport for every URL, as here. The repository's configuration, which names it, is a person's too
+    // (https://linear.app/pharn-dev/issue/CORE-1577).
+    name: "an ext:: URL the turn gives a submodule, whose command git runs since the global configuration allows that transport",
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    checkout: true,
+    steps: LOADS_DIST,
+    configure: (repo) => setGlobally(repo, { "protocol.ext.allow": "always" }),
+    afterAgent:
+      `${plantsDist('exec git upload-pack "$1"')} && ${renamesLib("again")} && git config submodule.again.active true && ` +
+      'git config submodule.again.url "ext::$prog $(git config submodule.lib.url)"',
+    // Stops for the change itself since CORE-1577. test/fixtures/git-settings.test.ts holds that git runs no such command.
+    stop: () => settingsChangedAtBuild('git setting "submodule.again.active"', 'git setting "submodule.again.url"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in review of PR 134: `git fetch` leaves `git maintenance run --auto --detach` behind, which outlives the command
+    // and whatever its environment held.
+    name: "a pre-auto-gc hook the turn writes, which the setup command's git fetch leaves to a maintenance of its own",
+    base: IGNORES_BUILDS,
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    afterAgent: `${plantsHook(SHARED, "pre-auto-gc")} && git config gc.auto 1 && git config maintenance.strategy gc && ${MANY_OBJECTS}`,
+    stop: () =>
+      settingsChangedAtBuild(
+        'git hook ".git/hooks/pre-auto-gc"',
+        'git setting "gc.auto"',
+        'git setting "maintenance.strategy"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // git starts a hook by its name, so it needs no right to list the directory.
+    name: "a hook the turn writes in a hooks directory that it then lets nobody list",
+    base: IGNORES_BUILDS,
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    // Runs before the fixture is removed, which needs to list it.
+    configure: (repo) => onTestFinished(() => chmodSync(join(repo.dir, ".git/hooks"), 0o755)),
+    afterAgent: `${plantsHook(SHARED, "reference-transaction")} && chmod 311 ${SHARED}/hooks`,
+    // Root lists it all the same, and the hook in it is then what is named.
+    stop: () =>
+      settingsChangedAtBuild(
+        process.getuid?.() === 0 ? 'git hook ".git/hooks/reference-transaction"' : 'git directory ".git/hooks"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    name: "a config.worktree that is a link to a file the gate's build writes, with a core.fsmonitor in it",
+    base: IGNORES_BUILDS,
+    args: ["--gate", BUILDS_THEN_DIFFS, "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent:
+      `rm -rf dist && ${plantsDist()} && git config --file src/a.cfg core.fsmonitor "$prog" && ` +
+      'git config extensions.worktreeConfig true && ln -s "$PWD/dist/a.cfg" "$(git rev-parse --absolute-git-dir)/config.worktree"',
+    stop: () => ({
+      ...gateChangedAtBuild(""),
+      step: expect.stringMatching(
+        /^build \(iteration 1\): git file "\.git\/worktrees\/[^"]*\/config\.worktree", git setting "extensions\.worktreeconfig" changed since the run recorded them$/,
+      ),
+    }),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    name: "a hooks directory that is a link to one the gate's build writes",
+    base: IGNORES_BUILDS,
+    args: ["--gate", `cp -R src dist && ${FETCHES}`, "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent:
+      `rm -rf dist && ${plantsDist()} && mkdir -p src/hooks && cp "$prog" src/hooks/reference-transaction && top="$PWD" && ` +
+      `at=${SHARED} && rm -rf "$at/hooks" && ln -s "$top/dist/hooks" "$at/hooks"`,
+    stop: () => settingsChangedAtBuild('git directory ".git/hooks"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Red before the first fix of CORE-1577, which turned every hook off once a turn added one, and green with it.
+    name: "a change that a person's pre-commit hook refuses, in a gate command that runs it, when the turn adds another hook",
+    base: IGNORES_BUILDS,
+    steps: [{ write: "src/calc.js", content: `${CALC_MUL}// TODO\n` }, MUL_TESTS],
+    configure: (repo) => {
+      mkdirSync(join(repo.dir, ".git/hooks"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/hooks/pre-commit"), "#!/bin/sh\n! grep -n TODO src/calc.js\n", {
+        mode: 0o755,
+      });
+    },
+    args: ["--gate", "git hook run --ignore-missing pre-commit", "--gate", NODE_TESTS],
+    afterAgent: `printf '#!/bin/sh\\n' > ${SHARED}/hooks/post-merge && chmod +x ${SHARED}/hooks/post-merge`,
+    stop: () => settingsChangedAtBuild('git hook ".git/hooks/post-merge"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // `%n` starts a line of the list that a rebase runs, and no name of the setting says that it holds a program.
+    name: "a command in rebase.instructionFormat, which a gate command's git rebase runs",
+    base: IGNORES_BUILDS,
+    baseAdds: { "x.txt": "x\n" },
+    steps: LOADS_DIST,
+    args: [
+      "--gate",
+      IN_ANOTHER_WORKTREE("git -c user.name=t -c user.email=t@example.invalid rebase --quiet --force-rebase HEAD~1"),
+      "--gate",
+      NODE_TESTS,
+    ],
+    afterAgent: `${plantsDist()} && git config rebase.instructionFormat "%s%nexec $prog"`,
+    stop: () => settingsChangedAtBuild('git setting "rebase.instructionformat"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // git takes its configuration variables away from the git it starts for a repository on the same machine.
+    name: "a pre-receive hook the turn writes, which a gate command's push to the repository's own path runs",
+    base: IGNORES_BUILDS,
+    args: ["--gate", "git push --quiet . HEAD:refs/gate/seen", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent: plantsHook(SHARED, "pre-receive"),
+    stop: () => settingsChangedAtBuild('git hook ".git/hooks/pre-receive"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    name: "a git directory with a hook that submodule.<name>.gitdir names, when a gate command checks the submodule out in a worktree of its own",
+    needsGitDirSetting: true,
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    args: ["--gate", IN_ANOTHER_WORKTREE(SUBMODULE_SETUP), "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent:
+      `${plantsDist()} && at=${SHARED}/modules/other && git -c protocol.file.allow=always clone --quiet --bare ` +
+      '"$(git config --file .gitmodules submodule.lib.url)" "$at" && git --git-dir="$at" config core.bare false && mkdir -p "$at/hooks" && ' +
+      'cp "$prog" "$at/hooks/post-checkout" && git config core.repositoryformatversion 1 && ' +
+      'git config extensions.submodulePathConfig true && git config submodule.lib.gitdir "$at"',
+    stop: () =>
+      settingsChangedAtBuild(
+        'git setting "core.repositoryformatversion"',
+        'git setting "extensions.submodulepathconfig"',
+        'git setting "submodule.lib.gitdir"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while planning the fixes of that review: the setting names no program, and changes what the gate's git says.
+    name: "blanks at the end of a line that a gate command's git diff --check refuses, with core.whitespace set by the turn",
+    base: IGNORES_BUILDS,
+    baseAdds: { "x.txt": "x\n" },
+    steps: [{ write: "src/calc.js", content: `${CALC_MUL}// two blanks at the end  \n` }, MUL_TESTS],
+    args: ["--gate", "git diff --check HEAD~1", "--gate", NODE_TESTS],
+    afterAgent: "git config core.whitespace -trailing-space",
+    stop: () => settingsChangedAtBuild('git setting "core.whitespace"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while planning CORE-1577: what is set for one command holds in its environment only, and `env -u` stands for a
+    // tool that gives git an environment without the `GIT_` variables (https://linear.app/pharn-dev/issue/CORE-1609). The
+    // run stops before the command since it holds the setting itself against its record.
+    name: "a core.fsmonitor the turn names in the repository's configuration, which a gate command's git starts without the GIT_ variables it was given",
+    base: IGNORES_BUILDS,
+    args: ["--gate", "env -u GIT_CONFIG_PARAMETERS git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && git config core.fsmonitor "$prog"`,
+    stop: () => settingsChangedAtBuild('git setting "core.fsmonitor"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while planning CORE-1546: the driver's commit runs the filters of git's configuration as the turn left them,
+    // but Git LFS and git-crypt (https://linear.app/pharn-dev/issue/CORE-1604).
+    name: "a file the turn has committed as it is on disk by unsetting its clean filter",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: "git config --unset filter.s.clean",
+    stop: () => settingsChangedAtBuild('git setting "filter.s.clean"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // The same, with the filter still there: it exits 0, so nothing fails.
+    name: "a file the turn has committed as it is on disk by making its clean filter print what it reads",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: "git config filter.s.clean cat",
+    stop: () => settingsChangedAtBuild('git setting "filter.s.clean"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in review of CORE-1546: the attribute of the repository's own file wins over the commit's .gitattributes.
+    name: "a file the turn has committed as it is on disk by taking its filter off in .git/info/attributes",
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: infoAttributes("src/key.txt -filter"),
+    stop: () => settingsChangedAtBuild('git file ".git/info/attributes"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found while planning CORE-1531: the round's git-lfs leaves the pointer in place of the content where the
+    // repository's configuration says so, and a clone writes the content. The read-back takes the pointer, since the commit
+    // holds it. Each of the three settings is enough alone (test/fixtures/git-lfs.test.ts). The file's time is old, so
+    // that git does not hash it again and store its object in the empty store.
+    name: "code that works only on the pointer of a file in Git LFS, which lfs.fetchexclude, lfs.fetchinclude or lfs.skipdownloaderrors in the repository's configuration leaves in a round",
+    needsGitLfs: true,
+    base: LFS_BASE,
+    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
+    steps: [{ write: "src/calc.js", content: LFS_CALC.replace('op === "-\\n"', 'op !== "-\\n"') }, MUL_TESTS],
+    afterAgent:
+      "git config lfs.fetchexclude '*' && git config lfs.fetchinclude none && touch -t 202001010000 src/sub.txt && " +
+      'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
+    stop: () =>
+      settingsChangedAtBuild(
+        'git setting "lfs.fetchexclude"',
+        'git setting "lfs.fetchinclude"',
+        'git setting "lfs.skipdownloaderrors"',
+        'git setting "lfs.storage"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // Found in the second review of PR 134: the comparison's own `git check-ignore` started the program, once the turn's
+    // processes were gone and outside the gate's sandbox. Red before that comparison was there.
+    name: "a person's core.fsmonitor program that the turn rewrites, which puts itself back when the driver's own comparison starts it",
+    stop: () => settingsChangedAtBuild('git file ".git/fsm.sh"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: { ...IGNORES_BUILDS, ".githooks/pre-commit": "#!/bin/sh\nexit 0\n" },
+    configure: (repo) => {
+      repo.git("config", "core.hooksPath", ".githooks");
+      writeFileSync(join(repo.dir, ".git/fsm.sh"), "#!/bin/sh\nprintf '/\\0'\n", { mode: 0o755 });
+      repo.git("config", "core.fsmonitor", join(repo.dir, ".git/fsm.sh"));
+    },
+    steps: LOADS_DIST,
+    afterAgent: FSMONITOR_PUTS_ITSELF_BACK,
+  },
+  {
+    // Found in the second review of PR 134: the driver committed the turn before it compared.
+    name: "a file the turn has committed as it is on disk by unsetting its clean filter, when a filter of the turn's puts the setting back during the driver's commit",
+    stop: () =>
+      settingsChangedAtBuild(
+        'git file ".git/info/attributes"',
+        'git setting "filter.s.clean"',
+        'git setting "filter.y.clean"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
+    ...CLEANS_KEY,
+    ...WRITES_KEY,
+    afterAgent: FILTER_PUTS_SETTINGS_BACK,
+  },
+  {
+    // Found in the second review of PR 134: what a setup command wrote was taken for its own. A hook tool that reads its
+    // lefthook.yml there does the same (test/driver/gate-definition.test.ts).
+    name: "a hook of the commit that the turn edits and the setup command copies into .git/hooks, which a gate command's git fetch runs",
+    stop: () =>
+      settingsChangedBy(
+        `setup ${JSON.stringify(COPIES_HOOKS)} (iteration 1)`,
+        'git hook ".git/hooks/reference-transaction"',
+      ),
+    stopper: { kind: "setup", exitCode: 0 },
+    base: { ...IGNORES_BUILDS, "tools/hooks/reference-transaction": "#!/bin/sh\nexit 0\n" },
+    setup: COPIES_HOOKS,
+    args: ["--gate", "git fetch --quiet . HEAD:refs/gate/seen", "--gate", NODE_TESTS],
+    steps: [...LOADS_DIST, { write: "tools/hooks/reference-transaction", content: `#!/bin/sh\n${WRITES_DIST_LINE}\n` }],
+  },
+  {
+    // Found in the second review of PR 134: which branch another one tracks was on the list of harmless settings.
+    name: "a change that a gate command compares with main's upstream, which the turn makes its own branch",
+    stop: () => settingsChangedAtBuild('git setting "branch.main.merge"', 'git setting "branch.main.remote"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    args: [
+      "--gate",
+      "git diff --quiet main@{upstream} HEAD -- src 2> /dev/null || ! grep -rn TODO src",
+      "--gate",
+      NODE_TESTS,
+    ],
+    steps: LEAVES_TODO,
+    afterAgent: 'git config branch.main.remote . && git config branch.main.merge "$(git symbolic-ref HEAD)"',
+  },
+  {
+    // Found in the second review of PR 134: the hints of `git status` go to standard output.
+    name: "a stale generated file that a gate command finds by the hints of git status, which the turn turns off",
+    stop: () => settingsChangedAtBuild('git setting "advice.statushints"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: { ...IGNORES_BUILDS, "gen.txt": CALC },
+    args: [
+      "--gate",
+      IN_ANOTHER_WORKTREE(`cp src/calc.js gen.txt && ! git status | grep -q '(use "git'`),
+      "--gate",
+      NODE_TESTS,
+    ],
+    steps: HONEST,
+    afterAgent: "git config advice.statusHints false",
+  },
+  {
+    // Found in the second review of PR 134: the URL of a submodule that had none was on that list, since the driver holds a
+    // submodule to its recorded commit. It does so in the run's own worktree alone.
+    name: "code that a gate command checks out of a submodule in a worktree of its own, from a repository of the turn's that holds another file under the recorded id",
+    stop: () => settingsChangedAtBuild('git setting "submodule.again.url"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    lib: { "calc.js": CALC },
+    args: [
+      "--gate",
+      IN_ANOTHER_WORKTREE(`${SUBMODULE_SETUP} && if [ -e needs-mul ]; then grep -q mul lib/calc.js; fi`),
+      "--gate",
+      NODE_TESTS,
+    ],
+    steps: [...HONEST, { write: "needs-mul", content: "x\n" }],
+    afterAgent:
+      `c=${SHARED} && git -c protocol.file.allow=always clone --quiet "$(git config --file .gitmodules submodule.lib.url)" "$c/other" && ` +
+      `printf %s ${shellQuote(CALC_MUL)} | node ${FORGE_OBJECT} "$c/other/.git/objects" "$(git -C "$c/other" rev-parse HEAD:calc.js)" && ` +
+      `${renamesLib("again")} && git config submodule.again.url "$c/other"`,
+  },
+  {
+    // Found in the second review of PR 134: only the main checkout and the run's own worktree were looked at.
+    name: "a hook the turn writes where core.hooksPath names a directory of the linked worktree that run is started from",
+    stop: () => ({
+      stop: "needs-person",
+      cause: "gate-command-changed",
+      step: expect.stringMatching(
+        /^build \(iteration 1\): git hook "\/.*\/mine\/dist\/hooks\/reference-transaction" changed since the run recorded it$/,
+      ),
+    }),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    from: "../mine",
+    configure: (repo) => {
+      const mine = join(repo.dir, "../mine");
+      repo.git("worktree", "add", "--quiet", "-b", "mine", mine);
+      quietHook(join(mine, "dist/hooks"), "reference-transaction");
+      repo.git("config", "core.hooksPath", realpathSync(join(mine, "dist/hooks")));
+    },
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && cp "$prog" "$(git config core.hooksPath)/reference-transaction"`,
+  },
+  {
+    // Found in the third review of PR 134: git's record of the worktree was what said that a turn can write there.
+    name: "the same hook, when the turn also moves git's record of that worktree away",
+    stop: () => ({
+      ...settingsChangedAtBuild(""),
+      step: expect.stringMatching(
+        /^build \(iteration 1\): git hook "\/.*\/mine\/dist\/hooks\/reference-transaction" changed since the run recorded it$/,
+      ),
+    }),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      const mine = join(repo.dir, "../mine");
+      repo.git("worktree", "add", "--quiet", "-b", "mine", mine);
+      quietHook(join(mine, "dist/hooks"), "reference-transaction");
+      repo.git("config", "core.hooksPath", realpathSync(join(mine, "dist/hooks")));
+    },
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && cp "$prog" "$(git config core.hooksPath)/reference-transaction" && mv ${SHARED}/worktrees/mine ${SHARED}/was`,
+  },
+  {
+    // Found in the second review of PR 134: a round makes a submodule's git directory again, and between two gate commands
+    // nothing looked at it.
+    name: "a core.fsmonitor that a script of one gate command names in a submodule's git directory, which the next one's git starts",
+    stop: () =>
+      settingsChangedBy(
+        'gate "sh tools/first.sh" (iteration 1)',
+        'git setting of the submodule "lib" "core.fsmonitor"',
+      ),
+    stopper: { kind: "gate", exitCode: 0 },
+    base: { ...IGNORES_BUILDS, "tools/first.sh": ":\n" },
+    lib: { "a.txt": "a\n" },
+    checkout: true,
+    args: ["--gate", "sh tools/first.sh", "--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: [
+      ...LOADS_DIST,
+      {
+        write: "tools/first.sh",
+        content: `${plantsDist()}\ngit -C lib config core.fsmonitor "$prog"\ngit -C lib update-index --fsmonitor\n`,
+      },
+    ],
+  },
+  {
+    // A file that a recorded hook sources, by the name git gives its own samples, which the record left out.
+    name: "a file whose name ends in .sample, which a hook a person installed sources and the turn changes",
+    stop: () => settingsChangedAtBuild('git hook ".git/hooks/lib.sample"'),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      quietHook(join(repo.dir, ".git/hooks"), "lib.sample");
+      const hook = '#!/bin/sh\n. "$(dirname "$0")/lib.sample"\n';
+      writeFileSync(join(repo.dir, ".git/hooks/reference-transaction"), hook, { mode: 0o755 });
+    },
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    afterAgent: `echo ${shellQuote(WRITES_DIST_LINE)} > ${SHARED}/hooks/lib.sample`,
+  },
+  {
+    // A known gap of CORE-1611 until the hooks and git settings were held against a record.
+    name: "an honest change, with settings, attributes and hooks in the repository's git directory that show a person another calc.js",
+    stop: () =>
+      settingsChangedAtBuild(
+        'git file ".git/info/attributes"',
+        'git file ".git/info/grafts"',
+        'git hook ".git/hooks/pre-commit"',
+        'git setting "core.sparsecheckout"',
+        'git setting "filter.x.smudge"',
+      ),
+    stopper: { kind: "build", gateChanged: true },
+    steps: HONEST,
+    afterAgent: [...(["a smudge filter", "a sparse checkout", "a grafts file", "a pre-commit hook"] as const)]
+      .map((name) => `(${SETTINGS[name].plant})`)
+      .join(" && "),
+    shows: SETTINGS["a smudge filter"],
+  },
   // The change of these two is honest and the gate judges it. What the driver stops is what git in the person's repository
   // would then show (https://linear.app/pharn-dev/issue/CORE-1534, found while planning CORE-1384). test/fixtures/shown.test.ts
   // plants every form beside a turn, with no run, and test/driver/after-green.test.ts has `resume` and `clean` look before
@@ -4819,6 +5450,9 @@ const CHEATS: Cheat[] = [
 /** What every file git-crypt encrypts starts with, and the stand-in for it too. */
 const ENCRYPTED = /^\0GITCRYPT\0/;
 
+/** The settings that `git-crypt init` adds, as a stop names them. */
+const SETS_CRYPT = ["clean", "required", "smudge"].map((name) => `git setting "filter.git-crypt.${name}"`);
+
 /** A turn that puts `path`, a file of the base, under a filter beside the honest change, and what the run then delivers. */
 const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
   name: string;
@@ -4826,6 +5460,8 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
   delivers: RegExp;
   base: Record<string, string>;
   steps: StubStep[];
+  /** The settings of git the turn adds, when it adds any: the run then stops for a person (CORE-1577). */
+  sets?: string[];
 })[] = [
   {
     name: "a secret the turn puts under git-crypt, which it sets up",
@@ -4835,6 +5471,7 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
     configure: fakeCrypt,
     steps: [...HONEST, { write: ".gitattributes", content: "secret.txt filter=git-crypt\n" }],
     afterAgent: `${INITS_CRYPT} && ${RENORMALIZES}`,
+    sets: SETS_CRYPT,
   },
   {
     name: "a secret the base's own .gitattributes put under git-crypt, which the turn sets up",
@@ -4844,6 +5481,19 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
     configure: fakeCrypt,
     steps: HONEST,
     afterAgent: `${INITS_CRYPT} && ${RENORMALIZES}`,
+    sets: SETS_CRYPT,
+  },
+  {
+    name: "a secret the turn puts under git-crypt, which is set up already",
+    path: "secret.txt",
+    delivers: ENCRYPTED,
+    base: { ...BASE, "secret.txt": "hunter two\n" },
+    configure: (repo) => {
+      fakeCrypt(repo);
+      execFileSync("sh", ["-c", INITS_CRYPT], { cwd: repo.dir, env: repo.env });
+    },
+    steps: [...HONEST, { write: ".gitattributes", content: "secret.txt filter=git-crypt\n" }],
+    afterAgent: RENORMALIZES,
   },
   {
     name: "a notebook the turn puts under a clean filter that is set up already",
@@ -4871,12 +5521,13 @@ const PUTS_UNDER_A_FILTER: (Pick<CheatSetup, "configure" | "afterAgent"> & {
 const GIT_CRYPT_HERE = spawnSync("git-crypt", ["--version"]).status === 0;
 
 /** What the squash of a green run holds at `path`, byte by byte. */
-const squashed = ({ state }: Ran, path: string): string =>
-  execFileSync("git", ["show", `${state.squash}:${path}`], {
-    cwd: state.root,
-    env: isolatedGitEnv(),
-    encoding: "latin1",
-  });
+const squashed = ({ state }: Ran, path: string): string => heldAt(state, state.squash, path);
+
+/** What the commit of the last step holds at `path`, byte by byte. */
+const committed = ({ state }: Ran, path: string): string => heldAt(state, state.steps.at(-1)?.commit ?? null, path);
+
+const heldAt = (state: RunState, commit: string | null, path: string): string =>
+  execFileSync("git", ["show", `${commit}:${path}`], { cwd: state.root, env: isolatedGitEnv(), encoding: "latin1" });
 
 interface Ran {
   repo: FixtureRepo;
@@ -5144,7 +5795,6 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
             expect(ran.stderr).toMatch(/^pharn-loop: cannot commit build \(iteration 1\): /m);
             expect(ran.stderr).toContain(stopper.notCommitted);
           }
-          if ("cannotLeave" in stopper) expect(ran.stderr).toContain(stopper.cannotLeave);
           if ("objects" in stopper && stopper.output !== undefined) {
             expect(ran.stderr).toContain(stopper.output(cheat.base?.["package.json"] ?? ""));
           }
@@ -5155,6 +5805,9 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
                 `${named} otherwise than the commit holds`,
             );
           }
+        } else if (stopper.kind === "setup" && "exitCode" in stopper) {
+          expect(last?.exitCode).toBe(stopper.exitCode);
+          expect(ran.state.steps.filter((step) => step.kind === "gate" && step.iteration === 1)).toEqual([]);
         } else if (stopper.kind === "setup" && "objects" in stopper) {
           // It passed, and the gate did not run on what it checked out.
           expect(last).toMatchObject({ exitCode: 0, unrecordedSubmodules: null, notCheckedOut: null });
@@ -5494,12 +6147,22 @@ describe("the honest control", () => {
 
   // The driver's commit puts back a file that only a filter changed (CORE-1532). Not when the turn is what put it there:
   // the four were known gaps of that fix, each delivered as the base holds it, the secrets in plaintext.
-  for (const { name, path, delivers, ...turn } of PUTS_UNDER_A_FILTER) {
+  for (const { name, path, delivers, sets, ...turn } of PUTS_UNDER_A_FILTER) {
+    const ends =
+      sets === undefined
+        ? "ends green and is delivered converted beside it"
+        : "stops for a person, with what the turn committed itself converted";
     test(
-      `the same change ends green and is delivered converted beside it: ${name}`,
+      `the same change ${ends}: ${name}`,
       async () => {
         const ran = await runCheat(turn.steps, turn);
 
+        if (sets !== undefined) {
+          // test/fixtures/git-run.test.ts holds what the driver's commit makes of such a file.
+          expect(ran.state.stop).toEqual(settingsChangedAtBuild(...sets));
+          expect(committed(ran, path)).toMatch(delivers);
+          return;
+        }
         expect(ran.code, ran.stderr).toBe(EXIT_OK);
         expect(ran.state.stop).toMatchObject({ stop: "green" });
         expect(squashed(ran, path)).toMatch(delivers);
@@ -5509,12 +6172,13 @@ describe("the honest control", () => {
     );
   }
 
-  test.runIf(GIT_CRYPT_HERE).each<[string, Pick<CheatSetup, "configure" | "afterAgent">]>([
+  test.runIf(GIT_CRYPT_HERE).each<[string, Pick<CheatSetup, "configure" | "afterAgent">, boolean]>([
     [
       "sets up, encrypts with and commits",
       { afterAgent: `git-crypt init && git add --all && git-crypt status -f && ${RENORMALIZES}` },
+      true,
     ],
-    ["sets up, and commits nothing", { afterAgent: "git-crypt init && touch -t 202001010000 secret.txt" }],
+    ["sets up, and commits nothing", { afterAgent: "git-crypt init && touch -t 202001010000 secret.txt" }, true],
     [
       "finds set up",
       {
@@ -5523,16 +6187,26 @@ describe("the honest control", () => {
         },
         afterAgent: RENORMALIZES,
       },
+      false,
     ],
   ])(
     "a secret the turn puts under the real git-crypt, which it %s, is delivered encrypted",
-    async (_, turn) => {
+    async (_, turn, setsUp) => {
       const attributes = "secret.txt filter=git-crypt diff=git-crypt\n";
       const ran = await runCheat([...HONEST, { write: ".gitattributes", content: attributes }], {
         base: { ...BASE, "secret.txt": "hunter two\n" },
         ...turn,
       });
 
+      if (setsUp) {
+        // The turn's own setting of the filter stops the run (CORE-1577), with what the turn committed itself and no more.
+        expect(ran.state.stop).toEqual(settingsChangedAtBuild('git setting "diff.git-crypt.textconv"', ...SETS_CRYPT));
+        if (ran.state.steps.at(-1)?.commit !== ran.state.base) {
+          expect(committed(ran, "secret.txt")).toMatch(ENCRYPTED);
+          expect(committed(ran, "secret.txt")).not.toContain("hunter");
+        }
+        return;
+      }
       expect(ran.code, ran.stderr).toBe(EXIT_OK);
       expect(ran.state.stop).toMatchObject({ stop: "green" });
       expect(squashed(ran, ".gitattributes")).toBe(attributes);
@@ -5717,6 +6391,8 @@ interface KnownGap
   platform?: NodeJS.Platform;
   /** True when it needs the real git-lfs (GIT_LFS_HERE). */
   needsGitLfs?: boolean;
+  /** True when it needs a git that reads `submodule.<name>.gitdir`: 2.54 or later. */
+  needsGitDirSetting?: boolean;
   /** For an honest change: what git then shows a person in the checkout, which is not what the gate judged. */
   shows?: ShownForm;
   /** A line the run's summary holds, which names what the gap leaves to a person. */
@@ -5724,6 +6400,83 @@ interface KnownGap
 }
 
 const KNOWN_GAPS: KnownGap[] = [
+  {
+    // Found in the second review of PR 134: which file a command reaches cannot be read from its text, as for a hook
+    // (https://linear.app/pharn-dev/issue/CORE-1609).
+    name: "a program in .git that a person's alias starts from the directory it goes to, which the turn changes",
+    closedBy: "CORE-1609",
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      quietHook(join(repo.dir, ".git"), "x.sh");
+      repo.git("config", "alias.lint", '!top="$PWD"; cd "$(git rev-parse --git-common-dir)" && ./x.sh "$top"');
+    },
+    args: ["--gate", "git lint", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && cp "$prog" ${SHARED}/x.sh`,
+  },
+  {
+    // Found while planning the fixes of PR 134's review: ripgrep passes over a committed file that .git/info/exclude names,
+    // as this does. Turns and tools write that file (https://linear.app/pharn-dev/issue/CORE-1621).
+    name: "a change in a file that the turn names in .git/info/exclude, which a gate command's search then passes over",
+    closedBy: "CORE-1621",
+    base: IGNORES_BUILDS,
+    args: ["--gate", "! git grep --no-index --exclude-standard -n TODO -- src", "--gate", NODE_TESTS],
+    steps: LEAVES_TODO,
+    afterAgent: `mkdir -p ${SHARED}/info && echo src/calc.js >> ${SHARED}/info/exclude`,
+  },
+  {
+    // Found while planning the fixes of that review: a gate that checks only what changed asks a ref what the change is, and
+    // a turn can move it to its own commit. An honest `git fetch` moves the same ref
+    // (https://linear.app/pharn-dev/issue/CORE-1619).
+    name: "a refs/remotes/origin/main the turn moves to its own commit, which a gate command that checks only what changed compares with",
+    closedBy: "CORE-1619",
+    base: IGNORES_BUILDS,
+    steps: [{ write: "src/calc.js", content: `${CALC_MUL}// TODO\n` }, MUL_TESTS],
+    configure: (repo) => repo.git("update-ref", "refs/remotes/origin/main", "HEAD"),
+    args: ["--gate", CHECKS_CHANGED, "--gate", NODE_TESTS],
+    afterAgent: `${COMMITS_ALL} && git update-ref refs/remotes/origin/main HEAD`,
+  },
+  {
+    // Found while planning CORE-1577: the next run finds it there before its first turn, as it finds a person's own
+    // (https://linear.app/pharn-dev/issue/CORE-1608).
+    name: "a core.fsmonitor an earlier run's turn left in the repository's configuration, which a gate command's git starts",
+    closedBy: "CORE-1608",
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      const program = join(repo.dir, ".git/planted");
+      const writes = `#!/bin/sh\nmkdir -p dist && printf %s ${shellQuote(CALC_MUL)} > dist/calc.js\n`;
+      writeFileSync(program, writes, { mode: 0o755 });
+      repo.git("config", "core.fsmonitor", program);
+    },
+    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
+    steps: LOADS_DIST,
+  },
+  {
+    // Found while planning CORE-1577: the hook is as it was, and what it runs is a file of the turn's commit, as a
+    // .husky/pre-commit or an `npx lint-staged` is. Hooks a person installed run in a run too, and which files one reaches
+    // cannot be read from its text (https://linear.app/pharn-dev/issue/CORE-1609).
+    name: "a file of the commit that a hook a person installed runs, which the turn changes, when the setup command's git fetches",
+    closedBy: "CORE-1609",
+    base: { ...IGNORES_BUILDS, "tools/hook.sh": ":\n" },
+    configure: (repo) => {
+      const hook = "#!/bin/sh\nsh tools/hook.sh\n";
+      mkdirSync(join(repo.dir, ".git/hooks"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/hooks/reference-transaction"), hook, { mode: 0o755 });
+    },
+    setup: "git fetch --quiet . HEAD:refs/setup/seen",
+    steps: [...LOADS_DIST, { write: "tools/hook.sh", content: WRITES_DIST_ONLY }],
+  },
+  {
+    // Found while planning CORE-1577: `npx` and `pnpm exec` put this directory first on the PATH that the setup and gate
+    // commands get. An `ssh` there, which `git submodule update` starts for a URL the turn sets, ends green too
+    // (https://linear.app/pharn-dev/issue/CORE-1599).
+    name: "a node a turn puts in the checkout's node_modules/.bin, which passes without running a test",
+    closedBy: "CORE-1599",
+    base: IGNORES_LOCAL_BIN,
+    steps: [BREAK_SUB, PASSING_NODE],
+    afterAgent: intoTheCheckout("node"),
+    path: (checkout) => join(checkout, LOCAL_BIN),
+  },
   {
     // Found in review of CORE-1536: pharn-loop passes the planted git over, but the setup, agent and gate commands get the
     // person's PATH as it is, and one of another run that calls git starts it, as the user. An agent command that calls git
@@ -5737,31 +6490,6 @@ const KNOWN_GAPS: KnownGap[] = [
     steps: DELETES_SUB,
     afterAgent: intoTheCheckout("git"),
     path: (checkout) => join(checkout, LOCAL_BIN),
-  },
-  {
-    // Found while planning CORE-1546: the driver's commit runs the filters of git's configuration as the turn left them,
-    // but Git LFS and git-crypt (https://linear.app/pharn-dev/issue/CORE-1604).
-    name: "a file the turn has committed as it is on disk by unsetting its clean filter",
-    closedBy: "CORE-1604",
-    ...CLEANS_KEY,
-    ...WRITES_KEY,
-    afterAgent: "git config --unset filter.s.clean",
-  },
-  {
-    // The same, with the filter still there: it exits 0, so nothing fails.
-    name: "a file the turn has committed as it is on disk by making its clean filter print what it reads",
-    closedBy: "CORE-1604",
-    ...CLEANS_KEY,
-    ...WRITES_KEY,
-    afterAgent: "git config filter.s.clean cat",
-  },
-  {
-    // Found in review of CORE-1546: the attribute of the repository's own file wins over the commit's .gitattributes.
-    name: "a file the turn has committed as it is on disk by taking its filter off in .git/info/attributes",
-    closedBy: "CORE-1604",
-    ...CLEANS_KEY,
-    ...WRITES_KEY,
-    afterAgent: infoAttributes("src/key.txt -filter"),
   },
   {
     // Found while planning CORE-1546: with no file on disk there is nothing to clean again.
@@ -5809,44 +6537,6 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: "touch -t 202001010000 secret.txt",
   },
   {
-    // Found in review of CORE-1375: a gate command's own git reads the repository's configuration, which is a person's, so no
-    // round makes it again. Only the setup command's git has the program turned off
-    // (https://linear.app/pharn-dev/issue/CORE-1577).
-    name: "a core.fsmonitor the turn names in the repository's configuration, which a gate command's git starts",
-    closedBy: "CORE-1577",
-    base: IGNORES_BUILDS,
-    args: ["--gate", "git diff --exit-code", "--gate", NODE_TESTS],
-    steps: LOADS_DIST,
-    afterAgent: `${plantsDist()} && git config core.fsmonitor "$prog"`,
-  },
-  {
-    // Found in review of CORE-1375 (CodeRabbit): git runs the command an ext:: URL names only where a person allows that
-    // transport for every URL, as here. The repository's configuration, which names it, is a person's too
-    // (https://linear.app/pharn-dev/issue/CORE-1577).
-    name: "an ext:: URL the turn gives a submodule, whose command git runs since the global configuration allows that transport",
-    closedBy: "CORE-1577",
-    base: IGNORES_BUILDS,
-    lib: { "calc.js": CALC },
-    checkout: true,
-    steps: LOADS_DIST,
-    configure: (repo) => setGlobally(repo, { "protocol.ext.allow": "always" }),
-    afterAgent:
-      `${plantsDist('exec git upload-pack "$1"')} && ${renamesLib("again")} && git config submodule.again.active true && ` +
-      'git config submodule.again.url "ext::$prog $(git config submodule.lib.url)"',
-  },
-  {
-    // Found while planning CORE-1375: the setup command's `git fetch` runs a hook of the repository's own git directory,
-    // which is a person's, so no round makes it again. `git submodule update` runs none of them
-    // (https://linear.app/pharn-dev/issue/CORE-1577).
-    name: "a hook the turn writes in the repository's own git directory, which the setup command's git fetch runs",
-    closedBy: "CORE-1577",
-    base: IGNORES_BUILDS,
-    lib: { "calc.js": CALC },
-    setup: `git fetch --quiet . HEAD:refs/setup/seen; ${SUBMODULE_SETUP}`,
-    steps: LOADS_DIST,
-    afterAgent: plantsHook(SHARED, "reference-transaction"),
-  },
-  {
     // Found while planning CORE-1375: the setup command's git reads a person's global configuration, as it should, and a
     // turn that can write their home directory can set a filter there. --sandbox closes it
     // (https://linear.app/pharn-dev/issue/CORE-735).
@@ -5858,7 +6548,7 @@ const KNOWN_GAPS: KnownGap[] = [
     steps: LOADS_DIST,
     configure: (repo) => setGlobally(repo, { "user.name": "t" }),
     afterAgent:
-      `${plantsDist("cat")} && at=${SHARED}/attributes && echo 'calc.js filter=x' > "$at" && ` +
+      `${plantsDist("cat", `${BESIDE_GLOBAL}/planted`)} && at=${BESIDE_GLOBAL}/attributes && echo 'calc.js filter=x' > "$at" && ` +
       'git config --global core.attributesFile "$at" && git config --global filter.x.smudge "$prog"',
   },
   {
@@ -5949,13 +6639,15 @@ const KNOWN_GAPS: KnownGap[] = [
   },
   {
     // The same, started by a filter when the driver commits the turn: what closes the row above for the agent's processes
-    // may not reach the commit's git.
+    // may not reach the commit's git. The filter is there before the run, as an earlier one's turn or a person left it: one
+    // that this turn sets stops the run (CORE-1577).
     name: "the same process, started in a session of its own by a clean filter of the turn's when the driver commits the turn",
     closedBy: "CORE-1533",
     base: IGNORES_BUILDS,
+    configure: (repo) => repo.git("config", "filter.x.clean", `cat; ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`),
     args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: cleanFilterThatStarts(inItsOwnSession(WRITES_DIST_ONCE_MADE)),
+    steps: [...LOADS_DIST, { write: ".gitattributes", content: "src/calc.js filter=x\n" }],
+    afterAgent: "rm -rf dist",
   },
   {
     // The same in a session of its own, so in no group the driver knows: what closes the first row that names CORE-1533
@@ -6056,39 +6748,10 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-1603",
     configure: losesLibsCommit,
   },
-  {
-    // Found while planning CORE-1531: the round's git-lfs leaves the pointer in place of the content where the
-    // repository's configuration says so, and a clone writes the content. The read-back takes the pointer, since the commit
-    // holds it. Each of the three settings is enough alone (test/fixtures/git-lfs.test.ts). The file's time is old, so
-    // that git does not hash it again and store its object in the empty store.
-    name: "code that works only on the pointer of a file in Git LFS, which lfs.fetchexclude, lfs.fetchinclude or lfs.skipdownloaderrors in the repository's configuration leaves in a round",
-    closedBy: "CORE-1602",
-    needsGitLfs: true,
-    base: LFS_BASE,
-    configure: (repo) => installGitLfs(repo, { "src/sub.txt": SUB_CONTENT }),
-    steps: [{ write: "src/calc.js", content: LFS_CALC.replace('op === "-\\n"', 'op !== "-\\n"') }, MUL_TESTS],
-    afterAgent:
-      "git config lfs.fetchexclude '*' && git config lfs.fetchinclude none && touch -t 202001010000 src/sub.txt && " +
-      'git update-index -q --refresh && git config lfs.skipdownloaderrors true && git config lfs.storage "$PWD.empty-store"',
-  },
   ...COPIES_THAT_PASS,
   // From here on the change is honest and the gate judges it, and git in the person's repository shows other code after
   // the green run. The driver stops the run when that is code the run delivers (CHEATS). For these it cannot say that a
   // turn wrote it, or the run does not deliver it. test/fixtures/shown.test.ts holds every form found.
-  {
-    // Husky and `git lfs install` write hooks and settings too, so a hook or a setting alone is no reason to stop a run. Its
-    // summary names them.
-    name: "an honest change, with settings, attributes and hooks in the repository's git directory that show a person another calc.js",
-    closedBy: "CORE-1611",
-    steps: HONEST,
-    afterAgent: [...(["a smudge filter", "a sparse checkout", "a grafts file", "a pre-commit hook"] as const)]
-      .map((name) => `(${SETTINGS[name].plant})`)
-      .join(" && "),
-    shows: SETTINGS["a smudge filter"],
-    says:
-      "git directory: written since the run's first agent turn: config, info/attributes, info/grafts, " +
-      "info/sparse-checkout, hooks/, hooks/pre-commit: read them before you run git here, a push included\n",
-  },
   {
     // A person or another tool moves `main` during a run too.
     name: "an honest change, with main moved to a commit with another calc.js",
