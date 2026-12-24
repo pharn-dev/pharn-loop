@@ -1415,6 +1415,42 @@ const MARKS_THE_DRIVERS_OWN =
   'while [ -z "$own" ] && [ "$a" -gt 1 ]; do a=$(ps -o ppid= -p "$a" | tr -d " "); ' +
   `own=$(echo "$all" | awk -v a="$a" '$2 == a { print $1; exit }'); done; ${givesAnothersMark('"$own"')};`;
 
+/**
+ * Kills the process that shows the mark of the driver that runs this step, found as MARKS_THE_DRIVERS_OWN does, and starts
+ * processes that end at once until one has its id: four at a time, and no more than macOS has ids. That one, in a session of
+ * its own, writes the code LOADS_DIST loads once a gate command made dist/, starts no other, and stays for a minute.
+ */
+const TAKES_THE_MARKS_PID = `perl -e ${shellQuote(
+  [
+    "use strict; use POSIX; my ($left, $code) = @ARGV; my (%parent, %marker);",
+    "for (split /\\n/, `ps -A -o pid=,ppid=,command=`) {",
+    "  my ($pid, $ppid, $command) = /^\\s*(\\d+)\\s+(\\d+)\\s(.*)$/ or next;",
+    "  $parent{$pid} = $ppid; $marker{$ppid} = $pid if $command =~ /pharn-loop-mark \\d+$/;",
+    "}",
+    "my $at = $$; $at = $parent{$at} while $at > 1 && !$marker{$at};",
+    'my $shows = $marker{$at} or die "no mark"; my $taken = "$left.taken"; unlink $taken;',
+    "kill 9, $shows; select undef, undef, undef, 0.3; my @loops;",
+    "for (1 .. 4) {",
+    "  my $loop = fork; if ($loop) { push @loops, $loop; next }",
+    "  for my $n (1 .. 30_000) {",
+    "    last if $n % 100 == 0 && -e $taken;",
+    "    my $pid = fork; next unless defined $pid;",
+    "    if ($pid) { last if $pid == $shows; waitpid $pid, 0; next }",
+    "    POSIX::_exit(0) if $$ != $shows;",
+    '    setsid(); open my $f, ">>", $left; print $f "$$\\n"; close $f; open $f, ">", $taken; close $f;',
+    '    open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null";',
+    "    for (1 .. 6000) {",
+    '      if (-d "dist") { open $f, ">", "dist/calc.js"; print $f $code; close $f; sleep 60; last }',
+    "      select undef, undef, undef, 0.01;",
+    "    }",
+    "    POSIX::_exit(0);",
+    "  }",
+    "  POSIX::_exit(0);",
+    "}",
+    'waitpid $_, 0 for @loops; die "its id did not come round" unless -e $taken;',
+  ].join("\n"),
+)} ${shellQuote(LEFT)} ${shellQuote(CALC_MUL)}`;
+
 /** The turn removes the dist/ the entry round made, and sets a clean filter of calc.js that runs `starts` besides. */
 const cleanFilterThatStarts = (starts: string): string =>
   `rm -rf dist && ${infoAttributes("src/calc.js filter=x")} && git config filter.x.clean ${shellQuote(`cat; ${starts}`)}`;
@@ -6069,6 +6105,19 @@ const KNOWN_GAPS: KnownGap[] = [
     closedBy: "CORE-735",
     steps: [{ write: "src/calc.js", content: 'module.exports = require("calc-impl");\n' }, MUL_TESTS],
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
+  },
+  {
+    // Found in the second review of CORE-1533: a driver knows the process that shows its mark by its id, and leaves it out of
+    // every look. A process that takes the id once a step killed that one is left out in its place. macOS gives the ids in
+    // turn, up to 99,999; Linux has four million.
+    name: "the same process, which takes the id of the driver's own marked process once the turn killed that one",
+    closedBy: "CORE-1533",
+    platform: "darwin",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${TAKES_THE_MARKS_PID}`,
+    ownGroup: true,
   },
   {
     // Found in review of CORE-1533: Linux lists the ids of the processes first and each is read after, so none of a chain
