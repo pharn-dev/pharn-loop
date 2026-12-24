@@ -3,6 +3,7 @@
 import { describe, expect, test } from "vitest";
 import {
   cleaningFilters,
+  cleanPrograms,
   configRecords,
   filterKey,
   filtersLeftOff,
@@ -389,6 +390,24 @@ test("filtersLeftOff names the filters of any configuration that write a file an
     ["local", "filter.gone.smudge", ""],
   );
   expect(filtersLeftOff(listing, { "filter.git-crypt.smudge": "git-crypt smudge" })).toEqual(new Set(["lfs", "up"]));
+});
+
+test("cleanPrograms gives the program git cleans with, a process before a clean, by the last value of each setting (CORE-1532)", () => {
+  const listing = listed(
+    ["global", "filter.strip.clean", "strip"],
+    ["local", "filter.strip.clean", "strip --all"],
+    ["local", "filter.lfs.clean", "git-lfs clean -- %f"],
+    ["local", "filter.lfs.process", "git-lfs filter-process"],
+    ["local", "filter.up.smudge", "up"],
+    ["local", "filter.off.clean", "off"],
+    ["local", "filter.off.process", ""],
+  );
+  expect(cleanPrograms(listing)).toEqual(
+    new Map([
+      ["strip", "strip --all"],
+      ["lfs", "git-lfs filter-process"],
+    ]),
+  );
 });
 
 describe("cleaningFilters (CORE-1546)", () => {

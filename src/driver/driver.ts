@@ -522,6 +522,20 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const promptPath = isAgentTurn(step.kind)
       ? ports.store.writePrompt(state.id, seq, promptFor(state, redFiles))
       : null;
+    // Which filters git cleans files with just before an agent turn: one the turn sets up converts what it covers, and one
+    // that was there leaves a file the turn left alone as it was (CORE-1532). Held in memory only: the driver that starts a
+    // turn is the one that commits it.
+    let programs: ReadonlyMap<string, string> = new Map();
+    if (promptPath !== null) {
+      try {
+        programs = ports.cleanPrograms(state.root);
+      } catch (error) {
+        ports.output(`pharn-loop: cannot read git's filters before ${stepName(step)}: ${message(error)}\n`);
+        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        ports.store.write(state);
+        break;
+      }
+    }
     // Before the first step of a round after an agent turn, the work tree is left with the turn's commit alone. The step is
     // in flight before anything is removed: a resume finds it and does it again.
     const commitTree = startsRound(state, step) ? committedTree(state.steps.at(-1)?.tree ?? state.baseTree) : null;
@@ -674,7 +688,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // A test turn that answered that the task has no behaviour to test, and changed nothing, is not committed either.
     const untestable =
       step.kind === "test" && exitCode === 0 && !timedOut && result.untestable === true && leftAsWas(ports, state);
-    const notCommitted = promptPath === null || asked || untestable ? null : await commitTurn(ports, state, step);
+    const notCommitted =
+      promptPath === null || asked || untestable ? null : await commitTurn(ports, state, step, programs);
     const committed = notCommitted === null;
     // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit
     // to the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
@@ -1410,16 +1425,22 @@ function readOffHistory(ports: Ports, step: Step, from: string, commit: string):
 }
 
 /**
- * Commits the work tree after an agent turn. Gives null, or, when the commit failed, the line a stop shows: the
+ * Commits the work tree after an agent turn, before which git cleaned files with `programs`. Gives null, or, when the commit failed, the line a stop shows: the
  * `cause` the port gives with its error, else the error's first line. The whole error goes to the output.
  */
-async function commitTurn(ports: Ports, state: RunState, step: Step): Promise<string | null> {
+async function commitTurn(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  programs: ReadonlyMap<string, string>,
+): Promise<string | null> {
   try {
     await ports.commit(
       state.root,
       `pharn-loop: iteration ${step.iteration} (${step.kind})\n\nPharn-Loop-Run: ${state.id}\n`,
       state.conversions,
       state.steps.at(-1)?.commit ?? state.base,
+      programs,
     );
     return null;
   } catch (error) {

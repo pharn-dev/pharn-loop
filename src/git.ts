@@ -31,6 +31,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   cleaningFilters,
+  cleanPrograms,
   configRecords,
   filterKey,
   filtersLeftOff,
@@ -685,7 +686,10 @@ export interface Git {
   /**
    * Commits every change in the work tree at `cwd`, untracked files included, even when there is none: the commit holds
    * the tree whose id `tree` gives with the same `conversions`, before its "+", but for a file that another filter
-   * converts, which runs here and not for `tree`. So does a Git LFS extension. Nothing is committed inside a submodule.
+   * converts, which runs here and not for `tree`. So does a Git LFS extension. A file that only such a filter changed, and
+   * not the turn, stays as `before` holds it (CORE-1532), unless the turn is what put it under the filter, or set the
+   * filter up: `programs`, what `cleanPrograms` gave just before the turn, says which filters were there. Without it each is
+   * taken for one that was. Nothing is committed inside a submodule.
    * What a filter leaves running in the process group of its git is killed once that git has ended (CORE-1379). A signal
    * that stops the driver meanwhile is passed on to that group first (runProcess).
    * Rejects, and commits nothing, when a filter fails on a file that differs from `before`, the commit the turn started
@@ -698,7 +702,10 @@ export interface Git {
     conversions?: Conversions,
     before?: string,
     limitMs?: number,
+    programs?: ReadonlyMap<string, string>,
   ) => Promise<void>;
+  /** The program that git's configuration at `cwd` cleans files with, by the name of each filter that has one. */
+  cleanPrograms: (cwd: string) => ReadonlyMap<string, string>;
   /**
    * Leaves in the run's worktree `path`, of the repository at `root`, the commit its HEAD points to and nothing else, as
    * a new checkout holds it: everything but its own `.git` is removed, files git ignores and what git never lists
@@ -938,6 +945,21 @@ interface StagingCall {
   args: readonly string[];
   input?: Buffer | undefined;
   read?: (fd: number) => void;
+}
+
+/** Runs one git of a turn's commit (runGit), with the environment of that commit or the one it is given. */
+type RunStaging = (call: StagingCall, env?: NodeJS.ProcessEnv) => Promise<void>;
+
+/** A regular file that an index holds otherwise than a commit: its mode and id, and the commit's id, null for none. */
+interface StagedFile {
+  mode: string;
+  id: string;
+  was: string | null;
+}
+
+/** The record `git update-index --index-info` takes for a file, by its path as pathText gives it. */
+function indexRecord(path: string, mode: string, id: string): Buffer {
+  return Buffer.concat([Buffer.from(`${mode} ${id}\t`), pathBytes(path)]);
 }
 
 /** The most of a git's standard error that the error of a failed one holds, in bytes: its end. */
@@ -1383,6 +1405,9 @@ export function ownGitEnv(judged: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function lines(ids: readonly string[]): Buffer {
   return Buffer.from(ids.map((id) => `${id}\n`).join(""));
 }
+
+/** The attributes that say how git converts a file. */
+const CONVERTING = ["filter", "text", "eol", "crlf", "ident", "working-tree-encoding"];
 
 const LFS_NAME = "lfs";
 
@@ -1887,9 +1912,10 @@ export function recordedOtherwiseMessage(paths: readonly string[]): string {
   const { list, them } = namedPaths(paths);
   return (
     `git would record ${list} otherwise than the base holds ${them} once checked out: an attribute, a ` +
-    `filter or a setting converts ${them}, and the base was committed without that. Commit the output of ` +
-    `git add --renormalize . and run again. When that names ${them} again, the filter does not give the same content ` +
-    "back, and a run cannot start from this base"
+    `filter or a setting converts ${them}, and the base was committed without that. Run git add --renormalize :/ in ` +
+    "the checkout, after git sparse-checkout disable if it is a sparse one, commit the result, also where HEAD is " +
+    "detached, as on a release tag, and run again. Where a filter does it and the base has to stay as it is, or run " +
+    "names a file again after that, take the filter out of git's configuration for the run"
   );
 }
 
@@ -3115,7 +3141,7 @@ export function createGit(
    * (CORE-1393). git compares each such file, with the filters `run` gives it, before it writes. It waits a second at
    * most, and a little more for a file system whose clock is behind.
    */
-  const settleIndex = async (cwd: string, run: (call: StagingCall) => Promise<void>): Promise<void> => {
+  const settleIndex = async (cwd: string, run: RunStaging): Promise<void> => {
     const index = resolve(cwd, git(cwd, "rev-parse", "--git-path", "index"));
     const wait = (Math.floor(statSync(index).mtimeMs / 1000) + 1) * 1000 - Date.now();
     if (wait > 0) await sleep(Math.min(wait, 1000) + 20);
@@ -3123,10 +3149,14 @@ export function createGit(
   };
   /**
    * The regular files that the index of the work tree at `cwd` holds otherwise than `before`, the commit a turn started
-   * from, by their paths as pathText gives them, each as the record `git update-index --index-info` takes.
+   * from, by their paths as pathText gives them. `run` runs the git that says so, with `env` when it is given.
    */
-  const stagedSince = (cwd: string, before: string, env: NodeJS.ProcessEnv): Map<string, Buffer> => {
-    const found = new Map<string, Buffer>();
+  const stagedSince = async (
+    before: string,
+    run: RunStaging,
+    env?: NodeJS.ProcessEnv,
+  ): Promise<Map<string, StagedFile>> => {
+    const found = new Map<string, StagedFile>();
     const listing = [
       "diff-index",
       "--cached",
@@ -3139,15 +3169,17 @@ export function createGit(
     ];
     let entry = "";
     // Each file is `:<mode> <mode> <id> <id> <status>`, then its path.
-    eachRecord(cwd, listing, { env }, (record) => {
+    const each = (record: Buffer): void => {
       if (entry === "") {
         entry = record.toString("latin1");
         return;
       }
-      const [, mode = "", , id = ""] = entry.split(" ");
+      const [wasMode = "", mode = "", was = "", id = ""] = entry.split(" ");
       entry = "";
-      if (mode.startsWith("100")) found.set(pathText(record), Buffer.concat([Buffer.from(`${mode} ${id}\t`), record]));
-    });
+      if (mode.startsWith("100"))
+        found.set(pathText(record), { mode, id, was: wasMode.startsWith(":100") ? was : null });
+    };
+    await run({ args: listing, read: (fd) => readRecords(fd, each) }, env);
     return found;
   };
   /**
@@ -3156,20 +3188,21 @@ export function createGit(
    * git may have taken as it is on disk: one whose filter is not `required`, since git goes on where that fails, and one
    * the turn staged or committed itself, which `git add` does not read again, whatever its filter. Where a filter fails git
    * then fails too, and names the file (CORE-1546). A file the turn did not change is not read: a filter that does not work
-   * stops no run that leaves its files alone. `run` runs each git that reads the files, with `env` or the one it is given.
-   * True when it left the index as settleIndex does.
+   * stops no run that leaves its files alone. `cleaning` are the filters git's configuration cleans with (cleaningFilters).
+   * `run` runs each git that reads the files, with `env` or the one it is given. True when it left the index as settleIndex
+   * does.
    */
   const stageTurn = async (
     cwd: string,
     before: string,
     env: NodeJS.ProcessEnv,
-    run: (call: StagingCall, env?: NodeJS.ProcessEnv) => Promise<void>,
+    cleaning: ReadonlyMap<string, boolean>,
+    run: RunStaging,
   ): Promise<boolean> => {
-    const cleaning = cleaningFilters(programListing(cwd, env));
-    const own = cleaning.size === 0 ? new Map<string, Buffer>() : stagedSince(cwd, before, env);
+    const own = cleaning.size === 0 ? new Map<string, StagedFile>() : await stagedSince(before, run);
     for (const call of staging(cwd, env)) await run(call);
     if (own.size === 0 && ![...cleaning.values()].includes(false)) return false;
-    const changed = stagedSince(cwd, before, env);
+    const changed = await stagedSince(before, run);
     if (changed.size === 0) return false;
     const again: string[] = [];
     const attributes = ["check-attr", "-z", "--stdin", "filter"];
@@ -3185,7 +3218,10 @@ export function createGit(
     });
     if (again.length === 0) return false;
     // Without their stat, so that git reads each one again.
-    const entries = again.map((path) => changed.get(path) ?? NUL);
+    const entries = again.flatMap((path) => {
+      const file = changed.get(path);
+      return file === undefined ? [] : [indexRecord(path, file.mode, file.id)];
+    });
     await run({ args: ["update-index", "-z", "--index-info"], input: records(entries) });
     // git also reads each file whose time is not before the index's whenever it writes the index, one the turn did not
     // change included: with its filter required, one that fails there would stop the run.
@@ -3194,6 +3230,107 @@ export function createGit(
     const strict = { args: ["update-index", "-z", "--stdin"], input: records(again.map(pathBytes)) };
     await run(strict, withSettings(env, required));
     return true;
+  };
+  /**
+   * What puts back in the index of the work tree at `cwd`, where every change is staged, each file that only a filter
+   * changed: the turn left it as `before`, the commit it started from, holds it, and one of `filters`, which the run did not
+   * record and the turn did not set up, cleaned it, as nbstripout's does a notebook committed with its outputs (CORE-1532).
+   * Each as the record `git update-index --index-info` takes.
+   *
+   * A file stays as it is cleaned when the attributes that say how git converts it (CONVERTING) are others in the index than
+   * in `before`: the turn then asked for the conversion, and a secret it put under a filter that encrypts is not put back
+   * in plaintext. The attributes of the index are the commit's, whatever is on disk. Both are read with those of git's
+   * configuration and of `.git/info/attributes`, which are no part of the commit. Nor is a file git-crypt covers ever put
+   * back that `before` holds in plaintext, whatever put it there: an earlier turn may have set git-crypt up.
+   *
+   * Which files the turn left alone is read as `tree` reads the work tree, with no filter but those `recorded`, into an index
+   * of its own, so line ends and `ident` make no difference, and no filter starts here. The objects go to a directory of
+   * their own too: what a filter takes out of a file the turn wrote, a secret or a notebook's output, is not stored in the
+   * repository. `run` runs each git, under the commit's limit; `signals` removes that directory when one stops the driver.
+   */
+  const cleanedAlone = async (
+    cwd: string,
+    before: string,
+    env: NodeJS.ProcessEnv,
+    filters: ReadonlySet<string>,
+    recorded: Conversions["filters"],
+    run: RunStaging,
+    signals: SignalHold,
+  ): Promise<Buffer[]> => {
+    if (filters.size === 0) return [];
+    const staged = [...(await stagedSince(before, run))].flatMap(([path, { mode, was }]) =>
+      was === null ? [] : [{ path, mode, was }],
+    );
+    if (staged.length === 0) return [];
+    const cleaned = new Set<string>();
+    const crypts = new Set<string>();
+    const covered = (path: Buffer, value: Buffer): void => {
+      const name = value.toString("utf8");
+      // Off the disk, as in stageTurn, there is nothing to compare.
+      if (!filters.has(name) || lstatIfPresent(within(cwd, path)) === undefined) return;
+      cleaned.add(pathText(path));
+      if (isGitCrypt(name)) crypts.add(pathText(path));
+    };
+    await run({
+      args: ["check-attr", "-z", "--stdin", "filter"],
+      input: records(staged.map(({ path }) => pathBytes(path))),
+      read: (fd) => readAttributes(fd, covered),
+    });
+    if (cleaned.size === 0) return [];
+    const input = records([...cleaned].map(pathBytes));
+    /** The attributes of each of those files that say how git converts it, by the index that the environment names. */
+    const conversionsIn = async (from: NodeJS.ProcessEnv): Promise<Map<string, string>> => {
+      const given = new Map<string, string>();
+      const args = ["check-attr", "--cached", "-z", "--stdin", ...CONVERTING];
+      const each = (path: Buffer, value: Buffer): void => {
+        const file = pathText(path);
+        given.set(file, `${given.get(file) ?? ""}${value.toString("latin1")}\0`);
+      };
+      await run({ args, input, read: (fd) => readAttributes(fd, each) }, from);
+      return given;
+    };
+    const scratch = mkdtempSync(join(tmpdir(), "pharn-loop-index-"));
+    const remove = (): void => rmSync(scratch, { recursive: true, force: true });
+    signals.cleanups.add(remove);
+    try {
+      const own = join(scratch, "objects");
+      mkdirSync(own);
+      const theirs = outputOf(FIND_OBJECTS, spawnGit(cwd, FIND_OBJECTS, { env })).replace(/\n$/, "");
+      // As git reads a path there that holds a `:` or a quote.
+      const quoted = `"${theirs.replace(/["\\]/g, "\\$&")}"`;
+      const reads = {
+        ...filtersOff(cwd, env, scratch, recorded),
+        GIT_INDEX_FILE: join(scratch, "index"),
+        GIT_OBJECT_DIRECTORY: own,
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: [quoted, env.GIT_ALTERNATE_OBJECT_DIRECTORIES]
+          .filter((path) => path !== undefined)
+          .join(delimiter),
+      };
+      await run({ args: [...WHOLE_CHECKOUT, "read-tree", before] }, reads);
+      const then = await conversionsIn(reads);
+      const now = await conversionsIn(env);
+      await run({ args: ["update-index", "-z", "--stdin"], input }, reads);
+      const onDisk = await stagedSince(before, run, reads);
+      const isAsBefore = (path: string): boolean => {
+        const file = onDisk.get(path);
+        return then.get(path) === now.get(path) && (file === undefined || file.id === file.was);
+      };
+      const alone = staged.filter(({ path }) => cleaned.has(path) && isAsBefore(path));
+      const secrets = alone.filter(({ path }) => crypts.has(path)).map(({ was }) => was);
+      const encrypted = new Set<string>();
+      const each = ({ id, content }: BatchObject): void => {
+        if (content?.subarray(0, GIT_CRYPT_HEADER.length).equals(GIT_CRYPT_HEADER)) encrypted.add(id);
+      };
+      const read = (fd: number): void => readObjects(fd, each);
+      if (secrets.length > 0) await run({ args: ["cat-file", "--batch"], input: lines(secrets), read }, reads);
+      // With the mode it is staged with: the turn may have changed that alone.
+      return alone
+        .filter(({ path, was }) => !crypts.has(path) || encrypted.has(was))
+        .map(({ path, mode, was }) => indexRecord(path, mode, was));
+    } finally {
+      signals.cleanups.delete(remove);
+      remove();
+    }
   };
   /**
    * The files of `base`, just checked out in the worktree at `path`, that git would record otherwise there in the
@@ -3374,9 +3511,11 @@ export function createGit(
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
     // The driver's commit of a turn runs the filters of git's other configuration that a round leaves off, such as
-    // nbstripout's: a file the base holds otherwise than one writes it would be in that commit, though no turn changed it.
-    // Whichever file names the filter counts, as it does for that commit: `nbstripout --install --global` writes the
-    // global attributes file, which `by` leaves out.
+    // nbstripout's. A file the base holds otherwise than one writes it is refused, though that commit puts back one no turn
+    // changed (cleanedAlone). Whichever file names the filter counts, as it does for that commit: `nbstripout --install
+    // --global` writes the global attributes file, which `by` leaves out. For one of the repository's own configuration alone
+    // the base is not read again: a turn of an earlier run can have left it, and what it writes in the worktree now would
+    // count as the base's (CORE-1532).
     const outer = outerNames(listing);
     for (const key of Object.keys(filters)) outer.delete(filterKey(key)?.name ?? "");
     const cleaned = new Set<string>();
@@ -3614,7 +3753,15 @@ export function createGit(
         throw error;
       }
     },
-    commitAll: async (cwd, message, { filters } = NO_CONVERSIONS, before = "HEAD", limitMs = COMMIT_TIMEOUT_MS) => {
+    cleanPrograms: (cwd) => cleanPrograms(programListing(cwd, env)),
+    commitAll: async (
+      cwd,
+      message,
+      { filters } = NO_CONVERSIONS,
+      before = "HEAD",
+      limitMs = COMMIT_TIMEOUT_MS,
+      programs,
+    ) => {
       // The recorded filters run as they were before the first step, whatever the turn made of them: one it unset would
       // leave a file the base keeps encrypted, or a file of Git LFS, in the commit as it is on disk (CORE-1369).
       const quiet = withSettings(hooksOff(cwd, env), Object.entries(filters));
@@ -3624,14 +3771,25 @@ export function createGit(
       const deadline = performance.now() + limitMs;
       // Between two of them too, a signal stops the driver.
       const signals = holdSignals();
-      const run = (call: StagingCall, from = quiet): Promise<void> =>
-        runGit(cwd, call, { env: from, deadline, limitMs, signals });
+      const run: RunStaging = (call, from = quiet) => runGit(cwd, call, { env: from, deadline, limitMs, signals });
       try {
-        const settled = await stageTurn(cwd, before, quiet, run);
+        const listing = programListing(cwd, quiet);
+        const settled = await stageTurn(cwd, before, quiet, cleaningFilters(listing), run);
+        const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
+        const theirs = [...cleanPrograms(listing)].filter(
+          ([name, program]) => !recorded.has(name) && (programs === undefined || programs.get(name) === program),
+        );
+        const names = new Set(theirs.map(([name]) => name));
+        const alone = await cleanedAlone(cwd, before, quiet, names, filters, run, signals);
+        if (alone.length > 0) await run({ args: ["update-index", "-z", "--index-info"], input: records(alone) });
+        const last = programListing(cwd, quiet);
         const leftOff = ({ key }: { key: string }): boolean => filterKey(key) !== null && !Object.hasOwn(filters, key);
-        if (!settled && configRecords(programListing(cwd, quiet)).some(leftOff)) await settleIndex(cwd, run);
-        // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit.
-        await run({ args: ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message] });
+        if (!settled && configRecords(last).some(leftOff)) await settleIndex(cwd, run);
+        // Last: a git that starts a filter after it could fail, or reach the limit, with HEAD at the turn's commit. Nor does
+        // this one start a filter but those recorded: the index holds what the commit will, and git would clean each file
+        // that was put back once more, to compare it.
+        const commit = ["commit", "--quiet", "--allow-empty", "--no-verify", "--message", message];
+        await run({ args: commit }, withSettings(quiet, filterSettings(last, filters)));
       } finally {
         await signals.release();
       }

@@ -19,6 +19,7 @@ import { iterationsRef } from "../../src/driver/ports.js";
 import type { Store } from "../../src/driver/run-store.js";
 import type { RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
+import { gitProgram } from "../../src/git.js";
 import { lockPath } from "../../src/lock.js";
 import {
   configLines,
@@ -1003,6 +1004,42 @@ describe("pharn-loop resume after SIGKILL, with the built binary", () => {
     driver.kill("SIGTERM");
     expect(await exited).toEqual([null, "SIGTERM"]);
     await waitFor(() => !pids.some((pid) => isAlive(pid)), "the commit's git and its filter to be gone");
+    const resumed = pharnLoop(repo, "resume", id);
+    expect(resumed.stdout).toContain("stop: terminal (interrupted-agent-turn): build (iteration 1)\n");
+  });
+
+  test("SIGTERM to the driver while its commit of a turn reads what the turn left alone ends that git, and leaves nothing behind (CORE-1532)", async () => {
+    const repo = driverRepo({ "code.txt": "ok\n", ".gitattributes": "*.t filter=x\n", "a.t": "a output\n" });
+    onTestFinished(repo.cleanup);
+    repo.git("config", "filter.x.clean", "sed /output/d");
+    const marker = markerPath();
+    const [temporary, bin] = [join(repo.stateHome, "tmp"), join(repo.stateHome, "bin")];
+    for (const dir of [temporary, bin]) mkdirSync(dir, { recursive: true });
+    // The git that reads the files into an index of the driver's own hangs: no filter runs there that could.
+    const git =
+      `#!/bin/sh\ncase "$GIT_INDEX_FILE:$*" in *pharn-loop-index-*:*"update-index -z --stdin") ` +
+      `echo $$ > ${shellQuote(`${marker}.new`)}; mv ${shellQuote(`${marker}.new`)} ${shellQuote(marker)}; ` +
+      `exec sleep 600;; esac\nexec ${shellQuote(gitProgram(repo.env))} "$@"\n`;
+    writeFileSync(join(bin, "git"), git, { mode: 0o755 });
+    // The same bytes, with a time git has not seen.
+    const stub = writeScenario({ steps: [{ write: "a.t", content: "a output\n" }] });
+    onTestFinished(stub.cleanup);
+
+    const env = { ...repo.env, TMPDIR: temporary, PATH: `${bin}:${repo.env.PATH}` };
+    const { driver, exited, id } = await startBinary(
+      { ...repo, env },
+      ["--agent-command", stubAgentCommand(stub.path), "--gate", WRITES_COVERAGE],
+      marker,
+    );
+    const pid = Number(readFileSync(marker, "utf8"));
+    onTestFinished(() => {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    expect(readdirSync(temporary).filter((name) => name.startsWith("pharn-loop-index-"))).toHaveLength(1);
+    driver.kill("SIGTERM");
+    expect(await exited).toEqual([null, "SIGTERM"]);
+    await waitFor(() => !isAlive(pid), "the commit's git to be gone");
+    expect(readdirSync(temporary).filter((name) => name.startsWith("pharn-loop-index-"))).toEqual([]);
     const resumed = pharnLoop(repo, "resume", id);
     expect(resumed.stdout).toContain("stop: terminal (interrupted-agent-turn): build (iteration 1)\n");
   });

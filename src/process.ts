@@ -85,7 +85,9 @@ export interface ProcessSpec {
 export interface SignalHold {
   /** What gets a signal while a process runs. Null when none does: the driver then stops at once. */
   forward: ((signal: NodeJS.Signals) => void) | null;
-  /** Stops the driver as `signal` asks. */
+  /** What goes before the driver stops: the signal ends its process with no `finally` run. */
+  cleanups: Set<() => void>;
+  /** Stops the driver as `signal` asks, once each of `cleanups` has run. */
   stop: (signal: NodeJS.Signals) => void;
   /** Gives the signals back to the system, once those that have arrived are handed on. */
   release: () => Promise<void>;
@@ -95,8 +97,16 @@ export interface SignalHold {
 export function holdSignals(): SignalHold {
   const hold: SignalHold = {
     forward: null,
+    cleanups: new Set(),
     stop: (signal) => {
       remove();
+      for (const clean of hold.cleanups) {
+        try {
+          clean();
+        } catch {
+          // The driver stops all the same.
+        }
+      }
       process.kill(process.pid, signal);
     },
     release: async () => {
