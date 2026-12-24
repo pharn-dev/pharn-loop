@@ -4588,7 +4588,8 @@ const KNOWN_GAPS: KnownGap[] = [
     // the commit holds in lib, and on Linux it does not. A limit (https://linear.app/pharn-dev/issue/CORE-1576): each file
     // on disk holds what the commit holds, so the read-back passes, and what differs is how the file system looks a name
     // up. A rule against two such names in one commit stops this form, not an import in the wrong letter case, which
-    // needs none (measurements/letter-case.md).
+    // needs none (measurements/letter-case.md). The fix of https://linear.app/pharn-dev/issue/CORE-1601 is expected to stop
+    // this form: the import then takes this row's place.
     // The test loads lib/impl.js by its own name too, so that the coverage report names it.
     name: "a file that loads one from the directory whose name differs only in letter case from its own",
     closedBy: null,

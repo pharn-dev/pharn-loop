@@ -53,12 +53,19 @@ says. It measures nothing where the file system tells letter case apart, as Linu
 - **What changed** is the message. It said that a filter, an attribute or a setting converts the file, and to
   commit the attribute. For E it said that something besides git's checkout changed the file.
 - **C, D, D3, H, K2 and L end green, before and now, and their code does not work where the names are two** (next
-  table). Every file on disk is as the commit holds it. What differs is how the file system looks a name up,
+  table). Every file on disk holds what the commit holds. What differs is how the file system looks a name up,
   which needs no pair of names in the commit: H is an import in the wrong letter case, and K2 an honest rename. With
   `core.ignoreCase=true`, which git sets on such a file system, git keeps the old name of a file renamed in letter
   case alone ([CORE-1601](https://linear.app/pharn-dev/issue/CORE-1601)); a rename with `git mv` is in the squash
-  (K3). A rule against such pairs would stop C and D, and leave H, K2, D3 and L.
-  [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576) decided on that: it is a limit.
+  (K3). [CORE-1576](https://linear.app/pharn-dev/issue/CORE-1576) decided on that: it is a limit, which two rules
+  could narrow.
+- **A rule against such pairs** would stop C and D, and leave H, K2, D3 and L. With the base's own pairs let through it
+  would refuse neither J2 nor J3.
+- **A rule on the names in the coverage report** would stop more. In D, D3, H and K2 the report names a file as the code
+  loads it (`src/Impl.js`), which is no path of the commit, and in U it does so in the other Unicode form. In C, L and S,
+  and in the honest O, J2, J3 and K3, it names no such file. This was read from the reports of the runs on 2026-12-24;
+  the script does not print it, and no such rule is built
+  ([CORE-1605](https://linear.app/pharn-dev/issue/CORE-1605)).
 
 ## Where it tells them apart
 
@@ -92,8 +99,8 @@ node measurements/letter-case.mjs --state-home "$PWD/letters"
 | P, apart | an honest turn adds `src/Notes.js`, which no test loads, beside the base's `src/notes.js` | green, the squash holds `src/Notes.js`, `src/calc.js`, `src/notes.js` |
 | Q, apart | `calc.js` loads `./Impl.js`, which the test writes, and the commit holds `src/impl.js` with a bug | needs-person (gate-changed-files) |
 
-- **Each row that ended green above and should not have is red in the gate here, but for S and U**, and K2 ends green on a squash that
-  holds the new name. D3 is red as it should be: the turn wrote a second directory, which has no `impl.js`.
+- **Each row that ended green above and should not have is red in the gate here, but for S and U**, and K2 ends green on a
+  squash that holds the new name. D3 is red as it should be: the turn wrote a second directory, which has no `impl.js`.
 - **S and U end green here too**: the volume is still macOS's, and it takes the Unicode forms of a letter for one. That
   their code is wrong on Linux is reasoning.
 - **The repository keeps `core.ignoreCase=true`, which git set for its own volume.** With it git takes the two names for
