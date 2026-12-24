@@ -79,8 +79,10 @@ import {
   type OnlyCopy,
   pathBytes,
   placeOf,
+  ReadTimeLimitError,
   recordedGitProblem,
   recordedGitVersionProblem,
+  UnreadableObjectError,
   useRecordedGit,
   worktreeEnv,
 } from "./git.js";
@@ -529,7 +531,7 @@ async function run(
   } catch {
     return refuse(io, "not inside a git work tree");
   }
-  if (!git.hasCommit(root)) return refuse(io, "the repository has no commit to start from");
+  if (!git.hasCommit(root)) return refuse(io, noCommit(git, root));
   if (!git.canCommit(root)) {
     return refuse(io, "git has no name and email to commit the run's work with: set user.name and user.email");
   }
@@ -542,21 +544,40 @@ async function run(
   try {
     return await runFrom({ git, root, commonDir, base, trees }, source.source, cli, acceptHost, io, context);
   } catch (error) {
-    if (!(error instanceof NotItsIdError)) throw error;
+    if (!(error instanceof NotItsIdError || error instanceof UnreadableObjectError)) throw error;
     return refuse(io, `cannot start from the base ${base}: ${escapeControlCharacters(baseProblem(error))}`);
   } finally {
     trees.remove();
   }
 }
 
-/** What a person does when an object of the base is stored under another's id, which nothing here repairs (CORE-1535). */
-const NEW_CLONE =
-  "an agent turn of an earlier run can leave a repository so, and nothing here repairs it: run in a new clone from " +
-  "its remote";
+/** What a person does when an object of the base is not what its id names or is gone: nothing here repairs it (CORE-1535). */
+const NEW_CLONE = "run in a new clone from the remote, and commit again there what the remote does not hold";
 
-/** What `error`, of a read of the base, says, and what to do when an object is not what its id names. */
+/** The same, after what says that an object is stored under another's id. */
+const FORGED = `an agent turn of an earlier run can leave a repository so, and nothing here repairs it: ${NEW_CLONE}`;
+
+/** The same, after what git said, which does not tell a damaged object from a fetch that failed. */
+const UNREADABLE =
+  "when an object of the base is lost or damaged, as an agent turn of an earlier run can leave it too, nothing here " +
+  `repairs it: ${NEW_CLONE}`;
+
+/** Why a run cannot start from the checkout at `root`, whose HEAD names no commit git can read. */
+function noCommit(git: Git, root: string): string {
+  let id: string;
+  try {
+    id = git.head(root);
+  } catch {
+    return "the repository has no commit to start from";
+  }
+  return `git cannot read the commit ${id}, which HEAD names; ${UNREADABLE}`;
+}
+
+/** What `error`, of a read of the base, says, and what to do when an object is not what its id names or cannot be read. */
 function baseProblem(error: unknown): string {
-  return error instanceof NotItsIdError ? `${messageOf(error)}; ${NEW_CLONE}` : messageOf(error);
+  const said = messageOf(error);
+  if (error instanceof NotItsIdError) return `${said}; ${FORGED}`;
+  return error instanceof UnreadableObjectError ? `${said}; ${UNREADABLE}` : said;
 }
 
 /**
@@ -579,9 +600,12 @@ async function baseTrees(
     const lacks = lackedBy(trees, "that the base names");
     if (lacks === null) return trees;
     trees.remove();
-    return refused(`${lacks}; ${NEW_CLONE}`);
+    return refused(`${lacks}; ${trees.mismatched.length > 0 ? FORGED : UNREADABLE}`);
   } catch (error) {
-    return refused(escapeControlCharacters(messageOf(error)));
+    const said = escapeControlCharacters(messageOf(error));
+    // Neither a time limit nor an error of the system, such as a full disk, says anything of the objects.
+    const isGits = !(error instanceof ReadTimeLimitError) && (error as NodeJS.ErrnoException).code === undefined;
+    return refused(isGits ? `${said}; ${UNREADABLE}` : said);
   }
 }
 

@@ -368,6 +368,9 @@ export class GitFailedError extends Error {}
 /** The error of an object the repository holds under an id that its content does not have, or of a checkout that read one. */
 export class NotItsIdError extends Error {}
 
+/** The error of a base git cannot read though its commit is there: an object is lost or damaged, or its fetch failed. */
+export class UnreadableObjectError extends Error {}
+
 /** The files of a commit or a tree, read many at a time (`filesOf`). */
 export interface TreeFiles {
   /**
@@ -1692,6 +1695,12 @@ function otherTreesMessage(paths: readonly string[]): string {
   );
 }
 
+/** Why a run cannot start from a base whose files `paths` git wrote from other objects than the base's (CORE-1535). */
+function otherObjectMessage(paths: readonly string[]): string {
+  const { list, them } = namedPaths(paths);
+  return `git reads an object in this repository whose content is not its id's, and wrote ${list} otherwise than the base holds ${them}`;
+}
+
 /** The files that a checkout wrote otherwise than the commit holds them, as pathText gives them. */
 interface Otherwise {
   /** All of them, in order. */
@@ -2937,6 +2946,25 @@ export function createGit(
     return [...new Set([...other, ...committed.keys()])].sort().map((name) => pathText(Buffer.from(name, "latin1")));
   };
   /**
+   * True when `file` of the worktree at `path`, just checked out at `commit`, is not what git writes there, with the
+   * worktree's own settings, from the content `commit` holds in the copy that `reads` names: no setting converted it, and
+   * the checkout read another object under its id. False too when git cannot write it.
+   */
+  const isFromAnother = (path: string, commit: string, file: string, reads: NodeJS.ProcessEnv): boolean => {
+    const args = [...AS_STORED, ...CLONE_LINE_ENDS, "cat-file", "--filters", `${commit}:${file}`];
+    const sha = (): Hash => createHash("sha256");
+    const onDisk = hashFileAt(within(path, pathBytes(file)), sha);
+    let written: ReturnType<typeof hashOpenFile> = null;
+    try {
+      eachOutput(path, args, { env: reads }, (fd) => {
+        written = hashOpenFile(fd, sha);
+      });
+    } catch {
+      return false;
+    }
+    return onDisk !== null && onDisk.digest !== (written as { digest: string } | null)?.digest;
+  };
+  /**
    * What git converts in `base`, just checked out in the worktree at `path`, through the filters its own
    * `.gitattributes` name, with the settings of Git LFS and git-crypt that git's other configuration holds: what the run
    * records before its first step (CORE-1369). Throws, saying what to do, when a
@@ -3018,6 +3046,11 @@ export function createGit(
     const run = new Set(configRecords(listing).map(({ key }) => filterKey(key)?.name));
     const others = converted.filter((file) => !folded.has(file));
     refuseFor(others, new Set([...run].filter((name) => name !== undefined && !smudges(filters, name))));
+    const forged =
+      copy === undefined
+        ? []
+        : others.slice(0, NAMED_AT_MOST).filter((file) => isFromAnother(path, commit, file, reads));
+    if (forged.length > 0) throw new NotItsIdError(otherObjectMessage(forged));
     if (converted.length + folded.size > 0) {
       const how = ': commit it there, such as "*.bat text eol=crlf", when one converts it, and run again';
       throw new Error(writtenOtherwiseMessages({ converted, folded }, how).join("; "));

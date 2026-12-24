@@ -107,6 +107,20 @@ describe("addWorktree with a copy of the base's trees", () => {
     expect(Object.keys(conversions.files)).toEqual(["s.key"]);
     expect(conversions).toEqual(add(repo, undefined, "other"));
   });
+
+  test("says that git read another object, not to commit an attribute, for a file only the worktree's git reads so", async () => {
+    const repo = newRepo({ ...FILES, "a.bat": "one\n" });
+    const blobs = sh(repo, "git ls-tree -r HEAD | grep -v a.bat | cut -d ' ' -f 3 | cut -f 1").split("\n");
+    storeTwice(repo, "a.bat", "two\n", [sh(repo, "git rev-parse HEAD"), ...blobs]);
+    // A git that reads no configuration, as the copy's, takes the true one from the multi-pack-index.
+    sh(repo, "git config core.multiPackIndex false");
+    const index = 'git multi-pack-index write --stdin-packs --preferred-pack="$(ls -t *.idx | head -1)"';
+    sh(repo, `cd .git/objects/pack && ls *.idx | ${index}`);
+    const objects = await treesOf(repo);
+    expect(() => add(repo, objects)).toThrow(
+      /^git reads an object .* and wrote "a\.bat" otherwise than the base holds it$/,
+    );
+  });
 });
 
 describe("what the setup command reaches, with a copy of the base's trees", () => {

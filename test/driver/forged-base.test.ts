@@ -1,7 +1,7 @@
 // `run` reads the base from a copy of its trees that git wrote from their content (CORE-1535), by the command line in the
 // test process: what it does when the repository holds another tree under an id of the base's, and that it starts from
 // every repository it started from before.
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
@@ -17,6 +17,11 @@ function newRepo(): FixtureRepo {
   const repo = driverRepo({ [CONFIG_PATH]: CONFIG, "src/deep/a.txt": "a\n" });
   onTestFinished(repo.cleanup);
   return repo;
+}
+
+/** Removes the loose object `id` of `repo`. */
+function gone(repo: FixtureRepo, id: string): void {
+  rmSync(join(repo.dir, ".git/objects", id.slice(0, 2), id.slice(2)));
 }
 
 /** The temporary directory of this process, a new one of the test's own beside `repo`. */
@@ -41,7 +46,8 @@ test("a base with a tree whose content is not its id's is refused, naming it, an
     stdout: "",
     stderr:
       `pharn-loop: cannot start from the base ${base}: git's objects ${id} do not hold what their ids name; an agent ` +
-      "turn of an earlier run can leave a repository so, and nothing here repairs it: run in a new clone from its remote\n",
+      "turn of an earlier run can leave a repository so, and nothing here repairs it: run in a new clone from the " +
+      "remote, and commit again there what the remote does not hold\n",
   });
 
   expect(existsSync(join(repo.dir, ".git/pharn-loop"))).toBe(false);
@@ -57,7 +63,21 @@ test("a file the setup command reaches whose content is not its id's is refused 
   const ran = await runCli([...ARGV, "--setup", "cat src/deep/a.txt"], repo);
   expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
   expect(ran.stderr).toContain(`git's object ${id} does not hold what its id names; an agent turn of an earlier run`);
-  expect(ran.stderr).toContain("run in a new clone from its remote\n");
+  expect(ran.stderr).toContain(
+    "run in a new clone from the remote, and commit again there what the remote does not hold\n",
+  );
+});
+
+test.each<[string, string, (repo: FixtureRepo, id: string) => void]>([
+  ["a directory's tree git cannot read", "HEAD:src", (repo, id) => forgeObject(repo, id, "garbage", "tree")],
+  ["a directory's tree that is gone", "HEAD:src", gone],
+  ["the commit HEAD names, gone", "HEAD", gone],
+])("a base with %s is refused with what to do", async (_, name, damage) => {
+  const repo = newRepo();
+  damage(repo, repo.git("rev-parse", name).trim());
+  const ran = await runCli(ARGV, repo);
+  expect(ran).toMatchObject({ code: EXIT_STOPPED, stdout: "" });
+  expect(ran.stderr).toMatch(/^pharn-loop: .*; when an object of the base is lost or damaged, .* new clone/);
 });
 
 test.each<[string, (repo: FixtureRepo, dir: string) => void]>([

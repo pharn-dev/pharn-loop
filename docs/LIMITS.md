@@ -1726,12 +1726,13 @@
     ([CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535)), since an object a turn stored outlives its
     run: `.pharn/loop.json`, `package.json`, what the setup command reaches, in a checked-out submodule too,
     and the directories the sandbox pins, all from a copy of the base's commit and trees, with each file it
-    reads hashed, whatever its size. The new worktree is then held against that copy. When git reads another tree there, or an
-    object the copy needs does not hold what its id names, `run` refuses the base with exit code 1, names
-    the object or the files, and leaves nothing of the run behind. It repairs nothing: run in a new clone
-    from the remote, since one made from the directory itself can take the object along. When only the git of
-    the checkout reads another tree, the run goes on with the base's own and says nothing. It costs 0.1
-    to 0.2 s ([measured](../measurements/object-copy.md)).
+    reads hashed, whatever its size. The new worktree is then held against that copy. When git reads another
+    tree or file there, or an object the copy needs does not hold what its id names, `run` refuses the base with
+    exit code 1, names the object or the files, or gives git's words when git cannot list the base, and leaves
+    nothing of the run behind. It repairs nothing: run in a new clone from the remote, since one made from the
+    directory itself can take the object along, and commit again there what the remote does not hold. When only
+    the git of the checkout reads another tree, the run goes on with the base's own and says nothing. It costs
+    0.1 to 0.2 s ([measured](../measurements/object-copy.md)).
   - A submodule's own objects are read the same way
     ([CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)), since a turn can write to its
     repository too. What the driver reads of them goes into the same copy first: every file of the
