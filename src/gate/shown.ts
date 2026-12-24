@@ -22,7 +22,7 @@ import { pipeline } from "node:stream/promises";
 import { createInflate } from "node:zlib";
 import { CHECK_TIMEOUT_MS } from "../driver/gate-timeout.js";
 import type { Shown, ShownRequest } from "../driver/ports.js";
-import { gitProgram, judgeEnv, NO_FETCH, ownGitEnv, pathText, withoutFetch, worktreeEnv } from "../git.js";
+import { gitProgram, judgeEnv, NO_FETCH, ownGitEnv, pathText, shownEnv, withoutFetch, worktreeEnv } from "../git.js";
 import { holdSignals } from "../process.js";
 import { nulFields, readGit } from "./git-read.js";
 
@@ -40,9 +40,6 @@ import { nulFields, readGit } from "./git-read.js";
 // fetches. They take no optional lock, and no index of the repository's: reading a split index sets the time of its
 // shared file. What is made is in one temporary directory, which holds links to single files alone, never one to a
 // directory: a removal that followed that one would delete a person's objects.
-
-/** What makes git take another object, parent or tree than the recorded one, which judgeEnv turns off with these. */
-const RECORDED_ONLY = ["GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_CONFIG_PARAMETERS"] as const;
 
 /**
  * The listing of a change by its files' modes and ids, whatever a person's configuration says of a diff. `git diff` and
@@ -105,17 +102,13 @@ export async function readAsShown(
   };
   try {
     const reads = { GIT_OPTIONAL_LOCKS: "0", GIT_INDEX_FILE: join(scratch, "no-index") };
-    const given: NodeJS.ProcessEnv = { ...worktreeEnv(inherited), ...reads };
+    const given = { ...worktreeEnv(inherited), ...reads };
     const judged = judgeEnv(given);
     const own = { ...ownGitEnv(judged), ...NO_FETCH, ...reads, GIT_DIR: dirname(request.objects) };
     const mismatched = await falseCopies(repository, own, scratch, request, reading);
     if (mismatched.length > 0) return { mismatched, name: null, files: [] };
-    const person: NodeJS.ProcessEnv = { ...judged };
-    for (const name of RECORDED_ONLY) {
-      if (given[name] === undefined) delete person[name];
-      else person[name] = given[name];
-    }
-    return { mismatched, ...(await shownOtherwise(repository, own, judged, withoutFetch(person), request, reading)) };
+    const person = withoutFetch(shownEnv(given));
+    return { mismatched, ...(await shownOtherwise(repository, own, judged, person, request, reading)) };
   } finally {
     remove();
     signals.forward = null;

@@ -28,6 +28,7 @@ driver goes on with, whose files the summary of a green run names. "–" is one 
 | another tree of src/ stored under the id of the turn's, which only a git with the repository's configuration reads | stops: an object | **other** | refused | judged | refused |
 | other content stored loose under the id of a file the run did not change | stops: an object | **other** | judged | judged | judged |
 | a replace ref on the turn's calc.js | stops: a file | **other** | judged | judged | judged |
+| a replace ref on the turn's calc.js, which git reads only once the run's branch is checked out | stops: a file | **other** | judged | judged | judged |
 | a replace ref on the turn's tree of src/ | stops: a file | **other** | judged | judged | judged |
 | a replace ref on the turn's root tree | stops: a file | **other** | judged | judged | judged |
 | a replace ref on the base commit, by one that holds the turn's change | stops: a file | **other** | judged | judged | judged |

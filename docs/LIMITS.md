@@ -1920,7 +1920,7 @@
   shows, checks out, merges or commits inside your repository is another matter: an agent turn can write to
   the git directory its worktree shares with your repository
   ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)),
-  [measured](../measurements/after-green.md) with 24 forms and git 2.54). So push that id,
+  [measured](../measurements/after-green.md) with 25 forms and git 2.54). So push that id,
   `git push <remote> <squash id>:refs/heads/<name>`, and look at the code on the remote or in a clone made with
   `git clone --no-local <repository> <directory>`. `git clone <path>` alone, like `cp -R`, takes the object files as
   they are, and can show you the other code.

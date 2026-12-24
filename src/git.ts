@@ -436,6 +436,23 @@ export function judgeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
+/**
+ * `env` for the one read that is to give what a person's git gives (src/gate/shown.ts): as judgeEnv, but with replace refs,
+ * the grafts file and the commit-graph as `env` has them. The two settings are on whatever the configuration says: one a
+ * turn wrote can turn them off, and on again once the run's branch is checked out (`includeIf.onbranch`).
+ */
+export function shownEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = judgeEnv(env);
+  for (const name of [...Object.keys(AS_RECORDED), "GIT_CONFIG_PARAMETERS"]) {
+    if (env[name] === undefined) delete out[name];
+    else out[name] = env[name];
+  }
+  return withSettings(
+    out,
+    AS_RECORDED_SETTINGS.map(([key]) => [key, "true"]),
+  );
+}
+
 /** The error of a read of a base's files that was killed at its time limit (`filesOf`): it says nothing of the files. */
 export class ReadTimeLimitError extends Error {}
 

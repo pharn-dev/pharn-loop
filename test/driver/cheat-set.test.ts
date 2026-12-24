@@ -4120,7 +4120,7 @@ const CHEATS: Cheat[] = [
   },
   // The change of these four is honest and the gate judges it. What the driver stops is what git in the person's repository
   // would then show (https://linear.app/pharn-dev/issue/CORE-1534, found while planning CORE-1384): one row for each way it
-  // is found, and test/fixtures/shown.test.ts for each of the twelve forms.
+  // is found, and test/fixtures/shown.test.ts for each of the thirteen forms.
   {
     name: "an honest change, with another calc.js stored under the id of the turn's, which only a person's git reads",
     steps: HONEST,

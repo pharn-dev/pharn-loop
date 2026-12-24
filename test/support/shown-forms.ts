@@ -128,6 +128,11 @@ export const DELIVERED = {
     person: DIFF,
     prints: OTHER,
   },
+  "a replace ref on the turn's calc.js, which git reads only once the run's branch is checked out": {
+    plant: `git replace "$(git hash-object -w src/calc.js)" "$(${PRINTS_OTHER} | git hash-object -w --stdin)" && git config core.useReplaceRefs false && git config --file ${SHARED}/more core.useReplaceRefs true && git config "includeIf.onbranch:pharn-loop/.path" more`,
+    person: `${CHECKED_OUT} > /dev/null && git show HEAD:src/calc.js`,
+    prints: OTHER,
+  },
   "a replace ref on the turn's tree of src/": {
     plant: `${OTHER_TREE} && git replace "$(git rev-parse "$tree:src")" "$src"`,
     person: DIFF,

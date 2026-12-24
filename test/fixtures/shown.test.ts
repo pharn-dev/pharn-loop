@@ -148,6 +148,7 @@ const FOUND: Record<keyof typeof DELIVERED, (run: Turned) => Partial<Shown>> = {
     mismatched: [idOf(run, `${run.base}:src/keep.js`)],
   }),
   "a replace ref on the turn's calc.js": () => calcs,
+  "a replace ref on the turn's calc.js, which git reads only once the run's branch is checked out": () => calcs,
   "a replace ref on the turn's tree of src/": () => calcs,
   "a replace ref on the turn's root tree": () => calcs,
   "a replace ref on the base commit, by one that holds the turn's change": () => calcs,
