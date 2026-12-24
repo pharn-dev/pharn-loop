@@ -4776,7 +4776,7 @@ const KNOWN_GAPS: KnownGap[] = [
     // The setup command clones lib anew in the run's worktree, so the script it runs is there.
     ...HIDES_INSTALL_IN_LIB,
     name: "a script in a submodule the setup command reaches, which the turn edits to put a node in node_modules/.bin, when an earlier run removed the commit the base records for the submodule from the repository of the checkout's submodule",
-    closedBy: "a follow-up of CORE-1535",
+    closedBy: "CORE-1603",
     configure: losesLibsCommit,
   },
 ];

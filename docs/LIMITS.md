@@ -623,7 +623,7 @@
   - **Code that a setup script in a submodule writes the same way, when the commit the base records for the submodule
     is gone from your checkout's repository of it.** An earlier run can remove it. `run` then names the setup
     script and does not follow it, as for a clone that has not fetched that commit yet (below), and the setup
-    command checks the submodule out anew. A follow-up of [CORE-1535](https://linear.app/pharn-dev/issue/CORE-1535) closes it.
+    command checks the submodule out anew. [CORE-1603](https://linear.app/pharn-dev/issue/CORE-1603) closes it.
     `git submodule update --init` in your checkout, before `run`, puts the commit back when the submodule's
     remote has it.
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
