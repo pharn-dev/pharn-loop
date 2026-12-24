@@ -536,6 +536,87 @@ describe("a git in the repository", () => {
     expect(judgingGit(env)).toBe(next);
   });
 
+  /** Makes `dir` a git directory as git finds one, with no commit. */
+  function emptyGitDirectory(dir: string): void {
+    for (const name of ["objects", "refs"]) mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+  }
+
+  /** Where a command runs whose repository, as its files say, is not the checkout around it, or does not name it. */
+  const BELOW: [string, (repo: FixtureRepo) => string][] = [
+    [
+      "a subdirectory with an empty git directory of its own",
+      (repo) => {
+        emptyGitDirectory(join(repo.dir, "src/.git"));
+        return join(repo.dir, "src");
+      },
+    ],
+    [
+      "a linked worktree in the checkout whose commondir names another git directory",
+      (repo) => {
+        repo.git("worktree", "add", "--quiet", "--detach", ".trees/x");
+        emptyGitDirectory(join(repo.dir, ".git/other"));
+        writeFileSync(join(repo.dir, ".git/worktrees/x/commondir"), "../../other\n");
+        return join(repo.dir, ".trees/x");
+      },
+    ],
+    [
+      "a linked worktree in a checkout whose git directory is kept elsewhere",
+      (repo) => {
+        repo.git("init", "--quiet", `--separate-git-dir=${join(repo.stateHome, "apart")}`);
+        repo.git("worktree", "add", "--quiet", "--detach", ".trees/x");
+        return join(repo.dir, ".trees/x");
+      },
+    ],
+    [
+      "a submodule",
+      (repo) => {
+        const lib = createFixtureRepo();
+        onTestFinished(lib.cleanup);
+        repo.git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", lib.dir, "lib");
+        return join(repo.dir, "lib");
+      },
+    ],
+  ];
+
+  test.each(BELOW)(
+    "one in a checkout above the directory a command runs in is passed over: %s",
+    async (_name, make) => {
+      const { repo, gitIn, ran } = changed();
+      const dir = make(repo);
+      const planted = gitIn(join(repo.dir, "node_modules/.bin"));
+      const result = await runCli(
+        ["status"],
+        { ...repo, dir },
+        { ...repo.env, PATH: `${dirname(planted)}:${repo.env.PATH}` },
+      );
+      const stderr =
+        `pharn-loop: the git at "${planted}" is passed over: it is reached through the worktree ${repo.dir}, ` +
+        "where an agent turn can write\npharn-loop: no run in this repository\n";
+      expect(result).toEqual({ code: EXIT_STOPPED, stdout: "", stderr });
+      expect(ran()).toEqual([]);
+    },
+  );
+
+  test("a git of a home that is itself a repository is used, in a project below it", async () => {
+    const { repo, gitIn } = changed();
+    const top = dirname(repo.dir);
+    emptyGitDirectory(join(top, ".git"));
+    const alias = join(repo.stateHome, "alias");
+    symlinkSync(top, alias);
+    const env = { ...repo.env, PATH: `${dirname(gitIn(join(top, ".local/bin")))}:${repo.env.PATH}` };
+    const none = "pharn-loop: no run in this repository\n";
+    // The home by its name, through a link, and a directory below it: the repository holds each.
+    for (const home of [top, alias, repo.home]) {
+      expect((await runCli(["status"], { ...repo, home }, env)).stderr).toBe(none);
+    }
+    // The control: with the account's home elsewhere, it is a repository around the project like any other.
+    expect((await runCli(["status"], { ...repo, home: "/" }, env)).stderr).toBe(
+      `pharn-loop: the git at "${top}/.local/bin/git" is passed over: it is reached through the worktree ${top}, ` +
+        `where an agent turn can write\n${none}`,
+    );
+  });
+
   test("a git outside the repository is not passed over, with a worktree of it gone or behind a file", () => {
     const { repo } = changed();
     for (const name of ["gone/linked", "file/linked"]) {

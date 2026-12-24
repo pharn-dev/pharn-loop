@@ -316,8 +316,10 @@ All notable changes to pharn-loop are recorded here. The format follows
   checkout's `node_modules/.bin`, which `npx` puts first, could judge the next run, or name itself in the
   state of a run that waits for answers, and hide a deleted failing test. pharn-loop names the git it passes
   over on standard error and uses the next one of the `PATH`; when there is none, `run` refuses. A git
-  you keep in the project, as flox or pixi install it, is passed over too: install the one to use
-  outside the repository. A program other than git planted there, such as a `node` that `npx` starts
+  you keep in the project, as flox or pixi install it, is passed over too, and so is one of a repository
+  around the project, such as a superproject, or Homebrew's own git when you work in a tap under
+  `/opt/homebrew`: install the one to use outside them. A repository that your home directory is in does
+  not count. A program other than git planted there, such as a `node` that `npx` starts
   pharn-loop with, is not covered ([`docs/LIMITS.md`](./docs/LIMITS.md)). `init` now writes at the root the
   repository's files give: with `core.worktree` set, beside `.git` and not in the directory it names, and
   with a `GIT_DIR` that names a bare repository, in the current directory, where it refused before.

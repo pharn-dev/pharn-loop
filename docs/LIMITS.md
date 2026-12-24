@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but seventeen, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but fifteen, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -492,7 +492,9 @@
   it after the turn asked a question, also when that `git` would write its own path into the run's
   state as soon as anything starts it, and when `status`, `host status`, `init --check`, or `status` or
   `clean` for another run whose own git is gone, runs before `answer`. Nor does a `git` that an earlier
-  run's turn left in the checkout's `node_modules/.bin`, for the next run to find; and an `sh` it
+  run's turn left in the checkout's `node_modules/.bin`, for the next run to find, also when it left an
+  empty git directory in the subdirectory that run starts in, or had the linked worktree it starts in name
+  another git directory: `run` refuses there; and an `sh` it
   puts there does not stand in for pharn-guard (below). A
   turn that stores other content under the id of a file its commit holds, the base's test file
   under the id of the test file it wrote, or its test file without the failing test under the id
@@ -562,12 +564,6 @@
     every form. A file the test writes into the directory of a submodule that is not checked out, and
     removes again, is the same. So is one at the path of a file that the sparse checkout your setup
     command sets in a submodule leaves out in every round: no gate command ever runs on that file.
-  - **A `git` put in the checkout, for a run started below its top.** An earlier run's turn leaves a `git` in
-    the checkout's `node_modules/.bin`, and an empty git directory in a subdirectory: for a `run` started there
-    the checkout is outside the repository, so that `git` judges the run and hides a deleted failing test
-    ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)).
-  - **The same for a run started in a linked worktree inside the checkout**, whose `commondir` the turn had
-    name another git directory ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)).
   - **A `git` put in the checkout, started by a command of another run before `answer`.** pharn-loop itself
     passes such a `git` over, but the setup, agent and gate commands get your `PATH` as it is, with the
     checkout's `node_modules/.bin` first when you use `npx`. A turn puts a `git` there and asks a question.
@@ -1860,8 +1856,10 @@
   that about with a line in the repository's configuration. Update that git where it is, or remove it.
   - No `pharn-loop` command runs a `git` of the `PATH` that is in your repository
     ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)): in the checkout, the main worktree, a
-    linked worktree or the git directory, or reached through a symbolic link there. An agent turn can
-    have written it, as in the checkout's `node_modules/.bin`, which `npx` puts first. `host` and `init`
+    linked worktree or the git directory, in any directory above the one you run it in that holds a `.git`,
+    whatever that is, or reached through a symbolic link in one of these. A directory above that your
+    account's home is in does not count, so a repository of your dotfiles at `~` keeps your `~/.local/bin`.
+    An agent turn can have written it, as in the checkout's `node_modules/.bin`, which `npx` puts first. `host` and `init`
     start no git at all, and find the repository from its files, as above. `run`, `resume`, `answer`,
     `clean` and `status` pass over such an entry of the `PATH`, name the first one on standard error, and
     find the next git; when there is none, `run` refuses, and so does `clean` for a run whose own git cannot
@@ -1869,7 +1867,8 @@
     `git` is not the one that reads your Python tests. An entry of the repository that holds no `git`, such as
     `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it, is passed over too,
     and the next one, which may be older, judges the run: to use another, install it outside the
-    repository and put it on the `PATH`. A run whose state already names a git in the repository, started by
+    repository and put it on the `PATH`. So is a git of a repository around the project, such as Homebrew's
+    own when you work in a tap under `/opt/homebrew`: `/usr/bin/git` then judges the run. A run whose state already names a git in the repository, started by
     an earlier pharn-loop, goes on with it. A worktree record in the git directory that names a directory
     above your git, which a turn can write, has your git passed over too: the line names that directory.
   - Since `init` reads no configuration, it writes its files at the root the files of the repository give, in two
@@ -1900,8 +1899,11 @@
   - Not covered: a `git` that a turn writes outside your repository, in a directory of the `PATH` such as
     `~/bin`: the line is drawn at the repository, where an agent is meant to write, and a new run has only
     the `PATH` to find a git with. `npx` also puts the `node_modules/.bin` of every directory above the
-    project on the `PATH`. The checkout of a superproject, when you run pharn-loop in its submodule, is
-    another repository, and a work tree that only `core.worktree` names is not looked for. Nor is any program but
+    project on the `PATH`. A work tree that only `core.worktree` names is not looked for. Nor is the main
+    checkout found from a linked worktree beside it, when a turn changed that worktree's `commondir`, or the
+    git directory is kept elsewhere (`--separate-git-dir`): put no directory of that checkout on the `PATH`.
+    Nor is a checkout whose own `.git` something moved away once the turn was over, with another one put in the
+    subdirectory you start pharn-loop in: every git command you run there fails meanwhile. Nor is any program but
     git covered in the checkout's `node_modules/.bin`: with `npx` or `pnpm exec` a `node` there runs in
     place of pharn-loop itself, on Linux `run` can find a `bwrap` there, and pharn-guard a `python3`.
     So look at that directory after a run of an agent you do not trust, or start pharn-loop from an

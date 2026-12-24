@@ -108,7 +108,7 @@ import {
   placementOf,
   RUNNER_VARIABLE,
 } from "./place.js";
-import { findRepository, placesOf, type Repository } from "./repository.js";
+import { checkoutsAbove, findRepository, placesOf, type Repository } from "./repository.js";
 import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
@@ -767,11 +767,14 @@ function hostAcceptance(flag: boolean, local: boolean, request: AcceptanceReques
 /**
  * The repository this directory is in, found from its files alone, with every git in it passed over on the PATH from here
  * on: an agent turn can put one there, which would judge the next run, or name itself in the state of a run that waits
- * (CORE-1536). Called before any `createGit`, which takes the PATH as it is then.
+ * (CORE-1536). A git in any checkout above this directory is passed over too: the files that say which repository this is
+ * are ones a turn can write. Called before any `createGit`, which takes the PATH as it is then.
  */
 function repositoryOf(io: Io, context: Context): Repository {
   const repository = findRepository(context.cwd, context.env);
-  const passedOver = passOverRepository(context.env, placesOf(repository));
+  const places = placesOf(repository);
+  const above = checkoutsAbove(context.cwd, context.home ?? accountHome()).map((path) => ({ path, bare: false }));
+  const passedOver = passOverRepository(context.env, { ...places, worktrees: [...places.worktrees, ...above] });
   if (passedOver !== null) {
     io.stderr(`pharn-loop: ${escapeControlCharacters(passedOver)}, where an agent turn can write\n`);
   }

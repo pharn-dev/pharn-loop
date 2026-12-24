@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, wr
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createGit } from "../../src/git.js";
-import { findRepository, placesOf } from "../../src/repository.js";
+import { checkoutsAbove, findRepository, placesOf } from "../../src/repository.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 /** Where a command runs, and the variables of git's it runs with. */
@@ -479,4 +479,22 @@ test("a worktree record that names nothing is left out", () => {
   writeFileSync(join(records, "file"), "");
   expect(readdirSync(records)).toHaveLength(3);
   expect(placesOf(findRepository(repo.dir, envOf(repo))).worktrees).toEqual([{ path: repo.dir, bare: false }]);
+});
+
+// A turn can have the first `.git` from the directory up lead to another repository: no git may come from any of these.
+test("the checkouts above a directory are those that hold a .git, whatever it is, but not one the home is in", () => {
+  const { repo, top } = newRepo();
+  const deep = join(repo.dir, "src/deep");
+  mkdirSync(join(top, ".git"));
+  symlinkSync("gone", join(repo.dir, "src/.git"));
+  symlinkSync(top, join(top, "alias"));
+  const inside = [join(repo.dir, "src"), repo.dir];
+  expect(checkoutsAbove(deep, null)).toEqual([...inside, top]);
+  // The home itself, by its name and through a link, one below the directory that holds a .git, and one not made yet.
+  for (const home of [top, join(top, "alias"), repo.home, join(top, "none/yet")]) {
+    expect(checkoutsAbove(deep, home), home).toEqual(inside);
+  }
+  // The directory it starts in counts, by the path its links lead to.
+  symlinkSync(join(repo.dir, "src"), join(top, "link"));
+  expect(checkoutsAbove(join(top, "link"), repo.home)).toEqual(inside);
 });

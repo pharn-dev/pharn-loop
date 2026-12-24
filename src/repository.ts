@@ -11,7 +11,7 @@ import {
   statSync,
 } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import type { RepositoryPlaces } from "./worktree-path.js";
+import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 
 // Where the repository of a directory is, found from its files alone: no git is started (CORE-1366). `resume`, `answer`,
 // `clean` and `status` run the git that a run's state names, and the state is in the repository. A git of the PATH asked
@@ -100,6 +100,21 @@ export function placesOf({ root, commonDir }: Repository): RepositoryPlaces {
     return dotGit ? [{ path: dirname(pathFrom(record, dotGit)), bare: false }] : [];
   });
   return { checkout: root, gitDir: commonDir, worktrees: [main, ...linked] };
+}
+
+/**
+ * The directories from `cwd` up that hold a `.git`, whatever it is: a turn that writes a git directory in a subdirectory,
+ * or changes where a worktree's own one leads, has `cwd` in another repository, and the checkout is still one of these
+ * (CORE-1536). So is a superproject's. Not one that `home`, the account's, is in, nor `/`: a repository of a person's
+ * settings there would have every program of that home, or of the system, in it.
+ */
+export function checkoutsAbove(cwd: string, home: string | null): string[] {
+  const found: string[] = [];
+  for (let dir = realpathSync.native(cwd); dirname(dir) !== dir; dir = dirname(dir)) {
+    const holdsHome = home !== null && guardOf(home, { checkout: dir, gitDir: dir, worktrees: [] }) !== null;
+    if (!holdsHome && orElse(null, () => lstatSync(join(dir, ".git"))) !== null) found.push(dir);
+  }
+  return found;
 }
 
 /** The directory a ceiling names, symbolic links resolved. None when it cannot be read: git leaves such a ceiling out. */
@@ -222,6 +237,15 @@ function isDirectory(path: string): boolean {
 
 function statOf(path: string) {
   return absentAsNull(() => statSync(path));
+}
+
+/** What `read` returns, or `otherwise` when it throws. */
+function orElse<T>(otherwise: T, read: () => T): T {
+  try {
+    return read();
+  } catch {
+    return otherwise;
+  }
 }
 
 /** What `read` returns, or null when nothing is at the path it reads. Any other error is thrown: it says nothing of that. */

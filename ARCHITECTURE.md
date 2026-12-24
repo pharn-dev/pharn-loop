@@ -31,7 +31,7 @@ entry ──> [test ──> tests red] ──> build ──> gate ──> green
 ```
 
 1. **Entry.** Before anything is made for the run, `run` refuses a git older than 2.36.0
-   (`resume` and `answer` read the version of the run's git again, and refuse such a git too). It finds that git once, by an absolute path outside the run's worktree and outside the repository, where an agent turn can write one, and every git that judges the run,
+   (`resume` and `answer` read the version of the run's git again, and refuse such a git too). It finds that git once, by an absolute path outside the run's worktree, outside the repository and outside any checkout above the directory it runs in, where an agent turn can write one, and every git that judges the run,
    pharn-guard's too, is that one. The run's state keeps its path, and `resume` and `answer` run that
    one too, while it is still a program outside a run's worktree at 2.36.0 or later, and refuse the
    run when it is not. `clean` runs it on the same terms and `status` whatever its version, and each
