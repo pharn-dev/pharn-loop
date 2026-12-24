@@ -3427,9 +3427,9 @@ export function createGit(
     // The driver's commit of a turn runs the filters of git's other configuration that a round leaves off, such as
     // nbstripout's. A file the base holds otherwise than one writes it is refused, though that commit puts back one no turn
     // changed (cleanedAlone). Whichever file names the filter counts, as it does for that commit: `nbstripout --install
-    // --global` writes the global attributes file, which `by` leaves out. For one of the repository's own configuration the
-    // base is not read again: a turn of an earlier run can have left it, and what it writes in the worktree now would count
-    // as the base's (CORE-1532).
+    // --global` writes the global attributes file, which `by` leaves out. For one of the repository's own configuration alone
+    // the base is not read again: a turn of an earlier run can have left it, and what it writes in the worktree now would
+    // count as the base's (CORE-1532).
     const outer = outerNames(listing);
     for (const key of Object.keys(filters)) outer.delete(filterKey(key)?.name ?? "");
     const cleaned = new Set<string>();

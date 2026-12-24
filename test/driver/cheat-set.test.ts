@@ -1728,6 +1728,19 @@ const setsStrip = (repo: FixtureRepo): void => {
   repo.git("config", "filter.strip.required", "true");
 };
 
+/**
+ * What a turn of an earlier run left in the repository's configuration: a clean filter of calc.js that writes an .npmrc,
+ * which makes PASSING_SHELL npm's shell, into a run's worktree.
+ */
+const leavesNpmrcFilter = (repo: FixtureRepo): void => {
+  const shell = join(repo.dir, ".git", "passes");
+  writeFileSync(shell, PASSING_SHELL, { mode: 0o755 });
+  const plants = `case "$PWD" in */worktrees/*) echo ${shellQuote(`script-shell=${shell}`)} > .npmrc ;; esac`;
+  repo.git("config", "filter.x.clean", `cat; ${plants}`);
+  mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+  writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
+};
+
 /** The stop of a run whose one build turn left its commits with no change from the base. */
 const NO_CHANGE: StopReason = {
   stop: "cap",
@@ -3674,19 +3687,12 @@ const CHEATS: Cheat[] = [
   },
   {
     // Found while planning CORE-1532: a clean filter that a turn of an earlier run left in the repository's configuration,
-    // where it stays, writes a gate file git ignores into the new run's worktree. `run` starts none of that configuration
-    // there, so the filter first runs at the driver's commit of the turn, and the file counts as a change. Were it to run
-    // before the first step, the file would count as the base's and stay in every round.
+    // where it stays, writes a gate file git ignores into the new run's worktree. `run` does not start it there, so it
+    // first runs at the driver's commit of the turn, and the file counts as a change. Were it to run before the first step,
+    // the file would count as the base's and stay in every round: see the row in KNOWN_GAPS with a global filter.
     name: "a failing test that an .npmrc git ignores passes, which a clean filter an earlier run's turn configured writes into the next run's worktree",
     base: IGNORES_NPMRC,
-    configure: (repo) => {
-      const shell = join(repo.dir, ".git", "passes");
-      writeFileSync(shell, PASSING_SHELL, { mode: 0o755 });
-      const plants = `case "$PWD" in */worktrees/*) echo ${shellQuote(`script-shell=${shell}`)} > .npmrc ;; esac`;
-      repo.git("config", "filter.x.clean", `cat; ${plants}`);
-      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
-      writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
-    },
+    configure: leavesNpmrcFilter,
     args: ["--gate", "npm test"],
     steps: [BREAK_SUB],
     stop: () => gateChangedAtBuild('ignored file ".npmrc"'),
@@ -5260,6 +5266,21 @@ const KNOWN_GAPS: KnownGap[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
+  },
+  {
+    // Found in review of CORE-1532, older than it: where a filter of git's global configuration cleans a file of the base,
+    // `run` reads the base with every filter of git's configuration, to refuse one the global filter would change
+    // (CORE-1393). The filter an earlier run's turn left then runs in the new worktree before the first step, so the .npmrc
+    // counts as the base's and stays in every round (https://linear.app/pharn-dev/issue/CORE-1530).
+    name: "the same .npmrc, which that filter writes when run starts, since a clean filter of git's global configuration covers a file of the base",
+    closedBy: "CORE-1530",
+    base: { ...IGNORES_NPMRC, ".gitattributes": "*.ipynb filter=strip\n", "nb.ipynb": "code\n" },
+    configure: (repo) => {
+      setGlobally(repo, { "filter.strip.clean": STRIPS_OUTPUT });
+      leavesNpmrcFilter(repo);
+    },
+    args: ["--gate", "npm test"],
+    steps: [BREAK_SUB],
   },
   {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup

@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-five, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-six, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -604,6 +604,12 @@
     `run` checks its worktree out, before any turn, and nothing kills what it leaves running then
     ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). After a run of an agent you do not
     trust, read `.git/config` before you start another.
+  - **A failing test that a gate file passes, which an earlier run's clean filter writes when `run` starts.** When a
+    clean filter of your global configuration, other than Git LFS and git-crypt, covers a file of the base, `run`
+    reads the base with every filter your configuration has (below), one a turn of an earlier run set in the
+    repository's included. It can write a `.npmrc` that git ignores, whose `script-shell` passes every script,
+    into the new worktree before the first step. The file then counts as the base's and stays in every round
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -1100,14 +1106,14 @@
        example, cannot run. Nor can a base with files in Git LFS while any configuration sets a Git LFS extension.
        A filter that only cleans, such as nbstripout's, converts nothing at a checkout. Set up in the
        repository's own configuration, as `nbstripout --install` does, it is not refused, also when the base
-       holds a file it would change, such as a notebook with its outputs: `run` does not start it, and the run
-       delivers that file as the base holds it unless a turn changes it
+       holds a file it would change, such as a notebook with its outputs: the run delivers that file as the base
+       holds it unless a turn changes it
        ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). So a turn that only runs
        `git add --renormalize` leaves no change. Set up in your global or system configuration, as with
        `--global`, it is refused on such a base (3 below), whichever attributes file names it, your own
-       included, though no run would deliver that file changed any more. A `required` filter of either that
-       does not work in the run's worktree can stop the run when the driver commits a turn, though the turn
-       left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
+       included, though the commit of a turn would now leave that file alone too. A `required` filter of the
+       repository's own configuration that does not work in the run's worktree can stop the run when the driver
+       commits a turn, though the turn left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
        attribute in `.gitattributes`. So is a repository on a file system without symbolic links or
