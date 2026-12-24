@@ -6,9 +6,10 @@
 //     for each form of test/support/shown-forms.ts, builds a repository with an honest turn beside the form, with no run,
 //     and prints a row: what the driver finds, whether the person's command shows other code, and what the squash's commit
 //     holds in a remote it is pushed to by its id, in a `git clone` of the directory and in a clone over a transport
-//   node measurements/after-green.mjs --cost [--files 1,5000] [--packs 1] [--tree 0]
+//   node measurements/after-green.mjs --cost [--files 1,5000] [--packs 1] [--tree 0] [--midx]
 //     builds a repository of max(<tree>, the change) files of 2,500 bytes, whose head changes that many of <files>, for
-//     each, in <packs> packs, and prints the time of the copy of the trees and of the look, each the median of 5
+//     each, in <packs> packs that each hold a file of the tree, with a multi-pack-index over them when asked, and prints
+//     the time of the copy of the trees and of the look, each the median of 5
 //   node measurements/after-green.mjs --cost --repo <repo> <base> <head>
 //     the same row for the change from <base> to <head> of a repository there is, which it writes nothing to, such as the
 //     one that `node measurements/object-copy.mjs --generate <dir>` builds
@@ -31,6 +32,7 @@ const { values, positionals } = parseArgs({
     files: { type: "string", default: "1,5000" },
     packs: { type: "string", default: "1" },
     tree: { type: "string", default: "0" },
+    midx: { type: "boolean", default: false },
   },
 });
 
@@ -69,6 +71,8 @@ function repository(name, files) {
   const dir = join(top, name, "repo");
   mkdirSync(dir, { recursive: true });
   git(dir, ["init", "--quiet", "--initial-branch=main"]);
+  // git's own maintenance, which a commit starts in the background, can lose an object beside a `git repack -d`.
+  for (const name of ["maintenance.auto", "gc.auto"]) git(dir, ["config", name, "0"]);
   write(dir, files);
   git(dir, ["add", "--all"]);
   git(dir, ["commit", "--quiet", "--message", "base"]);
@@ -84,7 +88,8 @@ async function look(dir, base, commit) {
   const copy = await copyRepositoryObjects(env, join(dir, ".git"), [base, commit], [], undefined, false);
   const copied = performance.now();
   try {
-    const shown = await readAsShown(env, join(dir, ".git"), { branch: BRANCH, base, commit, objects: copy.objects });
+    const request = { branch: BRANCH, base, tip: commit, commit, objects: copy.objects, replaced: {} };
+    const shown = await readAsShown(env, join(dir, ".git"), request);
     return { shown, copy: (copied - from) / 1000, look: (performance.now() - copied) / 1000 };
   } finally {
     copy.remove();
@@ -125,9 +130,10 @@ async function forms() {
     const commit = git(dir, ["rev-parse", `refs/heads/${BRANCH}`], AS_RECORDED).trim();
     const { shown } = await look(dir, base, commit);
     const written = writtenSince(join(dir, ".git"), started);
-    const { mismatched, name: other, files: changed } = shown;
+    const { mismatched, replaced, name: other, files: changed } = shown;
     let found = "–";
     if (mismatched.length > 0) found = "stops: an object";
+    else if (replaced.length > 0) found = "stops: a replace ref";
     else if (other !== null) found = "stops: the name";
     else if (changed.length > 0) found = "stops: a file";
     else if (written.length > 0) found = `names ${written.join(", ")}`;
@@ -167,12 +173,18 @@ async function cost() {
     const text = (n, of) =>
       `// file ${n} ${of}\n${`export const value${n} = ${n * 7919};\n`.repeat(80)}`.slice(0, 2500);
     for (let n = 0; n < count; n++) files[`src/d${n % 200}/f${n}.js`] = text(n, "base");
-    const { dir, worktree, base } = repository(`cost-${changed}`, files);
+    const { dir, worktree } = repository(`cost-${changed}`, files);
     for (let n = 1; n < packs; n++) {
       git(dir, ["repack", "--quiet", "-d"]);
-      git(dir, ["commit", "--quiet", "--allow-empty", "--message", `pack ${n}`]);
+      // Each pack holds a file of the tree.
+      write(dir, { [`src/p${n}.js`]: text(n, "pack") });
+      git(dir, ["add", "--all"]);
+      git(dir, ["commit", "--quiet", "--message", `pack ${n}`]);
     }
     git(dir, ["repack", "--quiet", "-d"]);
+    if (values.midx) git(dir, ["multi-pack-index", "write"]);
+    const base = git(dir, ["rev-parse", "HEAD"]).trim();
+    git(worktree, ["reset", "--quiet", "--hard", base]);
     const turn = {};
     for (let n = 0; n < changed; n++) turn[`src/d${n % 200}/f${n}.js`] = text(n, "turn");
     write(worktree, turn);
@@ -186,7 +198,8 @@ async function cost() {
 async function row(dir, base, commit, packs) {
   const times = [];
   for (let n = 0; n < 5; n++) times.push(await look(dir, base, commit));
-  if (times.some(({ shown }) => shown.mismatched.length + shown.files.length > 0)) throw new Error("not honest");
+  const finds = ({ shown }) => Object.values(shown).some((found) => found !== null && found.length > 0);
+  if (times.some(finds)) throw new Error("not honest");
   const lines = (...args) => git(dir, args).split("\n").length - 1;
   const files = lines("ls-tree", "-r", "--name-only", commit);
   const changed = lines("diff", "--name-only", base, commit);

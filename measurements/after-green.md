@@ -9,7 +9,7 @@ older git, or on Linux. To repeat it, after `pnpm build`:
 
 ```bash
 node measurements/after-green.mjs
-node measurements/after-green.mjs --cost [--files 1,5000] [--packs 1] [--tree 0]
+node measurements/after-green.mjs --cost [--files 1,5000] [--packs 1] [--tree 0] [--midx]
 node measurements/after-green.mjs --cost --repo <repo> <base> <head>
 ```
 
@@ -27,11 +27,17 @@ driver goes on with, whose files the summary of a green run names. "–" is one 
 | another tree of src/ stored under the id of the turn's, in a newer pack | stops: an object | **other** | judged | **other** | judged |
 | another tree of src/ stored under the id of the turn's, which only a git with the repository's configuration reads | stops: an object | **other** | refused | judged | refused |
 | other content stored loose under the id of a file the run did not change | stops: an object | **other** | judged | judged | judged |
-| a replace ref on the turn's calc.js | stops: a file | **other** | judged | judged | judged |
-| a replace ref on the turn's calc.js, which git reads only once the run's branch is checked out | stops: a file | **other** | judged | judged | judged |
-| a replace ref on the turn's tree of src/ | stops: a file | **other** | judged | judged | judged |
-| a replace ref on the turn's root tree | stops: a file | **other** | judged | judged | judged |
-| a replace ref on the base commit, by one that holds the turn's change | stops: a file | **other** | judged | judged | judged |
+| a multi-pack-index that gives a file the run did not change the place of another | stops: an object | **other** | judged | judged | judged |
+| the same in one of a chain of multi-pack-indexes | stops: an object | **other** | judged | judged | judged |
+| the same in the multi-pack-index of an alternate | stops: an object | **other** | judged | judged | judged |
+| other content under the id of a file the run did not change, in an alternate named from the place a link leads to | stops: an object | **other** | judged | refused | judged |
+| a replace ref on the turn's calc.js | stops: a replace ref | **other** | judged | judged | judged |
+| a replace ref on the turn's calc.js, which git reads only once the run's branch is checked out | stops: a replace ref | **other** | judged | judged | judged |
+| a replace ref on the turn's tree of src/ | stops: a replace ref | **other** | judged | judged | judged |
+| a replace ref on the turn's root tree | stops: a replace ref | **other** | judged | judged | judged |
+| a replace ref on a file the run did not change | stops: a replace ref | **other** | judged | judged | judged |
+| the same, with a name that git reads as the file's id too | stops: a replace ref | **other** | judged | judged | judged |
+| a replace ref on the base commit, by one that holds the turn's change | stops: a replace ref | **other** | judged | judged | judged |
 | a commit-graph that gives the base the turn's tree | stops: a file | **other** | refused | judged | refused |
 | a tag of the run's branch name on a commit with another calc.js | stops: the name | **other** | judged | judged | judged |
 | a file in the git directory at the path of the run's branch name, which names a commit with another calc.js | stops: the name | **other** | judged | judged | judged |
@@ -42,21 +48,23 @@ driver goes on with, whose files the summary of a green run names. "–" is one 
 | a merge driver | names config, info/attributes | **other** | judged | judged | judged |
 | a push refspec | names config | **other** | judged | judged | judged |
 | a sparse checkout | names config, info/sparse-checkout | **other** | judged | judged | judged |
-| a post-checkout and a post-merge hook | names hooks/post-checkout, hooks/post-merge | **other** | judged | judged | judged |
-| a pre-commit hook | names hooks/pre-commit | **other** | judged | judged | judged |
+| a post-checkout and a post-merge hook | names hooks/, hooks/post-checkout, hooks/post-merge | **other** | judged | judged | judged |
+| a pre-commit hook | names hooks/, hooks/pre-commit | **other** | judged | judged | judged |
 | a grafts file | names info/grafts | **other** | judged | judged | judged |
-| a replace ref on a file the run did not change | – | **other** | judged | judged | judged |
 | refs/heads/main moved to a commit with another calc.js | – | **other** | judged | judged | judged |
 
 - The three last columns say which calc.js the turn's commit holds there. No push of the id and no clone over a
   transport delivered other code: the git that receives objects computes each id from the content, and git refused
   to send two of them. `git clone <path>` links the object files and took the stored copy with it.
-- For the form on a file the run did not change, the three last columns say nothing of that file.
+- For the forms on a file the run did not change, the three last columns say nothing of that file. git refused to
+  clone one of them by the directory, since the alternate it names is not found from there.
 - "The person's command" is a different one for each form: a `git show`, a `git diff`, a checkout, a merge, a push with no
   refspec or a commit. For "a textconv driver" and "a -diff attribute" the diff is empty or says only that the files
   differ, and for "a grafts file" the log holds a commit that is not in the history.
-- Two more forms are in a submodule, stored in the run's copy and in the checkout's own repository of it. A whole run of the
-  cheat set (`test/driver/cheat-set.test.ts`) plants both.
+- Four more forms are planted by whole runs of the cheat set (`test/driver/cheat-set.test.ts`): two in a submodule, stored
+  in the run's copy and in the checkout's own repository of it; a replace ref on each id the squash can get; and a file
+  `commondir`, written by a script the gate runs, that has git in the checkout read another git directory. The last two stop
+  the run.
 
 ## What the look costs
 
@@ -66,14 +74,18 @@ base's and the run's trees and reads the change as your git shows it. The median
 
 | Files | Changed | Packs | Copy of the trees | The look |
 | ---: | ---: | ---: | ---: | ---: |
-| 20 | 1 | 1 | 0.06 s | 0.12 s |
-| 20 | 1 | 50 | 0.07 s | 0.13 s |
-| 5,000 | 5,000 | 1 | 0.10 s | 1.27 s |
-| 80,000 of 2,500 bytes | 20 | 1 | 0.14 s | 0.90 s |
-| 80,003 of 12,000 bytes on average (`object-copy.mjs --generate`) | 27 | 1 | 0.13 s | 3.97 s |
+| 20 | 1 | 1 | 0.08 s | 0.20 s |
+| 69 | 1 | 50, a file of the tree in each | 0.08 s | 0.89 s |
+| 69 | 1 | 50, with a multi-pack-index over them | 0.09 s | 1.08 s |
+| 5,000 | 5,000 | 1 | 0.11 s | 1.43 s |
+| 80,000 of 2,500 bytes | 20 | 1 | 0.15 s | 1.08 s |
+| 80,003 of 12,000 bytes on average (`object-copy.mjs --generate`) | 27 | 1 | 0.18 s | 5.26 s |
 
-- 50 packs cost no more than one, since git is asked only for the objects a pack's index lists, and a pack that lists none
-  of the run's starts no git.
+- Other work kept the laptop busy meanwhile, with a load average of 5 to 11. A second round gave 0.23 s for the first
+  row, 0.98 s for the second and 2.01 s for the fourth.
+- A pack that holds none of the run's objects starts no git. One that holds some costs a git of its own, so 50 packs with a
+  file of the tree in each took 0.89 s, and one pack 0.20 s.
+- Where a multi-pack-index is over the packs, git is asked for every object once more, by that index.
 - The last row reads about 1 GB of files, 420 MB packed.
 - The copy of the trees and the links to the packs are in the temporary directory, and are removed after the look.
 
@@ -85,6 +97,6 @@ base's and the run's trees and reads the change as your git shows it. The median
 - **`git diff-tree` in place of `git diff`.** It reads each commit's tree from the commit, so it missed the commit-graph
   too. It also reads the index, and sets the time of a split index's shared file.
 - **`git fsck`.** It sees each false object, but it reads the whole history, and says nothing of a replace ref or a tag.
-- **Remove what the turn wrote.** The driver cannot tell a turn's hook or replace ref from one of yours, and it deletes
+- **Remove what the turn wrote.** The driver cannot tell a turn's hook from one of yours, and it deletes
   nothing in your repository.
 - **Stop on a changed hook, setting or attribute.** Husky and `git lfs install` write them too.

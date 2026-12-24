@@ -8,7 +8,7 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 ### Breaking changes
 
-- The run state is version 28 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
+- The run state is version 29 ([CORE-1277](https://linear.app/pharn-dev/issue/CORE-1277),
   [CORE-1266](https://linear.app/pharn-dev/issue/CORE-1266),
   [CORE-1356](https://linear.app/pharn-dev/issue/CORE-1356),
   [CORE-1352](https://linear.app/pharn-dev/issue/CORE-1352),
@@ -16,8 +16,9 @@ All notable changes to pharn-loop are recorded here. The format follows
   [CORE-1369](https://linear.app/pharn-dev/issue/CORE-1369),
   [CORE-1368](https://linear.app/pharn-dev/issue/CORE-1368),
   [CORE-1376](https://linear.app/pharn-dev/issue/CORE-1376),
-  [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383)): a run that an earlier version started cannot
-  be resumed or cleaned. Run `pharn-loop clean` before you update, or remove the
+  [CORE-1383](https://linear.app/pharn-dev/issue/CORE-1383),
+  [CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)): a run that an earlier version started cannot
+  be resumed or cleaned, and the refusal says what you can do with it. Run `pharn-loop clean` before you update, or remove the
   run by hand, as [`docs/LIMITS.md`](./docs/LIMITS.md) says.
 - Each gate command now runs in the gate's sandbox, which keeps it from renaming, removing or mounting
   anything over a directory that holds a file git does not ignore, the root of the run's worktree or any
@@ -131,18 +132,23 @@ All notable changes to pharn-loop are recorded here. The format follows
 
 - A run is no longer green when git in your repository would show you other code than the gate judged
   ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)). An agent turn could make an honest change and, beside it,
-  store other code under the id of a file it delivers, point a replace ref at that file, or give a tag the name of the
-  run's branch. The run was rightly green, but `git show`, a checkout or a merge in that repository gave the other code,
+  store other code under the id of a file it delivers, point a replace ref at that file or at the squash, give it another
+  place in a multi-pack-index, have git read another git directory through a file `commondir`, or give a tag the name of
+  the run's branch. The run was rightly green, but `git show`, a checkout or a merge in that repository gave the other code,
   and your next push could carry it on. Such a run now stops `terminal (git-error)` after its check, and the stop names
-  the objects, the files or the commit the name leads to. The look writes nothing to your repository. It costs about
-  0.2 s once per green run, 1.4 s for a change of 5,000 files and about 4 s for a tree of 80,000 files and 1 GB
-  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/after-green.md)). One honest run stops too:
-  one that changes a file you put a replace ref on yourself. Take a green run by the id of its squash:
+  the objects, the files, the replace refs or the commit the name leads to. The squash commit is now made before the look,
+  under a ref of the run (`refs/pharn-loop/runs/<id>/candidate`), and the run's branch moves to it only after the look.
+  `resume` and `clean` look too before they squash a run, and `pharn-loop resume <id>` looks again at a run the look
+  stopped: put right what the stop names first. The look writes nothing to your repository. It costs about
+  0.3 s once per green run, 1.5 s for a change of 5,000 files and about 5 s for a tree of 80,000 files and 1 GB
+  ([measured](https://github.com/pharn-dev/pharn-loop/blob/main/measurements/after-green.md)). Your own replace refs stop
+  no run: the run names those on the base once, before its first agent turn. One added or changed on such an object
+  while the run goes on stops it, by you too. Take a green run by the id of its squash:
   `git push <remote> <squash id>:refs/heads/<name>` ([limits](./docs/LIMITS.md#the-driver-today)).
 - The summary of a green run, in `run`, `resume` and `status`, now names the settings, attributes and hooks of the
   repository's git directory that were written since the run's first agent turn, in a line that starts
-  `git directory:` ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)). An agent turn can write a filter or a hook
-  there that has git show you other code. Husky, `git lfs install` and you write them too, so they stop no run.
+  `git directory:` ([CORE-1534](https://linear.app/pharn-dev/issue/CORE-1534)): read them before you run git there, a push
+  included. An agent turn can write a filter or a hook there that has git show you other code. Husky, `git lfs install` and you write them too, so they stop no run.
 - Two paths of a commit that the file system takes for one, such as `src/Impl.js` and `src/impl.js`, or a file `BUILD` and
   a directory `build`, on macOS: the stop of a round and the refusal of a base now name both paths, and say to rename one
   ([CORE-1372](https://linear.app/pharn-dev/issue/CORE-1372)). They named one, and said to commit an attribute. A limit
