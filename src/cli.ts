@@ -110,7 +110,7 @@ import {
 } from "./init/index.js";
 import { PACKAGE } from "./init/pin.js";
 import { AGENT_SKILLS } from "./init/skill.js";
-import { closeMark, endLeft, fewOf, forget, type GitMark, newMark } from "./left-running.js";
+import { cannotTell, closeMark, endLeft, fewOf, forget, type Mark, newMark } from "./left-running.js";
 import { acquireLock, lockHolder, lockPath, removeLockDir } from "./lock.js";
 import { copyRepositoryObjects } from "./objects.js";
 import {
@@ -539,7 +539,7 @@ async function runMarked(
   acceptHost: boolean,
   io: Io,
   context: Context,
-  mark: GitMark,
+  mark: Mark,
 ): Promise<number> {
   // It may fetch: in a partial clone the base is read, and the worktree made, before any agent turn of this run. A
   // program that an earlier run's turn left in the repository's configuration runs then all the same, and startAlone
@@ -644,7 +644,7 @@ interface RunBase {
   commonDir: string;
   base: string;
   trees: ObjectCopy;
-  mark: GitMark;
+  mark: Mark;
 }
 
 /** The rest of `run`: reads the base from its copy, makes the run and drives it. `run` removes the copy at the latest. */
@@ -2422,19 +2422,15 @@ const sayOfPrograms = (io: Io, commonDir: string, what: string): void =>
 
 /**
  * Ends what the gits of `mark` left running and names it, or says that nothing here can look for it. Throws when something
- * else started in the driver's process group meanwhile that the mark does not tell from it: that is named, and stays.
+ * else started meanwhile that the mark does not tell from it: that is named, and stays.
  */
-async function endLeftOf(io: Io, commonDir: string, mark: GitMark): Promise<void> {
+async function endLeftOf(io: Io, commonDir: string, mark: Mark): Promise<void> {
   const say = (what: string): void => sayOfPrograms(io, commonDir, what);
   const left = await endLeft(mark);
   if (left === null) return say("cannot look for what git left running: the processes here cannot be read");
   if (left.ended.length > 0) say(`ended what git left running: ${fewOf(left.ended)}`);
   if (left.notTold.length === 0) return;
-  throw new Error(
-    "it cannot tell whether git left these running, which started in its process group meanwhile: " +
-      `${fewOf(left.notTold)}. It ended none of them: end each that is not yours, then start the run again; ` +
-      startsPrograms(commonDir),
-  );
+  throw new Error(`${cannotTell("git", left.notTold)}; ${startsPrograms(commonDir)}`);
 }
 
 /**

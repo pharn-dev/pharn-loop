@@ -3,11 +3,12 @@
 import { describe, expect, test } from "vitest";
 import { fewOf, leftOf, lockLimit, type Member, parseLsof } from "../../src/left-running.js";
 
-const one = (pid: number, parent: number, whose: Member["whose"], name = String(pid)): Member => ({
+const one = (pid: number, parent: number, whose: Member["whose"], name = String(pid), leads = true): Member => ({
   pid,
   name,
   parent,
   whose,
+  leads,
   program: "sh",
 });
 
@@ -18,9 +19,11 @@ describe("leftOf", () => {
   const left = (more: readonly Member[], known: readonly string[] = ["10", "12"], driver = DRIVER) =>
     leftOf([...shell, ...more], new Set(known), driver).map(({ pid }) => pid);
 
-  test("finds what is git's by the mark, whatever its parent is", () => {
+  test("finds what is the step's by the mark, whatever its parent is", () => {
     expect(left([])).toEqual([]);
-    expect(left([one(20, 1, "git's"), one(21, 20, "git's"), one(22, 10, "git's")])).toEqual([20, 21, 22]);
+    expect(left([one(20, 1, "the step's"), one(21, 20, "the step's"), one(22, 10, "the step's")])).toEqual([
+      20, 21, 22,
+    ]);
   });
 
   test("finds what is not told and whose parent has ended, and what that one started", () => {
@@ -48,13 +51,13 @@ describe("leftOf", () => {
   });
 
   test("tells a new process of process 1 by its mark alone, where process 1 is in the group or the driver", () => {
-    const orphans = [one(20, 1, "git's"), one(21, 1, "not told"), one(22, 1, "another's")];
+    const orphans = [one(20, 1, "the step's"), one(21, 1, "not told"), one(22, 1, "another's")];
     expect(left([one(1, 0, "another's"), ...orphans], ["1", "10", "12"])).toEqual([20, 21]);
     expect(left(orphans, ["10", "12"], 1)).toEqual([20, 21]);
   });
 
-  test("finds what is git's below a process of the group that takes in orphans", () => {
-    expect(left([one(20, 12, "git's")])).toEqual([20]);
+  test("finds what is the step's below a process of the group that takes in orphans", () => {
+    expect(left([one(20, 12, "the step's")])).toEqual([20]);
   });
 });
 

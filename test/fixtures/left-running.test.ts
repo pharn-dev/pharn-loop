@@ -12,9 +12,10 @@ import { CONFIG_PATH } from "../../src/config.js";
 import {
   closeMark,
   endLeft,
-  type GitMark,
+  LET_END,
   type Left,
   lockLimit,
+  type Mark,
   type Member,
   newMark,
 } from "../../src/left-running.js";
@@ -24,16 +25,20 @@ import { waitFor } from "../support/wait.js";
 
 const LINUX = process.platform === "linux";
 
+/** How long what is not told gets to end by itself here, in milliseconds. */
+const SHORT = 1_000;
+LET_END.ms = SHORT;
+
 const limitOf = (pid: number | "self"): number | null => lockLimit(readFileSync(`/proc/${pid}/limits`, "utf8"));
 
-async function marked(): Promise<GitMark> {
+async function marked(): Promise<Mark> {
   const mark = await newMark();
   onTestFinished(() => closeMark(mark));
   return mark;
 }
 
 /** Starts `script` in a shell, as a marked git is started when `mark` is given, and waits until it writes a line. */
-async function starts(script: string, mark?: GitMark, detached = false): Promise<ChildProcess & { pid: number }> {
+async function starts(script: string, mark?: Mark, detached = false): Promise<ChildProcess & { pid: number }> {
   const [program = "/bin/sh", ...args] = [...(mark?.prefix ?? []), "/bin/sh", "-c", script];
   const child = spawn(program, args, {
     detached,
@@ -56,8 +61,15 @@ test("the mark holds here: a process that starts with it reads as git's, by what
   if (LINUX) {
     expect(limitOf("self")).toBe(Number.POSITIVE_INFINITY);
     expect(mark.prefix).toContain(String(limitOf(child.pid)));
-  } else expect(getPriority(child.pid)).toBe(getPriority() + 6);
-  expect(mark.members()?.find(({ pid }) => pid === child.pid)).toMatchObject({ whose: "git's", parent: process.pid });
+  } else {
+    // Six more, or the first value after it that no other driver here gives its steps.
+    expect(Number(mark.prefix[2])).toBeGreaterThanOrEqual(6);
+    expect(getPriority(child.pid)).toBe(getPriority() + Number(mark.prefix[2]));
+  }
+  expect(mark.members()?.find(({ pid }) => pid === child.pid)).toMatchObject({
+    whose: "the step's",
+    parent: process.pid,
+  });
   // The driver stays as it was, and does not list itself.
   expect(mark.members()?.map(({ pid }) => pid)).not.toContain(process.pid);
 });
@@ -65,8 +77,13 @@ test("the mark holds here: a process that starts with it reads as git's, by what
 test.each<[string, string, boolean, Member["whose"]]>([
   ["a process that git did not start", WAITS, false, "another's"],
   ["one that is 5 nicer, as zsh starts a job in the background", `echo; exec nice -n 5 sleep 60`, false, "another's"],
-  ["one of git's in an empty environment", "echo; exec env -i /bin/sleep 60", true, "git's"],
-  ["one of git's that asks to be less nice", "nice -n -1 true; renice -n 0 -p $$; echo; exec sleep 60", true, "git's"],
+  ["one of git's in an empty environment", "echo; exec env -i /bin/sleep 60", true, "the step's"],
+  [
+    "one of git's that asks to be less nice",
+    "nice -n -1 true; renice -n 0 -p $$; echo; exec sleep 60",
+    true,
+    "the step's",
+  ],
 ])("%s", async (_, script, isGits, whose) => {
   const mark = await marked();
   const { pid } = await starts(script, isGits ? mark : undefined);
@@ -84,8 +101,8 @@ test("one of git's that closes the file and takes another limit is not told, and
 test("two marks tell their gits apart", async () => {
   const [one, other] = [await marked(), await marked()];
   const { pid } = await starts(WAITS, one);
-  const whose = (mark: GitMark) => mark.members()?.find((member) => member.pid === pid)?.whose;
-  expect([whose(one), whose(other)]).toEqual(["git's", "not told"]);
+  const whose = (mark: Mark) => mark.members()?.find((member) => member.pid === pid)?.whose;
+  expect([whose(one), whose(other)]).toEqual(["the step's", "not told"]);
 });
 
 /**
@@ -96,7 +113,8 @@ test("two marks tell their gits apart", async () => {
 function inItsOwnGroup(script: string, under: readonly string[] = []): unknown {
   const module = fileURLToPath(new URL("../../dist/left-running.js", import.meta.url));
   const text = `import { spawnSync } from "node:child_process";
-    import { newMark, endLeft } from ${JSON.stringify(module)};
+    import { newMark, endLeft, LET_END } from ${JSON.stringify(module)};
+    LET_END.ms = ${SHORT};
     const mark = await newMark();
     const shell = (prefix, script, ...files) => {
       const [program, ...args] = [...prefix, "/bin/sh", "-c", script];
@@ -177,8 +195,8 @@ test("a server that a target of make -j starts meanwhile, and leaves, stays, and
 
 test.each<[string, string, number]>([
   ["whose git still runs, is left alone with it", "spawn", 0],
-  ["whose git left a process, is left alone, and that process is not told: it gets no signal", "spawnSync", 1],
-])("a second run that a script starts meanwhile, and then ends, %s", (_, runs, notTold) => {
+  ["whose git left a process, is left alone with that one too: the mark of its own shows whose it is", "spawnSync", 1],
+])("a second run that a script starts meanwhile, and then ends, %s", (_, runs, leftByIt) => {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-two-runs-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const wait = `const wait = async (file) => {
@@ -187,7 +205,8 @@ test.each<[string, string, number]>([
   // It looks once the first has.
   const second = `
     import { spawn, spawnSync } from "node:child_process"; import { existsSync, renameSync, writeFileSync } from "node:fs";
-    import { newMark, endLeft } from ${JSON.stringify(fileURLToPath(new URL("../../dist/left-running.js", import.meta.url)))};
+    import { newMark, endLeft, LET_END } from ${JSON.stringify(fileURLToPath(new URL("../../dist/left-running.js", import.meta.url)))};
+    LET_END.ms = ${SHORT};
     ${wait}
     const mark = await newMark();
     const script = ${JSON.stringify(runs === "spawn" ? "echo $$; exec sleep 61" : leaves("sleep 61"))};
@@ -216,10 +235,10 @@ test.each<[string, string, number]>([
     console.log(JSON.stringify({ first, ends, git: theirs, still, after: ran([...pids, theirs]) }));
   `) as { first: Left; ends: Left; git: number; still: boolean[]; after: boolean[] };
   const theirs = expect.stringMatching(new RegExp(`^${git} \\(sleep 61, `));
-  expect(first).toEqual({ ended: [expect.stringContaining("(sleep 60, ")], notTold: Array(notTold).fill(theirs) });
+  expect(first).toEqual({ ended: [expect.stringContaining("(sleep 60, ")], notTold: [] });
   expect(still).toEqual([true, true]);
   // Each ends what its own gits left.
-  expect(ends).toEqual({ ended: Array(notTold).fill(theirs), notTold: [] });
+  expect(ends).toEqual({ ended: Array(leftByIt).fill(theirs), notTold: [] });
   expect(after).toEqual([false, false]);
 });
 
@@ -274,10 +293,10 @@ describe.runIf(process.platform === "darwin")("on macOS", () => {
 });
 
 /** A mark whose group is what `members` gives, for processes that are each in a group of their own. */
-const groupOf = (members: () => Member[] | null): GitMark => ({ prefix: [], file: -1, members, known: new Set() });
+const groupOf = (members: () => Member[] | null): Mark => ({ prefix: [], file: -1, members, known: new Set() });
 
 const memberOf = ({ pid }: { pid: number }, whose: Member["whose"]): Member => ({
-  ...{ pid, name: String(pid), parent: 1, whose },
+  ...{ pid, name: String(pid), parent: 1, whose, leads: true },
   program: "a program",
 });
 
@@ -291,8 +310,8 @@ test("endLeft sends a signal to what is git's alone: SIGTERM, then SIGKILL to wh
     child.on("exit", (_, signal) => signals.set(child.pid, signal));
   }
   const all = [
-    memberOf(git, "git's"),
-    memberOf(stubborn, "git's"),
+    memberOf(git, "the step's"),
+    memberOf(stubborn, "the step's"),
     memberOf(person, "another's"),
     memberOf(untold, "not told"),
   ];
@@ -332,8 +351,8 @@ test.each([1_100, 5_100])(
         later += takes;
         looks += 1;
         // The first look and the second show both: the polite one ends in between, which is no error.
-        if (looks <= 2) return [memberOf(polite, "git's"), memberOf(stubborn, "git's")].slice(looks - 1);
-        return has(stubborn) ? [] : [memberOf(stubborn, "git's")];
+        if (looks <= 2) return [memberOf(polite, "the step's"), memberOf(stubborn, "the step's")].slice(looks - 1);
+        return has(stubborn) ? [] : [memberOf(stubborn, "the step's")];
       }),
     });
     expect(got).toEqual(["polite SIGTERM", "stubborn SIGTERM", "stubborn SIGKILL"]);
@@ -354,14 +373,14 @@ test("endLeft throws when what git left goes on after SIGKILL, or is another pro
     clock.mockRestore();
     kill.mockRestore();
   });
-  const goesOn = /git left processes running that do not end, or that go on starting others: /;
+  const goesOn = /processes were left running that do not end, or that go on starting others: /;
   const after = (more: (look: number) => number) => {
     let look = 0;
     return endLeft(
       groupOf(() => {
         later += 900;
         look += 1;
-        return [memberOf({ pid: more(look) }, "git's")];
+        return [memberOf({ pid: more(look) }, "the step's")];
       }),
     );
   };

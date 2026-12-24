@@ -60,7 +60,7 @@ import { DIR_MODE } from "./driver/run-store.js";
 import type { Conversions, ConvertedFile } from "./driver/state.js";
 import { createTail } from "./driver/tail.js";
 import { isNewer } from "./init/semver.js";
-import type { GitMark } from "./left-running.js";
+import type { Mark } from "./left-running.js";
 import { holdSignals, runProcess, type SignalHold } from "./process.js";
 import { pathFrom } from "./repository.js";
 import { directoryIn, type Holders, isRenewed, renewRepositories } from "./submodule-repositories.js";
@@ -916,9 +916,9 @@ function spawnGit(cwd: string | undefined, args: readonly string[], call: GitCal
 
 /** Under this key an environment tells spawnGit the mark of its gits. It is no variable's name: no process gets it. */
 const MARK = Symbol("mark");
-type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: GitMark | undefined };
+type MarkedEnv = NodeJS.ProcessEnv & { [MARK]?: Mark | undefined };
 
-const marking = (mark: GitMark | undefined): MarkedEnv => (mark === undefined ? {} : { [MARK]: mark });
+const marking = (mark: Mark | undefined): MarkedEnv => (mark === undefined ? {} : { [MARK]: mark });
 
 /** The program and the arguments of a git call: gitProgram, DRIVER_CONFIG, NAMES_APART where `cwd` needs it, `args`. */
 function argvOf(cwd: string | undefined, args: readonly string[], env: NodeJS.ProcessEnv): [string, ...string[]] {
@@ -1967,7 +1967,7 @@ interface CreateGit {
   fetches?: boolean;
   copyLimitMs?: number;
   /** What each git here starts with, so that what it leaves running can be told (left-running.ts). */
-  mark?: GitMark;
+  mark?: Mark;
 }
 
 /**
