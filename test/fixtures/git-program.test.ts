@@ -685,12 +685,17 @@ describe("a git in the repository", () => {
     expect(ran()).toEqual([]);
   });
 
-  test("a git that is a wrapper, which starts the next git of the PATH, does not start one planted there", () => {
-    const { repo, gitIn, ran } = changed();
-    const own = join(repo.stateHome, "wrapper");
-    mkdirSync(own);
+  /** A directory outside `repo` whose git is a wrapper: it starts the next git of its PATH. */
+  function wrapper(repo: FixtureRepo): string {
+    const own = directory(join(repo.stateHome, "wrapper"));
     const others = `PATH="$(printf '%s' "$PATH" | tr ':' '\\n' | grep -vxF ${shellQuote(own)} | paste -sd ':' -)"`;
     writeFileSync(join(own, "git"), `#!/bin/sh\n${others}\nexec git "$@"\n`, { mode: 0o755 });
+    return own;
+  }
+
+  test("a git that is a wrapper, which starts the next git of the PATH, does not start one planted there", () => {
+    const { repo, gitIn, ran } = changed();
+    const own = wrapper(repo);
     const head = repo.git("rev-parse", "HEAD").trim();
     const planted = gitIn(join(repo.dir, "node_modules/.bin"));
     const env = { ...repo.env, PATH: [own, dirname(planted), repo.env.PATH].join(":") };
@@ -698,6 +703,21 @@ describe("a git in the repository", () => {
     expect(gitProgram(env)).toBe(join(own, "git"));
     expect(createGit(env).head(repo.dir)).toBe(head);
     expect(ran()).toEqual([]);
+  });
+
+  // The run's own git is asked its version before the run goes on, which is enough to start the next one of the PATH.
+  test.each([
+    ["resume", ["resume", ID], { stdout: expect.stringContaining("Which?") }],
+    ["answer", ["answer", ID, "yes"], { stderr: expect.stringContaining(`cannot answer run ${ID}: its work tree `) }],
+  ])("%s starts none planted behind a run's own git that is a wrapper", async (_name, argv, said) => {
+    const { repo, gitIn, ran } = changed();
+    const own = wrapper(repo);
+    runWith(repo, join(own, "git"), ASKED);
+    const planted = gitIn(join(repo.dir, "node_modules/.bin"));
+    const result = await runCli(argv, repo, { ...repo.env, PATH: [own, dirname(planted), repo.env.PATH].join(":") });
+    expect(ran()).toEqual([]);
+    expect(result).toMatchObject(said);
+    expect(result.stderr).toContain(`the git at "${planted}" on the PATH is passed over: `);
   });
 
   // `run` records no such git, so a state that names one was most likely written by that git itself.
