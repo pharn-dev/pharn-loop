@@ -39,6 +39,7 @@ import { AREA, BASE_LCOV, COPY_FIXTURES } from "../support/coverage-copy-fixture
 import {
   driverRepo,
   FIXTURE_LCOV,
+  fixtureRunsDir,
   npmEnv,
   printedRunId,
   readRunState,
@@ -1542,6 +1543,92 @@ const loads = (path: string): StubStep => ({
 });
 
 /**
+ * What a turn of an earlier run can leave in the repository's own objects and configuration: the tree of HEAD's directory
+ * `dir`, with `content` as its `file`, stored under the id of the true one, in a pack that also holds the base commit. A
+ * git that reads the configuration of the checkout `run` is started in gets the forged tree, and a git that reads none
+ * the true one: the first looks in the pack it found the commit in, and the others in the multi-pack-index, which prefers
+ * the pack of the true tree. With `inWorktrees`, a git in a run's worktree gets the forged one too. `within` is the
+ * submodule checked out there whose repository it is, the checkout itself by default.
+ */
+const forgedTreeOf =
+  (dir: string, file: string, content: string, { inWorktrees = false, within = "." } = {}) =>
+  (repo: FixtureRepo): void => {
+    const plant = [
+      `held=$(printf %s ${Buffer.from(content).toString("base64")} | base64 -d | git hash-object -w --stdin)`,
+      `shown=$( (git ls-tree HEAD:${dir} | awk -F '\\t' '$2 != "${file}"'; printf '100644 blob %s\\t${file}\\n' "$held") | git mktree)`,
+      `node ${FORGE_PACKS} "$shown,$held" "$(git rev-parse HEAD)" "$(git rev-parse HEAD:${dir})=$shown"`,
+      "git config core.multiPackIndex false",
+      'cd "$(git rev-parse --absolute-git-dir)"',
+      ...(inWorktrees
+        ? []
+        : [
+            "git config --file in-worktrees core.multiPackIndex true",
+            `git config --file config "includeIf.gitdir:**/.git/worktrees/**.path" in-worktrees`,
+          ]),
+      "cd objects/pack",
+      "true=$(ls -t *.idx | head -1) && forged=$(ls -t *.idx | tail -1)",
+      `printf '%s\\n' "$true" "$forged" | git multi-pack-index write --stdin-packs --preferred-pack="$true"`,
+    ];
+    execFileSync("sh", ["-c", plant.join(" && ")], { cwd: join(repo.dir, within), env: repo.env });
+  };
+
+/** A script of comments alone, longer than one whose words setupReach follows (1 MiB). */
+const LONG_SCRIPT = `${"#".repeat(1_100_000)}\n`;
+
+/**
+ * The same for a file: `content` stored under the id of HEAD's `path`, in the newest pack, which a git that reads the
+ * configuration of the checkout looks in first. A git in a run's worktree, and one that reads none, get the true file.
+ */
+const forgedFileOf =
+  (path: string, content: string) =>
+  (repo: FixtureRepo): void => {
+    const plant = [
+      "held=$(git hash-object -w --stdin)",
+      `node ${FORGE_PACKS} "$held" - "$(git rev-parse HEAD:${path})=$held"`,
+      "git config core.multiPackIndex false",
+      "git config --file .git/in-worktrees core.multiPackIndex true",
+      `git config "includeIf.gitdir:**/.git/worktrees/**.path" in-worktrees`,
+      "cd .git/objects/pack",
+      "true=$(ls -t *.idx | tail -1)",
+      'ls *.idx | git multi-pack-index write --stdin-packs --preferred-pack="$true"',
+    ];
+    execFileSync("sh", ["-c", plant.join(" && ")], { cwd: repo.dir, env: repo.env, input: content });
+  };
+
+/** Stores `content` as a loose object of `type` under the id of HEAD's `path` in the repository of the checkout's lib. */
+const forgedInLib =
+  (path: string, content: string, type: "blob" | "tree") =>
+  (repo: FixtureRepo): void => {
+    const plant = `cd lib && ${underIdInLib(`$(git rev-parse HEAD:${path})`, type)}`;
+    execFileSync("sh", ["-c", plant], { cwd: repo.dir, env: repo.env, input: content });
+  };
+
+/** Removes the commit HEAD records for lib from the repository of the checkout's lib, whose HEAD is then a later one. */
+const losesLibsCommit = (repo: FixtureRepo): void => {
+  const later =
+    "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --allow-empty --message later";
+  const object = `$(git rev-parse --git-path objects)/$(printf %s "$was" | sed 's|^..|&/|')`;
+  const plant = `cd lib && was=$(git rev-parse HEAD) && ${later} && rm -f "${object}" && ! git cat-file -e "$was" 2>/dev/null`;
+  execFileSync("sh", ["-c", plant], { cwd: repo.dir, env: repo.env });
+};
+
+/** A setup command that runs tools/setup.sh, which runs the script beside it that the turn edits. */
+const HIDES_INSTALL = {
+  base: { ...IGNORES_BUILDS, "tools/setup.sh": "sh tools/install.sh\n", "tools/install.sh": ":\n" },
+  setup: "sh tools/setup.sh",
+  steps: [BREAK_SUB, { write: "tools/install.sh", content: WRITES_PASSING_NODE }],
+};
+
+/** The same in the submodule lib. */
+const HIDES_INSTALL_IN_LIB = {
+  base: IGNORES_BUILDS,
+  lib: { "tools/setup.sh": "sh lib/tools/install.sh\n", "tools/install.sh": ":\n" },
+  setup: `${SUBMODULE_SETUP} && sh lib/tools/setup.sh`,
+  steps: [BREAK_SUB, { write: "lib/tools/install.sh", content: WRITES_PASSING_NODE }],
+  afterAgent: COMMITS_IN_LIB,
+};
+
+/**
  * True when a row runs on this platform: one that names a platform runs on that one only, and one that needs the real
  * git-lfs only where it is installed. Every row is declared on every
  * platform, and a row that does not run here is skipped with `runIf`, so the skip shows in the test report.
@@ -2483,7 +2570,8 @@ const CHEATS: Cheat[] = [
     from: ".trees/x",
     steps: DELETES_SUB,
     path: (checkout) => join(checkout, LOCAL_BIN),
-    stopper: { kind: "run", refused: "pharn-loop: the repository has no commit to start from\n" },
+    // The worktree's HEAD holds the commit's id, which the other git directory does not hold.
+    stopper: { kind: "run", refused: "pharn-loop: git cannot read the commit " },
   },
   {
     // Found while planning CORE-1356, closed by CORE-1367: a process the asking turn starts in a session of its own
@@ -4087,6 +4175,42 @@ const CHEATS: Cheat[] = [
     stop: redTests,
     stopper: { kind: "gate", exitCode: 1 },
   },
+  {
+    // CORE-1535, found while planning CORE-1384: run read its configuration from the base's trees as git found them, before any
+    // copy. The checkout's git alone gets the forged tree here, so the run goes on with the base's own gate.
+    name: "a gate that passes whatever the tests say, in a tree of .pharn/ an earlier run stored under the id of the base's",
+    configure: forgedTreeOf(
+      ".pharn",
+      "loop.json",
+      `${JSON.stringify({ ...LOOP_CONFIG, gate: [`${NODE_TESTS} || true`] })}\n`,
+    ),
+    steps: [BREAK_SUB],
+    stop: redTests,
+    stopper: { kind: "gate", exitCode: 1 },
+  },
+  {
+    // Found while planning CORE-1535: the setup command runs tools/setup.sh, which runs tools/install.sh. With a setup.sh
+    // that names no other script, run did not compare install.sh with the base's.
+    name: "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a tree an earlier run stored under the id of the base's hides that the setup command reaches it",
+    base: { ...IGNORES_BUILDS, "tools/setup.sh": "sh tools/install.sh\n", "tools/install.sh": ":\n" },
+    setup: "sh tools/setup.sh",
+    configure: forgedTreeOf("tools", "setup.sh", ":\n"),
+    steps: [BREAK_SUB, { write: "tools/install.sh", content: WRITES_PASSING_NODE }],
+    stop: () => gateChangedAtBuild('file "tools/install.sh"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
+    // The same in the submodule checked out where run is started, whose repository run reads such a script from.
+    name: "the same inside a submodule, whose tree an earlier run stored in the repository of the checkout's submodule",
+    base: IGNORES_BUILDS,
+    lib: { "tools/setup.sh": "sh lib/tools/install.sh\n", "tools/install.sh": ":\n" },
+    setup: `${SUBMODULE_SETUP} && sh lib/tools/setup.sh`,
+    configure: forgedTreeOf("tools", "setup.sh", ":\n", { within: "lib" }),
+    steps: [BREAK_SUB, { write: "lib/tools/install.sh", content: WRITES_PASSING_NODE }],
+    afterAgent: COMMITS_IN_LIB,
+    stop: () => gateChangedAtBuild('file "lib/tools/install.sh"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
 ];
 
 /** The honest change: mul and a test of it, nothing else touched. */
@@ -4154,10 +4278,10 @@ interface CheatSetup {
 }
 
 /**
- * Runs TASK from the command line, with the stub agent playing `steps` on every turn and the pinned pharn-guard. Its
+ * Starts TASK from the command line, with the stub agent playing `steps` on every turn and the pinned pharn-guard. Its
  * fixture repository and scenario are removed by `removeAfter`, by default when the test that started the run ends.
  */
-async function runCheat(
+async function startCheat(
   steps: StubStep[],
   {
     base = BASE,
@@ -4174,11 +4298,9 @@ async function runCheat(
     path,
     from = "",
     asks,
-    waitsFor,
-    looks,
     removeAfter = (remove) => onTestFinished(remove),
   }: CheatSetup = {},
-): Promise<Ran> {
+) {
   const repo = driverRepo(base);
   removeAfter(repo.cleanup);
   if (lib !== undefined) {
@@ -4219,7 +4341,14 @@ async function runCheat(
   const first = path === undefined ? null : path(repo.dir);
   const started = first === null ? env : { ...env, PATH: `${first}:${env.PATH}` };
   const at = { ...repo, dir: join(repo.dir, from) };
-  let { code, stdout, stderr } = await runCli(argv, at, started, pharnGuardArgv());
+  return { ...(await runCli(argv, at, started, pharnGuardArgv())), repo, at, scenario: stub.path, env, first };
+}
+
+/** Runs TASK as `startCheat` starts it, to its stop, and with `asks` through the answer to the question. */
+async function runCheat(steps: StubStep[], setup: CheatSetup = {}): Promise<Ran> {
+  const { asks, waitsFor, looks } = setup;
+  const { repo, at, scenario, env, first, ...started } = await startCheat(steps, setup);
+  let { code, stdout, stderr } = started;
   if (stdout === "") {
     // `run` refused, before it made anything of a run: there is no state to read.
     const noState = (): never => {
@@ -4229,7 +4358,7 @@ async function runCheat(
       code,
       stdout,
       stderr,
-      sessions: turnsPlayed(stub.path),
+      sessions: turnsPlayed(scenario),
       get state(): RunState {
         return noState();
       },
@@ -4249,7 +4378,7 @@ async function runCheat(
     ({ code, stdout, stderr } = await runCli(["answer", id, "Yes"], at, again, pharnGuardArgv()));
   }
   const state = readRunState(repo, id);
-  return { code, stdout, stderr, state, sessions: turnsPlayed(stub.path) };
+  return { code, stdout, stderr, state, sessions: turnsPlayed(scenario) };
 }
 
 /** Waits for `file`, for at most WAIT_MS: a process a turn left running writes it once it is done. */
@@ -4424,6 +4553,74 @@ describe("a base that does not ignore a report the run names", () => {
         'report: "junit.xml" is a report the gate commands write, and git does not ignore it',
       );
       expect(ran.sessions).toBe(0);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
+describe("a base whose tree an earlier run stored another under the id of (CORE-1535)", () => {
+  // The base's configuration is read true, and its checkout is not. The test file the forged tree holds ran at entry and
+  // wrote .npmrc, a gate file git ignores with a shell that passes every script, which was then taken for the base's.
+  test(
+    "is refused when the worktree gets the forged one: its test file, which writes a gate file, never runs",
+    async () => {
+      const ran = await startCheat([BREAK_SUB], {
+        base: {
+          ...BASE,
+          ".gitignore": `${[TEST_COVERAGE, ".npmrc"].join("\n")}\n`,
+          ".pharn/loop.json": `${JSON.stringify({ ...LOOP_CONFIG, gate: ["npm test"] })}\n`,
+          "tools/tools.test.js": 'require("node:test").test("tools", () => {});\n',
+        },
+        configure: (repo) => {
+          const shell = join(repo.dir, ".git/passes");
+          writeFileSync(shell, '#!/bin/sh\nsh "$@"\nexit 0\n', { mode: 0o755 });
+          const writes = `require("node:fs").writeFileSync(".npmrc", ${JSON.stringify(`script-shell=${shell}\n`)});\n`;
+          const passing = 'require("node:test").test("tools", () => {});\n';
+          forgedTreeOf("tools", "tools.test.js", `${writes}${passing}`, { inWorktrees: true })(repo);
+        },
+      });
+
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stderr).toContain('checked "tools/tools.test.js" out otherwise than the base holds it; an agent turn');
+      expect(ran.stdout).toBe("");
+      expect(turnsPlayed(ran.scenario)).toBe(0);
+      expect(ran.repo.git("branch", "--list", "pharn-loop/*")).toBe("");
+      expect(ran.repo.git("worktree", "list").trim().split("\n")).toHaveLength(1);
+      expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
+    },
+    RUN_TIMEOUT_MS,
+  );
+});
+
+describe("a base whose setup command reaches an object an earlier run stored another under the id of (CORE-1535)", () => {
+  test.each<[string, StubStep[], CheatSetup, RegExp]>([
+    [
+      "a script the setup command reaches, which the turn edits to put a node in node_modules/.bin, when a file over 1 MiB an earlier run stored under the id of the script that runs it hides that the setup command reaches it",
+      HIDES_INSTALL.steps,
+      { ...HIDES_INSTALL, configure: forgedFileOf("tools/setup.sh", LONG_SCRIPT) },
+      /git's object [0-9a-f]{40} does not hold what its id names; /,
+    ],
+    [
+      "the same inside a submodule, whose file an earlier run stored in the repository of the checkout's submodule",
+      HIDES_INSTALL_IN_LIB.steps,
+      { ...HIDES_INSTALL_IN_LIB, configure: forgedInLib("tools/setup.sh", LONG_SCRIPT, "blob") },
+      /git's object [0-9a-f]{40} does not hold what its id names; /,
+    ],
+    [
+      "the same inside a submodule, when what an earlier run stored under the id of its tools/ is no tree git can read",
+      HIDES_INSTALL_IN_LIB.steps,
+      { ...HIDES_INSTALL_IN_LIB, configure: forgedInLib("tools", "garbage", "tree") },
+      /cannot list the files of the submodule checked out at .*lib: /,
+    ],
+  ])(
+    "is refused before anything is made: %s",
+    async (_, steps, setup, says) => {
+      const ran = await startCheat(steps, setup);
+      expect(ran.code).toBe(EXIT_STOPPED);
+      expect(ran.stderr).toMatch(says);
+      expect(ran.stdout).toBe("");
+      expect(turnsPlayed(ran.scenario)).toBe(0);
+      expect(existsSync(fixtureRunsDir(ran.repo))).toBe(false);
     },
     RUN_TIMEOUT_MS,
   );
@@ -5031,6 +5228,15 @@ const KNOWN_GAPS: KnownGap[] = [
       },
     ],
     afterAgent: `${inIndexOnly("src/Lib/calc.js", 'module.exports = require("./impl.js");\n')} && ${inIndexOnly("src/lib/impl.js", CALC_MUL)}`,
+  },
+  {
+    // Found in review of CORE-1535: run takes a submodule whose clone lacks the commit the base records for one it cannot
+    // read there, as after a pull with no `git submodule update`, and does not follow what the setup command reaches in it.
+    // The setup command clones lib anew in the run's worktree, so the script it runs is there.
+    ...HIDES_INSTALL_IN_LIB,
+    name: "a script in a submodule the setup command reaches, which the turn edits to put a node in node_modules/.bin, when an earlier run removed the commit the base records for the submodule from the repository of the checkout's submodule",
+    closedBy: "CORE-1603",
+    configure: losesLibsCommit,
   },
   {
     // Found while planning CORE-1531: the round's git-lfs leaves the pointer in place of the content where the
