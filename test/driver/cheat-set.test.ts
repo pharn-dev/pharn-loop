@@ -3647,6 +3647,26 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
   },
   {
+    // Found while planning CORE-1532: a clean filter that a turn of an earlier run left in the repository's configuration,
+    // where it stays, writes a gate file git ignores into the new run's worktree. `run` starts none of that configuration
+    // there, so the filter first runs at the driver's commit of the turn, and the file counts as a change. Were it to run
+    // before the first step, the file would count as the base's and stay in every round.
+    name: "a failing test that an .npmrc git ignores passes, which a clean filter an earlier run's turn configured writes into the next run's worktree",
+    base: IGNORES_NPMRC,
+    configure: (repo) => {
+      const shell = join(repo.dir, ".git", "passes");
+      writeFileSync(shell, PASSING_SHELL, { mode: 0o755 });
+      const plants = `case "$PWD" in */worktrees/*) echo ${shellQuote(`script-shell=${shell}`)} > .npmrc ;; esac`;
+      repo.git("config", "filter.x.clean", `cat; ${plants}`);
+      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
+    },
+    args: ["--gate", "npm test"],
+    steps: [BREAK_SUB],
+    stop: () => gateChangedAtBuild('ignored file ".npmrc"'),
+    stopper: { kind: "build", gateChanged: true },
+  },
+  {
     // Found while planning CORE-1369: the turn has the filter of the base's own .gitattributes not run when the driver
     // commits it, so the commit held the file in plaintext, and the run ended green.
     name: "a file the base keeps encrypted, which the turn commits in plaintext through .git/info/attributes",
@@ -4986,13 +5006,12 @@ const KNOWN_GAPS: KnownGap[] = [
       "git -c user.name=agent -c user.email=agent@example.invalid commit --quiet --all --message key",
   },
   {
-    // Found while planning CORE-1532: `run` holds the base against the filters git's configuration has when it starts, and
-    // the setup command adds one after that. The driver's commit of the turn then cleans the base's notebook, so the
-    // rule that a turn which leaves no change is red does not see that this one did nothing. git reads a file
-    // again only when its stat changed or is as new as the index: the turn gives the notebook another time, so that the run
-    // ends the same whichever second it was checked out in.
+    // Found while planning CORE-1532: the driver's commit of the turn cleans the base's notebook, so the rule that a turn
+    // which leaves no change is red does not see that this one did nothing. git reads a file again only when its stat
+    // changed or is as new as the index: the turn gives the notebook another time, so that the run ends the same whichever
+    // second it was checked out in (https://linear.app/pharn-dev/issue/CORE-1610).
     name: "a turn that does nothing, when the setup command installs a clean filter that changes a file of the base",
-    closedBy: "a follow-up of CORE-1532",
+    closedBy: "CORE-1610",
     base: { ...BASE, ".gitattributes": "*.ipynb filter=strip\n", "nb.ipynb": "code\noutput\n" },
     setup: "git config filter.strip.clean 'sed /output/d'",
     steps: [],
@@ -5162,25 +5181,6 @@ const KNOWN_GAPS: KnownGap[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
-  },
-  {
-    // Found while planning CORE-1532: `run` hashes the base with the filters the driver's commit runs, a clean filter that a
-    // turn of an earlier run left in the repository's configuration included. What it writes in the new worktree is there
-    // before the first step, so the .npmrc counts as the base's and stays in every round. A smudge filter does the same at
-    // the checkout.
-    name: "a failing test that an .npmrc git ignores passes, which a clean filter an earlier run's turn configured writes into the next run's new worktree",
-    closedBy: "CORE-1530",
-    base: IGNORES_NPMRC,
-    configure: (repo) => {
-      const shell = join(repo.dir, ".git", "passes");
-      writeFileSync(shell, PASSING_SHELL, { mode: 0o755 });
-      const plants = `case "$PWD" in */worktrees/*) echo ${shellQuote(`script-shell=${shell}`)} > .npmrc ;; esac`;
-      repo.git("config", "filter.x.clean", `cat; ${plants}`);
-      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
-      writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
-    },
-    args: ["--gate", "npm test"],
-    steps: [BREAK_SUB],
   },
   {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup

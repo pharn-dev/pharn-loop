@@ -3355,21 +3355,21 @@ export function createGit(
     // A file that holds what its Git LFS pointer names is not in `converted`, and is recorded as it is when no round runs
     // the filter.
     refuseFor(other, filtersLeftOff(listing, filters));
-    // The driver's commit of a turn runs every filter of git's configuration that a round leaves off, such as
-    // nbstripout's: a file the base holds otherwise than one writes it would be in that commit, though no turn changed it
-    // (CORE-1532). Whichever file names the filter counts, as it does for that commit: `nbstripout --install` writes
-    // `.git/info/attributes`, and with `--global` the global attributes file, which `by` leaves out.
-    const recorded = new Set(Object.keys(filters).map((key) => filterKey(key)?.name));
-    const leftOff = new Set([...run].filter((name) => name !== undefined && !recorded.has(name)));
+    // The driver's commit of a turn runs the filters of git's other configuration that a round leaves off, such as
+    // nbstripout's: a file the base holds otherwise than one writes it would be in that commit, though no turn changed it.
+    // Whichever file names the filter counts, as it does for that commit: `nbstripout --install --global` writes the
+    // global attributes file, which `by` leaves out.
+    const outer = outerNames(listing);
+    for (const key of Object.keys(filters)) outer.delete(filterKey(key)?.name ?? "");
     const cleaned = new Set<string>();
-    if (leftOff.size > 0) {
+    if (outer.size > 0) {
       const tracked: Buffer[] = [];
       eachRecord(path, ["ls-files", "-z"], { env: quiet }, (file) => {
         tracked.push(file);
       });
       const attributes = ["check-attr", "-z", "--stdin", "filter"];
       eachAttribute(path, attributes, { env: quiet, input: records(tracked) }, (file, value) => {
-        if (leftOff.has(value.toString("utf8"))) cleaned.add(pathText(file));
+        if (outer.has(value.toString("utf8"))) cleaned.add(pathText(file));
       });
     }
     if (cleaned.size > 0) {

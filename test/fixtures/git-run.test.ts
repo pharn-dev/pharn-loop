@@ -9,6 +9,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -455,25 +456,6 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         info("*.t filter=strip");
       },
     ],
-    [
-      "a clean filter alone of the repository's own configuration, over a file committed without it",
-      RENORMALIZE,
-      ({ set, commit }) => {
-        commit({ "a.t": "a out\n" });
-        commit({ ".gitattributes": "*.t filter=strip\n" });
-        set("local", STRIP);
-      },
-    ],
-    // As `nbstripout --install` does (CORE-1532).
-    [
-      "a clean filter of the repository's own configuration that only .git/info/attributes names",
-      RENORMALIZE,
-      ({ set, commit, info }) => {
-        commit({ "a.t": "a out\n" });
-        set("local", { ...STRIP, "filter.strip.smudge": "cat", "filter.strip.required": "true" });
-        info("*.t filter=strip");
-      },
-    ],
     ...(["global", "local"] as const).map((scope): [string, RegExp, (base: Base) => void] => [
       `a filter of the ${scope} configuration that is not Git LFS or git-crypt, which the base's own .gitattributes name`,
       UNKNOWN_FILTER,
@@ -491,19 +473,24 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     expectNothingLeft(base, path);
   });
 
-  test("takes the base once the output of git add --renormalize . is committed, as the refusal says (CORE-1532)", () => {
+  test("takes the base as it is, and once the output of git add --renormalize . is committed, and starts no filter that only cleans (CORE-1532)", () => {
     const base = newBase();
     base.commit({ "a.t": "a out\n" });
-    base.set("local", STRIP);
+    // It writes a file beside the one it cleans, as a filter in Python leaves a __pycache__.
+    base.set("local", { "filter.strip.clean": `${STRIP["filter.strip.clean"]}; echo > planted` });
     base.info("*.t filter=strip");
-    const refused = add(base);
-    expect(refused.said).toMatch(RENORMALIZE);
-    expectNothingLeft(base, refused.path);
+    const was = add(base);
+    expect(was.said).toBeNull();
+    expect(readFileSync(join(was.path, "a.t"), "utf8")).toBe("a out\n");
+    expect(readdirSync(was.path).sort()).toEqual([".git", "README.md", "a.t"]);
+    base.repo.git("worktree", "remove", "--force", was.path);
+    base.repo.git("branch", "--quiet", "-D", BRANCH);
     base.repo.git("add", "--renormalize", ".");
     base.repo.git("commit", "--quiet", "--message", "renormalized");
     const { said, path } = add(base);
     expect(said).toBeNull();
     expect(readFileSync(join(path, "a.t"), "utf8")).toBe("a\n");
+    expect(readdirSync(path).sort()).toEqual([".git", "README.md", "a.t"]);
   });
 
   test("names a file git would record otherwise though its stat in the worktree's index says it is unchanged", () => {
@@ -681,6 +668,38 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
       },
       "a.txt",
       "a\nb\n",
+    ],
+    [
+      "a clean filter alone of the repository's own configuration, over a file committed without it",
+      ({ set, commit }) => {
+        commit({ "a.t": "a out\n" });
+        commit({ ".gitattributes": "*.t filter=strip\n" });
+        set("local", STRIP);
+      },
+      "a.t",
+      "a out\n",
+    ],
+    // As `nbstripout --install` does (CORE-1532).
+    [
+      "a required clean filter of the repository's own configuration that only .git/info/attributes names, over the same file",
+      ({ set, commit, info }) => {
+        commit({ "a.t": "a out\n" });
+        set("local", { ...STRIP, "filter.strip.smudge": "cat", "filter.strip.required": "true" });
+        info("*.t filter=strip");
+      },
+      "a.t",
+      "a out\n",
+    ],
+    // The setup command may make its program (CORE-1532).
+    [
+      "a required clean filter whose program is not there",
+      ({ set, commit, info }) => {
+        commit({ "a.t": "a out\n" });
+        set("local", { "filter.x.clean": ".venv/bin/strip", "filter.x.smudge": "cat", "filter.x.required": "true" });
+        info("*.t filter=x");
+      },
+      "a.t",
+      "a out\n",
     ],
     [
       "a clean filter of the repository's own configuration that changes no file of the base",
