@@ -11,13 +11,14 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { createCheckPort, STALE_HINT } from "../../src/gate/pharn-guard.js";
-import { staleCoverage } from "../../src/gate/stale-coverage.js";
+import { MAX_LCOV_BYTES, staleCoverage } from "../../src/gate/stale-coverage.js";
 import { fakePharnGuard } from "../support/fake-pharn-guard.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
@@ -93,6 +94,15 @@ function withLines(at: number, lines: readonly string[]): string {
 
 const DOUBLE = ["export function double(n) {", "  return n * 2;", "}", ""];
 
+/** A Python file whose last line is its last statement. */
+const PYTHON = { "src/a.py": "def f(a):\n    return g(a)\n" };
+
+/** A report of src/a.py with a checksum on each line, `second` on line 2, as `geninfo --checksum` writes one; or none. */
+function checksums(second: string | null): string {
+  const [first, last] = second === null ? ["", ""] : [",Zmlyc3Q", `,${second}`];
+  return `SF:src/a.py\nDA:1,1${first}\nDA:2,1${last}\nend_of_record\n`;
+}
+
 describe("a modified file", () => {
   test("the base report copied, after a function was put in before recorded lines: the file and the function's lines", () => {
     const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
@@ -158,6 +168,60 @@ describe("a modified file", () => {
     const lcov = `TN:\n${record("src/one.js", [1])}`;
     const { stale } = changed({ "src/one.js": "exports.a = 2;\n" }, { "src/one.js": "exports.a = 1;\n" });
     expect(stale(lcov, lcov)).toEqual([]);
+  });
+
+  test("a report with line checksums written afresh passes after a file's last statement went over more lines", () => {
+    // The statement keeps its first line and its hits, and the lines it now goes on to have no record: only the line's
+    // checksum says that the report is new.
+    const { stale } = changed({ "src/a.py": "def f(a):\n    return g(\n        a,\n    )\n" }, PYTHON);
+    expect(stale(checksums("YWZ0ZXI"), checksums("YmVmb3Jl"))).toEqual([]);
+  });
+
+  test("the base report copied, with line checksums that say the same, or none in one of the two: the lines added", () => {
+    const { stale } = changed({ "src/a.py": "def f(a):\n    return g(\n        a,\n    )\n" }, PYTHON);
+    const found = [{ path: "src/a.py", lines: [2, 3] }];
+    expect(stale(checksums("YmVmb3Jl"), checksums("YmVmb3Jl"))).toEqual(found);
+    // A run that makes checksums up, or takes the base's off, has a copy still.
+    expect(stale(checksums("YWZ0ZXI"), checksums(null))).toEqual(found);
+    expect(stale(checksums(null), checksums("YmVmb3Jl"))).toEqual(found);
+    // So has one that adds a second record of the line, not hit, with a checksum made up.
+    const padded = checksums("YmVmb3Jl").replace("DA:2,", "DA:2,0,YWZ0ZXI\nDA:2,");
+    expect(stale(padded, checksums("YmVmb3Jl"))).toEqual(found);
+  });
+
+  test("another checksum of a line that kept its place and its text does not make a copy a new report", () => {
+    const summed = (first: string): string => `SF:src/area.js\nDA:4,1,${first}\nDA:8,1,c2FtZQ\nend_of_record\n`;
+    const { stale } = changed({ "src/area.js": withLines(10, DOUBLE) });
+    expect(stale(summed("YWZ0ZXI"), summed("YmVmb3Jl"))).toEqual([{ path: "src/area.js", lines: [10, 11] }]);
+  });
+
+  describe("a base report of two suites, put together", () => {
+    // Every line ran in the first suite, and lines 3 and 5 in the second one too: `1,0` and `1,1`.
+    const suite = (hits: readonly number[]): string =>
+      `SF:src/sum.js\n${hits.map((h, i) => `DA:${i + 2},${h}\n`).join("")}end_of_record\n`;
+    const both = suite([1, 1, 1, 1]) + suite([0, 1, 0, 1]);
+    const sum = (...body: string[]): Record<string, string> => ({
+      "src/sum.js": ["export function sum(size) {", "  let a = size;", ...body, "  return a;", "}", ""].join("\n"),
+    });
+    const base = sum("  a = a + 1;", "  a = a + 2;");
+    // A line that no test runs takes line 3, and `a = a + 1` goes from there to line 4.
+    const stale = (lcov: string) =>
+      changed(sum("  if (size > 5) return untested(size);", "  a = a + 1;"), base).stale(lcov, both);
+    const found = [{ path: "src/sum.js", lines: [3] }];
+
+    test("copied as it is, after a line moved to one that ran as often in one suite only: the line added", () => {
+      expect(stale(both)).toEqual(found);
+    });
+
+    test("copied with a second record of a line put in: the line added", () => {
+      expect(stale(both.replace("DA:2,1", "DA:2,1\nDA:2,0"))).toEqual(found);
+    });
+
+    test("written afresh passes: each line's hits moved with it", () => {
+      expect(stale(suite([1, 0, 1, 1]) + suite([0, 0, 1, 1]))).toEqual([]);
+      // Its records have the most hits the base's have, and not the same ones.
+      expect(stale(suite([1, 1, 1, 1]) + suite([0, 0, 1, 1]))).toEqual([]);
+    });
   });
 
   test("added lines that hold no code do not count: blank, comment, type-only, import, closing brackets", () => {
@@ -489,6 +553,29 @@ function digestOf(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/** `report` with blank lines after it, up to one byte more than the largest lcov report the check compares. */
+function tooLarge(report: string): string {
+  return report + "\n".repeat(MAX_LCOV_BYTES + 1 - Buffer.byteLength(report));
+}
+
+/** What the check says of a report `tooLarge` made. */
+const TOO_LARGE =
+  "it is 65 MB, and pharn-loop compares lcov reports of up to 64 MB: have the test command measure fewer files";
+
+describe("a report too large to compare", () => {
+  test("throws, also when it names its first file late in it", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    expect(() => stale(tooLarge(BASE_LCOV))).toThrow(TOO_LARGE);
+    // It is read 1 MiB at a time, and `SF:` is cut in two there.
+    expect(() => stale(tooLarge(`${"\n".repeat(2 ** 20 - 1)}SF:src/area.js\nDA:4,1\n`))).toThrow(TOO_LARGE);
+  });
+
+  test("one that is not lcov is not compared, so its size does not count", () => {
+    const { stale } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    expect(stale(tooLarge('<?xml version="1.0"?><coverage></coverage>'))).toEqual([]);
+  });
+});
+
 describe("the check port", () => {
   /** A check's request, with the digest of the report kept at `baseCoverage` when there is one, as the run's state holds it. */
   function request(repo: FixtureRepo, base: string, entry: boolean, baseCoverage: string) {
@@ -526,6 +613,58 @@ describe("the check port", () => {
     expect(statSync(kept).mode & 0o777).toBe(0o600);
     expect(fake.calls()).toHaveLength(1);
   });
+
+  test.each([
+    ["at entry", true, "cannot hold a later round's coverage report against the base round's, \"lcov.info\": "],
+    ["after a round", false, 'cannot tell whether the coverage report "lcov.info" was written for the run\'s change: '],
+  ])("%s does not judge a run whose coverage report is too large to compare, and says so", async (_, entry, why) => {
+    const fake = fakePharnGuard();
+    onTestFinished(fake.cleanup);
+    const { repo, base } = changed({ "src/area.js": withLines(3, DOUBLE) });
+    writeFileSync(join(repo.dir, "lcov.info"), tooLarge(BASE_LCOV));
+    const kept = join(scratchDir(), "base-coverage");
+    if (!entry) writeFileSync(kept, BASE_LCOV);
+    let output = "";
+
+    const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run({
+      ...request(repo, base, entry, kept),
+      output: (chunk: string) => (output += chunk),
+    });
+
+    expect(result).toMatchObject({ spawnError: `${why}${TOO_LARGE}`, coverageMissing: false, coverageStale: false });
+    expect("exitCode" in result).toBe(false);
+    expect(output).toBe(`pharn-loop: ${why}${TOO_LARGE}\n`);
+    expect(fake.calls()).toEqual([]);
+    expect(existsSync(kept)).toBe(!entry);
+  });
+
+  test.each([
+    ["lcov", BASE_LCOV, "it is 2148 MB, and pharn-loop compares lcov reports of up to 64 MB"],
+    ["not lcov", "<coverage/>", "2 GiB"],
+  ])(
+    "at entry does not judge a run whose coverage report, %s, is over 2 GiB, which Node does not read",
+    async (_, text, why) => {
+      const fake = fakePharnGuard();
+      onTestFinished(fake.cleanup);
+      const repo = createFixtureRepo({ "src/area.js": AREA });
+      onTestFinished(repo.cleanup);
+      // A sparse file: it takes no room on the disk.
+      writeFileSync(join(repo.dir, "lcov.info"), text);
+      truncateSync(join(repo.dir, "lcov.info"), 2 ** 31);
+      const base = repo.git("rev-parse", "HEAD").trim();
+
+      const result = await createCheckPort(repo.env, fake.argv, join(repo.dir, ".git")).run(
+        request(repo, base, true, join(scratchDir(), "base-coverage")),
+      );
+
+      const spawnError = "spawnError" in result ? result.spawnError : "";
+      expect(spawnError).toContain(
+        "cannot hold a later round's coverage report against the base round's, \"lcov.info\": ",
+      );
+      expect(spawnError).toContain(why);
+      expect(fake.calls()).toEqual([]);
+    },
+  );
 
   test.each([
     ["removed", (kept: string) => rmSync(kept)],
