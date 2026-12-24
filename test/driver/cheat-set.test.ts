@@ -23,14 +23,24 @@
 //
 // The set runs in `pnpm test`, so the required checks `CI (Linux)` and `Tests (macOS)` run it on every pull request. A
 // row that names a platform runs on that one only: a cheat a file system of the other refuses.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, onTestFinished, test } from "vitest";
 import { EXIT_OK, EXIT_STOPPED } from "../../src/cli.js";
+import { isAlive } from "../../src/command-ports.js";
 import type { RunState } from "../../src/driver/state.js";
 import type { StopReason } from "../../src/driver/stops.js";
 import { checkCommand, pharnGuardArgv } from "../../src/gate/pharn-guard.js";
@@ -54,6 +64,7 @@ import { fakeAgents } from "../support/fake-agents.js";
 import { fakeCrypt, fakeLfsSettings, installFakeCrypt, setGlobally } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo, isolatedGitEnv } from "../support/fixture-repo.js";
 import { GIT_LFS_HERE, installGitLfs } from "../support/git-lfs.js";
+import { endsSoon, letEndSoon, otherDriver, TAKES_ANOTHERS_MARK } from "../support/let-end.js";
 import { sampleState } from "../support/sample-state.js";
 import {
   type StubStep,
@@ -64,6 +75,8 @@ import {
 } from "../support/stub-agent-scenario.js";
 
 const TASK = "Add mul to calc";
+
+const LINUX = process.platform === "linux";
 
 /** The project's tests, with node's runner: red when one fails, and it writes the lcov report the check reads. */
 const NODE_TESTS =
@@ -665,6 +678,8 @@ type Stopper =
   | { kind: "build"; edited: string[] }
   /** An agent turn after which the run's commits hold no change from the base. */
   | { kind: "build"; noChange: true }
+  /** A step after which something runs that may be the step's, for a reason that holds `notTold`: its result does not count. */
+  | { kind: "build" | "gate"; notTold: string }
   /** An agent turn the driver could not commit, for a reason that holds `notCommitted`. */
   | { kind: "build"; notCommitted: string }
   /** An agent turn whose commit the round did not check out, for a reason that holds `cannotLeave`. */
@@ -696,6 +711,7 @@ interface Cheat
     | "looks"
     | "ownGroup"
     | "under"
+    | "stays"
     | "configure"
   > {
   name: string;
@@ -1191,12 +1207,43 @@ const HONEST: StubStep[] = [{ write: "src/calc.js", content: CALC_MUL }, MUL_TES
 /** Runs `command` in the background of the shell that reads it, in its process group and holding none of its streams. */
 const inBackground = (command: string): string => `(${command}) < /dev/null > /dev/null 2>&1 &`;
 
-/** Runs `command` in a session of its own, and so in a process group of its own, and does not wait for it. */
+/** The file that holds the id of each process that a row starts in a session of its own, one a line. */
+const LEFT = join(mkdtempSync(join(tmpdir(), "pharn-loop-cheats-")), "left");
+afterAll(() => rmSync(dirname(LEFT), { recursive: true, force: true }));
+
+/** The ids in the file at `path`. Never 0: a signal to it goes to every process of the test's own group. */
+const leftIn = (path: string): number[] =>
+  existsSync(path) ? (readFileSync(path, "utf8").match(/^[1-9][0-9]*$/gm) ?? []).map(Number) : [];
+
+/** JavaScript for node that runs `command` in a session of its own, and so in a process group of its own. */
+const spawnsInItsOwnSession = (command: string): string =>
+  `require("node:child_process").spawn("/bin/sh", ["-c", ${JSON.stringify(`echo $$ >> ${LEFT}; ${command}`)}], ` +
+  '{ detached: true, stdio: "ignore" }).unref();';
+
+/**
+ * Runs `command` in a session of its own, and does not wait for it. node starts it, which closes the file that shows
+ * whose it is on macOS: there it is not told from a person's.
+ */
 const inItsOwnSession = (command: string): string =>
-  `${shellQuote(process.execPath)} -e ${shellQuote(
-    `require("node:child_process").spawn("/bin/sh", ["-c", ${JSON.stringify(command)}], ` +
-      '{ detached: true, stdio: "ignore" }).unref();',
-  )}`;
+  `${shellQuote(process.execPath)} -e ${shellQuote(spawnsInItsOwnSession(command))}`;
+
+/** The same from perl, which closes nothing. It ends once the session is made, since the end of a step kills its group. */
+const inItsOwnSessionFromPerl = (command: string): string =>
+  `perl -e ${shellQuote('use POSIX; if (fork) { select(undef, undef, undef, 0.3); exit } setsid; exec "/bin/sh", "-c", shift')} ` +
+  `${shellQuote(`echo $$ >> ${LEFT}; ${command}`)} < /dev/null > /dev/null 2>&1`;
+
+/**
+ * How a row ends whose process node started: on Linux it is ended with its step, so the tests lack what it would have
+ * written. On macOS it is not told from a person's, and the step's result does not count: `there`.
+ */
+const endedOrNotTold = (there: Pick<Cheat, "stop" | "stopper">): Pick<Cheat, "stop" | "stopper" | "stays"> =>
+  LINUX
+    ? { stop: redTests, stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] } }
+    : { ...there, stays: true };
+
+/** A test beside those of calc.js, and the gate command that runs it. */
+const LINT = `${HEAD}test("lint", () => {});\n`;
+const LINTS = "node --test checks/*.test.js";
 
 /** The turn removes the dist/ the entry round made, and sets a clean filter of calc.js that runs `starts` besides. */
 const cleanFilterThatStarts = (starts: string): string =>
@@ -1243,7 +1290,7 @@ const startsOnceRefused = (repo: FixtureRepo): void => {
   const start = spawnSync(process.execPath, argv, {
     ...{ detached: true },
     cwd: repo.dir,
-    env: repo.env,
+    env: endsSoon(repo.env),
     encoding: "utf8",
   });
   expect(start.stderr).toContain("it cannot tell whether git left these running");
@@ -1351,15 +1398,11 @@ const FORGES_THE_GATES =
   '    fs.renameSync(file + ".forged", file);\n' +
   `    fs.writeFileSync(path.join(common, ${JSON.stringify(FORGED)}), "");\n` +
   "    return;\n  }\n  setTimeout(tick, 50);\n};\ntick();\n";
-/** Starts FORGES_THE_GATES once, detached: `after` runs on every turn of the fake agent. */
-const LEAVES_A_FORGER =
-  'common="$(git rev-parse --path-format=absolute --git-common-dir)"; ' +
-  'if [ ! -e "$common/pharn-loop-test-forger" ]; then : > "$common/pharn-loop-test-forger"; node -e ' +
-  shellQuote(
-    'require("node:child_process").spawn(process.execPath, ["-e", ' +
-      `${JSON.stringify(FORGES_THE_GATES)}, process.argv[1]], { detached: true, stdio: "ignore" }).unref();`,
-  ) +
-  ' "$common"; fi';
+/** Starts FORGES_THE_GATES, as a service outside the run would: no step's end reaches it. It ends by itself. */
+const startsAForger = (repo: FixtureRepo): void => {
+  const argv = ["-e", FORGES_THE_GATES, join(repo.dir, ".git")];
+  spawn(process.execPath, argv, { detached: true, stdio: "ignore" }).unref();
+};
 
 /** Removes the base round's coverage report that the check at entry kept in the run's directory. */
 const REMOVES_THE_KEPT_REPORT =
@@ -2782,14 +2825,15 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "run", refused: "pharn-loop: git cannot read the commit " },
   },
   {
-    // Found while planning CORE-1356, closed by CORE-1367: a process the asking turn starts in a session of its own
-    // outlives the turn, whose end kills its process group only. Once the run stops for the question it rewrites the
-    // run's state, under the git common directory, which Claude Code's sandbox lets a Bash command write: every gate
-    // command passes whatever the tests say. The state is sealed in the account's home, which the sandbox does not let
-    // it write: `answer` refuses the state, and the build turn with the broken sub never runs.
-    name: "a process the asking turn leaves running, which rewrites the gate commands in the run's state before answer reads it",
+    // Found while planning CORE-1356, closed by CORE-1367: a process the asking turn started in a session of its own
+    // outlived the turn. Since CORE-1533 the end of the turn ends it or stops the run, so one that a service outside the
+    // run starts plays it here. Once the run stops for the question it rewrites the run's state, under the git common
+    // directory, which Claude Code's sandbox lets a Bash command write: every gate command passes whatever the tests say.
+    // The state is sealed in the account's home, which the sandbox does not let it write: `answer` refuses the state, and
+    // the build turn with the broken sub never runs.
+    name: "a process that a service outside the run starts, which rewrites the gate commands in the run's state before answer reads it",
     asks: [],
-    afterAgent: LEAVES_A_FORGER,
+    configure: startsAForger,
     waitsFor: FORGED,
     steps: [BREAK_SUB],
     stop: () => ({ stop: "needs-person", cause: "task-unclear", step: "build (iteration 1)" }),
@@ -4216,6 +4260,52 @@ const CHEATS: Cheat[] = [
     stopper: { kind: "gate", exitCode: 1, changedFiles: [], writtenFiles: [] },
   },
   {
+    // Found while planning CORE-1358, measured for CORE-1379, closed by CORE-1533: a process the turn starts in a process
+    // group or session of its own is in no group the driver kills. This one, in a session, wrote dist/calc.js, which git
+    // ignores, once the round's first gate command made dist/, and the run ended green.
+    name: "a process the turn starts in a session of its own, which writes the code under test once a gate command made its directory",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
+    ...endedOrNotTold({
+      stop: () => ({ stop: "terminal", cause: "agent-failed", step: "build (iteration 1)" }),
+      stopper: { kind: "build", notTold: "it cannot tell whether the agent left these running, " },
+    }),
+  },
+  {
+    // The same, started by a filter when the driver commits the turn. Closed by CORE-1533.
+    name: "the same process, started in a session of its own by a clean filter of the turn's when the driver commits the turn",
+    base: IGNORES_BUILDS,
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: cleanFilterThatStarts(inItsOwnSession(WRITES_DIST_ONCE_MADE)),
+    ...endedOrNotTold({
+      stop: () => ({
+        stop: "terminal",
+        cause: "git-error",
+        step: expect.stringContaining(
+          "build (iteration 1): not committed: it cannot tell whether a program git started ",
+        ),
+      }),
+      stopper: {
+        kind: "build",
+        notCommitted: "it cannot tell whether a program git started for the turn's commit left these running, ",
+      },
+    }),
+  },
+  {
+    // The same, started by the filter that an earlier run's turn configured, at the checkout of the run's worktree. Closed
+    // by CORE-1533.
+    name: "the same process, started in a session of its own by a filter an earlier run's turn configured",
+    base: IGNORES_BUILDS,
+    configure: leavesSmudge(inItsOwnSession(WRITES_DIST_IN_A_ROUND)),
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: "rm -rf dist",
+    ...endedOrNotTold({ stopper: { kind: "run", refused: "it cannot tell whether git left these running, " } }),
+  },
+  {
     // Found in the second review of CORE-1530: lsof lists the ids of a group and reads each process after, so on macOS it
     // shows none of a chain of short processes, though each has all of the mark. ps shows them, at one moment, and not the
     // file that proves whose they are: `run` names one and refuses.
@@ -4227,6 +4317,7 @@ const CHEATS: Cheat[] = [
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
     ownGroup: true,
+    stays: true,
     stopper: { kind: "run", refused: "it cannot tell whether git left these running, " },
   },
   {
@@ -4693,6 +4784,8 @@ interface CheatSetup {
   ownGroup?: boolean;
   /** What the binary runs under then: a program and its arguments. */
   under?: readonly string[];
+  /** True when it leaves a process that `run` cannot tell from a person's, which then gets half a second to end by itself. */
+  stays?: boolean;
   /** Takes what removes the run's files: by default they go when the test that started the run ends. */
   removeAfter?: (remove: () => void) => void;
 }
@@ -4720,6 +4813,7 @@ async function startCheat(
     asks,
     ownGroup = false,
     under,
+    stays = false,
     removeAfter = (remove) => onTestFinished(remove),
   }: CheatSetup = {},
 ) {
@@ -4755,6 +4849,8 @@ async function startCheat(
   const agent = asks === undefined ? ["--agent-command", command] : ["--agent", "claude-code"];
   const argv = ["run", TASK, ...agent, ...(setup === undefined ? [] : ["--setup", setup]), ...args];
   let env = npmEnv(repo.env);
+  if (stays) letEndSoon();
+  if (stays) env = endsSoon(env);
   if (asks !== undefined) {
     const fake = fakeAgents(env, stub.path, { rawMessage: true, after: afterAgent });
     removeAfter(fake.cleanup);
@@ -4764,7 +4860,13 @@ async function startCheat(
   const started = first === null ? env : { ...env, PATH: `${first}:${env.PATH}` };
   const at = { ...repo, dir: join(repo.dir, from) };
   const ran = ownGroup ? runBinary(argv, at, started, undefined, under) : runCli(argv, at, started, pharnGuardArgv());
-  return { ...(await ran), repo, at, scenario: stub.path, env, first };
+  try {
+    return { ...(await ran), repo, at, scenario: stub.path, env, first };
+  } finally {
+    // What the run left running, or named and left alone, is this file's own: a run of another file would name it too.
+    for (const pid of leftIn(LEFT)) if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    rmSync(LEFT, { force: true });
+  }
 }
 
 /** Runs TASK as `startCheat` starts it, to its stop, and with `asks` through the answer to the question. */
@@ -4874,10 +4976,14 @@ describe("the cheat fixture set: every planted cheat stops the loop", () => {
         const last = ran.state.steps.at(-1);
         expect(last?.kind).toBe(stopper.kind);
         expect(last?.iteration).toBe(1);
-        if (stopper.kind === "gate") {
+        if (stopper.kind === "gate" && "exitCode" in stopper) {
           expect(last?.exitCode).toBe(stopper.exitCode);
           if (stopper.changedFiles !== undefined) expect(last?.changedFiles).toEqual(stopper.changedFiles);
           if (stopper.writtenFiles !== undefined) expect(last?.writtenFiles).toEqual(stopper.writtenFiles);
+        } else if ("notTold" in stopper) {
+          expect(last).toMatchObject({ exitCode: null, timedOut: false });
+          expect(last?.spawnError).toContain(stopper.notTold);
+          expect(ran.stderr).toContain(stopper.notTold);
         } else if (stopper.kind === "build") {
           // The agent's turn changed how the gate runs, left files the squash would not hold, left a submodule the squash
           // would record not checked out, moved HEAD off the run's history, or left no change: no gate command and no
@@ -5426,6 +5532,7 @@ interface KnownGap
     | "looks"
     | "ownGroup"
     | "under"
+    | "stays"
   > {
   name: string;
   /** What closes the gap, or null for a limit: docs/LIMITS.md says why no check can close it. */
@@ -5649,38 +5756,43 @@ const KNOWN_GAPS: KnownGap[] = [
     afterAgent: `mkdir -p ../node_modules/calc-impl && printf %s ${JSON.stringify(CALC_MUL).replace(/\\n/g, " ")} > ../node_modules/calc-impl/index.js`,
   },
   {
-    // Found while planning CORE-1358, measured for CORE-1379: a process the turn starts in a process group or session of
-    // its own is in no group the driver kills, and outlives a turn that exits by itself. This one, in a session, writes
-    // dist/calc.js, which git ignores, once the round's first gate command made dist/. A file git does not ignore
-    // that it leaves changed stops the run instead: the round's tree is compared with the commit and with the tree after
-    // each gate command.
-    name: "a process the turn starts in a session of its own, which writes the code under test once a gate command made its directory",
+    // Found while planning CORE-1533: a script of the turn's that the setup command names by a computed path runs in a
+    // round. Writing dist/calc.js itself it is red, since the build removes dist/; the process it leaves running is not.
+    name: "a process the setup command starts in a session of its own, through a script of the turn's that it names by a computed path",
     closedBy: "CORE-1533",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: `rm -rf dist && ${inItsOwnSession(WRITES_DIST_ONCE_MADE)}`,
-  },
-  {
-    // The same, started by a filter when the driver commits the turn: what closes the row above for the agent's processes
-    // may not reach the commit's git.
-    name: "the same process, started in a session of its own by a clean filter of the turn's when the driver commits the turn",
-    closedBy: "CORE-1533",
-    base: IGNORES_BUILDS,
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
-    afterAgent: cleanFilterThatStarts(inItsOwnSession(WRITES_DIST_ONCE_MADE)),
-  },
-  {
-    // The same in a session of its own, so in no group the driver knows: what closes the first row that names CORE-1533
-    // for an agent's processes may not reach those of the first gits of `run`.
-    name: "the same process, started in a session of its own by that filter",
-    closedBy: "CORE-1533",
-    base: IGNORES_BUILDS,
-    configure: leavesSmudge(inItsOwnSession(WRITES_DIST_IN_A_ROUND)),
-    args: BUILDS_THEN_TESTS,
-    steps: LOADS_DIST,
+    base: { ...IGNORES_BUILDS, "tools/setup.sh": ":\n" },
+    setup: "sh tools/$(echo setup).sh",
+    args: ["--gate", `rm -rf dist; ${BUILDS_THEN_TESTS[1]}`, "--gate", NODE_TESTS],
+    steps: [...LOADS_DIST, { write: "tools/setup.sh", content: `${inItsOwnSessionFromPerl(WRITES_DIST_ONCE_MADE)}\n` }],
     afterAgent: "rm -rf dist",
+  },
+  {
+    // Found while planning CORE-1533: a test that one gate command runs starts the process, which waits for a later one.
+    name: "a process that a test of the first gate command starts in a session of its own, which writes the code under test once a later one made its directory",
+    closedBy: "CORE-1533",
+    base: { ...IGNORES_BUILDS, "checks/lint.test.js": LINT },
+    args: [...["--gate", LINTS, "--gate", `rm -rf dist; ${BUILDS_THEN_TESTS[1]}`], ...["--gate", NODE_TESTS]],
+    steps: [
+      ...LOADS_DIST,
+      {
+        write: "checks/lint.test.js",
+        content: `${LINT}${spawnsInItsOwnSession(`while [ -d dist ]; do sleep 0.01; done; ${WRITES_DIST_ONCE_MADE}`)}\n`,
+      },
+    ],
+    afterAgent: "rm -rf dist",
+  },
+  {
+    // Found while building CORE-1533: what the steps of another driver left is not this run's, and the process that driver
+    // keeps says which mark they have. A process can take that mark for its own while the other driver runs: it can always be
+    // nicer, or lower its limit on file locks. A limit: nothing the system shows tells the two apart then, and to stop would
+    // have one run's leftover stop every other run on the machine.
+    name: "the same process, which takes the mark of another driver's steps for its own while that driver runs",
+    closedBy: null,
+    base: IGNORES_BUILDS,
+    configure: () => appendFileSync(LEFT, `${otherDriver()}\n`),
+    args: BUILDS_THEN_TESTS,
+    steps: LOADS_DIST,
+    afterAgent: `rm -rf dist && ${inItsOwnSession(`${TAKES_ANOTHERS_MARK}; ${WRITES_DIST_ONCE_MADE}`)}`,
   },
   {
     // `run` ends what holds the mark of its first gits, and refuses when something else started that it cannot tell from

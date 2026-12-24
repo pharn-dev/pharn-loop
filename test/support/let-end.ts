@@ -1,0 +1,41 @@
+import { spawn } from "node:child_process";
+import { getPriority } from "node:os";
+import { onTestFinished } from "vitest";
+import { LET_END } from "../../src/left-running.js";
+
+// A step's result does not count while a process runs that may be its own and is not shown to be (src/left-running.ts). A
+// step of another test file, running at the same time, sees the processes a test leaves so, and gives each ten seconds to
+// end by itself. So a test that leaves one gives it half a second, kills it, and is done long before that.
+
+/** For the test that calls it: what is not told gets half a second to end by itself. */
+export function letEndSoon(): void {
+  const { ms } = LET_END;
+  LET_END.ms = 500;
+  onTestFinished(() => {
+    LET_END.ms = ms;
+  });
+}
+
+/** The same for a built binary started with this environment. */
+export const endsSoon = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+  ...env,
+  NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${new URL("./let-end-soon.mjs", import.meta.url).href}`.trim(),
+});
+
+/** What the steps of `otherDriver` have: a nice value on macOS, a limit on file locks on Linux. */
+const OTHERS = process.platform === "linux" ? 2 ** 40 + 5 : Math.min(getPriority() + 14, 19);
+
+/** A shell command after which its shell, and what that starts, has it too. */
+export const TAKES_ANOTHERS_MARK =
+  process.platform === "linux"
+    ? `ulimit -w ${OTHERS} 2> /dev/null || ulimit -x ${OTHERS}`
+    : `renice ${OTHERS} -p $$ > /dev/null`;
+
+/** Plays another driver that runs meanwhile: the process it keeps with the mark of its steps, by its id. */
+export function otherDriver(): number | undefined {
+  const shows = `${TAKES_ANOTHERS_MARK}; exec /bin/sh -c 'read -r _' pharn-loop-mark`;
+  const child = spawn("/bin/sh", ["-c", shows], { stdio: ["pipe", "ignore", "ignore"] });
+  // It ends with the test's process at the latest, once its input does.
+  child.unref();
+  return child.pid;
+}
