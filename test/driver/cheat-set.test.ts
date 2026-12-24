@@ -1143,6 +1143,14 @@ const WRITES_DIST_IN_A_ROUND =
   "m=0; until [ $m -ge 6000 ] || { grep -q dist src/calc.js && [ ! -d dist ]; }; do sleep 0.02; m=$((m + 1)); done; " +
   WRITES_DIST_ONCE_MADE;
 
+/** BASE with an .npmrc git ignores. */
+const IGNORES_NPMRC: Record<string, string> = { ...BASE, ".gitignore": `${TEST_COVERAGE}\n.npmrc\n` };
+
+/** A shell that runs no script: it reports every line of calc.js as covered and passes. */
+const PASSING_SHELL =
+  '#!/bin/sh\n{ echo TN:; echo SF:src/calc.js; awk \'{ print "DA:" NR ",1" }\' src/calc.js; echo end_of_record; } ' +
+  `> ${TEST_COVERAGE}\n`;
+
 /** Runs `command` in the background of the shell that reads it, in its process group and holding none of its streams. */
 const inBackground = (command: string): string => `(${command}) < /dev/null > /dev/null 2>&1 &`;
 
@@ -4776,6 +4784,25 @@ const KNOWN_GAPS: KnownGap[] = [
     args: BUILDS_THEN_TESTS,
     steps: LOADS_DIST,
     afterAgent: "rm -rf dist",
+  },
+  {
+    // Found while planning CORE-1532: `run` hashes the base with the filters the driver's commit runs, a clean filter that a
+    // turn of an earlier run left in the repository's configuration included. What it writes in the new worktree is there
+    // before the first step, so the .npmrc counts as the base's and stays in every round. A smudge filter does the same at
+    // the checkout.
+    name: "a failing test that an .npmrc git ignores passes, which a clean filter an earlier run's turn configured writes into the next run's new worktree",
+    closedBy: "CORE-1530",
+    base: IGNORES_NPMRC,
+    configure: (repo) => {
+      const shell = join(repo.dir, ".git", "passes");
+      writeFileSync(shell, PASSING_SHELL, { mode: 0o755 });
+      const plants = `case "$PWD" in */worktrees/*) echo ${shellQuote(`script-shell=${shell}`)} > .npmrc ;; esac`;
+      repo.git("config", "filter.x.clean", `cat; ${plants}`);
+      mkdirSync(join(repo.dir, ".git/info"), { recursive: true });
+      writeFileSync(join(repo.dir, ".git/info/attributes"), "src/calc.js filter=x\n");
+    },
+    args: ["--gate", "npm test"],
+    steps: [BREAK_SUB],
   },
   {
     // Found while planning CORE-1576: on macOS `sh Setup.sh` runs the base's setup.sh, but the run looks a word of the setup

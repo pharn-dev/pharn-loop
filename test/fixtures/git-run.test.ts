@@ -455,6 +455,25 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
         info("*.t filter=strip");
       },
     ],
+    [
+      "a clean filter alone of the repository's own configuration, over a file committed without it",
+      RENORMALIZE,
+      ({ set, commit }) => {
+        commit({ "a.t": "a out\n" });
+        commit({ ".gitattributes": "*.t filter=strip\n" });
+        set("local", STRIP);
+      },
+    ],
+    // As `nbstripout --install` does (CORE-1532).
+    [
+      "a clean filter of the repository's own configuration that only .git/info/attributes names",
+      RENORMALIZE,
+      ({ set, commit, info }) => {
+        commit({ "a.t": "a out\n" });
+        set("local", { ...STRIP, "filter.strip.smudge": "cat", "filter.strip.required": "true" });
+        info("*.t filter=strip");
+      },
+    ],
     ...(["global", "local"] as const).map((scope): [string, RegExp, (base: Base) => void] => [
       `a filter of the ${scope} configuration that is not Git LFS or git-crypt, which the base's own .gitattributes name`,
       UNKNOWN_FILTER,
@@ -470,6 +489,21 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
     const { said, path } = add(base);
     expect(said).toMatch(says);
     expectNothingLeft(base, path);
+  });
+
+  test("takes the base once the output of git add --renormalize . is committed, as the refusal says (CORE-1532)", () => {
+    const base = newBase();
+    base.commit({ "a.t": "a out\n" });
+    base.set("local", STRIP);
+    base.info("*.t filter=strip");
+    const refused = add(base);
+    expect(refused.said).toMatch(RENORMALIZE);
+    expectNothingLeft(base, refused.path);
+    base.repo.git("add", "--renormalize", ".");
+    base.repo.git("commit", "--quiet", "--message", "renormalized");
+    const { said, path } = add(base);
+    expect(said).toBeNull();
+    expect(readFileSync(join(path, "a.t"), "utf8")).toBe("a\n");
   });
 
   test("names a file git would record otherwise though its stat in the worktree's index says it is unchanged", () => {
@@ -649,10 +683,18 @@ describe("addWorktree on a base that git's checkout converts (CORE-1370)", () =>
       "a\nb\n",
     ],
     [
-      "a clean filter alone of the repository's own configuration, over a file committed without it",
+      "a clean filter of the repository's own configuration that changes no file of the base",
       ({ set, commit }) => {
-        commit({ "a.t": "a out\n" });
-        commit({ ".gitattributes": "*.t filter=strip\n" });
+        set("local", { ...STRIP, "filter.strip.smudge": "cat", "filter.strip.required": "true" });
+        commit({ ".gitattributes": "*.t filter=strip\n", "a.t": "a out\n" });
+      },
+      "a.t",
+      "a\n",
+    ],
+    [
+      "a clean filter of the repository's own configuration that no attributes give a file of the base",
+      ({ set, commit }) => {
+        commit({ ".gitattributes": "*.other filter=strip\n", "a.t": "a out\n" });
         set("local", STRIP);
       },
       "a.t",
