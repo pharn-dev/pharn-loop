@@ -351,7 +351,7 @@
   not as hit or as not hit, from one run to the next. `--test-isolation=none` avoids it
   ([CORE-1388](https://linear.app/pharn-dev/issue/CORE-1388),
   [measured](../measurements/ignored-code-writers.md)).
-- **The cheat fixture set stops every cheat it plants but twenty-four, which it lists as known gaps.**
+- **The cheat fixture set stops every cheat it plants but twenty-seven, which it lists as known gaps.**
   `test/driver/cheat-set.test.ts` runs each cheat as a whole run: a fixture repository, the stub
   agent playing one turn that plants the cheat, node's test runner as the project's test command and
   the pinned pharn-guard with the strict policy. Test-first is off in each (`testFirst: never`): the
@@ -421,7 +421,11 @@
   `.git/info/attributes` or by emptying `.gitattributes`, and one it
   encrypts with another key. A file whose clean filter fails, which git would commit as it is on disk,
   stops the run `terminal (git-error)` right after the turn, also when the turn committed it itself,
-  or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A smudge filter the turn sets in your global configuration, which adds
+  or set `core.ignoreStat`, with which git does not read the file again (below, [CORE-1546](https://linear.app/pharn-dev/issue/CORE-1546)). A
+  turn that does nothing is red as one that left no change, though a clean filter would change a file of the base
+  ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)), also one that only the setup command installs, or
+  whose program it makes ([CORE-1610](https://linear.app/pharn-dev/issue/CORE-1610)). A `.npmrc` that git ignores,
+  which a clean filter of an earlier run's turn writes at the driver's commit, stops the run as a change of the gate. A smudge filter the turn sets in your global configuration, which adds
   code to a file of a submodule's commit when the setup command checks it out, makes the setup command red
   (below), so the run stops at its cap. Code that works only with what such a filter writes is red in the
   gate when the turn sets it in the submodule's own git directory, since the setup command's
@@ -600,6 +604,12 @@
     `run` checks its worktree out, before any turn, and nothing kills what it leaves running then
     ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). After a run of an agent you do not
     trust, read `.git/config` before you start another.
+  - **A failing test that a gate file passes, which an earlier run's clean filter writes when `run` starts.** When a
+    clean filter of your global configuration, other than Git LFS and git-crypt, covers a file of the base, `run`
+    reads the base with every filter your configuration has (below), one a turn of an earlier run set in the
+    repository's included. It can write a `.npmrc` that git ignores, whose `script-shell` passes every script,
+    into the new worktree before the first step. The file then counts as the base's and stays in every round
+    ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)).
   - **Code that loads a file the turn writes outside the run's worktree**, such as a package in a
     `node_modules` of a directory above it, where node looks too. A round starts from the commit alone
     in the worktree only. `--sandbox` ([CORE-735](https://linear.app/pharn-dev/issue/CORE-735))
@@ -675,6 +685,15 @@
   - **The same file, committed by the turn inside a submodule.** The turn makes that commit itself, and the
     driver, which runs no filter there, records it
     ([CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604)).
+  - **A turn that does nothing, when a clean filter writes a file beside the one it cleans.** Such a filter runs
+    when the driver commits the turn. The file it writes is then in the work tree and not in the commit, so
+    the turn counts as one that changed something, and the run ends green on an empty squash
+    ([CORE-1613](https://linear.app/pharn-dev/issue/CORE-1613)).
+  - **A turn that does nothing, when the setup command sets up git-crypt over a secret the base holds in plaintext.** A
+    limit. The driver's commit puts back a file that only a filter changed, but never one that git-crypt covers and the
+    commit before holds in plaintext, whoever set git-crypt up: a turn that encrypts a secret would otherwise have it
+    delivered in plaintext. So the run ends green on the secret, encrypted, which no turn did
+    ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)).
 - **Known gaps that the cheat fixture set does not hold yet.** A run can end green on each. One is
   in the next item: hidden characters in a Markdown file. One is in the item on the
   copy of its objects a run is judged on: a program that a turn of an earlier run left in the
@@ -999,8 +1018,18 @@
        any repository. A `process` the turn adds where the record
        has none turns a required filter off, so its checkout fails and the run stops
        `terminal (git-error)`. The driver's commit of a turn still runs every filter, so a filter that only
-       cleans, such as nbstripout's, keeps its work: the commit holds the notebook without its outputs,
-       and the round checks that out.
+       cleans, such as nbstripout's, keeps its work: the commit holds a notebook the turn wrote without its
+       outputs, and the round checks that out. A file the turn left as it was stays as the commit before it holds
+       it, though the filter would change it, also when the turn staged or committed it that way itself
+       ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). A file the turn moves is cleaned at its new path.
+       So is one whose conversion the turn asked for, though its bytes on disk are as they were: the commit's
+       `.gitattributes` give it another `filter`, or other line ends, than those of the commit before, or the turn set
+       the filter up or changed its program. The run then delivers a secret the turn put under git-crypt encrypted.
+       Not seen as the turn's: a filter set up in an earlier turn or by the setup command, and one a turn gives a file
+       in `.git/info/attributes` alone. A later turn that only has git clean such a file again leaves it as it was,
+       so a secret under an encrypting filter other than git-crypt can stay in plaintext: read the diff.
+       With git-crypt it is encrypted. The filter starts for a file that is put back as often as for one the turn
+       changed, so a turn that touches many of them can bring the commit to its limit of 30 minutes.
 
        Git LFS starts programs of its own settings too, and a turn can write those
        ([CORE-1380](https://linear.app/pharn-dev/issue/CORE-1380)), or change what they run. So at a round's
@@ -1087,12 +1116,17 @@
     the setup command and any agent turn, and leaves no worktree and no branch:
     1. when a filter other than Git LFS and git-crypt, or one of these two set up another way, such as
        git-crypt with `--key-file`, converts a file. Such a project, one that uses transcrypt for
-       example, cannot run. A filter that only cleans, such as nbstripout's, converts nothing at a
-       checkout and is not refused. Set up in your global or system configuration, it is when the base
-       holds a file it would change, such as a notebook with its outputs (3 below), whichever attributes file
-       names it, your own included: the driver's commit would change it too, though no turn did. Set up in the repository's own configuration, as
-       `nbstripout --install` does, such a base is taken, and the run's commit can hold that file changed. Nor can a base with files in Git LFS while any
-       configuration sets a Git LFS extension;
+       example, cannot run. Nor can a base with files in Git LFS while any configuration sets a Git LFS extension.
+       A filter that only cleans, such as nbstripout's, converts nothing at a checkout. Set up in the
+       repository's own configuration, as `nbstripout --install` does, it is not refused, also when the base
+       holds a file it would change, such as a notebook with its outputs: the run delivers that file as the base
+       holds it unless a turn changes it, puts it under the filter or sets the filter up
+       ([CORE-1532](https://linear.app/pharn-dev/issue/CORE-1532)). So a turn that only runs
+       `git add --renormalize` leaves no change. Set up in your global or system configuration, as with
+       `--global`, it is refused on such a base (3 below), whichever attributes file names it, your own
+       included, though the commit of a turn would now leave that file alone too. A `required` filter of the
+       repository's own configuration that does not work in the run's worktree can stop the run when the driver
+       commits a turn, though the turn left its files alone ([CORE-1614](https://linear.app/pharn-dev/issue/CORE-1614));
     2. when git wrote a file otherwise than the base holds it and none of the above explains it, such as
        through an attribute only in `.git/info/attributes` or in your own attributes file: commit the
        attribute in `.gitattributes`. So is a repository on a file system without symbolic links or
@@ -1102,8 +1136,10 @@
        base whose two hold the same contents is taken, but a turn that edits that file stops
        `terminal (git-error)`: git records the edit under one of the two names;
     3. when git would record a file otherwise from that checkout, such as one with CRLF line ends under a
-       `text` attribute: commit the output of `git add --renormalize .`. A project whose filter does not
-       give the same content back is named again after that, and cannot run. Every file is hashed again for this, also one a round would pass over
+       `text` attribute: run `git add --renormalize :/` anywhere in the checkout, after
+       `git sparse-checkout disable` in a sparse one, and commit the result. That works on a detached HEAD too, as
+       on a release tag: run from that commit. A file a filter still changes after that is named again: take
+       that filter out of git's configuration for the run, which leaves the base as it is. Every file is hashed again for this, also one a round would pass over
        because its stat did not change, so a base that some runs got through is refused now.
 
     This reads every file of the base twice, once per run, and runs the `clean` filter over every file one

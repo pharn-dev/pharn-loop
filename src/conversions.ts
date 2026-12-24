@@ -204,18 +204,31 @@ export function filtersLeftOff(listing: string, recorded: Readonly<Record<string
 /** The values git takes for true. It takes other numbers too: a filter `required` by one is only run once more. */
 const GIT_TRUE = /^(?:true|yes|on|1)$/i;
 
+/** The last value of each setting in `listing`. */
+function lastValues(listing: string): Map<string, string> {
+  return new Map(configRecords(listing).map(({ key, value }) => [key, value]));
+}
+
 /**
- * The filters git cleans a file with, by the last value of each setting in `listing`, and whether each is `required`: git
- * commits a file as it is when one that is not fails, and only its standard error says so (CORE-1546). git reads no `clean`
- * where a `process` is set, also one set to nothing.
+ * The program git cleans a file with, by the name of each filter that has one, by the last value of each setting in
+ * `listing`. git reads no `clean` where a `process` is set, also one set to nothing.
+ */
+export function cleanPrograms(listing: string): Map<string, string> {
+  const settings = lastValues(listing);
+  const names = new Set([...settings.keys()].flatMap((key) => filterKey(key)?.name ?? []));
+  const program = (name: string): string =>
+    settings.get(`filter.${name}.process`) ?? settings.get(`filter.${name}.clean`) ?? "";
+  return new Map([...names].map((name): [string, string] => [name, program(name)]).filter(([, value]) => value !== ""));
+}
+
+/**
+ * The filters git cleans a file with (cleanPrograms), and whether each is `required`: git commits a file as it is when one
+ * that is not fails, and only its standard error says so (CORE-1546).
  */
 export function cleaningFilters(listing: string): Map<string, boolean> {
-  const settings = new Map(configRecords(listing).map(({ key, value }) => [key, value]));
-  const names = new Set([...settings.keys()].flatMap((key) => filterKey(key)?.name ?? []));
-  const setting = (name: string, part: string): string => settings.get(`filter.${name}.${part}`) ?? "";
-  const program = (name: string): string => settings.get(`filter.${name}.process`) ?? setting(name, "clean");
-  const cleaning = [...names].filter((name) => program(name) !== "");
-  return new Map(cleaning.map((name) => [name, GIT_TRUE.test(setting(name, "required"))]));
+  const settings = lastValues(listing);
+  const required = (name: string): boolean => GIT_TRUE.test(settings.get(`filter.${name}.required`) ?? "");
+  return new Map([...cleanPrograms(listing).keys()].map((name) => [name, required(name)]));
 }
 
 /**
