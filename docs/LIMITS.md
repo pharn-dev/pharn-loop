@@ -1833,8 +1833,10 @@
   the directory they run in up, follow what a `.git` file and `commondir` name, and take `GIT_DIR`,
   `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_CEILING_DIRECTORIES` as git does. They do not read
   `core.worktree`, nor stop at the edge of a file system, and take a `.git` or `commondir` file of more
-  than 8 KiB, which no path needs, for one that names nothing. Then they run the git the run's state names, with
-  or without a `PATH`, so the git of their own `PATH` may be old, or missing. `resume` and `answer` read
+  than 8 KiB, which no path needs, for one that names nothing. A `.git` on the way up that you cannot
+  read, such as one in the subdirectory you start in, stops every command there, `run`, `host` and `init`
+  too: the error names it. Then the four run the git the run's state names, with or without a `PATH`, so
+  the git of their own `PATH` may be old, or missing. `resume` and `answer` read
   the version of the run's git first. When that git is no longer a program you can run, or is in a
   run's worktree, they refuse and change nothing: put a git back at that path to go on with the run,
   or `pharn-loop clean <id>` removes it. When it is older than 2.36.0, or its version cannot be
@@ -1856,28 +1858,31 @@
   that about with a line in the repository's configuration. Update that git where it is, or remove it.
   - No `pharn-loop` command runs a `git` of the `PATH` that is in your repository
     ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)): in the checkout, the main worktree, a
-    linked worktree or the git directory, in any directory above the one you run it in that holds a `.git`,
-    whatever that is, or reached through a symbolic link in one of these. A directory above that your
-    account's home is in does not count, so a repository of your dotfiles at `~` keeps your `~/.local/bin`.
-    An agent turn can have written it, as in the checkout's `node_modules/.bin`, which `npx` puts first. `host` and `init`
-    start no git at all, and find the repository from its files, as above. `run`, `resume`, `answer`,
-    `clean` and `status` pass over such an entry of the `PATH`, name the first one on standard error, and
-    find the next git; when there is none, `run` refuses, and so does `clean` for a run whose own git cannot
-    be used. The driver's git and pharn-guard then run without that entry, so a `python3` beside that
-    `git` is not the one that reads your Python tests. An entry of the repository that holds no `git`, such as
-    `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it, is passed over too,
-    and the next one, which may be older, judges the run: to use another, install it outside the
-    repository and put it on the `PATH`. So is a git of a repository around the project, such as Homebrew's
-    own when you work in a tap under `/opt/homebrew`: `/usr/bin/git` then judges the run. A run whose state
-    names a git in one of these places, but for a linked worktree, does not run it: `resume` and `answer`
-    refuse the run, and `status` and `clean` use the next git of the `PATH`. `run` records none there, so the
-    git itself most likely wrote it. `clean` then keeps the iterations of a green run unsquashed. A worktree record in the git directory that names a directory
+    linked worktree or the git directory, in the directory you run it in and any above it that holds a
+    `.git`, whatever that is, or reached through a symbolic link in one of these. A directory above that
+    your account's home is in does not count, so a repository of your dotfiles at `~` keeps your
+    `~/.local/bin`. An agent turn can have written it, as in the checkout's `node_modules/.bin`, which
+    `npx` puts first. `host` and `init` start no git at all, and find the repository from its files, as
+    above. `run`, `resume`, `answer`, `clean` and `status` pass over such an entry of the `PATH`, name the
+    first one on standard error, and find the next git; when there is none, `run` refuses, and so does
+    `clean` for a run whose own git cannot be used. The driver's git and pharn-guard then run without that
+    entry, so a `python3` beside that `git` is not the one that reads your Python tests; when it is the
+    only `python3`, each round that changes a Python test is red. An entry of the repository that holds no
+    `git`, such as `.venv/bin`, stays. A git you keep in the project, as flox or pixi install it, is
+    passed over too, and the next one, which may be older, judges the run: to use another, install it
+    outside the repository and put it on the `PATH`. A git of a repository around the project is passed
+    over the same way, such as Homebrew's own when you work in a tap under `/opt/homebrew`: `/usr/bin/git`
+    then judges the run. A run whose state names a git in one of these places, but for a linked worktree,
+    does not run it: `resume` and `answer` refuse the run, and `status` and `clean` use the next git of
+    the `PATH`. `run` records none there, so the git itself most likely wrote it. `clean` then keeps the
+    iterations of a green run unsquashed. A worktree record in the git directory that names a directory
     above your git, which a turn can write, has your git passed over too: the line names that directory.
-  - `init` asks no git where the root is, and does not read `core.worktree`: with that set, it writes its files
-    beside `.git` and not in the directory it names. Where git has no work tree, in a bare repository and past
-    the edge of a file system, it refuses, as git does. Neither `init` nor `host` asks who owns the repository (`safe.directory`). `host accept`
-    takes the directory that holds a `.git` for a work tree also when the configuration calls that repository
-    bare, and records nothing when your account's home is in it: use `--accept-host-execution` there.
+  - `init` asks no git where the root is, and does not read `core.worktree`: with that set, it writes its
+    files beside `.git` and not in the directory it names. Where git has no work tree, in a bare
+    repository and past the edge of a file system, it refuses, as git does. Neither `init` nor `host` asks
+    who owns the repository (`safe.directory`). `host accept` takes the directory that holds a `.git` for
+    a work tree also when the configuration calls that repository bare, and records nothing when your
+    account's home is in it: use `--accept-host-execution` there.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a
     relative or an empty entry on it, a program in the worktree, one the turn's commit holds or one a
     gate command writes there for a later one, can stand in for one a gate command names, and for the

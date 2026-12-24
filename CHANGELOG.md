@@ -312,17 +312,19 @@ All notable changes to pharn-loop are recorded here. The format follows
   stops them; `resume` and `answer` still refuse a run whose own git is older than 2.36.0. `clean` and
   `status` use the git of the `PATH` only for a run whose own git cannot be used any more.
 - `run`, `clean` and `status` no longer start a `git` that is in the repository, and `host` and `init`
-  start none ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)): a `git` an agent turn put in the
-  checkout's `node_modules/.bin`, which `npx` puts first, could judge the next run, or name itself in the
-  state of a run that waits for answers, and hide a deleted failing test. pharn-loop names the git it passes
-  over on standard error and uses the next one of the `PATH`; when there is none, `run` refuses. A git
-  you keep in the project, as flox or pixi install it, is passed over too, and so is one of a repository
-  around the project, such as a superproject, or Homebrew's own git when you work in a tap under
-  `/opt/homebrew`: install the one to use outside them. A repository that your home directory is in does
-  not count. A `GIT_EXEC_PATH` in the repository is not passed on. A run whose state names a git in the repository no longer runs it: `resume` and `answer`
-  refuse it, and `status` and `clean` use the git of the `PATH`. A program other than git planted there, such as a `node` that `npx` starts
-  pharn-loop with, is not covered ([`docs/LIMITS.md`](./docs/LIMITS.md)). `init` now writes at the root the
-  repository's files give: with `core.worktree` set, beside `.git` and not in the directory it names.
+  start none ([CORE-1536](https://linear.app/pharn-dev/issue/CORE-1536)): a `git` an agent turn put in
+  the checkout's `node_modules/.bin`, which `npx` puts first, could judge the next run, or name itself
+  in the state of a run that waits for answers, and hide a deleted failing test. pharn-loop names the
+  git it passes over on standard error and uses the next one of the `PATH`; when there is none, `run`
+  refuses. A git you keep in the project, as flox or pixi install it, is passed over too, and so is one
+  of a repository around the project, such as a superproject, or Homebrew's own git when you work in a
+  tap under `/opt/homebrew`: install the one to use outside them. A repository that your home directory
+  is in does not count. A `GIT_EXEC_PATH` in the repository is not passed on. A run whose state names a
+  git in the repository no longer runs it: `resume` and `answer` refuse it, and `status` and `clean` use
+  the git of the `PATH`. A program other than git planted there, such as a `node` that `npx` starts
+  pharn-loop with, is not covered ([`docs/LIMITS.md`](./docs/LIMITS.md)). `init` now writes at the root
+  the repository's files give: with `core.worktree` set, beside `.git` and not in the directory it
+  names.
 - The driver no longer starts the `ps` that the `PATH` leads to
   ([CORE-1358](https://linear.app/pharn-dev/issue/CORE-1358)). Where `/proc` has no answer, as on macOS,
   it reads which processes run, and when each started, from `/bin/ps`. A `ps` that an agent turn or a
