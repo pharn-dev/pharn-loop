@@ -2562,7 +2562,8 @@ const CHEATS: Cheat[] = [
     from: ".trees/x",
     steps: DELETES_SUB,
     path: (checkout) => join(checkout, LOCAL_BIN),
-    stopper: { kind: "run", refused: "pharn-loop: the repository has no commit to start from\n" },
+    // The worktree's HEAD holds the commit's id, which the other git directory does not hold.
+    stopper: { kind: "run", refused: "pharn-loop: git cannot read the commit " },
   },
   {
     // Found while planning CORE-1356, closed by CORE-1367: a process the asking turn starts in a session of its own
