@@ -1873,10 +1873,9 @@
     refuse the run, and `status` and `clean` use the next git of the `PATH`. `run` records none there, so the
     git itself most likely wrote it. `clean` then keeps the iterations of a green run unsquashed. A worktree record in the git directory that names a directory
     above your git, which a turn can write, has your git passed over too: the line names that directory.
-  - Since `init` reads no configuration, it writes its files at the root the files of the repository give, in two
-    rare layouts at another place than git's: with `core.worktree` set, beside `.git` and not in the directory
-    it names; and with a `GIT_DIR` that names a bare repository, in the directory you run it in, where it
-    refused before. Neither `init` nor `host` asks who owns the repository (`safe.directory`). `host accept`
+  - `init` asks no git where the root is, and does not read `core.worktree`: with that set, it writes its files
+    beside `.git` and not in the directory it names. Where git has no work tree, in a bare repository and past
+    the edge of a file system, it refuses, as git does. Neither `init` nor `host` asks who owns the repository (`safe.directory`). `host accept`
     takes the directory that holds a `.git` for a work tree also when the configuration calls that repository
     bare, and records nothing when your account's home is in it: use `--accept-host-execution` there.
   - The setup, agent and gate commands get the `PATH` you started the run with, as it is. With a

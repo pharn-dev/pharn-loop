@@ -20,8 +20,10 @@ import { guardOf, type RepositoryPlaces } from "./worktree-path.js";
 // all for the same reason, and `run` finds here which directories no git may come from (`placesOf`, CORE-1536).
 //
 // It finds what git finds (gitrepository-layout, and GIT_DIR in git's manual), with two differences, since it reads no
-// configuration: `core.worktree` does not move the root, and a GIT_DIR that names a bare repository is not refused. Nor
-// does it stop at the edge of a file system, or ask who owns the repository (`safe.directory`): the run's git asks that.
+// configuration: `core.worktree` does not move the root, and a bare repository that GIT_DIR or a `.git` file names is not
+// refused. Nor does it stop at the edge of a file system, or ask who owns the repository (`safe.directory`): the run's git
+// asks that. `init` writes at the root and has no git to ask, so it refuses a bare repository and stops at that edge, as
+// git does (`writableRoot`).
 // An entry it cannot read, but for a ceiling and a worktree record, is an error, where git can pass over it.
 // A wrong answer, or one that a file a turn wrote leads to, goes no further than here: a run's seal is kept under a name
 // made from the git common directory (src/run-seal.ts), so a state found in another one is refused. That name is made from
@@ -45,6 +47,12 @@ export interface Repository {
  */
 const MAX_POINTER_BYTES = 8 * 1024;
 
+/** The most bytes a configuration file is read of. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
+
+/** A value that git reads as true. */
+const GIT_TRUE = /^(?:true|yes|on|[1-9]\d*)$/i;
+
 /** The most symbolic links one path is followed through, as Linux follows: a path that leads back to itself has no end. */
 const MAX_LINKS = 40;
 
@@ -54,6 +62,39 @@ const MAX_LINKS = 40;
  * directory rather than a work tree, when a `.git` file names no git directory, and when a file cannot be read.
  */
 export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository {
+  const { root, commonDir } = located(cwd, env);
+  return { root, commonDir };
+}
+
+/**
+ * The root of the repository `cwd` is in, as `findRepository` finds it, for `init` to write at. Throws where git has no
+ * work tree there, so nothing is written that cannot be committed: past the edge of a file system, unless
+ * GIT_DISCOVERY_ACROSS_FILESYSTEM has git go on, and at a repository that its configuration calls bare.
+ */
+export function writableRoot(cwd: string, env: NodeJS.ProcessEnv): string {
+  const { root, commonDir, gitDir, dotGitIn } = located(cwd, env);
+  if (env.GIT_WORK_TREE) return root;
+  const goesOn = GIT_TRUE.test(env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "");
+  if (dotGitIn !== null && !goesOn && statSync(dotGitIn).dev !== statSync(cwd).dev) {
+    throw new Error(`not inside a git work tree: ${dotGitIn}, which holds .git, is on another file system`);
+  }
+  // A linked worktree's own git directory is another one than the repository's, which may be bare.
+  if (gitDir === commonDir && isBare(commonDir)) {
+    throw new Error(`not inside a git work tree: ${commonDir} is a bare repository`);
+  }
+  return root;
+}
+
+/** True when the configuration of the repository at `commonDir` says `bare = true`, as `git clone --bare` writes it. */
+function isBare(commonDir: string): boolean {
+  // git reads the second file after the first, and the last value counts: `git sparse-checkout` moves the setting there.
+  const texts = ["config", "config.worktree"].map((name) => textOf(join(commonDir, name), MAX_CONFIG_BYTES) ?? "");
+  const last = [...texts.join("\n").matchAll(/^[ \t]*bare[ \t]*=[ \t]*(\w+)/gim)].at(-1)?.[1];
+  return GIT_TRUE.test(last ?? "");
+}
+
+/** `findRepository`'s answer, with the git directory it found, and the directory whose `.git` led there, null with GIT_DIR. */
+function located(cwd: string, env: NodeJS.ProcessEnv): Repository & { gitDir: string; dotGitIn: string | null } {
   const here = realpathSync.native(cwd);
   const workTree = env.GIT_WORK_TREE;
   const named = workTree === undefined || workTree === "" ? null : realPathOf(joined(here, workTree));
@@ -61,17 +102,17 @@ export function findRepository(cwd: string, env: NodeJS.ProcessEnv): Repository 
     const isNamed = env.GIT_DIR !== "" && statOf(joined(here, env.GIT_DIR)) !== null;
     const gitDir = isNamed ? followed(pathFrom(here, env.GIT_DIR)) : null;
     const commonDir = gitDir === null ? null : commonDirOf(gitDir, here, env);
-    if (commonDir === null) {
+    if (gitDir === null || commonDir === null) {
       throw new Error(`cannot find the repository: GIT_DIR names no git directory: ${JSON.stringify(env.GIT_DIR)}`);
     }
-    return { root: named ?? here, commonDir };
+    return { root: named ?? here, commonDir, gitDir, dotGitIn: null };
   }
   const ceilings = (env.GIT_CEILING_DIRECTORIES ?? "").split(delimiter).filter(isAbsolute).flatMap(ceilingAt);
   for (let dir = here; ; dir = dirname(dir)) {
     const at = join(dir, ".git");
     const gitDir = followed(at);
     const commonDir = gitDir === null ? null : commonDirOf(gitDir, here, env);
-    if (commonDir !== null) return { root: named ?? dir, commonDir };
+    if (gitDir !== null && commonDir !== null) return { root: named ?? dir, commonDir, gitDir, dotGitIn: dir };
     // git passes over a directory named .git that is no git directory, and stops at such a file.
     if (gitDir !== at) throw new Error(`cannot find the repository: ${at} names no git directory`);
     if (commonDirOf(dir, here, env) !== null) {
@@ -211,15 +252,15 @@ function realPathOf(path: string): string {
 }
 
 /**
- * The text of the regular file at `path`, or null when none is there, or one of more than MAX_POINTER_BYTES. Opened
+ * The text of the regular file at `path`, or null when none is there, or one of more than `largest` bytes. Opened
  * without blocking: a process a turn left running can put a FIFO in the git directory, which must not hold the command.
  */
-function textOf(path: string): string | null {
+function textOf(path: string, largest: number = MAX_POINTER_BYTES): string | null {
   const fd = absentAsNull(() => openSync(path, constants.O_RDONLY | constants.O_NONBLOCK));
   if (fd === null) return null;
   try {
     const stat = fstatSync(fd);
-    return stat.isFile() && stat.size <= MAX_POINTER_BYTES ? readFileSync(fd, "utf8") : null;
+    return stat.isFile() && stat.size <= largest ? readFileSync(fd, "utf8") : null;
   } finally {
     closeSync(fd);
   }

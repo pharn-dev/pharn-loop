@@ -322,8 +322,7 @@ All notable changes to pharn-loop are recorded here. The format follows
   not count. A `GIT_EXEC_PATH` in the repository is not passed on. A run whose state names a git in the repository no longer runs it: `resume` and `answer`
   refuse it, and `status` and `clean` use the git of the `PATH`. A program other than git planted there, such as a `node` that `npx` starts
   pharn-loop with, is not covered ([`docs/LIMITS.md`](./docs/LIMITS.md)). `init` now writes at the root the
-  repository's files give: with `core.worktree` set, beside `.git` and not in the directory it names, and
-  with a `GIT_DIR` that names a bare repository, in the current directory, where it refused before.
+  repository's files give: with `core.worktree` set, beside `.git` and not in the directory it names.
 - The driver no longer starts the `ps` that the `PATH` leads to
   ([CORE-1358](https://linear.app/pharn-dev/issue/CORE-1358)). Where `/proc` has no answer, as on macOS,
   it reads which processes run, and when each started, from `/bin/ps`. A `ps` that an agent turn or a

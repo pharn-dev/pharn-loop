@@ -109,7 +109,7 @@ import {
   placementOf,
   RUNNER_VARIABLE,
 } from "./place.js";
-import { checkoutsAbove, findRepository, placesOf, type Repository } from "./repository.js";
+import { checkoutsAbove, findRepository, placesOf, type Repository, writableRoot } from "./repository.js";
 import { SEAL_HOME_ADVICE, sealPlace } from "./run-seal.js";
 import { criteriaOf, MAX_TASK_BYTES, NEEDS_ANSWERS, NEEDS_TASK, readTask, type TaskSource } from "./task.js";
 import { isTestFile } from "./test-files.js";
@@ -1136,7 +1136,7 @@ function init(
   const unknown = given.find((agent) => !Object.hasOwn(AGENT_SKILLS, agent));
   if (unknown !== undefined) return usageError(io, `--agent takes one of ${names.join(", ")}, not ${shown(unknown)}`);
   // No git is started, as in `host` (CORE-1536).
-  const { root } = findRepository(context.cwd, context.env);
+  const root = writableRoot(context.cwd, context.env);
   // Without --agent, the agents whose skill is installed already, found through no symbolic link.
   const agents = [...new Set(given)];
   if (agents.length === 0) agents.push(...installedAgents(root));
