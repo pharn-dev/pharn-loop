@@ -263,11 +263,24 @@ export interface Ports {
   store: Store;
   /**
    * Commits every change in the work tree at `root`, even when there is none, with the filters `conversions` recorded
-   * before the run's first step. `before` is the commit the turn started from: a filter that fails on a file the turn
-   * changed since is a failure too. Rejects when it cannot, or when it has not ended at its limit: the error's `cause`,
+   * before the run's first step. `before` is the commit the turn started from: a file the turn left as it was stays as
+   * `before` holds it, though another filter would change it, unless the turn put it under that filter or set the filter
+   * up, which `programs`, what the `cleanPrograms` port gave just before the turn, says. A filter that fails on a file the
+   * turn changed since is a failure too. Rejects when it cannot, or when it has not ended at its limit: the error's `cause`,
    * when it is a text, is the one line that says why, which the stop shows.
    */
-  commit: (root: string, message: string, conversions: Conversions, before: string) => Promise<void>;
+  commit: (
+    root: string,
+    message: string,
+    conversions: Conversions,
+    before: string,
+    programs: ReadonlyMap<string, string>,
+  ) => Promise<void>;
+  /**
+   * The program git's configuration cleans files with in the work tree at `root`, by the name of each filter that has one.
+   * Throws when git cannot read it.
+   */
+  cleanPrograms: (root: string) => ReadonlyMap<string, string>;
   /**
    * Leaves in the work tree at `root` its commit and nothing else, as a new checkout holds it: every other file, those
    * git ignores included, is removed, and every file of the commit is written, whatever sparse checkout is set. The

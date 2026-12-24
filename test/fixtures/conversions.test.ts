@@ -493,7 +493,7 @@ describe("a base no round could judge is refused (CORE-1370)", () => {
         repo.git("add", ".gitattributes");
         repo.git("commit", "--quiet", "--message", "text");
       },
-      /^git would record "x\.txt" otherwise than the base holds it once checked out: .* git add --renormalize \. and run again\. /,
+      /^git would record "x\.txt" otherwise than the base holds it once checked out: .* git add --renormalize :\/ in the checkout, .* and run again\. /,
     ],
     [
       "a filter that is not Git LFS or git-crypt",

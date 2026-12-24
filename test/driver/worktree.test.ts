@@ -612,9 +612,9 @@ describe("a run's worktree and branch", () => {
       {
         files: { "code.txt": "ok\n", "crlf.txt": "a\r\nb\r\n" },
         configure: (repo) => commitAttributes(repo, "crlf.txt text"),
-        says: ['git would record "crlf.txt" otherwise than the base holds it', "git add --renormalize ."],
+        says: ['git would record "crlf.txt" otherwise than the base holds it', "git add --renormalize :/"],
         remedy: (repo) => {
-          repo.git("add", "--renormalize", ".");
+          repo.git("add", "--renormalize", ":/");
           repo.git("commit", "--quiet", "--message", "renormalized");
         },
       },
