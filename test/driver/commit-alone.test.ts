@@ -34,6 +34,7 @@ import {
 import { expectedHead } from "../support/expected-prompt.js";
 import { fakeLfsSettings, installFakeCrypt, lfsThatRuns, setGlobally } from "../support/fake-filters.js";
 import type { FixtureRepo } from "../support/fixture-repo.js";
+import { oldTree } from "../support/forged-tree.js";
 import { type StubStep, stubAgentCommand, writeScenario } from "../support/stub-agent-scenario.js";
 import { waitFor } from "../support/wait.js";
 
@@ -112,24 +113,6 @@ test("a round holds the turn's commit and what the setup command installs, and n
   expect(first).toMatchObject({ timeoutMs: null, changedFiles: null });
   expect(later).toMatchObject({ timeoutMs: 120_000, changedFiles: [] });
 });
-
-/**
- * Commits gen/, whose tree git wrote with zero-padded modes for directories, or with a file's mode as 100664, as trees in
- * old histories have them: git reads the same files there, and writes them under another id when it writes that tree.
- */
-function oldTree(repo: FixtureRepo, [directory, file]: [string, string]): void {
-  const git = (args: string[], input?: string | Buffer): string =>
-    execFileSync("git", args, { cwd: repo.dir, env: repo.env, input, encoding: "utf8" }).trim();
-  const blob = git(["hash-object", "-w", "--stdin"], "x\n");
-  const tree = (mode: string, name: string, id: string): string =>
-    git(
-      ["hash-object", "-t", "tree", "-w", "--stdin", "--literally"],
-      Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]),
-    );
-  const gen = tree(directory, "sub", tree(file, "x.txt", blob));
-  const root = git(["mktree"], `${git(["ls-tree", "HEAD"])}\n040000 tree ${gen}\tgen\n`);
-  git(["reset", "--quiet", "--hard", git(["commit-tree", root, "-p", "HEAD", "-m", "an old tree"])]);
-}
 
 test.each([
   ["a directory's mode as 040000", ["040000", "100644"]],

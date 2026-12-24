@@ -10,7 +10,7 @@ import { createGit } from "../../src/git.js";
 import { copyRepositoryObjects } from "../../src/objects.js";
 import { fakeLfsSettings, installFakeCrypt } from "../support/fake-filters.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
-import { type Forged, forgeObject, forgeTree } from "../support/forged-tree.js";
+import { type Forged, forgeObject, forgeTree, oldTree } from "../support/forged-tree.js";
 
 const FORGE_PACKS = fileURLToPath(new URL("../support/forge-packs.mjs", import.meta.url));
 
@@ -117,6 +117,12 @@ describe("addWorktree with a copy of the base's trees", () => {
     renameSync(join(repo.dir, ".git"), join(repo.dir, "meta.git"));
     if (name !== "GIT_DIR") writeFileSync(join(repo.dir, ".git"), "gitdir: meta.git\n");
     expect(add({ ...repo, env: { ...repo.env, ...variables } }, objects).files).toEqual({});
+  });
+
+  test("takes a base whose trees have the modes an older git wrote, 040000 and 100664", async () => {
+    const repo = newRepo();
+    oldTree(repo, ["040000", "100664"]);
+    expect(add(repo, await treesOf(repo)).files).toEqual({});
   });
 
   test("says that git read another object, not to commit an attribute, for a file only the worktree's git reads so", async () => {
