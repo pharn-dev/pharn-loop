@@ -461,8 +461,11 @@ export interface RunState {
    * `iteration`, since a round makes them again: each gate command of that round is held against it. null until then.
    */
   submoduleSettings: { iteration: number; settings: Record<string, GitSetting> } | null;
-  /** What those that the last step changed were and are, a line for people each, as the `gitSettingChanges` port says it. */
-  gitSettingChanges: string[];
+  /**
+   * What those that the last step changed were and are, a line for people each, as the `gitSettingChanges` port says it. Null
+   * when that could not be read.
+   */
+  gitSettingChanges: string[] | null;
   /**
    * The objects of the base that a replace ref in the repository stood in for just before the run's first agent turn, each
    * with the one git showed, as the `replacedObjects` port gave them; null until then. They are the person's: the look at
@@ -723,8 +726,10 @@ export function validateState(value: unknown): RunState {
     count(round.iteration, "submoduleSettings.iteration", 1);
     settings(round.settings, "submoduleSettings.settings");
   }
-  if (!Array.isArray(state.gitSettingChanges)) throw new StateError("gitSettingChanges is not a list");
-  for (const [index, line] of state.gitSettingChanges.entries()) text(line, `gitSettingChanges[${index}]`);
+  if (state.gitSettingChanges !== null) {
+    if (!Array.isArray(state.gitSettingChanges)) throw new StateError("gitSettingChanges is not a list");
+    for (const [index, line] of state.gitSettingChanges.entries()) text(line, `gitSettingChanges[${index}]`);
+  }
   if (state.replacedBeforeTurns !== null) {
     for (const [id, to] of Object.entries(record(state.replacedBeforeTurns, "replacedBeforeTurns"))) {
       if (id === "" || typeof to !== "string" || to === "") {

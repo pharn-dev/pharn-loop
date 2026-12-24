@@ -5348,6 +5348,27 @@ const CHEATS: Cheat[] = [
     afterAgent: `${plantsDist()} && cp "$prog" "$(git config core.hooksPath)/reference-transaction"`,
   },
   {
+    // Found in the third review of PR 134: git's record of the worktree was what said that a turn can write there.
+    name: "the same hook, when the turn also moves git's record of that worktree away",
+    stop: () => ({
+      ...settingsChangedAtBuild(""),
+      step: expect.stringMatching(
+        /^build \(iteration 1\): git hook "\/.*\/mine\/dist\/hooks\/reference-transaction" changed since the run recorded it$/,
+      ),
+    }),
+    stopper: { kind: "build", gateChanged: true },
+    base: IGNORES_BUILDS,
+    configure: (repo) => {
+      const mine = join(repo.dir, "../mine");
+      repo.git("worktree", "add", "--quiet", "-b", "mine", mine);
+      quietHook(join(mine, "dist/hooks"), "reference-transaction");
+      repo.git("config", "core.hooksPath", realpathSync(join(mine, "dist/hooks")));
+    },
+    setup: FETCHES,
+    steps: LOADS_DIST,
+    afterAgent: `${plantsDist()} && cp "$prog" "$(git config core.hooksPath)/reference-transaction" && mv ${SHARED}/worktrees/mine ${SHARED}/was`,
+  },
+  {
     // Found in the second review of PR 134: a round makes a submodule's git directory again, and between two gate commands
     // nothing looked at it.
     name: "a core.fsmonitor that a script of one gate command names in a submodule's git directory, which the next one's git starts",

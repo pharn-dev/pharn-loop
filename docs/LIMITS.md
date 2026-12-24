@@ -1539,7 +1539,8 @@
     decide what git runs and says in the setup and gate commands: each file of `.git/hooks`, a `.sample` that changes included, and of
     the directory `core.hooksPath` names; each setting of `.git/config`, of `config.worktree` and of the files they
     include, whatever an include's condition says; `.git/info/attributes` and `grafts`; and each file in the repository's git directory
-    or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper. Where a
+    or in one of its worktrees that a setting of yours or a `GIT_` variable names, such as a credential helper. A worktree
+    that was there at the record counts to the end of the run, also when git's record of it is moved away. Where a
     symbolic link leads counts, and so does a directory that cannot be listed. So do the hooks, settings and attributes in
     the git directory of each submodule checked out in the run's worktree, from one gate command of a round to the next: a
     round makes those directories again. Nothing is turned off, and nothing in your repository is written: your
@@ -1566,7 +1567,9 @@
       that only your account may read, holds a hash and the same text. No value is in either for a key that names a password, a token, a key, a header, a proxy or a
       helper, or a value that looks like one: it says `(value not shown)`. A URL is shown without its user and its
       query. A secret that nothing of this tells is shown and stored. A short secret can be guessed from its hash.
-    - **What to do then.** The run is over. What the turn wrote stays in the run's worktree as it left it, and the driver commits none of it; after a setup or a
+    - **What to do then.** The run is over. What the turn wrote stays in the run's worktree as it left it, and the driver commits none of it: the summary says so and
+      names the worktree. `pharn-loop clean` keeps such a run, and `pharn-loop clean <id>` removes it with that work, and says
+      so: copy the work out first, or commit it there. After a setup or a
       gate command the branch holds the turn's work. Look at each change. Undo what you do not
       want, with `git config --unset <name>` or by removing the hook, and start a new run: what is still there then is
       taken for yours. Where `answer` or `resume` refused, undo the change and call it again, and the same run goes on.

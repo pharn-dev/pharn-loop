@@ -185,6 +185,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   - **A setup command has to write the same hooks and settings each time**: one that puts a time in a hook stops the run.
   - A hook that a build or fix turn writes where git ignores it in the run's worktree, as husky's `.husky/_`, stops nothing:
     the round's start removes it.
+  - What such a turn wrote is only in the run's worktree, and the stop says so. `pharn-loop clean` keeps the run, and
+    `pharn-loop clean <id>` removes it with that work, and says so.
   - `answer` and `resume` refuse, before the next agent turn, when one changed since the run recorded them. Undo the change and
     call them again, or remove the run with `pharn-loop clean <id>`.
   - A file a turn takes a clean filter off through git's configuration or `.git/info/attributes`, and a file in Git LFS left as

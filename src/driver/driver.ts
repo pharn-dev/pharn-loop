@@ -957,7 +957,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     state = {
       ...ended,
       ...kept,
-      gitSettingChanges: settingChanges === "unreadable" ? [] : settingChanges.map(({ says }) => says),
+      gitSettingChanges: settingChanges === "unreadable" ? null : settingChanges.map(({ says }) => says),
       inFlight: null,
       steps: [...state.steps, record],
     };

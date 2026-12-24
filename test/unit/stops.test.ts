@@ -382,6 +382,7 @@ describe("validateState", () => {
       { submoduleSettings: { iteration: 1, settings: { x: {} } } },
       /submoduleSettings\.settings has an entry that is not a setting: "x"/,
     ],
+    ["no word of the changed git settings", { gitSettingChanges: undefined }, /gitSettingChanges is not a list/],
     ["changed git settings that are no list", { gitSettingChanges: {} }, /gitSettingChanges is not a list/],
     [
       "submodules not checked out before the first turn that are a list",

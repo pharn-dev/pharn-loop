@@ -583,7 +583,7 @@ describe("what a turn adds or changes is named", () => {
   );
 
   test(
-    "a hook and a program in another worktree of the repository, as the one run is started from",
+    "a hook and a program in another worktree of the repository, as the one run is started from, also once git's record of it or the worktree is moved away",
     inRepository(async () => {
       const mine = join(top, "mine");
       repo.git("worktree", "add", "--quiet", "--detach", mine);
@@ -591,11 +591,25 @@ describe("what a turn adds or changes is named", () => {
       set("core.hooksPath", join(mine, "hooks"));
       set("filter.x.clean", harmless(join(mine, "clean")));
       const recorded = await record();
+      const names = async (): Promise<string[]> =>
+        settingChanges(recorded, await gitSettings(tree, env, { before: recorded })).map(({ name }) => name);
+      const [hook, clean] = ["hooks/post-checkout", "clean"].map((name) => join(realpathSync(mine), name));
+      const both = [`git file "${clean}"`, `git hook "${hook}"`];
+      const moves = join(git, "worktrees/mine");
+      renameSync(moves, join(top, "record"));
+      // That alone changes nothing git runs, as when the person removes a worktree that nothing names.
+      expect(await names()).toEqual([]);
       plant(join(mine, "hooks/post-checkout"));
       plant(join(mine, "clean"));
-      const names = ["hooks/post-checkout", "clean"].map((name) => join(realpathSync(mine), name));
-      expect((await since(recorded)).sort()).toEqual([`git file "${names[1]}"`, `git hook "${names[0]}"`]);
-      rmSync(mine, { recursive: true });
+      expect(await names()).toEqual(both);
+      renameSync(join(top, "record"), moves);
+      expect(await names()).toEqual(both);
+      harmless(join(mine, "hooks/post-checkout"));
+      harmless(join(mine, "clean"));
+      expect(await names()).toEqual([]);
+      renameSync(mine, join(top, "moved"));
+      expect(await names()).toEqual(both);
+      rmSync(join(top, "moved"), { recursive: true });
     }),
   );
 

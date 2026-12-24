@@ -758,6 +758,7 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     const state = await startRun(fixtureRun(repo, { task: TASK, gates: [WRITES_COVERAGE] }), ports);
     expect(state.stop).toEqual({ stop: "terminal", cause: "git-error", step: "build (iteration 1)" });
     expect(state.steps.at(-1)).toMatchObject({ kind: "build", gateChanges: null, tree: null, commit: state.base });
+    expect(state.gitSettingChanges).toBeNull();
     expect(ports.collected()).toContain(
       "pharn-loop: cannot read the repository's git settings after build (iteration 1): bad config\n",
     );
@@ -827,13 +828,19 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     const names = ['git hook ".git/hooks/pre-commit"', 'git setting "core.hookspath"'];
     expect(ran.state.stop).toEqual(settingsChanged("build (iteration 1)", ...names));
     expect(ran.state.steps.at(-1)).toMatchObject({ kind: "build", iteration: 1, gateChanges: names });
+    const { id, root, branch } = ran.state;
+    const first =
+      `worktree: ${root}\nnot committed: the work of the last turn is only in the worktree ${root}, and the branch holds the ` +
+      `base alone. pharn-loop clean ${id} removes that worktree and the work\n`;
+    expect(ran.stdout).toContain(first);
+    expect(repo.git("rev-parse", branch).trim()).toBe(ran.state.base);
     const says =
       "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
       "commands, changed since the run recorded them:\n" +
       '  git hook ".git/hooks/pre-commit": was not there; is a file of 1 byte, sha256 2d711642b726, mode 644\n' +
       '  git setting "core.hookspath": was "hooks" in ".git/config"; is "x\\u001b" in ".git/config"\n' +
       "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes the " +
-      "rest as yours. The turn's work is in the worktree above, as it left it\n";
+      "rest as yours. The turn's work is not on the branch\n";
     expect(ran.stdout).toContain(says);
     expect((await runCli(["status", ran.state.id], repo)).stdout).toContain(says);
     expect(readFileSync(join(ran.state.root, "../setups"), "utf8")).toBe("ran\n");
@@ -971,5 +978,57 @@ describe("the repository's hooks and git settings, which no commit holds (CORE-1
     repo.git("config", "alias.x", "status");
     expect((await runCli(["clean", options.id], repo)).code).toBe(EXIT_OK);
     expect(existsSync(root)).toBe(false);
+  });
+
+  // Found in the third review of PR 134: the worktree holds the only copy of a turn that was paid for.
+  test("a turn beside which the person's git push -u changed a setting: clean without an id keeps its work and says where it is, and clean with the id says that it goes", async () => {
+    const repo = newRepo();
+    const remote = join(scratchDir(), "remote.git");
+    repo.git("init", "--quiet", "--bare", remote);
+    repo.git("remote", "add", "origin", remote);
+    const works = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
+    const ran = await run(repo, `${works} && cd ${JSON.stringify(repo.dir)} && git push --quiet -u origin main`, GATE);
+    const { id, root, branch, base } = ran.state;
+    const names = ['git setting "branch.main.merge"', 'git setting "branch.main.remote"'];
+    expect(ran.state.stop).toEqual(settingsChanged("build (iteration 1)", ...names));
+
+    const kept =
+      `run ${id}: it stopped, and the work of the last turn is not committed and only in its worktree ${root}: copy it out, ` +
+      `or commit it there once you have looked at what the stop names; pharn-loop clean ${id} removes the run with it\n`;
+    expect((await runCli(["clean", "--dry-run"], repo)).stdout).toBe(
+      `would keep ${kept}would remove 0 runs; would keep 1\n`,
+    );
+    const all = await runCli(["clean"], repo);
+    expect(all).toMatchObject({ code: EXIT_OK, stdout: `kept ${kept}removed 0 runs; kept 1\n` });
+    expect(readFileSync(join(root, "code.txt"), "utf8")).toBe("changed\n");
+    expect(readRunState(repo, id).stop).toEqual(ran.state.stop);
+
+    const goes = "; the work of the last turn, which is not committed, goes with the worktree\n";
+    expect((await runCli(["clean", id, "--dry-run"], repo)).stdout).toContain(goes);
+    expect(readFileSync(join(root, "code.txt"), "utf8")).toBe("changed\n");
+    const one = await runCli(["clean", id], repo);
+    expect(one.code).toBe(EXIT_OK);
+    expect(one.stdout).toContain(
+      "the work of the last turn was not committed, and was removed with the worktree: the branch holds the base alone\n" +
+        `kept the branch ${branch}: `,
+    );
+    expect(existsSync(root)).toBe(false);
+    expect(repo.git("rev-parse", branch).trim()).toBe(base);
+  });
+
+  test("clean without an id removes a run that a setting stopped once its turn was committed, and one whose worktree is gone already", async () => {
+    const repo = newRepo();
+    const works = agent({ steps: [{ write: "code.txt", content: "changed\n" }] });
+    const committed = await run(repo, works, [
+      ...GATE,
+      "--gate",
+      '[ "$(cat code.txt)" = ok ] || git config alias.x status',
+    ]);
+    expect(committed.state.stop?.cause).toBe("gate-command-changed");
+    expect(committed.stdout).not.toContain("not committed:");
+    const gone = await run(repo, `${works} && git config alias.y status`, GATE);
+    expect(gone.stdout).toContain("not committed: the work of the last turn");
+    rmSync(gone.state.root, { recursive: true });
+    expect((await runCli(["clean"], repo)).stdout).toContain("removed 2 runs; kept 0\n");
   });
 });

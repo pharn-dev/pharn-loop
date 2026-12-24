@@ -191,7 +191,12 @@ export interface ReadingOptions {
   of?: "repository" | "submodules";
   /** The files of the work tree that a round's start leaves, though git ignores them, as pathText gives them. */
   keep?: readonly string[];
+  /** The record that this reading is held against: each worktree it names counts still, whatever became of git's record. */
+  before?: Readonly<Record<string, GitSetting>>;
 }
+
+/** What the name of a linked worktree starts with in the record. That one comes or goes stops no run by itself. */
+const WORKTREE = "git worktree ";
 
 /** How long a reading may take: a file that git opens and nobody writes, as a pipe, would hold it forever. */
 const READING_LIMIT_MS = 2 * 60_000;
@@ -223,7 +228,7 @@ async function readSettings(
   inTime: InTime,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  { record = false, of = "repository", keep = [] }: ReadingOptions,
+  { record = false, of = "repository", keep = [], before = {} }: ReadingOptions,
 ): Promise<Record<string, GitSetting>> {
   const asked = ["--git-common-dir", "--absolute-git-dir"];
   const answers = (await git(["rev-parse", "--path-format=absolute", ...asked])).toString("latin1").split("\n");
@@ -232,11 +237,20 @@ async function readSettings(
   const root = latin(cwd);
   const home = latin(env.HOME ?? "");
   const main = dirname(common);
-  // Each worktree of the repository: `run` can be started from a linked one, which is a person's as the main one is.
-  const places = placesOf({ root: cwd, commonDir: text(common) });
+  // Each worktree of the repository: `run` can be started from a linked one, which is a person's as the main one is. A turn
+  // can move git's record of one away, or the worktree itself, and what a setting names there would no longer be looked at.
+  const registered = placesOf({ root: cwd, commonDir: text(common) });
+  const recorded = Object.keys(before).filter((name) => name.startsWith(WORKTREE));
+  const worktrees = recorded.map((name): string => JSON.parse(name.slice(WORKTREE.length)));
+  const places = {
+    ...registered,
+    worktrees: [...registered.worktrees, ...worktrees.map((path) => ({ path, bare: false }))],
+  };
   const reached = new Map<string, boolean>();
   const inReach = (path: string): boolean => {
-    const reach = reached.get(path) ?? placeOnWay(text(path), places) !== null;
+    const reach =
+      reached.get(path) ??
+      (placeOnWay(text(path), places) !== null || worktrees.some((dir) => isBelow(latin(dir), path)));
     reached.set(path, reach);
     return reach;
   };
@@ -463,6 +477,9 @@ async function readSettings(
     const shared = placeOf(common);
     const shows = [`at ${shown(text(shared))}`];
     found.set(GIT_DIRECTORY, { what: [shared], shows, passes: null, goes: null });
+    for (const { path } of registered.worktrees.slice(1)) {
+      if (path !== cwd) add("worktree", latin(path), { what: "", shows: "", passes: "added or removed" });
+    }
     await readGitDirectory(common);
     await readFile(`${own}/config.worktree`, null);
     // A person's own configuration counts by what it names where a turn can write, unless it is there itself.
