@@ -30,6 +30,7 @@ export function sampleState(overrides: Partial<RunState> = {}): RunState {
     conversions: { filters: {}, files: {}, keys: {} },
     ignoredGateFiles: null,
     gitSettings: null,
+    submoduleSettings: null,
     gitSettingChanges: [],
     baseCoverage: null,
     submodulesBeforeTurns: null,

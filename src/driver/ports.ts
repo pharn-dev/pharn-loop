@@ -409,19 +409,23 @@ export interface Ports {
   ignoredGateFiles: (request: { root: string; watch: GateWatch }) => Record<string, string>;
   /**
    * What the git of the setup and gate commands reads of the repository and no commit holds, its hooks and its settings, each
-   * by a name for people (CORE-1577). `before` is what this gave before a setup command that may have written them, null
-   * before the first agent turn. Throws when git cannot read it.
+   * by a name for people (CORE-1577), or of the submodules' git directories in the run's worktree: `of` says which. It writes
+   * nothing and starts no program that either names. Rejects when git cannot read it, or when a change of a hook or a file
+   * would not show, since nobody may read it.
    */
-  gitSettings: (request: { root: string; before: Record<string, GitSetting> | null }) => Record<string, GitSetting>;
+  gitSettings: (request: { root: string; of: "repository" | "submodules" }) => Promise<Record<string, GitSetting>>;
   /**
    * Those that are not as `before`, what `gitSettings` gave, holds them, each by its name and with a line that says what it
-   * was and is. The driver only counts them, and shows the names in the stop and the lines in the summary. Throws as
-   * `gitSettings` does.
+   * was and is. `leaves` says what a round's start removes and is left out: "hooks" that git ignores, once an agent turn has
+   * ended that a round follows, "all" where a round was started and may have removed them, or "nothing". The driver only
+   * counts them, and shows the names in the stop and the lines in the summary. Rejects when git cannot read it.
    */
   gitSettingChanges: (request: {
     root: string;
+    of: "repository" | "submodules";
     before: Record<string, GitSetting>;
-  }) => readonly { name: string; says: string }[];
+    leaves: "nothing" | "hooks" | "all";
+  }) => Promise<readonly { name: string; says: string }[]>;
   /**
    * The submodules `treeish`, a commit or a tree, records, at any depth, whose directory in the work tree at `root` holds
    * other files than the commit recorded for it, each by its path relative to the root with an id of the recorded commit

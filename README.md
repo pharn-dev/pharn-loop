@@ -124,7 +124,7 @@ the package managers' settings name, to any depth), in the repository or a check
 the install scripts and `bin` of every `package.json` when the setup command installs, and from the run's first agent turn
 on also one git ignores, one of the repository's hooks or a setting in its `.git/config`. An agent turn, or the setup command or a gate command after one, that does
 stops the run `needs-person (gate-command-changed)`; the setup command or an entry command before any
-turn, which run on the base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. The setup command may write hooks and git settings, as an install of husky does; a turn that
+turn, which run on the base, stop it `blocked-at-entry (gate-changed-at-entry)`. The stop names what changed. The setup command may write hooks and git settings, as an install of husky does, when it writes the same ones each time; a turn that
 installs a hook tool for the first time stops the run, and the next run takes it as yours. A file
 nothing lists is not compared: [`docs/LIMITS.md`](./docs/LIMITS.md#the-driver-today) has the list
 and what is left out.

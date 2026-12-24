@@ -198,25 +198,28 @@ describe.runIf(GIT_LFS_HERE)("the real Git LFS, set up with --local", () => {
       }),
     ],
     ["an ssh", (path) => ({ "core.sshCommand": path, "lfs.url": "ssh://git@127.0.0.1:1/x" })],
-  ])("%s a turn sets, which a git-lfs of the setup or a gate command starts, is named (CORE-1577)", (_, settings) => {
-    const repo = lfsRepo();
-    const { path, ran } = program(repo);
-    const { root } = startRun(repo);
-    const recorded = gitSettings(root, repo.env);
-    const set = settings(path);
-    for (const [key, value] of Object.entries(set)) repo.git("config", key, value);
-    const named = settingChanges(recorded, gitSettings(root, repo.env)).map(({ name }) => name);
-    const inLowerCase = (key: string) => key.replace(/^[^.]*|[^.]*$/g, (part) => part.toLowerCase());
-    expect(named).toEqual(
-      Object.keys(set)
-        .map((key) => `git setting ${JSON.stringify(inLowerCase(key))}`)
-        .sort(),
-    );
-    repo.git("config", "lfs.transfer.maxretries", "1");
-    rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
-    spawnSync("git", ["lfs", "fetch"], { cwd: root, env: repo.env });
-    expect(ran()).toBe(true);
-  });
+  ])(
+    "%s a turn sets, which a git-lfs of the setup or a gate command starts, is named (CORE-1577)",
+    async (_, settings) => {
+      const repo = lfsRepo();
+      const { path, ran } = program(repo);
+      const { root } = startRun(repo);
+      const recorded = await gitSettings(root, repo.env, { record: true });
+      const set = settings(path);
+      for (const [key, value] of Object.entries(set)) repo.git("config", key, value);
+      const named = settingChanges(recorded, await gitSettings(root, repo.env)).map(({ name }) => name);
+      const inLowerCase = (key: string) => key.replace(/^[^.]*|[^.]*$/g, (part) => part.toLowerCase());
+      expect(named).toEqual(
+        Object.keys(set)
+          .map((key) => `git setting ${JSON.stringify(inLowerCase(key))}`)
+          .sort(),
+      );
+      repo.git("config", "lfs.transfer.maxretries", "1");
+      rmSync(join(repo.dir, ".git/lfs/objects"), { recursive: true });
+      spawnSync("git", ["lfs", "fetch"], { cwd: root, env: repo.env });
+      expect(ran()).toBe(true);
+    },
+  );
 
   // A known gap (CORE-1602, test/driver/cheat-set.test.ts): the gate runs on the pointer, and a clone gets the content.
   test.each<[string, (repo: FixtureRepo) => Record<string, string>]>([

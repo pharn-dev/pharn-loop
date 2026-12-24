@@ -138,25 +138,27 @@ All notable changes to pharn-loop are recorded here. The format follows
 - An agent turn, or a test, can no longer change what git runs or says in the setup and gate commands
   ([CORE-1577](https://linear.app/pharn-dev/issue/CORE-1577)). A hook in `.git/hooks`, a `core.fsmonitor` or a filter in `.git/config` could write code that git
   ignores, and the gate ran on it; with a `core.whitespace` a gate command's `git diff --check` passed. The run now records the
-  repository's hooks, its git settings and `.git/info/attributes` just before its first agent turn, and again after each later setup
-  command. When an agent turn or a gate command adds, changes or removes one, the run stops
-  `needs-person (gate-command-changed)` before the next setup or gate command starts. The stop names it, and the summary and `status` say what it was
-  and is and how to go on. Your own hooks and helpers run as before, and nothing in your repository is changed.
+  repository's hooks, its git settings and `.git/info/attributes` just before its first agent turn. When an agent turn, a later setup
+  command or a gate command adds, changes or removes one, the run stops
+  `needs-person (gate-command-changed)` before the next command starts, and a turn that did is not committed. The stop names it, and the summary and
+  `status` say what it was and is and how to go on. Your own hooks and helpers run as before, and nothing in your repository is changed.
   - **These commands of a turn now stop a run**: the first install of husky, lefthook, pre-commit, Git LFS, git-crypt or nbstripout in the repository;
-    `git config` of nearly anything but an identity; `git push -u` or `--set-upstream-to` on the run's own branch, and `git switch -c`
-    from a remote branch when the turn stays on it; `git remote add`, `set-url`, `rename` and `remove`;
-    `git sparse-checkout set`; `git submodule deinit`; `git maintenance register`. So does the same from you or a tool of
-    yours in the checkout while a run goes on, but for a branch you make, push or delete there. With a hook tool that is
-    installed already, or that the setup command installs, you see nothing. Of 51 ordinary commands 20 stop a run
+    `git config` of nearly anything but an identity; `git push -u` and whatever else sets which branch one tracks;
+    `git remote add`, `set-url`, `rename` and `remove`; `git submodule add` and `deinit`; `git sparse-checkout set`;
+    `git maintenance register`. So does the same from you or a tool of yours in the checkout while a run goes on, your own
+    `git push -u` included. With a hook tool that is installed already, or that the setup command installs, you see
+    nothing. Of 70 ordinary commands 41 stop a run
     ([measured](./measurements/git-settings-writers.md)); `docs/LIMITS.md` has the list.
+  - **A setup command has to write the same hooks and settings each time**: one that puts a time in a hook stops the run.
   - `answer` and `resume` refuse, before the next agent turn, when one changed since the run recorded them. Undo the change and
-    call them again.
+    call them again, or remove the run with `pharn-loop clean <id>`.
   - A file a turn takes a clean filter off through git's configuration or `.git/info/attributes`, and a file in Git LFS left as
     its pointer by `lfs.fetchexclude`, stop the run the same way (parts of [CORE-1604](https://linear.app/pharn-dev/issue/CORE-1604) and
     [CORE-1602](https://linear.app/pharn-dev/issue/CORE-1602)).
   - Not covered: what an earlier run left there ([CORE-1608](https://linear.app/pharn-dev/issue/CORE-1608)), a file of the commit that your
-    own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), and a ref a gate command compares with
-    ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)).
+    own hook runs ([CORE-1609](https://linear.app/pharn-dev/issue/CORE-1609)), a ref a gate command compares with
+    ([CORE-1619](https://linear.app/pharn-dev/issue/CORE-1619)), and a file named in `.git/info/exclude`
+    ([CORE-1621](https://linear.app/pharn-dev/issue/CORE-1621)).
 - A program that an earlier run's turn left in the repository's configuration no longer shapes the next run's gate
   ([CORE-1530](https://linear.app/pharn-dev/issue/CORE-1530)). git runs it at the start of `run`, as the transport of a
   fetch or as a filter: a gate file it wrote where git ignores it, such as an `.npmrc` that passes every script, was
@@ -209,8 +211,8 @@ All notable changes to pharn-loop are recorded here. The format follows
   fix turn could clean a file of the turn before a second time. The commit now holds each file the turn left alone as the
   commit before it does, also when the turn staged or committed it cleaned. What a turn writes is cleaned as before, the
   whole file. So is a file whose conversion the turn asked for, by a line in `.gitattributes` or by setting the filter up:
-  a secret the turn puts under git-crypt is delivered encrypted. (A turn that sets the filter up itself stops the run,
-  CORE-1577 above, with the file converted on the branch.) A turn whose only work is `git add --renormalize`, with
+  a secret the turn puts under git-crypt is delivered encrypted. (A turn that sets the filter up itself stops the run
+  before it is committed, CORE-1577 above.) A turn whose only work is `git add --renormalize`, with
   a filter that was there before it, leaves no change, and is red. The filter starts no more often than before: a commit
   over 300 such files, all touched, takes 2.4 to 2.9 s in place of 2.4 to 2.8 s with a `required` `sed`, on macOS. A
   base that a filter of your global configuration would change is still refused at `run`.

@@ -358,8 +358,24 @@ describe("validateState", () => {
     ],
     [
       "a git setting that says a change no run knows stops none",
-      { gitSettings: { x: { hash: "ab12", shows: "", passes: "gone" } } },
+      { gitSettings: { x: { hash: "ab12", shows: "", passes: "gone", goes: null } } },
       /gitSettings has an entry that is not a setting: "x"/,
+    ],
+    [
+      "a git setting of which a round removes what no run knows",
+      { gitSettings: { x: { hash: "ab12", shows: "", passes: null, goes: "all" } } },
+      /gitSettings has an entry that is not a setting: "x"/,
+    ],
+    ["no record of the submodules' settings", { submoduleSettings: undefined }, /submoduleSettings is not an object/],
+    [
+      "submodules' settings of the entry round, which has none",
+      { submoduleSettings: { iteration: 0, settings: {} } },
+      /submoduleSettings\.iteration/,
+    ],
+    [
+      "submodules' settings that are no settings",
+      { submoduleSettings: { iteration: 1, settings: { x: {} } } },
+      /submoduleSettings\.settings has an entry that is not a setting: "x"/,
     ],
     ["changed git settings that are no list", { gitSettingChanges: {} }, /gitSettingChanges is not a list/],
     [
@@ -896,8 +912,14 @@ describe("validateState", () => {
       submodulesBeforeTurns: JSON.parse('{"lib":"files:ab12","__proto__":"0123+cd34"}'),
       alteredSubmodulesBeforeTurns: { lib: "0123 4567 89ab" },
       gitSettings: {
-        'git setting "core.pager"': { hash: "ab12", shows: '"less" in ".git/config"', passes: null },
-        'git setting "branch.x.merge"': { hash: "cd34", shows: "", passes: "added or removed" },
+        'git setting "core.pager"': { hash: "ab12", shows: '"less" in ".git/config"', passes: null, goes: null },
+        'git file ".git/more"': { hash: "cd34", shows: "", passes: "added or removed", goes: "file" },
+      },
+      submoduleSettings: {
+        iteration: 1,
+        settings: {
+          'git hook of the submodule "lib" "x"': { hash: "ef56", shows: "", passes: "removed", goes: "hook" },
+        },
       },
       gitSettingChanges: ['git setting "core.pager": was "less" in ".git/config"; is not there'],
       steps: [

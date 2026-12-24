@@ -60,10 +60,11 @@ import { tailText } from "./tail.js";
 // later command reads it: blocked-at-entry (gate-changed-at-entry) after the setup or an entry command, needs-person
 // (gate-command-changed) after an agent turn or a gate command; one that cannot be read stops it terminal (git-error).
 // The same holds for the repository's hooks and git settings, which no commit holds (CORE-1577): the `gitSettings` port
-// records them just before the first agent turn, `gitSettingChanges` names what an agent turn or a gate command changed of
-// them, right after it, and they are recorded again right after each later setup command, which may write them. So what is
-// written between one record and the next comparison is a turn's or a gate command's, and what a setup command writes is
-// its own.
+// records them once, just before the first agent turn, when the entry's setup and gate commands have run, and
+// `gitSettingChanges` names what is not as that right after each agent turn, each later setup command, which installs what
+// the turn's commit says, and each gate command. After an agent turn they are compared before its commit, which can start a
+// filter, and again after it: a turn that changed one is not committed. A round makes the git directories of its submodules
+// again, so those are recorded at its first gate command, and held against that by each gate command of the round.
 // After each entry or gate command, and the test command after the test turn, the `changedFiles` port names the files
 // the work tree then held changed from the tree the step before it left: a gate command judges the turn's commit, which
 // a green run delivers, so one that changed a file git does not ignore stops the run before any later command reads it
@@ -216,6 +217,7 @@ export async function startRun(options: RunOptions, ports: Ports): Promise<RunSt
     watch: { scripts: [...options.watch.scripts], keys: [...options.watch.keys], files: [...options.watch.files] },
     ignoredGateFiles: null,
     gitSettings: null,
+    submoduleSettings: null,
     gitSettingChanges: [],
     baseCoverage: null,
     submodulesBeforeTurns: null,
@@ -282,7 +284,7 @@ export async function resumeRun(id: string, ports: Ports): Promise<ResumeResult>
   }
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
-  const changed = settingsRefusal(state, ports);
+  const changed = await settingsRefusal(state, ports);
   if (changed !== null) return { kind: "refused", reason: changed };
   const self = { driverPid: ports.selfPid, driverStart: ports.processStart(ports.selfPid) };
 
@@ -357,7 +359,7 @@ export async function answerRun(id: string, text: string, ports: Ports): Promise
   if (refused !== null) return { kind: "refused", reason: refused };
   const blocked = resumeBlocker(state, ports);
   if (blocked !== null) return { kind: "refused", reason: blocked.reason };
-  const changed = settingsRefusal(state, ports);
+  const changed = await settingsRefusal(state, ports);
   if (changed !== null) return { kind: "refused", reason: changed };
   // Asked before the answers are taken: a refused answer leaves the run stopped on its questions, to answer again.
   const unsupported = await agentRefusal(state, ports);
@@ -396,22 +398,37 @@ const SETTINGS_NAMED_AT_MOST = 5;
  * Why the repository's hooks and git settings keep `state`, a run no driver runs, from going on, or null when they do not:
  * the turn that asked, or someone since, changed them. Asked before a turn that would stop for it is paid for.
  */
-function settingsRefusal(state: RunState, ports: Ports): string | null {
-  const { inFlight } = state;
-  // A setup command that started may have written them, runs again and has them recorded once it ends. An agent turn that
-  // started is not run again. Any other command would run again with what it, or someone since, changed.
-  const mayWrite =
-    inFlight !== null && inFlight.pid !== null && (inFlight.kind === "setup" || isAgentTurn(inFlight.kind));
-  if (state.gitSettings === null || mayWrite) return null;
+export async function settingsRefusal(
+  state: RunState,
+  ports: Pick<Ports, "gitSettingChanges">,
+): Promise<string | null> {
+  const { inFlight, gitSettings, submoduleSettings, root } = state;
+  // An agent turn that started is not run again. A setup command that did may be half done: it runs again, and is compared
+  // once it ends.
+  const half = inFlight !== null && inFlight.pid !== null && (inFlight.kind === "setup" || isAgentTurn(inFlight.kind));
+  if (gitSettings === null || half) return null;
+  // A round removes what git ignores in the work tree. A run that stopped has asked, in a build turn, which runs again.
+  const due = inFlight ?? (state.stop === null ? currentStep(state) : null);
+  const starts = due !== null && startsRound(state, due);
+  const precedesRound = starts || due === null || due.kind === "build" || due.kind === "fix";
+  const leaves = starts && inFlight !== null ? "all" : precedesRound ? "hooks" : "nothing";
+  // A round that starts again makes the submodules' git directories again, and records them again.
+  const inRound = due?.kind === "gate" && !starts && submoduleSettings?.iteration === due.iteration;
+  const round = inRound ? submoduleSettings : null;
   try {
-    const changes = ports.gitSettingChanges({ root: state.root, before: state.gitSettings });
+    const changes = [
+      ...(await ports.gitSettingChanges({ root, of: "repository", before: gitSettings, leaves })),
+      ...(round === null
+        ? []
+        : await ports.gitSettingChanges({ root, of: "submodules", before: round.settings, leaves: "nothing" })),
+    ];
     if (changes.length === 0) return null;
     const named = changes.slice(0, SETTINGS_NAMED_AT_MOST).map(({ says }) => says);
     if (changes.length > named.length) named.push(`${changes.length - named.length} more`);
     return (
       `the repository's hooks or git settings changed since the run recorded them: ${named.join("; ")}. They decide what ` +
-      `git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which takes ` +
-      "them as they are"
+      "git runs and says in the setup and gate commands. Undo the change and try again, or start a new run, which takes " +
+      `them as they are; pharn-loop clean ${state.id} removes this one`
     );
   } catch (error) {
     return `the repository's git settings cannot be read: ${message(error).trim()}`;
@@ -534,7 +551,8 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     if (isAgentTurn(step.kind) && (state.ignoredGateFiles === null || state.submodulesBeforeTurns === null)) {
       const ignored = state.ignoredGateFiles ?? readIgnoredGateFiles(ports, state, step);
       const submodules = ignored === null ? null : readSubmodulesBeforeTurns(ports, state, step);
-      const settings = submodules === null ? null : (state.gitSettings ?? readGitSettings(ports, state, step));
+      const settings =
+        submodules === null ? null : (state.gitSettings ?? (await readGitSettings(ports, state, step, "repository")));
       state =
         ignored === null || submodules === null || settings === null
           ? stopRun(state, "git-error", stepName(step))
@@ -612,6 +630,20 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         ports.store.write(state);
         break;
       }
+    }
+    // The setup command, or the round's start, has made the submodules' git directories again.
+    if (
+      step.kind === "gate" &&
+      state.gateIndex === 0 &&
+      (commitTree !== null || state.submoduleSettings?.iteration !== step.iteration)
+    ) {
+      const settings = await readGitSettings(ports, state, step, "submodules");
+      if (settings === null) {
+        state = { ...stopRun(state, "git-error", stepName(step)), inFlight: null };
+        ports.store.write(state);
+        break;
+      }
+      state = { ...state, submoduleSettings: { iteration: step.iteration, settings } };
     }
     let inFlightState: RunState = {
       ...state,
@@ -715,9 +747,15 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     // A test turn that answered that the task has no behaviour to test, and changed nothing, is not committed either.
     const untestable =
       step.kind === "test" && exitCode === 0 && !timedOut && result.untestable === true && leftAsWas(ports, state);
+    // The hooks and git settings are compared before the turn is committed: the commit runs the filters they name, and one
+    // that the turn set could put them back (CORE-1577). A turn that changed one is not committed. One that asked is not
+    // stopped for it here: the summary names the change, and `answer` refuses.
+    const leaves = step.kind === "test" ? "nothing" : "hooks";
+    const left = promptPath === null ? [] : await readSettingChanges(ports, state, step, leaves);
+    const held = left === "unreadable" || (left.length > 0 && !asked);
     const notCommitted =
-      promptPath === null || asked || untestable ? null : await commitTurn(ports, state, step, programs);
-    const committed = notCommitted === null;
+      promptPath === null || asked || untestable || held ? null : await commitTurn(ports, state, step, programs);
+    const committed = notCommitted === null && !held;
     // The tree of a turn that was not committed is not read: no later step judges that turn, and what held its commit
     // to the limit, a filter that does not end, would hold this read too, which has no limit (CORE-1546).
     const workTree = committed ? readWorkTreeAfter(ports, state, step) : null;
@@ -740,15 +778,16 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     const notCopied = copy !== null && "stop" in copy ? copy.stop : null;
     const objects = copy !== null && !("stop" in copy) ? copy.objects : undefined;
     const compared = objects !== undefined && workTree !== null;
-    // The setup command may write the repository's hooks and settings, as an install of husky does: they are recorded again
-    // after it, and held against that from then on.
-    const settings = laterSetup && compared ? readGitSettings(ports, state, step) : state.gitSettings;
     const definition = compared ? readGateChanges(ports, state, step, workTree.tree, objects) : null;
-    const settingChanges = compared && !laterSetup ? readSettingChanges(ports, state, step) : [];
-    const gateChanges =
-      definition === "unreadable" || settingChanges === "unreadable"
-        ? "unreadable"
-        : (definition?.concat(settingChanges.map(({ name }) => name)) ?? null);
+    // After the commit of a turn, which may have run a script of the turn's by a filter that was there, once more.
+    const settingChanges =
+      held || asked
+        ? left
+        : ran && !isCheck
+          ? await readSettingChanges(ports, state, step, promptPath === null ? "nothing" : leaves)
+          : [];
+    const gateChanges = definition === "unreadable" || settingChanges === "unreadable" ? "unreadable" : definition;
+    const settingNames = settingChanges === "unreadable" || asked ? [] : settingChanges.map(({ name }) => name);
     // A later setup command checks out submodules, which the commit records: only the trees a commit holds are compared.
     const treeAfter = workTree === null ? null : laterSetup ? committedTree(workTree.tree) : workTree.tree;
     const changed =
@@ -834,20 +873,22 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
       tests: tests === null ? null : { ...tests },
       untestable,
       nonTests: nonTests === "unreadable" ? null : nonTests,
-      gateChanges: gateChanges === "unreadable" ? null : gateChanges,
+      gateChanges:
+        gateChanges === "unreadable" || (gateChanges === null && settingNames.length === 0)
+          ? null
+          : [...(gateChanges ?? []), ...settingNames],
       changedFiles: changedFiles === "unreadable" ? null : changedFiles,
       unrecordedSubmodules: submodules === "unreadable" ? null : (submodules?.unrecorded ?? null),
       notCheckedOut: submodules === "unreadable" ? null : (submodules?.notCheckedOut ?? null),
       writtenFiles: writtenFiles === "unreadable" ? null : writtenFiles,
     };
     // A turn that cannot be committed, a work tree that cannot be read, or a step whose change of the gate cannot be read,
-    // cannot be judged by any later step.
+    // cannot be judged by any later step. A turn that changed a hook or a git setting has no tree to judge, and stops for
+    // that.
     const after =
-      workTree === null ||
-      !committed ||
+      (!held && (workTree === null || !committed)) ||
       notCopied !== null ||
       gateChanges === "unreadable" ||
-      (settings === null && state.gitSettings !== null) ||
       nonTests === "unreadable" ||
       changedFiles === "unreadable" ||
       leftOut === "unreadable" ||
@@ -857,7 +898,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
         ? stopRun(
             state,
             "git-error",
-            notCopied ?? (committed ? stepName(step) : `${stepName(step)}: not committed: ${notCommitted}`),
+            notCopied ?? (notCommitted === null ? stepName(step) : `${stepName(step)}: not committed: ${notCommitted}`),
           )
         : next(state, {
             exitCode,
@@ -873,6 +914,7 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
             untestable,
             nonTests: nonTests ?? [],
             gateChanges: gateChanges ?? [],
+            settingChanges: settingNames,
             changedFiles: changedFiles ?? [],
             writtenFiles: writtenFiles ?? [],
             headMoved,
@@ -885,7 +927,6 @@ async function drive(initial: RunState, ports: Ports, setAside: boolean): Promis
     state = {
       ...after,
       ...kept,
-      gitSettings: settings ?? state.gitSettings,
       gitSettingChanges: settingChanges === "unreadable" ? [] : settingChanges.map(({ says }) => says),
       inFlight: null,
       steps: [...state.steps, record],
@@ -1244,30 +1285,43 @@ function readIgnoredGateFiles(ports: Ports, state: RunState, step: Step): Record
 }
 
 /**
- * The repository's hooks and git settings, read just before the run's first agent turn, `step`, or after a later setup
- * command; null when they cannot be read: why is written to the output.
+ * The repository's hooks and git settings just before the run's first agent turn, or those of its submodules just before the
+ * first gate command of a round, `step`; null when they cannot be read: why is written to the output.
  */
-function readGitSettings(ports: Ports, state: RunState, step: Step): Record<string, GitSetting> | null {
+async function readGitSettings(
+  ports: Ports,
+  state: RunState,
+  step: Step,
+  of: "repository" | "submodules",
+): Promise<Record<string, GitSetting> | null> {
   try {
-    return ports.gitSettings({ root: state.root, before: state.gitSettings });
+    return await ports.gitSettings({ root: state.root, of });
   } catch (error) {
-    ports.output(`pharn-loop: cannot read the repository's git settings at ${stepName(step)}: ${message(error)}\n`);
+    ports.output(
+      `pharn-loop: cannot read the ${of === "repository" ? "repository's" : "submodules'"} git settings before ${stepName(step)}: ${message(error)}\n`,
+    );
     return null;
   }
 }
 
 /**
- * What of the repository's hooks and git settings is not as the run recorded it after `step`, an agent turn or a gate
- * command: nothing before that record. "unreadable" when the port could not say: why is written to the output.
+ * What of the repository's hooks and git settings is not as the run recorded it after `step`, and after a gate command what
+ * of its submodules': nothing before that record. `leaves` is as `gitSettingChanges` takes it. "unreadable" when the port
+ * could not say: why is written to the output.
  */
-function readSettingChanges(
+async function readSettingChanges(
   ports: Ports,
   state: RunState,
   step: Step,
-): readonly { name: string; says: string }[] | "unreadable" {
-  if (state.gitSettings === null) return [];
+  leaves: "nothing" | "hooks",
+): Promise<readonly { name: string; says: string }[] | "unreadable"> {
+  const { root, gitSettings, submoduleSettings } = state;
+  if (gitSettings === null) return [];
   try {
-    return ports.gitSettingChanges({ root: state.root, before: state.gitSettings });
+    const changes = await ports.gitSettingChanges({ root, of: "repository", before: gitSettings, leaves });
+    if (step.kind !== "gate" || submoduleSettings === null) return changes;
+    const before = submoduleSettings.settings;
+    return [...changes, ...(await ports.gitSettingChanges({ root, of: "submodules", before, leaves }))];
   } catch (error) {
     ports.output(`pharn-loop: cannot read the repository's git settings after ${stepName(step)}: ${message(error)}\n`);
     return "unreadable";

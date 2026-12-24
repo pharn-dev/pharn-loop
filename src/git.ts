@@ -986,7 +986,8 @@ async function runGit(
     deadline,
     limitMs,
     signals,
-  }: { env: NodeJS.ProcessEnv; deadline: number; limitMs: number; signals: SignalHold },
+    what = "the commit",
+  }: { env: NodeJS.ProcessEnv; deadline: number; limitMs: number; signals: SignalHold; what?: string },
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pharn-loop-git-"));
   const fds: number[] = [];
@@ -1019,7 +1020,7 @@ async function runGit(
       timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
     });
     if (ended.timedOut) {
-      const cause = `the commit was killed at its limit of ${limitMs / 1000}s`;
+      const cause = `${what} was killed at its limit of ${limitMs / 1000}s`;
       throw new Error(`${cause}, in git ${args.join(" ")}: ${said.text().trim() || "git said nothing"}`, { cause });
     }
     if ("spawnError" in ended) throw new Error(ended.spawnError);
@@ -1028,6 +1029,40 @@ async function runGit(
   } finally {
     for (const fd of fds) closeSync(fd);
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Runs a git of `readAsJudge` and gives what it printed, as its bytes. Rejects when it fails. */
+export type ReadGit = (args: readonly string[]) => Promise<Buffer>;
+
+/**
+ * What `read` makes of the repository at `cwd` with gits that judge a run (judgeEnv, DRIVER_CONFIG): they start no hook, no
+ * core.fsmonitor and no transport, whatever an agent turn wrote there. Each runs as a git of a turn's commit does (runGit):
+ * a signal to the driver ends it, and all of them end together `limitMs` after the first starts, for `what` they are.
+ */
+export async function readAsJudge<T>(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  { what, limitMs }: { what: string; limitMs: number },
+  read: (git: ReadGit) => Promise<T>,
+): Promise<T> {
+  const judged = withoutFetch(judgeEnv(env));
+  // It makes `git config`, and no other command, read only the file it names.
+  delete judged.GIT_CONFIG;
+  const signals = holdSignals();
+  const deadline = performance.now() + limitMs;
+  try {
+    return await read(async (args) => {
+      let printed = Buffer.alloc(0);
+      const all = (fd: number): void => {
+        printed = Buffer.alloc(fstatSync(fd).size);
+        for (let at = 0; at < printed.length; ) at += readSync(fd, printed, at, printed.length - at, at);
+      };
+      await runGit(cwd, { args, read: all }, { env: judged, deadline, limitMs, signals, what });
+      return printed;
+    });
+  } finally {
+    await signals.release();
   }
 }
 

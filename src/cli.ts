@@ -12,6 +12,7 @@ import {
   lackedBy,
   resumeBlocker,
   resumeRun,
+  settingsRefusal,
   squashGreen,
   startRun,
 } from "./driver/driver.js";
@@ -428,7 +429,7 @@ export async function main(
     }
     if (command === "host") return host(rest, io, context);
     if (command === "status") return status(rest, io, context);
-    if (command === "clean") return clean(rest, given["dry-run"] === true, io, context);
+    if (command === "clean") return await clean(rest, given["dry-run"] === true, io, context);
     if (command === "answer") return await answer(rest, listOf(given["answer-file"]), io, context);
     return await resume(rest, io, context);
   } catch (error) {
@@ -1738,7 +1739,7 @@ function gateOf(checker: Checker): string {
   return `${gatePackageOf(checker)} ${escapeControlCharacters(checker.version)}`;
 }
 
-function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Context): number {
+async function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Context): Promise<number> {
   const [id, ...extra] = rest;
   if (extra.length > 0) return usageError(io, "clean takes at most one run id");
   if (id !== undefined && !isRunId(id)) return usageError(io, `not a run id: ${shown(id)}`);
@@ -1748,7 +1749,7 @@ function clean(rest: readonly string[], dryRun: boolean, io: Io, context: Contex
   const where = { git: createGit(context.env), root, commonDir, store, places };
   if (id === undefined) return cleanAll(where, dryRun, io, context);
   if (!store.list().includes(id)) return refuse(io, `no run ${id} in this repository`);
-  const outcome = cleanOne(id, where, { dryRun, removeUnfinished: true }, io, context);
+  const outcome = await cleanOne(id, where, { dryRun, removeUnfinished: true }, io, context);
   if (outcome.kind === "would-remove") {
     io.stdout(`${outcome.line}\n`);
     return EXIT_OK;
@@ -1783,13 +1784,13 @@ type CleanOutcome =
  * resume can go on with it. With `dryRun`, reads the lock instead of taking it and changes no ref, worktree, state or
  * lock. What the removal throws reaches the caller.
  */
-function cleanOne(
+async function cleanOne(
   id: string,
   { git, root, commonDir, store, places }: CleanWhere,
   options: { dryRun: boolean; removeUnfinished: boolean },
   io: Io,
   context: Context,
-): CleanOutcome {
+): Promise<CleanOutcome> {
   let release = () => {};
   if (options.dryRun) {
     const holder = lockHolder(lockPath(commonDir, id), isAlive);
@@ -1815,7 +1816,7 @@ function cleanOne(
       const oldGit = gitVersionProblem(context.env);
       if (oldGit !== null) return { kind: "failed", why: `${escapeControlCharacters(problem.why)}, and ${oldGit}` };
     }
-    const unfinished = whyUnfinished(state, createGit(worktreeEnv(context.env)), problem);
+    const unfinished = await whyUnfinished(state, worktreeEnv(context.env), problem);
     if (unfinished.keep !== null) return { kind: "kept", why: unfinished.keep };
     if (unfinished.unresumable !== null && !options.removeUnfinished) {
       return { kind: "unfinished", unresumable: unfinished.unresumable };
@@ -1957,7 +1958,7 @@ export function onlyCopiesWhy(copies: readonly OnlyCopy[], branch: string, root:
  * keeps and names every other. A run it cannot read or remove is named on the error output, and it goes on with the
  * next. Exits 1 when there was such a run.
  */
-function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context): number {
+async function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context): Promise<number> {
   const keep = dryRun ? "would keep" : "kept";
   let removed = 0;
   let kept = 0;
@@ -1965,7 +1966,7 @@ function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context):
   for (const id of where.store.list()) {
     let outcome: CleanOutcome;
     try {
-      outcome = cleanOne(id, where, { dryRun, removeUnfinished: false }, io, context);
+      outcome = await cleanOne(id, where, { dryRun, removeUnfinished: false }, io, context);
     } catch (error) {
       outcome = { kind: "failed", why: escapeControlCharacters(messageOf(error)) };
     }
@@ -1994,17 +1995,18 @@ function cleanAll(where: CleanWhere, dryRun: boolean, io: Io, context: Context):
 /**
  * Whether `clean` may remove a run. `keep` says why it must keep it: a process of the run still runs, or a resume can go
  * on with it. For a run that has not stopped and that no resume in `clean`'s environment can go on with, because its
- * worktree is not the one its last step left, it started with another pharn-guard, or the git it started with cannot
- * judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and". `squashed` is the
+ * worktree is not the one its last step left, the repository's hooks or git settings changed, it started with another
+ * pharn-guard, or the git it started with cannot judge it there (runsGitProblem), `unresumable` says why, as what follows "it has not stopped and". `squashed` is the
  * squash the state recorded before `clean`.
  */
-function whyUnfinished(
+async function whyUnfinished(
   state: RunState,
-  /** Git for the run's worktree. */
-  git: Git,
+  /** The environment of the run's worktree. */
+  env: NodeJS.ProcessEnv,
   /** Why the git the run started with cannot judge it where `clean` runs, or null when it can (runsGitProblem). */
   gitProblem: { why: string; elsewhere?: boolean } | null,
-): { keep: string | null; unresumable: string | null; squashed: string | null } {
+): Promise<{ keep: string | null; unresumable: string | null; squashed: string | null }> {
+  const git = createGit(env);
   const result = { keep: null, unresumable: null, squashed: state.squash };
   if (state.stop !== null) return result;
   if (isAlive(state.driverPid, state.driverStart)) {
@@ -2037,10 +2039,10 @@ function whyUnfinished(
     treeWithout: git.treeWithout,
     holdsOnly: ({ root, commit, conversions }) => git.holdsOnly(root, commit, conversions),
   });
-  if (blocked === null) {
-    return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
-  }
-  return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(blocked.reason)}` };
+  // One whose hooks or git settings changed is one resume refuses until that is undone (CORE-1577).
+  const why = blocked?.reason ?? (await settingsRefusal(state, { gitSettingChanges: gitSettingChangesPort(env) }));
+  if (why === null) return { ...result, keep: `it has not stopped: pharn-loop resume ${state.id} goes on with it` };
+  return { ...result, unresumable: `cannot be resumed: ${escapeControlCharacters(why)}` };
 }
 
 /** True when `path` is `dir` or inside it, symbolic links resolved. */
@@ -2096,8 +2098,8 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
-    gitSettings: ({ root, before }) => gitSettings(root, env, before ?? {}),
-    gitSettingChanges: ({ root, before }) => settingChanges(before, gitSettings(root, env, null)),
+    gitSettings: ({ root, of }) => gitSettings(root, env, { of, record: true }),
+    gitSettingChanges: gitSettingChangesPort(env),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),
@@ -2113,6 +2115,12 @@ function ports(store: Store, io: Io, context: Context, commonDir: string): Ports
     output: io.stderr,
   };
 }
+
+/** The driver's `gitSettingChanges` port, for commands in `env`. */
+const gitSettingChangesPort =
+  (env: NodeJS.ProcessEnv): Ports["gitSettingChanges"] =>
+  async ({ root, of, before, leaves }) =>
+    settingChanges(before, await gitSettings(root, env, { of }), leaves);
 
 /** Takes run `id`'s lock for this process. */
 function takeLock(commonDir: string, id: string) {
@@ -2200,16 +2208,23 @@ function directoryLine(state: RunState): string {
 }
 
 /**
- * The lines of a run's summary that say what a hook or a git setting that stopped the run was and is, and how to go on
- * (CORE-1577). None when no such change stopped it.
+ * The lines of a run's summary that say what each hook and git setting was and is that the last step changed, and how to go
+ * on (CORE-1577). None when it changed none. A turn that failed, or that asked, can have changed one too.
  */
 function settingLines(state: RunState): string {
-  if (state.stop?.cause !== "gate-command-changed" || state.gitSettingChanges.length === 0) return "";
+  if (state.stop === null || state.gitSettingChanges.length === 0) return "";
+  const turn = isAgentTurn(state.steps.at(-1)?.kind ?? "entry");
+  const work = turn
+    ? "The turn's work is in the worktree above, not committed"
+    : "The branch above holds the turn's work";
+  const asked = state.stop.cause === "task-unclear";
   return (
-    "git settings: the repository's hooks and git settings decide what git runs and says in the setup and gate commands, " +
-    `so none ran after this change:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
-    "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes the " +
-    "rest as yours. The branch above holds the turn's work\n"
+    "git settings: the repository's hooks and git settings, which decide what git runs and says in the setup and gate " +
+    `commands, changed since the run recorded them:\n${state.gitSettingChanges.map((line) => `  ${line}\n`).join("")}` +
+    (asked
+      ? "to go on: undo that before you answer, which is refused otherwise\n"
+      : "to go on: undo what you do not want, with git config or by removing the hook, and start a new run, which takes " +
+        `the rest as yours. ${work}\n`)
   );
 }
 

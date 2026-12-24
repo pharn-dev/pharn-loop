@@ -26,6 +26,7 @@ const HUSKY =
   "git config core.hooksPath .husky/_ && mkdir -p .husky/_ && echo '*' > .husky/_/.gitignore && " +
   'for h in pre-commit post-checkout; do printf \'#!/usr/bin/env sh\\n. "$(dirname "$0")/h"\' > .husky/_/$h; ' +
   "chmod 755 .husky/_/$h; done; echo h > .husky/_/h";
+const UPDATE = `${FILES} submodule --quiet update --init`;
 const LFS_ATTRIBUTES = "echo '*.bin filter=lfs diff=lfs merge=lfs -text' > .gitattributes";
 /** What a run's setup command, or a person before the run, does. */
 const hooks = (names) => names.map((name) => `git hook ".git/hooks/${name}"`);
@@ -39,7 +40,16 @@ const AGENT = [
   { command: `${AS} commit -q --amend --allow-empty -m x` },
   { command: "git switch -qc feature" },
   { command: "git switch -qc feature origin/main", named: settings("branch.feature.merge", "branch.feature.remote") },
-  { command: "git switch -qc feature origin/main && git switch -q run" },
+  {
+    command: "git switch -qc feature origin/main && git switch -q run",
+    named: settings("branch.feature.merge", "branch.feature.remote"),
+  },
+  {
+    command: "git checkout -qb feature",
+    before: "git config branch.autoSetupMerge always",
+    named: settings("branch.feature.merge", "branch.feature.remote"),
+  },
+  { command: "git branch -q --no-track feature origin/main" },
   { command: "git branch --set-upstream-to=origin/main", named: settings("branch.run.merge", "branch.run.remote") },
   {
     command: "git push -q -u origin HEAD:refs/heads/feature",
@@ -47,8 +57,22 @@ const AGENT = [
   },
   { command: "git push -q origin HEAD:refs/heads/feature" },
   { command: "git branch other && git branch -m other renamed && git branch -D renamed" },
+  {
+    command: "git branch -qD old",
+    before: "git branch -q --track old origin/main",
+    named: settings("branch.old.merge", "branch.old.remote"),
+  },
+  {
+    command: "git branch -q -u origin/main",
+    before: "git push -q -u origin HEAD:refs/heads/feature",
+    named: settings("branch.run.merge"),
+  },
   { command: `GIT_EDITOR="echo 'adds mul' >" git branch --edit-description main` },
   { command: "git fetch -q origin" },
+  {
+    command: "git fetch -q --filter=blob:none origin",
+    named: settings("core.repositoryformatversion", "remote.origin.partialclonefilter", "remote.origin.promisor"),
+  },
   { command: "git pull -q --rebase origin main" },
   { command: `echo y > a.txt && ${AS} stash -q && git stash pop -q` },
   { command: `${AS} rebase -q --force-rebase HEAD~1` },
@@ -56,6 +80,10 @@ const AGENT = [
   { command: "git gc -q" },
   { command: "git init -q" },
   { command: 'git worktree add -q "$PWD-2" -b wt2' },
+  {
+    command: 'git worktree add -q --relative-paths "$PWD-2" -b wt2',
+    named: settings("core.repositoryformatversion", "extensions.relativeworktrees"),
+  },
   {
     command: "git remote add fork https://example.invalid/fork.git",
     named: settings("remote.fork.fetch", "remote.fork.url"),
@@ -67,8 +95,17 @@ const AGENT = [
     command: "git remote rename origin upstream",
     named: settings("remote.origin.fetch", "remote.origin.url", "remote.upstream.fetch", "remote.upstream.url"),
   },
-  { command: `${FILES} submodule --quiet update --init` },
-  { command: `${FILES} submodule --quiet add ../origin.git lib2` },
+  { command: UPDATE },
+  {
+    what: "the same, the first in the repository",
+    command: UPDATE,
+    before: "git submodule --quiet deinit -f --all",
+    named: settings("submodule.lib.active", "submodule.lib.url"),
+  },
+  {
+    command: `${FILES} submodule --quiet add ../origin.git lib2`,
+    named: settings("submodule.lib2.active", "submodule.lib2.url"),
+  },
   { command: "git submodule --quiet sync" },
   {
     command: "git submodule --quiet deinit -f --all",
@@ -79,7 +116,14 @@ const AGENT = [
     named: settings("core.sparsecheckout", "core.sparsecheckoutcone", "extensions.worktreeconfig"),
   },
   { command: "git config --worktree user.email a@b.c", before: "git config extensions.worktreeConfig true" },
-  { command: "git config pull.rebase true" },
+  { command: "git config pull.rebase true", named: settings("pull.rebase") },
+  { command: "git config advice.detachedHead false", named: settings("advice.detachedhead") },
+  { command: "git config commit.gpgsign false", named: settings("commit.gpgsign") },
+  { command: "git config core.editor true", named: settings("core.editor") },
+  { command: "git config core.fileMode false", named: settings("core.filemode") },
+  { command: "git config push.autoSetupRemote true", named: settings("push.autosetupremote") },
+  { command: "git config rerere.enabled true", named: settings("rerere.enabled") },
+  { command: "git config core.hooksPath /dev/null", named: settings("core.hookspath") },
   { command: "git config core.hooksPath .githooks", named: settings("core.hookspath") },
   { command: "git config alias.st status", named: settings("alias.st") },
   { command: "git config core.autocrlf input", named: settings("core.autocrlf") },
@@ -89,6 +133,11 @@ const AGENT = [
   { what: "husky's install, the first in the repository", command: HUSKY, named: settings("core.hookspath") },
   { what: "husky's install, which the setup command ran before", command: HUSKY, before: HUSKY },
   { what: "the same, once the turn removed `.husky/_`", command: `rm -r .husky/_ && ${HUSKY}`, before: HUSKY },
+  {
+    what: "`npm install` in a project whose `prepare` script sets `core.hooksPath`",
+    command: `echo '{"name":"x","private":true,"scripts":{"prepare":"git config core.hooksPath .githooks"}}' > package.json && npm install --offline`,
+    named: settings("core.hookspath"),
+  },
   { command: "git lfs track '*.bin'", lfs: true, named: LFS_HOOKS },
   {
     what: "`git lfs track` and the first file in Git LFS, after `git lfs install --local`",
@@ -124,6 +173,27 @@ const PERSON = [
   {
     what: "a new branch, a commit and `git push -u`",
     command: `git switch -qc theirs && ${AS} commit -q --allow-empty -m t && git push -q -u origin theirs`,
+    named: settings("branch.theirs.merge", "branch.theirs.remote"),
+  },
+  {
+    what: "the same with `git push` alone",
+    command: `git switch -qc theirs && ${AS} commit -q --allow-empty -m t && git push -q origin theirs`,
+  },
+  {
+    what: "`git branch -D` of a branch that tracks one",
+    command: "git branch -qD x",
+    before: "git branch -q --track x origin/main",
+    named: settings("branch.x.merge", "branch.x.remote"),
+  },
+  {
+    what: "Git Town's note of a branch's parent",
+    command: "git config git-town-branch.x.parent main",
+    named: settings("git-town-branch.x.parent"),
+  },
+  {
+    what: "Git Credential Manager's note of a host's provider",
+    command: "git config credential.https://h.invalid.provider generic",
+    named: settings("credential.https://h.invalid.provider"),
   },
   {
     what: "`git switch -c` from a remote branch, and `git branch -D` of it",
@@ -141,7 +211,7 @@ const PERSON = [
 
 let failed = false;
 const counts = { ran: 0, stops: 0 };
-const measure = (rows, person) => {
+const measure = async (rows, person) => {
   for (const { command, what = `\`${command.replaceAll("|", "\\|")}\``, before, lfs = false, named = [] } of rows) {
     if (process.argv[2] !== undefined && !`${what}${command}`.includes(process.argv[2])) continue;
     if (lfs && !HAS_LFS) {
@@ -178,9 +248,9 @@ const measure = (rows, person) => {
       );
       const worktree = join(top, "wt");
       if (before !== undefined) sh(worktree, before);
-      const recorded = gitSettings(worktree, env);
+      const recorded = await gitSettings(worktree, env, { record: true });
       sh(person ? repo : worktree, command);
-      const changed = settingChanges(recorded, gitSettings(worktree, env)).map(({ name }) => name);
+      const changed = settingChanges(recorded, await gitSettings(worktree, env), "hooks").map(({ name }) => name);
       const right = JSON.stringify(changed) === JSON.stringify(named);
       failed ||= !right;
       counts.ran += 1;
@@ -200,7 +270,7 @@ for (const [title, rows, person] of [
   ["A person or a tool does in the checkout", PERSON, true],
 ]) {
   console.log(`\n| ${title} | The run | What it names |\n| --- | --- | --- |`);
-  measure(rows, person);
+  await measure(rows, person);
 }
 console.log(`\n${counts.ran} commands: ${counts.stops} stop a run.`);
 if (failed) process.exitCode = 1;

@@ -871,7 +871,7 @@ describe("a file of the base that a clean filter would change and no turn did (C
       {
         stop: "needs-person",
         cause: "gate-command-changed",
-        step: 'fix (iteration 2): git setting "filter.strip.clean" changed from the base',
+        step: 'fix (iteration 2): git setting "filter.strip.clean" changed since the run recorded it',
       },
     ],
   ])("a turn of a resumed run %s", async (_, configure, delivered, stop) => {

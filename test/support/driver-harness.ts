@@ -247,8 +247,9 @@ export function fixturePorts(
     treeWithout: (root, paths, conversions) => git.treeWithout(root, paths, conversions),
     gateChanges: createGateChangesPort(git),
     ignoredGateFiles: ({ root, watch }) => ignoredGateFiles(git, root, watch),
-    gitSettings: ({ root, before }) => gitSettings(root, env, before ?? {}),
-    gitSettingChanges: ({ root, before }) => settingChanges(before, gitSettings(root, env, null)),
+    gitSettings: ({ root, of }) => gitSettings(root, env, { of, record: true }),
+    gitSettingChanges: async ({ root, of, before, leaves }) =>
+      settingChanges(before, await gitSettings(root, env, { of }), leaves),
     unrecordedSubmodules: ({ root, treeish, conversions, objects }) =>
       git.unrecordedSubmodules(root, treeish, conversions, objects),
     alteredSubmodules: ({ root, treeish, objects }) => git.alteredSubmodules(root, treeish, objects),

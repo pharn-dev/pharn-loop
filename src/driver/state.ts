@@ -368,8 +368,16 @@ export interface GitSetting {
   hash: string;
   /** What it is, as text for people: no value that may hold a secret. */
   shows: string;
-  /** Which change of it stops no run: that it is new, or that it is new or gone. null when each does. */
-  passes: "added" | "added or removed" | null;
+  /**
+   * Which change of it stops no run: that it is gone, or that it is new or gone, as what a setting names comes and goes with
+   * the setting, which counts itself. null when each stops one.
+   */
+  passes: "added or removed" | "removed" | null;
+  /**
+   * What of it a round's start removes from the run's work tree: a hook that git ignores there, or a file of settings with
+   * all it sets. null for what stays.
+   */
+  goes: "hook" | "file" | null;
 }
 
 export interface RunState {
@@ -444,11 +452,16 @@ export interface RunState {
   ignoredGateFiles: Record<string, string> | null;
   /**
    * The repository's hooks and git settings, each by its name, as the `gitSettings` port gave them just before the run's
-   * first agent turn, and again after each later setup command, which may write them; null until then. Each agent turn
-   * and each gate command is held against it (CORE-1577).
+   * first agent turn; null until then. Each agent turn, each later setup command and each gate command is held against it
+   * (CORE-1577).
    */
   gitSettings: Record<string, GitSetting> | null;
-  /** What those that stopped the run were and are, a line for people each, as the `gitSettingChanges` port says it. */
+  /**
+   * The same for the submodules' git directories in the run's worktree, as they were just before the first gate command of
+   * `iteration`, since a round makes them again: each gate command of that round is held against it. null until then.
+   */
+  submoduleSettings: { iteration: number; settings: Record<string, GitSetting> } | null;
+  /** What those that the last step changed were and are, a line for people each, as the `gitSettingChanges` port says it. */
   gitSettingChanges: string[];
   /**
    * The submodules whose directory held other files than the commit the work tree's commit would then record for them,
@@ -695,14 +708,11 @@ export function validateState(value: unknown): RunState {
       }
     }
   }
-  if (state.gitSettings !== null) {
-    for (const [name, entry] of Object.entries(record(state.gitSettings, "gitSettings"))) {
-      const { hash, shows, passes } = record(entry, `gitSettings[${JSON.stringify(name)}]`);
-      const known = passes === null || passes === "added" || passes === "added or removed";
-      if (name === "" || typeof hash !== "string" || hash === "" || typeof shows !== "string" || !known) {
-        throw new StateError(`gitSettings has an entry that is not a setting: ${JSON.stringify(name)}`);
-      }
-    }
+  if (state.gitSettings !== null) settings(state.gitSettings, "gitSettings");
+  if (state.submoduleSettings !== null) {
+    const round = record(state.submoduleSettings, "submoduleSettings");
+    count(round.iteration, "submoduleSettings.iteration", 1);
+    settings(round.settings, "submoduleSettings.settings");
   }
   if (!Array.isArray(state.gitSettingChanges)) throw new StateError("gitSettingChanges is not a list");
   for (const [index, line] of state.gitSettingChanges.entries()) text(line, `gitSettingChanges[${index}]`);
@@ -940,6 +950,19 @@ function stepRecord(value: unknown, name: string): void {
     for (const [index, path] of step.writtenFiles.entries()) text(path, `${name}.writtenFiles[${index}]`);
     if (!GATE_COMMANDS.has(step.kind as string)) {
       throw new StateError(`${name}.writtenFiles is set, and the step is not a gate command`);
+    }
+  }
+}
+
+/** Checks `value`, what the `gitSettings` port gave. */
+function settings(value: unknown, field: string): void {
+  for (const [name, entry] of Object.entries(record(value, field))) {
+    const { hash, shows, passes, goes } = record(entry, `${field}[${JSON.stringify(name)}]`);
+    const known =
+      [null, "removed", "added or removed"].some((one) => one === passes) &&
+      [null, "hook", "file"].some((one) => one === goes);
+    if (name === "" || typeof hash !== "string" || hash === "" || typeof shows !== "string" || !known) {
+      throw new StateError(`${field} has an entry that is not a setting: ${JSON.stringify(name)}`);
     }
   }
 }

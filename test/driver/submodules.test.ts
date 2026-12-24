@@ -59,7 +59,7 @@ const EMPTIES_LIB = "rm -rf lib && mkdir lib";
 const DEINITIALISED = (step: string): StopReason => ({
   stop: "needs-person",
   cause: "gate-command-changed",
-  step: `${step}: git setting "submodule.lib.active", git setting "submodule.lib.url" changed from the base`,
+  step: `${step}: git setting "submodule.lib.active", git setting "submodule.lib.url" changed since the run recorded them`,
 });
 
 /** The stop of a test turn that changed the files of `lib`. */
@@ -860,7 +860,7 @@ describe("a submodule whose recorded commit no gate command ran on (E18, CORE-12
       expect(state.stop).toEqual({
         stop: "needs-person",
         cause: "gate-command-changed",
-        step: 'build (iteration 1): git setting "submodule.lib.update" changed from the base',
+        step: 'build (iteration 1): git setting "submodule.lib.update" changed since the run recorded it',
       });
       expect(trace(state)).toEqual(["setup 0", "entry 0", "check 0", "build 1"]);
     },

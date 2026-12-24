@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -15,6 +16,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { GitSetting } from "../../src/driver/state.js";
 import { gitSettings, type SettingChange, settingChanges, withoutCommandUrls } from "../../src/gate/git-settings.js";
+import { readAsJudge } from "../../src/git.js";
 import { createFixtureRepo, type FixtureRepo } from "../support/fixture-repo.js";
 
 // What a run records of the repository's hooks and git settings, and holds each agent turn and gate command against
@@ -420,29 +422,33 @@ const FORMS: Form[] = [
 ];
 
 /** Runs `body` in a repository put back after it. */
-const inRepository = (body: () => void) => (): void => {
+const inRepository = (body: () => void | Promise<void>) => async (): Promise<void> => {
   env = { ...repo.env };
   try {
-    body();
+    await body();
   } finally {
     chmodSync(join(git, "hooks"), 0o755);
     putBack(true);
   }
 };
+/** What a run would record now. */
+const record = (): Promise<Record<string, GitSetting>> => gitSettings(tree, env, { record: true });
+type Leaves = Parameters<typeof settingChanges>[2];
 /** What differs from `recorded` now, with what it was and is. */
-const changes = (recorded: Record<string, GitSetting>): SettingChange[] =>
-  settingChanges(recorded, gitSettings(tree, env, null));
+const changes = async (recorded: Record<string, GitSetting>, leaves?: Leaves): Promise<SettingChange[]> =>
+  settingChanges(recorded, await gitSettings(tree, env), leaves);
 /** The names of what differs from `recorded` now. */
-const since = (recorded: Record<string, GitSetting>): string[] => changes(recorded).map(({ name }) => name);
+const since = async (recorded: Record<string, GitSetting>, leaves?: Leaves): Promise<string[]> =>
+  (await changes(recorded, leaves)).map(({ name }) => name);
 
 describe("what a turn adds or changes is named", () => {
-  test.each(FORMS)("$name", ({ before, turn, command, names }) => {
-    inRepository(() => {
+  test.each(FORMS)("$name", async ({ before, turn, command, names }) => {
+    await inRepository(async () => {
       before?.();
-      const recorded = gitSettings(tree, env);
-      expect(since(recorded)).toEqual([]);
+      const recorded = await record();
+      expect(await since(recorded)).toEqual([]);
       turn();
-      expect(since(recorded)).toContain(names);
+      expect(await since(recorded)).toContain(names);
       // The form plants something: git starts it.
       expect(starts(command, env)).toBe(true);
     })();
@@ -450,23 +456,23 @@ describe("what a turn adds or changes is named", () => {
 
   test(
     "a hook that goes, a hooks directory nobody may list, and one that leads where the build writes",
-    inRepository(() => {
+    inRepository(async () => {
       harmless(join(git, "hooks/pre-commit"));
-      const recorded = gitSettings(tree, env);
+      const recorded = await record();
       rmSync(join(git, "hooks/pre-commit"));
-      expect(since(recorded)).toEqual(['git hook ".git/hooks/pre-commit"']);
+      expect(await since(recorded)).toEqual(['git hook ".git/hooks/pre-commit"']);
       harmless(join(git, "hooks/pre-commit"));
-      expect(since(recorded)).toEqual([]);
+      expect(await since(recorded)).toEqual([]);
       chmodSync(join(git, "hooks/pre-commit"), 0o644);
-      expect(since(recorded)).toEqual(['git hook ".git/hooks/pre-commit"']);
+      expect(await since(recorded)).toEqual(['git hook ".git/hooks/pre-commit"']);
       chmodSync(join(git, "hooks/pre-commit"), 0o755);
       chmodSync(join(git, "hooks"), 0o311);
       // Root lists it all the same.
-      if (process.getuid?.() !== 0) expect(since(recorded)).toContain('git directory ".git/hooks"');
+      if (process.getuid?.() !== 0) expect(await since(recorded)).toContain('git directory ".git/hooks"');
       chmodSync(join(git, "hooks"), 0o755);
       renameSync(join(git, "hooks"), join(git, "was"));
       symlinkSync(join(tree, "gen/hooks"), join(git, "hooks"));
-      expect(since(recorded)).toContain('git directory ".git/hooks"');
+      expect(await since(recorded)).toContain('git directory ".git/hooks"');
       rmSync(join(git, "hooks"));
       renameSync(join(git, "was"), join(git, "hooks"));
     }),
@@ -474,21 +480,19 @@ describe("what a turn adds or changes is named", () => {
 
   test.skipIf(process.getuid?.() === 0)(
     "no record is made of a hooks directory nobody may list or a hook nobody may read, whose change would not show",
-    inRepository(() => {
+    inRepository(async () => {
       harmless(join(git, "hooks/pre-commit"));
       chmodSync(join(git, "hooks/pre-commit"), 0o311);
-      expect(() => gitSettings(tree, env)).toThrow(
-        /pre-commit" is not readable \(EACCES\), so no change of it would show/,
-      );
+      await expect(record()).rejects.toThrow(/pre-commit" is not readable \(EACCES\), so no change of it would show/);
       chmodSync(join(git, "hooks/pre-commit"), 0o755);
       chmodSync(join(git, "hooks"), 0o311);
-      expect(() => gitSettings(tree, env)).toThrow(/hooks" is not listed \(EACCES\), so no change of it would show/);
+      await expect(record()).rejects.toThrow(/hooks" is not listed \(EACCES\), so no change of it would show/);
     }),
   );
 
   test(
     "files outside the repository that include each other by many names are each read once",
-    inRepository(() => {
+    inRepository(async () => {
       const chain = join(top, "chain");
       for (const dir of ["a", "b"]) mkdirSync(join(chain, dir), { recursive: true });
       for (let n = 0; n < 30; n += 1) {
@@ -498,35 +502,35 @@ describe("what a turn adds or changes is named", () => {
       }
       writeFileSync(join(git, "more"), "");
       globally(`[includeIf "gitdir:**/gen/other/.git"]\n\tpath = ${join(chain, "0.cfg")}\n`);
-      const recorded = gitSettings(tree, env);
+      const recorded = await record();
       writeFileSync(join(git, "more"), fsmonitor());
-      expect(since(recorded)).toEqual(['git setting "core.fsmonitor"']);
+      expect(await since(recorded)).toEqual(['git setting "core.fsmonitor"']);
       rmSync(chain, { recursive: true });
     }),
   );
 
   test(
     "a tracked hook that core.hooksPath names in the work tree, and one put there that git does not ignore",
-    inRepository(() => {
+    inRepository(async () => {
       writeFileSync(join(tree, "cfg/pre-commit"), "#!/bin/sh\n", { mode: 0o755 });
       set("core.hooksPath", "cfg");
-      const recorded = gitSettings(tree, env);
+      const recorded = await record();
       plant(join(tree, "cfg/pre-commit"));
       plant(join(tree, "cfg/post-merge"));
-      expect(since(recorded)).toEqual(['git hook "cfg/post-merge"', 'git hook "cfg/pre-commit"']);
+      expect(await since(recorded)).toEqual(['git hook "cfg/post-merge"', 'git hook "cfg/pre-commit"']);
     }),
   );
 
   test(
     "a config.worktree git cannot parse or nobody can read, an include that leads to itself, and a name for the git directory in another letter case",
-    inRepository(() => {
-      const recorded = gitSettings(tree, env);
+    inRepository(async () => {
+      const recorded = await record();
       writeFileSync(join(git, "config.worktree"), `${fsmonitor()}[includeIf "gitdir:x"]\n\tpath = more\n[broken\n`);
-      expect(since(recorded)).toEqual(['git file ".git/config.worktree"']);
+      expect(await since(recorded)).toEqual(['git file ".git/config.worktree"']);
       mkdirSync(join(git, "dir"));
       writeFileSync(join(git, "more"), "[include]\n\tpath = dir/../more\n\tpath = hooks/../more\n");
       writeFileSync(join(git, "config.worktree"), '[includeIf "gitdir:x"]\n\tpath = more\n');
-      expect(since(recorded)).toContain('git setting "includeif.gitdir:x.path"');
+      expect(await since(recorded)).toContain('git setting "includeif.gitdir:x.path"');
       rmSync(join(git, "config.worktree"));
       const file = join(tree, ".git");
       const was = readFileSync(file, "utf8");
@@ -534,21 +538,121 @@ describe("what a turn adds or changes is named", () => {
       if (!existsSync(other.trim().slice("gitdir: ".length))) return;
       writeFileSync(file, other);
       set("core.fsmonitor", program);
-      expect(since(recorded)).toContain('git setting "core.fsmonitor"');
+      expect(await since(recorded)).toContain('git setting "core.fsmonitor"');
       writeFileSync(file, was);
     }),
   );
 
   test(
+    "a hook in .git/hooks beside another core.hooksPath, and the sample that a hook sources",
+    inRepository(async () => {
+      harmless(join(git, "mine/pre-commit"));
+      harmless(join(git, "hooks/lib.sample"));
+      set("core.hooksPath", join(git, "mine"));
+      const recorded = await record();
+      plant(join(git, "hooks/reference-transaction"));
+      plant(join(git, "hooks/lib.sample"));
+      expect(await since(recorded)).toEqual([
+        'git hook ".git/hooks/lib.sample"',
+        'git hook ".git/hooks/reference-transaction"',
+      ]);
+    }),
+  );
+
+  test(
+    "hooks turned off with a file or /dev/null in the directory's place, once that is a directory",
+    inRepository(async () => {
+      const turnsOff = [
+        () => symlinkSync("/dev/null", join(git, "hooks")),
+        () => writeFileSync(join(git, "hooks"), ""),
+      ];
+      for (const turnOff of turnsOff) {
+        rmSync(join(git, "hooks"), { recursive: true });
+        turnOff();
+        const recorded = await record();
+        expect(await since(recorded)).toEqual([]);
+        rmSync(join(git, "hooks"));
+        plant(join(git, "hooks/post-checkout"));
+        expect(await since(recorded)).toEqual(['git directory ".git/hooks"', 'git hook ".git/hooks/post-checkout"']);
+      }
+    }),
+  );
+
+  test(
+    "a hook and a program in another worktree of the repository, as the one run is started from",
+    inRepository(async () => {
+      const mine = join(top, "mine");
+      repo.git("worktree", "add", "--quiet", "--detach", mine);
+      harmless(join(mine, "hooks/post-checkout"));
+      set("core.hooksPath", join(mine, "hooks"));
+      set("filter.x.clean", harmless(join(mine, "clean")));
+      const recorded = await record();
+      plant(join(mine, "hooks/post-checkout"));
+      plant(join(mine, "clean"));
+      const names = ["hooks/post-checkout", "clean"].map((name) => join(realpathSync(mine), name));
+      expect((await since(recorded)).sort()).toEqual([`git file "${names[1]}"`, `git hook "${names[0]}"`]);
+      rmSync(mine, { recursive: true });
+    }),
+  );
+
+  test(
+    "a program that a setting names after what a shell resolves, when the turn makes another of it",
+    inRepository(async () => {
+      harmless(join(git, "x.sh"));
+      set("alias.a", '!sh "$(git rev-parse --git-common-dir)/x.sh"');
+      const recorded = await record();
+      plant(join(git, "x.sh"));
+      expect(await since(recorded)).toEqual(['git file ".git/x.sh"']);
+    }),
+  );
+
+  test(
+    "a setting that moves to another file, and two values of one that change places",
+    inRepository(async () => {
+      set("alias.b", "status");
+      for (const value of ["!x", "!y"]) repo.git("config", "--add", "alias.a", value);
+      const recorded = await record();
+      repo.git("config", "--unset", "alias.b");
+      writeFileSync(join(git, "config.worktree"), "[alias]\n\tb = status\n");
+      repo.git("config", "--unset-all", "alias.a");
+      for (const value of ["!y", "!x"]) repo.git("config", "--add", "alias.a", value);
+      expect(await since(recorded)).toEqual(['git setting "alias.a"', 'git setting "alias.b"']);
+    }),
+  );
+
+  test(
+    "what GIT_CONFIG hides from git config and from no other git",
+    inRepository(async () => {
+      env.GIT_CONFIG = join(top, "none");
+      writeFileSync(env.GIT_CONFIG, "");
+      const recorded = await record();
+      set("core.fsmonitor", program);
+      expect(await since(recorded)).toEqual(['git setting "core.fsmonitor"']);
+    }),
+  );
+
+  test(
+    "what a branch or a tag named HEAD would hide",
+    inRepository(async () => {
+      repo.git("update-ref", "refs/heads/HEAD", "HEAD~1");
+      repo.git("update-ref", "refs/tags/HEAD", "HEAD~1");
+      const recorded = await record();
+      expect(await since(recorded)).toEqual([]);
+      set("core.fsmonitor", program);
+      expect(await since(recorded)).toEqual(['git setting "core.fsmonitor"']);
+    }),
+  );
+
+  test(
     "a remote, a URL to use in place of another, an attribute and what git diff --check refuses",
-    inRepository(() => {
-      const recorded = gitSettings(tree, env);
+    inRepository(async () => {
+      const recorded = await record();
       set("remote.origin.url", "https://h.invalid/x");
       set("url.https://h.invalid/.insteadOf", "https://github.com/");
       set("core.whitespace", "-trailing-space");
       mkdirSync(join(git, "info"), { recursive: true });
       writeFileSync(join(git, "info/attributes"), "*.js -whitespace\n");
-      expect(since(recorded)).toEqual([
+      expect(await since(recorded)).toEqual([
         'git file ".git/info/attributes"',
         'git setting "core.whitespace"',
         'git setting "remote.origin.url"',
@@ -560,28 +664,88 @@ describe("what a turn adds or changes is named", () => {
 
 test(
   "another git directory that the worktree's own names in commondir is named alone, whatever it holds",
-  inRepository(() => {
-    const recorded = gitSettings(tree, env);
+  inRepository(async () => {
+    const recorded = await record();
     cpSync(git, join(top, "other"), { recursive: true });
     writeFileSync(join(ownGit(), "commondir"), `${join(top, "other")}\n`);
-    expect(changes(recorded).map(({ says }) => says)).toEqual([
+    expect((await changes(recorded)).map(({ says }) => says)).toEqual([
       expect.stringMatching(/^git directory of the worktree: was at ".*\/\.git"; is at ".*\/other"$/),
     ]);
     rmSync(join(top, "other"), { recursive: true });
   }),
 );
 
+describe("the gits of a reading", () => {
+  test(
+    "start no program that the repository names, and end when one of them does not",
+    inRepository(async () => {
+      harmless(join(tree, "gen/_/pre-commit"));
+      set("core.hooksPath", "gen/_");
+      for (const key of ["core.fsmonitor", "core.pager", "alias.config", "core.sshCommand"]) set(key, program);
+      plant(join(git, "hooks/post-index-change"));
+      repo.git("-C", tree, "-c", "core.fsmonitor=", "update-index", "--fsmonitor");
+      expect(starts("git ls-files --others", env)).toBe(true);
+      rmSync(join(top, "ran"));
+      expect(await since(await record())).toEqual([]);
+      expect(existsSync(join(top, "ran"))).toBe(false);
+      const endless = readAsJudge(tree, env, { what: "the reading", limitMs: 300 }, (read) =>
+        read(["cat-file", "--batch-check=%(objectname)", "--batch-all-objects", "--unordered", "--buffer"]).then(() =>
+          read(["-c", "alias.wait=!sleep 60", "wait"]),
+        ),
+      );
+      await expect(endless).rejects.toThrow("the reading was killed at its limit of 0.3s, in git -c alias.wait");
+    }),
+  );
+
+  test(
+    "that fail have the reading fail, so that nothing passes for what it could not say",
+    inRepository(async () => {
+      harmless(join(tree, "gen/_/pre-commit"));
+      set("core.hooksPath", "gen/_");
+      const recorded = await record();
+      plant(join(tree, "gen/_/pre-commit"));
+      writeFileSync(join(ownGit(), "index"), "not an index");
+      await expect(since(recorded)).rejects.toThrow(/git ls-files .* failed/);
+    }),
+  );
+});
+
+test(
+  "the submodules' git directories in the run's worktree are read apart: their hooks, settings and attributes",
+  inRepository(async () => {
+    const ofModules = (record = false) => gitSettings(tree, env, { of: "submodules", record });
+    expect(await ofModules(true)).toEqual({});
+    const at = join(ownGit(), "modules/vendor/lib");
+    repo.git("init", "--quiet", "--bare", at);
+    repo.git("init", "--quiet", "--bare", join(at, "modules/deep"));
+    const recorded = await ofModules(true);
+    writeFileSync(join(at, "config"), fsmonitor());
+    plant(join(at, "modules/deep/hooks/post-checkout"));
+    mkdirSync(join(at, "info"), { recursive: true });
+    writeFileSync(join(at, "info/attributes"), "* -diff\n");
+    const names = settingChanges(recorded, await ofModules()).map(({ name }) => name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^git file of the submodule "vendor\/lib" ".*info\/attributes"$/),
+        expect.stringMatching(/^git hook of the submodule "vendor\/lib\/modules\/deep" ".*post-checkout"$/),
+        'git setting of the submodule "vendor/lib" "core.fsmonitor"',
+      ]),
+    );
+    expect(await since(await record())).toEqual([]);
+  }),
+);
+
 describe("what a stop says of a change", () => {
   test(
     "what it was and is, and where, as text",
-    inRepository(() => {
+    inRepository(async () => {
       set("core.pager", "less");
       set("core.editor", "vi");
-      const recorded = gitSettings(tree, env);
+      const recorded = await record();
       set("core.pager", "x\u001b[2J\u009b");
       repo.git("config", "--unset", "core.editor");
       harmless(join(git, "hooks/pre-commit"));
-      expect(changes(recorded).map(({ says }) => says)).toEqual([
+      expect((await changes(recorded)).map(({ says }) => says)).toEqual([
         'git hook ".git/hooks/pre-commit": was not there; is a file of 17 bytes, sha256 275239824e00, mode 755',
         'git setting "core.editor": was "vi" in ".git/config"; is not there',
         'git setting "core.pager": was "less" in ".git/config"; is "x\\u001b[2J\\u009b" in ".git/config"',
@@ -591,155 +755,193 @@ describe("what a stop says of a change", () => {
 
   test(
     "no secret: not one in a header, a helper or a URL, by its key or its value, and not one in the record",
-    inRepository(() => {
+    inRepository(async () => {
       // Made as the test runs, so that no scanner takes it for a secret of this repository.
       const held = Buffer.from("hi:hi").toString("base64");
-      const recorded = gitSettings(tree, env);
+      const recorded = await record();
       set("http.https://h.invalid/.extraheader", `AUTHORIZATION: basic ${held}`);
       set("credential.helper", `!echo password=${held}`);
       set("http.proxy", `http://user:${held}@h.invalid:1`);
       set("remote.x.url", `https://h.invalid/x?q=${held}`);
       set(`url.https://h.invalid/y?q=${held}.insteadOf`, "https://h.invalid/z");
       set("sendemail.smtpPass", held);
+      set("https.proxy", `user:${held}@h.invalid:1`);
+      set("remote.y.url", `https://user:a@${held}@h.invalid/y`);
+      set("alias.up", `!curl -u me:${held} h.invalid`);
+      set("core.sshCommand", `sshpass -p ${held} ssh`);
+      set("x.apiKey", held);
       set("core.askPass", "/bin/ask");
       set(`url.https://user:${held}@h.invalid/.insteadOf`, "https://h.invalid/");
-      const says = changes(recorded).map((change) => change.says);
+      const says = (await changes(recorded)).map((change) => change.says);
+      const kept = (key: string): string =>
+        `git setting ${JSON.stringify(key)}: was not there; is (value not shown) in ".git/config"`;
       expect(says).toEqual([
+        kept("alias.up"),
         'git setting "core.askpass": was not there; is "/bin/ask" in ".git/config"',
-        expect.stringMatching(/^git setting "credential\.helper": was not there; is a value not shown/),
-        expect.stringMatching(/^git setting "http\.https:\/\/h\.invalid\/\.extraheader": .*; is a value not shown/),
-        'git setting "http.proxy": was not there; is "http://h.invalid:1" in ".git/config"',
+        kept("core.sshcommand"),
+        kept("credential.helper"),
+        kept("http.https://h.invalid/.extraheader"),
+        kept("http.proxy"),
+        kept("https.proxy"),
         'git setting "remote.x.url": was not there; is "https://h.invalid/x?…" in ".git/config"',
-        expect.stringMatching(/^git setting "sendemail\.smtppass": was not there; is a value not shown/),
+        'git setting "remote.y.url": was not there; is "https://h.invalid/y" in ".git/config"',
+        kept("sendemail.smtppass"),
         'git setting "url.https://h.invalid/.insteadof": was not there; is "https://h.invalid/" in ".git/config"',
-        expect.stringMatching(/^git setting "url\.https:\/\/h\.invalid\/y\?…/),
+        'git setting "url.https://h.invalid/y?…": was not there; is "https://h.invalid/z" in ".git/config"',
+        kept("x.apikey"),
       ]);
-      expect(JSON.stringify(gitSettings(tree, env))).not.toContain(held);
+      expect(JSON.stringify(await record())).not.toContain(held);
     }),
   );
 });
 
 describe("what stops no run", () => {
   test(
-    "the settings that git, git-lfs, an editor and a person write while a run goes on",
-    inRepository(() => {
-      const recorded = gitSettings(tree, env);
+    "the settings that git-lfs, an editor and a person write while a run goes on, and that no command's answer turns on",
+    inRepository(async () => {
+      const recorded = await record();
       for (const [key, value] of [
         ["user.email", "a@example.invalid"],
         ["user.name", "A"],
-        ["submodule.lib.url", "../lib"],
-        ["submodule.lib.active", "true"],
-        ["branch.main.remote", "origin"],
-        ["branch.main.merge", "refs/heads/main"],
         ["branch.main.description", "adds mul\nin two lines: a = b.c\n"],
         ["branch.main.vscode-merge-base", "origin/main"],
         ["branch.main.gh-merge-base", "main"],
         ["lfs.repositoryformatversion", "0"],
         ["lfs.https://h.invalid/x.access", "basic"],
-        ["lfs.https://h.invalid/x.locksverify", "false"],
-        ["pull.rebase", "false"],
-        ["pull.ff", "only"],
-        ["advice.detachedHead", "false"],
       ] as const) {
         set(key, value);
       }
-      expect(since(recorded)).toEqual([]);
+      expect(await since(recorded)).toEqual([]);
     }),
   );
 
   test(
-    "and the same settings with another value, for what is on record or for the run's own branch, are named",
-    inRepository(() => {
-      set("submodule.lib.url", "../lib");
-      set("submodule.lib.active", "true");
-      set("branch.main.merge", "refs/heads/main");
+    "but what a branch tracks, a new submodule's URL, a hint and a pull's settings are named, whichever way they change",
+    inRepository(async () => {
       set("branch.other.merge", "refs/heads/other");
-      const recorded = gitSettings(tree, env);
-      // As `git branch -d other` takes it away.
+      set("submodule.lib.url", "../lib");
+      const recorded = await record();
       repo.git("config", "--remove-section", "branch.other");
-      expect(since(recorded)).toEqual([]);
-      set("branch.main.merge", "refs/heads/x");
+      set("branch.main.remote", ".");
       set("submodule.lib.url", "../lib2");
-      repo.git("config", "--unset", "submodule.lib.active");
-      set("submodule.vendor.active", "false");
-      set("submodule.vendor.update", "none");
-      set("lfs.https://h.invalid/x.access", "x");
-      set("lfs.customtransfer.x=y.access", "basic");
-      set("pull.rebase", "interactive");
-      expect(since(recorded)).toEqual([
-        'git setting "branch.main.merge"',
-        'git setting "lfs.customtransfer.x=y.access"',
-        'git setting "lfs.https://h.invalid/x.access"',
+      set("submodule.new.url", "../new");
+      set("advice.statusHints", "false");
+      set("pull.rebase", "false");
+      expect(await since(recorded)).toEqual([
+        'git setting "advice.statushints"',
+        'git setting "branch.main.remote"',
+        'git setting "branch.other.merge"',
         'git setting "pull.rebase"',
-        'git setting "submodule.lib.active"',
         'git setting "submodule.lib.url"',
-        'git setting "submodule.vendor.active"',
-        'git setting "submodule.vendor.update"',
+        'git setting "submodule.new.url"',
       ]);
     }),
   );
 
   test(
-    "what a branch tracks counts for the branch that is checked out, and stays on record when a turn takes it away before a setup command",
-    inRepository(() => {
-      set("branch.main.merge", "refs/heads/main");
-      const recorded = gitSettings(tree, env);
-      repo.git("config", "--remove-section", "branch.main");
-      const again = gitSettings(tree, env, recorded);
-      expect(settingChanges(recorded, again)).toEqual([]);
-      set("branch.main.merge", "refs/heads/x");
-      expect(since(again)).toEqual(['git setting "branch.main.merge"']);
-      repo.git("-C", tree, "switch", "--quiet", "--create", "work.x");
-      set("branch.work.x.merge", "refs/heads/work.x");
-      expect(since(again)).toEqual(['git setting "branch.main.merge"', 'git setting "branch.work.x.merge"']);
-      repo.git("-C", tree, "switch", "--quiet", "--detach");
-      repo.git("branch", "--quiet", "-D", "work.x");
+    "hooks in the work tree that git ignores: gone with what a round removes, and new or changed by a turn that a round follows",
+    inRepository(async () => {
+      set("core.hooksPath", "gen/_");
+      harmless(join(tree, "gen/_/pre-commit"));
+      const recorded = await record();
+      rmSync(join(tree, "gen"), { recursive: true });
+      expect(await since(recorded)).toEqual([]);
+      plant(join(tree, "gen/_/pre-commit"));
+      plant(join(tree, "gen/_/sub/x"));
+      symlinkSync("../../a.txt", join(tree, "gen/_/link"));
+      expect(await since(recorded, "hooks")).toEqual([]);
+      // After a setup or a gate command nothing removes them.
+      const all = ["link", "pre-commit", "sub/x"].map((name) => `git hook "gen/_/${name}"`);
+      expect(await since(recorded)).toEqual(all);
     }),
   );
 
   test(
-    "husky's hooks made again, removed by a turn, or made first by one where the directory is recorded: git ignores them",
-    inRepository(() => {
-      const install = (): void => {
-        plant(join(tree, "gen/_/reference-transaction"));
-        set("core.hooksPath", "gen/_");
-      };
-      set("core.hooksPath", "gen/_");
-      const recorded = gitSettings(tree, env);
-      install();
-      expect(since(recorded)).toEqual([]);
+    "husky 8's layout, hooks that git tracks beside a directory it ignores: that directory alone goes",
+    inRepository(async () => {
+      writeFileSync(join(tree, "cfg/pre-commit"), "#!/bin/sh\n", { mode: 0o755 });
+      mkdirSync(join(git, "info"), { recursive: true });
+      writeFileSync(join(git, "info/exclude"), "_\n");
+      harmless(join(tree, "cfg/_/husky.sh"));
+      set("core.hooksPath", "cfg");
+      const recorded = await record();
+      rmSync(join(tree, "cfg/_"), { recursive: true });
+      expect(await since(recorded)).toEqual([]);
+      plant(join(tree, "cfg/_/husky.sh"));
+      plant(join(tree, "cfg/pre-commit"));
+      expect(await since(recorded, "hooks")).toEqual(['git hook "cfg/pre-commit"']);
+      expect(await since(recorded)).toEqual(['git hook "cfg/_/husky.sh"', 'git hook "cfg/pre-commit"']);
+    }),
+  );
+
+  test(
+    "a file git ignores in the work tree that an include names, only where a round was started, which removes it",
+    inRepository(async () => {
+      mkdirSync(join(tree, "gen"));
+      writeFileSync(join(tree, "gen/a.cfg"), "[alias]\n\tzz = status\n");
+      set("include.path", join(tree, "gen/a.cfg"));
+      const recorded = await record();
       rmSync(join(tree, "gen"), { recursive: true });
-      expect(since(recorded)).toEqual([]);
+      expect(await since(recorded, "all")).toEqual([]);
+      expect(await since(recorded, "hooks")).not.toEqual([]);
+      set("alias.zz", "status");
+      expect(await since(recorded, "all")).toEqual(['git setting "alias.zz"']);
+    }),
+  );
+
+  test(
+    "a hook that git ignored and no longer does, or that a turn has git ignore, is named after a gate command",
+    inRepository(async () => {
+      set("core.hooksPath", "cfg");
+      const recorded = await record();
+      plant(join(tree, "cfg/pre-commit"));
+      expect(await since(recorded, "hooks")).toEqual(['git hook "cfg/pre-commit"']);
+      mkdirSync(join(git, "info"), { recursive: true });
+      writeFileSync(join(git, "info/exclude"), "pre-commit\n");
+      expect(await since(recorded)).toEqual(['git hook "cfg/pre-commit"']);
+    }),
+  );
+
+  test(
+    "a variable that names a program and is not set where the run is resumed",
+    inRepository(async () => {
+      env.GIT_SSH_COMMAND = harmless(join(git, "ssh"));
+      const recorded = await record();
+      expect(Object.keys(recorded)).toContain('git file ".git/ssh"');
+      delete env.GIT_SSH_COMMAND;
+      expect(await since(recorded)).toEqual([]);
+      env.GIT_SSH_COMMAND = plant(join(git, "ssh"));
+      expect(await since(recorded)).toEqual(['git file ".git/ssh"']);
     }),
   );
 
   test(
     "an empty core.hooksPath, with which git runs no hook, is read",
-    inRepository(() => {
+    inRepository(async () => {
       globally("[core]\n\thooksPath =\n");
-      const recorded = gitSettings(tree, env);
-      expect(since(recorded)).toEqual([]);
+      const recorded = await record();
+      expect(await since(recorded)).toEqual([]);
       plant(join(git, "hooks/pre-commit"));
-      expect(since(recorded)).toEqual(['git hook ".git/hooks/pre-commit"']);
+      expect(await since(recorded)).toEqual(['git hook ".git/hooks/pre-commit"']);
     }),
   );
 
   test(
     "a trace that git writes in the repository, where a variable or a setting names it",
-    inRepository(() => {
+    inRepository(async () => {
       env.GIT_TRACE2_EVENT = join(git, "events");
       globally(`[trace2]\n\tnormalTarget = ${join(git, "trace")}\n`);
       starts("git status", env);
-      const recorded = gitSettings(tree, env);
+      const recorded = await record();
       starts("git status", env);
-      expect(since(recorded)).toEqual([]);
+      expect(await since(recorded)).toEqual([]);
     }),
   );
 });
 
 test(
   "git runs no command an ext:: URL names where a setting or a variable allows that transport, in another repository too",
-  inRepository(() => {
+  inRepository(async () => {
     const list = `git ls-remote "ext::${program}"`;
     set("protocol.allow", "always");
     expect(starts(list, env)).toBe(true);
